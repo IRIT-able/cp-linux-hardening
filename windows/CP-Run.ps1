@@ -17,6 +17,8 @@ param(
     [switch]$Audit
 )
 
+# The elevated relaunch starts in System32, so a relative -Config path must be made absolute first.
+if ($Config -and (Test-Path -LiteralPath $Config)) { $Config = (Resolve-Path -LiteralPath $Config).Path }
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     $extra = ''
