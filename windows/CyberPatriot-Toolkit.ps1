@@ -27,7 +27,13 @@ function Say($m, $c = 'Gray') { Write-Host $m -ForegroundColor $c }
 function Ok($m)   { Say "  [+] $m" Green;  Add-Content $Log "[+] $m" }
 function Warn($m) { Say "  [!] $m" Yellow; Add-Content $Log "[!] $m" }
 function Info($m) { Say "  [*] $m" Cyan }
-function Head($m) { Say "`n  --- $m ---" Magenta }
+$script:HeadName = $null; $script:HeadSw = [Diagnostics.Stopwatch]::StartNew()
+function Head($m) {
+    # Sections over 3 s log their time ([t] lines in the run log) so slow spots show up.
+    if ($script:HeadName -and $script:HeadSw.Elapsed.TotalSeconds -ge 3 -and $Log) { Add-Content $Log ("[t]   {0}: {1:N0}s" -f $script:HeadName, $script:HeadSw.Elapsed.TotalSeconds) -ErrorAction SilentlyContinue }
+    $script:HeadName = $m; $script:HeadSw.Restart()
+    Say "`n  --- $m ---" Magenta
+}
 # Auto mode (set by the round scripts): every prompt takes the default given at its call site, no human input.
 $Auto = $false
 function Ask($q, $AutoAnswer = $false) {
@@ -43,20 +49,26 @@ function Get-NewPassword {
 # Runs one step; any error it throws or prints is turned into a logged [!] warning so it lands in the error report.
 function Step($Name, [scriptblock]$Do) {
     Head $Name
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
         & $Do 2>&1 | ForEach-Object {
             if ($_ -is [Management.Automation.ErrorRecord]) { Warn "$Name : $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" } else { $_ }
         }
     } catch { Warn "$Name FAILED: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+    if ($sw.Elapsed.TotalSeconds -ge 5) { $t = "[t] {0}: {1:N0}s" -f $Name, $sw.Elapsed.TotalSeconds; Say "  $t" DarkGray; Add-Content $Log $t -ErrorAction SilentlyContinue }
 }
 
 # Appends this window's [!] lines to the error report on the Desktop (set by the automatic scripts).
 $ErrorReport = $null
 function Save-ErrorReport($Title) {
     if (-not $ErrorReport) { return }
-    $lines = @(Get-Content $Log -ErrorAction SilentlyContinue | Where-Object { $_ -like '`[!`]*' })
+    $all = @(Get-Content $Log -ErrorAction SilentlyContinue)
+    $lines = @($all | Where-Object { $_ -like '`[!`]*' })
+    # A warned-about file may have been removed a moment later: list removals too, or it looks missed.
+    $gone = @($all | Where-Object { $_ -match '^\[\+\] (Removed|Deleted|Killed|Disabled built-in)' })
     $body = @("===== $Title   finished $(Get-Date -Format 'HH:mm:ss')   full log: $Log =====") +
-            $(if ($lines) { $lines } else { '(no errors or warnings)' }) + ''
+            $(if ($lines) { $lines } else { '(no errors or warnings)' }) +
+            $(if ($gone) { @('-- removed / quarantined this run (C:\cp-quarantine) --') + $gone }) + ''
     for ($i = 0; $i -lt 10; $i++) {   # several windows may append at once
         try { Add-Content $ErrorReport $body -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 300 }
     }
@@ -99,11 +111,61 @@ function Select-Items($Items, [scriptblock]$Label, [scriptblock]$AutoPick = { $f
 }
 
 function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
+    $Desired.Add([pscustomobject]@{ Kind = 'reg'; Path = "$Path"; Name = $Name; Value = "$Value"; Type = $Type; Label = $(if ($Label) { $Label } else { "$Name = $Value" }) })
     try {
         if (-not (Test-Path $Path)) { New-Item $Path -Force | Out-Null }
         New-ItemProperty -Path $Path -Name $Name -Value $Value -PropertyType $Type -Force -ErrorAction Stop | Out-Null
         Ok $(if ($Label) { $Label } else { "$Name = $Value" })
     } catch { Warn "$Name : $($_.Exception.Message)" }
+}
+# Everything the run set (registry values, disabled services), re-read by Test-Desired at the end of the run and by
+# CP-Run.ps1 -Verify later: a setting that something reverted (a policy refresh, an installer, a broken WMI) shows up.
+$Desired = [Collections.Generic.List[object]]::new()
+function Test-Desired {
+    $bad = 0; $seen = @{}
+    foreach ($d in $Desired) {
+        $k = "$($d.Kind)|$($d.Path)|$($d.Name)"; if ($seen[$k]) { continue }; $seen[$k] = $true
+        if ($d.Kind -eq 'reg') {
+            $cur = (Get-ItemProperty -LiteralPath $d.Path -Name $d.Name -ErrorAction SilentlyContinue).($d.Name)
+            if ("$cur" -ne "$($d.Value)") {
+                $bad++; Warn "NOT SET: $($d.Label) ($($d.Path)\$($d.Name) is '$cur', want '$($d.Value)')   fix: New-Item '$($d.Path)' -Force -EA 0 | Out-Null; New-ItemProperty '$($d.Path)' '$($d.Name)' -Value $($d.Value) -PropertyType $($d.Type) -Force | Out-Null"
+            }
+        } elseif ($d.Kind -eq 'svc') {
+            $s = Get-Service $d.Name -ErrorAction SilentlyContinue
+            if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) {
+                $bad++; Warn "NOT SET: service $($d.Name) should be stopped and disabled (is $($s.Status)/$($s.StartType))   fix: Stop-Service $($d.Name) -Force; Set-Service $($d.Name) -StartupType Disabled"
+            }
+        }
+    }
+    if ($bad) { Warn "$bad setting(s) not in place - run the fix commands above" } else { Ok "Checked: all $($seen.Count) settings this run made are still in place" }
+}
+function Save-Desired { if ($Desired.Count) { $Desired | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $Here 'cp-desired.json') } }
+# PowerShell 5.1's ConvertFrom-Json returns a JSON list as ONE object: foreach unpacks it (piping does not).
+function Read-Desired($Path) { $items = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json; foreach ($x in $items) { $Desired.Add($x) } }
+# WMI can stop answering for a while (seen right after removing a WMI subscription: "The remote procedure call
+# failed"), and every CIM-based step after it then fails: network adapters, Defender, the final check, the scoring.
+function Start-DefenderScan {
+    Start-InNewWindow 'Defender update + scan' 'Update-MpSignature; Start-MpScan -ScanType QuickScan; Get-MpThreat | ForEach-Object { Warn "Threat: $($_.ThreatName)" }; Remove-MpThreat -ErrorAction SilentlyContinue; Ok "Defender scan done"'
+}
+# WMI answers in every area the run and the scoring engine use: the main namespace, the event subscriptions and
+# Defender's provider (Win32_OperatingSystem alone answered while the other two failed).
+function Test-WmiHealthy {
+    try {
+        $null = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $null = @(Get-CimInstance -Namespace root/subscription -ClassName __EventFilter -ErrorAction Stop)
+        if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) { $null = Get-MpComputerStatus -ErrorAction Stop }
+        $true
+    } catch { $false }
+}
+function Wait-Wmi {
+    for ($i = 0; $i -lt 2; $i++) {
+        for ($t = 0; $t -lt 12; $t++) {
+            if (Test-WmiHealthy) { if ($i -or $t) { Ok 'WMI answers again' }; return $true }
+            Start-Sleep 5
+        }
+        if ($i -eq 0) { Warn 'WMI is not answering - restarting the Windows Management Instrumentation service'; Restart-Service Winmgmt -Force -ErrorAction SilentlyContinue }
+    }
+    Warn 'WMI still not answering: reboot, then run CP-Run.ps1 -Verify'; $false
 }
 
 # Edits one section of the local security policy: [System Access] (password/lockout/guest/anon) or [Privilege Rights].
@@ -316,6 +378,7 @@ function Set-SecurityOptions {
         @($lsa, 'EveryoneIncludesAnonymous', 0, 'Everyone permissions do not apply to anonymous'),
         @($lsa, 'NoLMHash', 1, 'Do not store LAN Manager hash'),
         @($lsa, 'LmCompatibilityLevel', 5, 'NTLMv2 only, refuse LM & NTLM'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient', 'EnableMulticast', 0, 'LLMNR (multicast name resolution) off'),
         @($lsa, 'SCENoApplyLegacyAuditPolicy', 1, 'Audit subcategory settings override categories'),
         @($lsa, 'RunAsPPL', 1, 'LSA protection'),
         @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest', 'UseLogonCredential', 0, 'WDigest plaintext creds off'),
@@ -477,7 +540,9 @@ function Set-Protection {
             $h = @{ "Exclusion$($_.Type)" = $_.Value }; Remove-MpPreference @h; Ok "Removed Defender exclusion $($_.Value)"
         }
         if ($Auto) {
-            Start-InNewWindow 'Defender update + scan' 'Update-MpSignature; Start-MpScan -ScanType QuickScan; Get-MpThreat | ForEach-Object { Warn "Threat: $($_.ThreatName)" }; Remove-MpThreat -ErrorAction SilentlyContinue; Ok "Defender scan done"'
+            # Not now: running it while the backdoor review removes WMI subscriptions broke WMI ("Provider load
+            # failure", "The remote procedure call failed"). CP-Run.ps1 starts it after that review.
+            $global:DefenderScanPending = $true; Info 'Defender update + scan starts after the backdoor review'
         } else { Info 'Updating Defender signatures...'; Update-MpSignature -ErrorAction SilentlyContinue }
         if (-not $Auto -and (Ask 'Run a Defender quick scan now?')) {
             Start-MpScan -ScanType QuickScan; Ok 'Quick scan done'
@@ -515,8 +580,10 @@ function Set-RemoteAccess($Rdp) {
         '^(n|off)' {
             Set-Reg $ts fDenyTSConnections 1 'Remote Desktop disabled'
             Disable-NetFirewallRule -Group $rdpRules -ErrorAction SilentlyContinue
-            if (Ask 'Also stop & disable the Remote Desktop service (TermService)?') {
+            # README says Remote Desktop is not needed: the service itself is scored, not only the connection setting.
+            if (Ask 'Also stop & disable the Remote Desktop service (TermService)?' $true) {
                 Stop-Service TermService -Force -ErrorAction SilentlyContinue; sc.exe config TermService start= disabled | Out-Null; Ok 'TermService disabled'
+                $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = 'TermService' })
             }
         }
     }
@@ -546,19 +613,77 @@ $BadServices = [ordered]@{
 }
 $GoodServices = 'WinDefend', 'MpsSvc', 'BFE', 'EventLog', 'Wecsvc', 'wscsvc', 'Dnscache'
 
+# Backdoor services: the binary (or the script cmd.exe/powershell.exe runs) lives outside Windows and Program Files,
+# or an executable in those folders is unsigned and not Microsoft's. The run and the -Audit preview both use these.
+$ServiceKeep = 'CyberPatriot|Bluefire|VMware|vmtoolsd|vm3dservice|VGAuth|\bvmci\b|\bvmhgfs\b'
+$script:SigCache = @{}
+function Get-FileTrust($File) {   # Valid + Microsoft, Valid + other, or Unsigned (also: file missing)
+    if (-not $script:SigCache.ContainsKey($File)) {
+        $sig = if (Test-Path -LiteralPath $File) { Get-AuthenticodeSignature -LiteralPath $File -ErrorAction SilentlyContinue }
+        $script:SigCache[$File] = if ($sig -and "$($sig.Status)" -eq 'Valid') { if ("$($sig.SignerCertificate.Subject)" -match 'O=Microsoft') { 'Microsoft' } else { 'Signed' } } else { 'Unsigned' }
+    }
+    $script:SigCache[$File]
+}
+function Get-ServiceExe($Path) {
+    $p = [Environment]::ExpandEnvironmentVariables("$Path").Trim()
+    if ($p -match '^"([^"]+)"') { $matches[1] } elseif ($p -match '^(.+?\.exe)\b') { $matches[1] } else { ($p -split '\s+')[0] }
+}
+function Test-SuspectService($s) {   # $s: a Win32_Service object
+    $p = "$($s.PathName)"
+    if (-not $p -or "$($s.ServiceType)" -match 'Driver' -or "$($s.Name) $($s.DisplayName) $p" -match $ServiceKeep) { return $false }
+    if ($s.Name -in $GoodServices -or $s.Name -in @($Cfg.CriticalServices) -or $s.Name -in $BadServices.Keys) { return $false }   # critical, or already handled as a known-bad service
+    if ((Test-Required $s.Name) -or (Test-Required $s.DisplayName) -or (Test-Required $p)) { return $false }
+    if (Test-ScriptLauncher $p) { return $true }
+    $exe = Get-ServiceExe $p
+    if (-not $exe) { return $false }
+    if ($exe -notmatch $LaunchTrusted) { return (Get-FileTrust $exe) -ne 'Microsoft' }   # outside Windows/Program Files: only Microsoft-signed (Defender in ProgramData) passes
+    $false   # inside Windows/Program Files: never removed automatically (a vendor's unsigned service may be what the README needs) - see Show-UnsignedServices
+}
+# Unsigned, non-Microsoft service programs inside Windows/Program Files: reported for a person to decide, never removed.
+function Show-UnsignedServices {
+    Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object {
+        $p = "$($_.PathName)"; $exe = Get-ServiceExe $p
+        $p -and "$($_.ServiceType)" -notmatch 'Driver' -and "$($_.Name) $($_.DisplayName) $p" -notmatch $ServiceKeep -and
+            $exe -and $exe -match $LaunchTrusted -and (Test-Path -LiteralPath $exe) -and (Get-FileTrust $exe) -eq 'Unsigned' -and
+            "$((Get-Item -LiteralPath $exe).VersionInfo.CompanyName)" -notmatch 'Microsoft' -and -not (Test-Required $_.DisplayName)
+    } | ForEach-Object { Warn "Unsigned service (kept, check it against the README): $($_.Name) ($($_.DisplayName)) $($_.State)/$($_.StartMode) -> $($_.PathName)" }
+}
+function Get-SuspectServices { Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { Test-SuspectService $_ } }
+function Remove-SuspectServices {
+    Select-Items (Get-SuspectServices) { "$($_.Name)  ($($_.DisplayName))  $($_.State)/$($_.StartMode)  $($_.PathName)" } { CanDestroy } | ForEach-Object {
+        $svc = $_; $n = $_.Name
+        Stop-Service $n -Force -ErrorAction SilentlyContinue
+        sc.exe config $n start= disabled | Out-Null
+        $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = $n })
+        Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Get-ServiceExe $svc.PathName) } | Stop-Process -Force -ErrorAction SilentlyContinue
+        sc.exe delete $n | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "Removed service $n ($($svc.DisplayName)) -> $($svc.PathName)" } else { Warn "Service $n is disabled but sc.exe delete failed" }
+        Start-Sleep -Milliseconds 300
+        Remove-LaunchTarget $svc.PathName
+    }
+}
+
 function Set-Services {
     Info 'Keep anything the README says is a critical service!'
+    $stopping = @()
     foreach ($name in $BadServices.Keys) {
         $s = Get-Service $name -ErrorAction SilentlyContinue
         if (-not $s) { continue }
         $label = $BadServices[$name]
         if ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled') { Say "  [=] $label already disabled" DarkGray; continue }
         if (Ask "$label ($name) is $($s.Status)/$($s.StartType) - stop & disable?" $true) {
-            Stop-Service $name -Force -ErrorAction SilentlyContinue
+            # Disable now, stop without waiting (sc.exe stop returns at once): one-by-one Stop-Service took ~40 s.
             sc.exe config $name start= disabled | Out-Null
-            if ($LASTEXITCODE -eq 0) { Ok "$label service has been stopped and disabled" } else { Warn "Could not disable $name" }
+            if ($LASTEXITCODE -eq 0) { Ok "$label service has been stopped and disabled"; $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = $name }) } else { Warn "Could not disable $name" }
+            if ($s.Status -ne 'Stopped') { sc.exe stop $name | Out-Null; $stopping += , $name }
         }
     }
+    # Then wait for all of them together (20 s at most); a straggler is forced.
+    $end = (Get-Date).AddSeconds(20)
+    while ($stopping -and (Get-Date) -lt $end) {
+        $stopping = @($stopping | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -notin 'Stopped', $null }); if ($stopping) { Start-Sleep -Milliseconds 500 }
+    }
+    foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; if ((Get-Service $n).Status -ne 'Stopped') { Warn "Service $n is disabled but still $((Get-Service $n).Status)" } }
     Head 'Remote management / polling agents (README: company uses none)'
     Select-Items (Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
@@ -578,6 +703,9 @@ function Set-Services {
     Get-CimInstance Win32_Service |
         Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender' } |
         Format-Table Name, State, StartMode, PathName -AutoSize | Out-String -Width 220 | Write-Host
+    Head 'Backdoor services (binary or script outside Windows / Program Files, or unsigned non-Microsoft)'
+    Remove-SuspectServices
+    Show-UnsignedServices
 }
 
 # ==============================================================================
@@ -595,7 +723,13 @@ $RmmPattern = 'kaseya|connectwise|screenconnect|labtech|\bltsvc\b|n-able|n-centr
     'gotoassist|goto resolve|chrome remote desktop|nomachine|remotepc|supremo|zoho assist|ocs ?inventory|glpi'
 $BadSoftware += "|$RmmPattern"
 # Seen on the Round 2 images but never "installed": HFS (portable web file server), SharpHound, a planted Minesweeper.
-$BadSoftware += '|\bhfs\b|http file server|sharphound|bloodhound|powersploit|minesweeper|pinball'
+$BadSoftware += '|\bhfs\b|http file server|sharphound|bloodhound|powersploit|minesweeper|pinball|solitaire|freecell|mahjong|tetris|sudoku|gog galaxy|battle\.net|itch\.io|supertux|wesnoth|openttd'
+# KEEP = the README requires it, REMOVE = the run would uninstall it, UNKNOWN = neither: decide by hand (Remove-BadSoftware and -Audit both ask this).
+function Get-ProgramVerdict($Name) {
+    if (Test-Required $Name) { return 'KEEP' }
+    if ("$Name" -match $BadSoftware -or (Test-RemoveListed $Name)) { return 'REMOVE' }
+    'UNKNOWN'
+}
 function Test-RemoveListed($Name) {
     foreach ($r in @($Cfg.RemoveSoftware)) { if ($r -and "$Name" -like "*$r*") { return $true } }
     $false
@@ -617,7 +751,7 @@ function Remove-BadSoftware {
     Head 'Flagged programs (hacking / P2P / remote / cleaners / games)'
     # Anything the README requires (RequiredApps in the config) is never offered, whatever it is called.
     $all | Where-Object { $_.DisplayName -match $BadSoftware -and (Test-Required $_.DisplayName) } | ForEach-Object { Say "  [=] Keeping $($_.DisplayName) (required by the README)" DarkGreen }
-    Select-Items ($all | Where-Object { ($_.DisplayName -match $BadSoftware -or (Test-RemoveListed $_.DisplayName)) -and -not (Test-Required $_.DisplayName) }) { "$($_.DisplayName) $($_.DisplayVersion)" } { CanDestroy } | ForEach-Object { Uninstall-App $_ }
+    Select-Items ($all | Where-Object { (Get-ProgramVerdict $_.DisplayName) -eq 'REMOVE' }) { "$($_.DisplayName) $($_.DisplayVersion)" } { CanDestroy } | ForEach-Object { Uninstall-App $_ }
 
     if (Ask 'Uninstall something else from the full list?') {
         Select-Items $all { "$($_.DisplayName) $($_.DisplayVersion)" } | ForEach-Object { Uninstall-App $_ }
@@ -676,23 +810,32 @@ function Test-KeptPath($Path, [bool]$SharesToo = $true) {
     }
     $false
 }
+function Get-BadFileHits([string[]]$Roots, [bool]$Images) {
+    Get-ChildItem $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1|' + $NotScanned } |
+        ForEach-Object {
+            $e = $_.Extension.TrimStart('.').ToLower()
+            $why = if ($e -in $MediaExt) { 'media' } elseif ($Images -and $e -in $ImageExt) { 'image' }
+                   elseif ($_.BaseName -match $SuspectName) { 'name' }
+                   elseif ($e -in 'exe', 'msi', 'zip', '7z', 'rar', 'lnk' -and $_.FullName -match $GamePattern) { 'game' }   # loose games, e.g. C:\Games\Pinball\Pinball.exe
+                   elseif ($e -in $SuspectExt) { 'type' }
+            if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
+        } | Sort-Object Why
+}
+# What the automatic run deletes on its own: media and hacking-tool files outside AppData and the README's kept paths.
+function Test-AutoDeleteFile($h) {
+    $h.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $h.File.FullName) -and ($h.Why -in 'media', 'game' -or $h.File.Name -match $ToolFilePattern)
+}
 function Find-BadFiles([string[]]$Roots) {
     if (-not $Roots) { $r = if (-not $Auto) { Read-Host '  Folder to scan [Enter = whole drive except Windows and Program Files]' }; $Roots = if ($r) { $r } else { Get-ScanRoots } }
     Info "Scanning: $($Roots -join ', ')"
     $root = $Roots
     $images = Ask 'Include images (jpg/png/...)?'
     Info 'Scanning...'
-    $hits = Get-ChildItem $root -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.+\.tmp)|\\WinSxS\\|\\cp-quarantine\\|CyberPatriot|Bluefire|\\cp-log-|CyberPatriot-Toolkit|CP-Run\.ps1|' + $NotScanned } |
-        ForEach-Object {
-            $e = $_.Extension.TrimStart('.').ToLower()
-            $why = if ($e -in $MediaExt) { 'media' } elseif ($images -and $e -in $ImageExt) { 'image' }
-                   elseif ($_.BaseName -match $SuspectName) { 'name' } elseif ($e -in $SuspectExt) { 'type' }
-            if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
-        } | Sort-Object Why
+    $hits = Get-BadFileHits $root $images
     Info 'Answer forensics questions BEFORE deleting anything they might ask about.'
     Select-Items $hits { "[{0,-5}] {1}  ({2:N0} KB)" -f $_.Why, $_.File.FullName, ($_.File.Length / 1KB) } {
-        (CanDestroy) -and $_.File.FullName -notmatch '\\AppData\\' -and -not (Test-KeptPath $_.File.FullName) -and ($_.Why -eq 'media' -or $_.File.Name -match $ToolFilePattern) } | ForEach-Object {
+        (CanDestroy) -and (Test-AutoDeleteFile $_) } | ForEach-Object {
         Remove-Item -LiteralPath $_.File.FullName -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $_.File.FullName) { Warn "Could not delete $($_.File.FullName)" } else { Ok "Deleted $($_.File.FullName)" }
     }
@@ -721,19 +864,51 @@ function Move-ToQuarantine($Path) {
     $dest = Join-Path 'C:\cp-quarantine' ($Path -replace '[:\\]', '_')
     try { Move-Item -LiteralPath $Path $dest -Force -ErrorAction Stop; Ok "Removed $Path (moved to $dest)" } catch { Warn "Could not remove $Path : $($_.Exception.Message)" }
 }
-function Test-Suspect($exe, $cmdline) { ("$exe $cmdline" -match $SuspectCmd) -or ($exe -and $exe -notmatch $TrustedExe) }
+# Script launchers: cmd.exe / powershell.exe / wscript are trusted themselves, but the script they run is not
+# when it lives outside Windows and Program Files. Get-LaunchPaths pulls those paths out of a command line.
+$LaunchTrusted = '^[A-Za-z]:\\(Windows|Program Files[^\\]*)\\'
+$ScriptExtRx = 'cmd|bat|ps1|vbs|js|wsf|hta'
+function Get-LaunchPaths($Cmd, [switch]$ScriptsOnly) {
+    $ext = if ($ScriptsOnly) { $ScriptExtRx } else { "$ScriptExtRx|exe" }
+    $rx = "[A-Za-z]:\\(?:(?![A-Za-z]:\\)[^`"<>|*?\r\n])+?\.($ext)\b"   # a second drive letter starts a new path (cmd.exe /c C:\x.cmd)
+    foreach ($m in [regex]::Matches([Environment]::ExpandEnvironmentVariables("$Cmd"), $rx, 'IgnoreCase')) {
+        if ($m.Value -notmatch $LaunchTrusted -and $m.Value -notmatch 'CyberPatriot|Bluefire') { $m.Value }
+    }
+}
+function Test-ScriptLauncher($Cmd) { @(Get-LaunchPaths $Cmd -ScriptsOnly).Count -gt 0 }
+function Test-Suspect($exe, $cmdline) { ("$exe $cmdline" -match $SuspectCmd) -or ($exe -and $exe -notmatch $TrustedExe) -or (Test-ScriptLauncher "$exe $cmdline") }
+# The run and the -Audit preview both decide with these, so the audit shows exactly what the run removes.
+function Get-RunEntries {
+    foreach ($k in $RunKeys) {
+        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
+    }
+}
+function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') }
+function Test-SuspectTask($t) {
+    "$($t.TaskPath)$($t.TaskName) $($t.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($t.Actions.Execute -join ';') ($t.Actions.Arguments -join ';'))
+}
+function Get-StartupItems {
+    Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'desktop.ini' -and $_.FullName -notmatch 'CyberPatriot|Bluefire' }
+}
 # After its task / Run entry is removed, the script or program it launched goes to C:\cp-quarantine too
 # (left behind, it is still a backdoor and still scored). Never touches Windows, Program Files or the scoring engine.
-function Remove-LaunchTarget($CmdLine) {
-    foreach ($m in [regex]::Matches([Environment]::ExpandEnvironmentVariables("$CmdLine"), '[A-Za-z]:\\[^"<>|*?\r\n]+?\.(cmd|bat|ps1|vbs|js|hta|exe)\b')) {
-        if ($m.Value -notmatch '^[A-Za-z]:\\(Windows|Program Files)' -and $m.Value -notmatch 'CyberPatriot|Bluefire') { Move-ToQuarantine $m.Value }
-    }
+function Remove-LaunchTarget($CmdLine, [switch]$ScriptsOnly) {
+    foreach ($f in @(Get-LaunchPaths $CmdLine -ScriptsOnly:$ScriptsOnly)) { Move-ToQuarantine $f }
 }
 # WMI filter -> consumer bindings in root\subscription run a command on an event, with no file, task or Run key.
 # Windows itself only ships the "SCM Event Log" pair (and BVT on old builds); everything else is removed:
 # the binding first, then the filter and consumer it joined.
 $WmiDefault = '^(SCM Event Log (Filter|Consumer)|BVTFilter|BVTConsumer)$'
 function Remove-WmiPersistence {
+    $items = @(Get-WmiPersistence)
+    if (-not $items) { Say '  [=] Only the Windows default WMI subscriptions' DarkGreen; return }
+    Select-Items $items { "$($_.Kind): $($_.Name)" } { CanDestroy } | ForEach-Object {
+        try { Remove-CimInstance -InputObject $_.Obj -ErrorAction Stop; Ok "Removed WMI $($_.Kind) $($_.Name)" } catch { Warn "WMI $($_.Kind) $($_.Name): $($_.Exception.Message)" }
+    }
+}
+function Get-WmiPersistence {
     $ns = 'root\subscription'
     $name = { param($ref) if ("$ref" -match 'Name\s*=\s*"([^"]+)"') { $matches[1] } else { "$($ref.Name)" } }
     $bind = @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding -ErrorAction SilentlyContinue |
@@ -743,10 +918,17 @@ function Remove-WmiPersistence {
     $items = @($bind | ForEach-Object { [pscustomobject]@{ Kind = 'binding'; Name = "$(& $name $_.Filter) -> $(& $name $_.Consumer)"; Obj = $_ } }) +
              @($filters | ForEach-Object { [pscustomobject]@{ Kind = 'filter'; Name = "$($_.Name)  [$($_.Query)]"; Obj = $_ } }) +
              @($consumers | ForEach-Object { [pscustomobject]@{ Kind = $_.CimClass.CimClassName; Name = "$($_.Name)  [$($_.CommandLineTemplate)$($_.ScriptText)]"; Obj = $_ } })
-    $items = @($items | Where-Object { $_.Name -notmatch 'CyberPatriot|Bluefire' })
-    if (-not $items) { Say '  [=] Only the Windows default WMI subscriptions' DarkGreen; return }
-    Select-Items $items { "$($_.Kind): $($_.Name)" } { CanDestroy } | ForEach-Object {
-        try { Remove-CimInstance -InputObject $_.Obj -ErrorAction Stop; Ok "Removed WMI $($_.Kind) $($_.Name)" } catch { Warn "WMI $($_.Kind) $($_.Name): $($_.Exception.Message)" }
+    $items | Where-Object { $_.Name -notmatch 'CyberPatriot|Bluefire' }
+}
+function Get-IfeoDebuggers {
+    Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue |
+        ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d -and "$d" -notmatch 'CyberPatriot|Bluefire') { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = "$d" } } }
+}
+# Real attack = a shell copied over the accessibility tool. (Magnify/Narrator are ScreenMagnifier/SR internally - fine.)
+function Get-AccessibilityFakes {
+    foreach ($exe in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch') {
+        $f = Get-Item "$env:windir\System32\$exe.exe" -ErrorAction SilentlyContinue
+        if ($f -and $f.VersionInfo.OriginalFilename -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|mmc)\.exe') { [pscustomobject]@{ Exe = $exe; File = $f.FullName; Orig = $f.VersionInfo.OriginalFilename } }
     }
 }
 function Invoke-Review {
@@ -773,40 +955,39 @@ function Invoke-Review {
         }
 
     Head 'Run / RunOnce registry entries'
-    $runKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
-               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
-               'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
-    $run = foreach ($k in $runKeys) {
-        $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
-    }
-    Select-Items $run { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and "$($_.Cmd)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect "$($_.Cmd)" '') } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)"; Remove-LaunchTarget $_.Cmd }
+    Select-Items (Get-RunEntries) { "$($_.Name) = $($_.Cmd)" } { (CanDestroy) -and (Test-SuspectRun $_) } | ForEach-Object { Remove-ItemProperty $_.Key -Name $_.Name; Ok "Removed autorun $($_.Name)"; Remove-LaunchTarget $_.Cmd }
 
     Head 'Startup folders'
-    Select-Items (Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -ne 'desktop.ini' }) { $_.FullName } { (CanDestroy) -and $_.FullName -notmatch 'CyberPatriot|Bluefire' } | ForEach-Object { Move-ToQuarantine $_.FullName }
+    Select-Items (Get-StartupItems) { $_.FullName } { CanDestroy } | ForEach-Object { Move-ToQuarantine $_.FullName }
 
     Head 'Scheduled tasks outside \Microsoft\'
     Select-Items (Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' }) {
         "{0}{1}  ->  {2} {3}" -f $_.TaskPath, $_.TaskName, ($_.Actions.Execute -join ';'), ($_.Actions.Arguments -join ';')
-    } { (CanDestroy) -and "$($_.TaskPath)$($_.TaskName) $($_.Actions.Execute)" -notmatch 'CyberPatriot|Bluefire' -and (Test-Suspect ($_.Actions.Execute -join ';') ($_.Actions.Arguments -join ';')) } | ForEach-Object {
+    } { (CanDestroy) -and (Test-SuspectTask $_) } | ForEach-Object {
         $_ | Unregister-ScheduledTask -Confirm:$false -ErrorAction SilentlyContinue   # piping the object works for root-folder tasks too
         if (Get-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue) { Warn "Could not delete scheduled task $($_.TaskPath)$($_.TaskName)" }
         else { Ok "Deleted scheduled task $($_.TaskPath)$($_.TaskName)"; Remove-LaunchTarget "$($_.Actions.Execute) $($_.Actions.Arguments)" }
     }
 
     Head 'Image File Execution Options debuggers (sticky-keys style backdoors)'
-    $ifeo = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue |
-        ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = $d } } }
-    Select-Items $ifeo { "$($_.Exe) -> $($_.Debugger)" } { $true } | ForEach-Object { Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed IFEO debugger on $($_.Exe)" }
-    foreach ($exe in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch') {
-        $f = Get-Item "$env:windir\System32\$exe.exe" -ErrorAction SilentlyContinue
-        # Real attack = a shell copied over the accessibility tool. (Magnify/Narrator are ScreenMagnifier/SR internally - fine.)
-        if ($f -and $f.VersionInfo.OriginalFilename -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|mmc)\.exe') { Warn "$exe.exe is really $($f.VersionInfo.OriginalFilename) (accessibility backdoor) - restore with: sfc /scannow" }
+    Select-Items (Get-IfeoDebuggers) { "$($_.Exe) -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
+        Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed IFEO debugger on $($_.Exe) -> $($_.Debugger)"
+        Remove-LaunchTarget $_.Debugger -ScriptsOnly
+    }
+    Head 'Accessibility tools replaced by a shell (sethc, utilman, osk...)'
+    foreach ($f in @(Get-AccessibilityFakes)) {
+        Warn "$($f.Exe).exe is really $($f.Orig) (accessibility backdoor)"
+        if (CanDestroy "restore $($f.File) with sfc") {
+            Info "sfc /scanfile=$($f.File) (can take a minute)"
+            sfc.exe "/scanfile=$($f.File)" | Out-Null; $code = $LASTEXITCODE
+            if (@(Get-AccessibilityFakes | Where-Object { $_.File -eq $f.File }).Count) { Warn "$($f.Exe).exe is still not the original after sfc (exit $code) - restore it by hand: sfc /scannow" }
+            else { Ok "Restored $($f.File) with sfc /scanfile" }
+        }
     }
 
     Head 'WMI event subscriptions (fileless persistence)'
     Remove-WmiPersistence
+    [void](Wait-Wmi)
 
     Head 'hosts file'
     $hosts = "$env:windir\System32\drivers\etc\hosts"
@@ -860,8 +1041,13 @@ function Set-NetworkAdapters([string[]]$Keep) {   # $Keep: component IDs auto mo
         ms_implat = 'Network Adapter Multiplexor Protocol'; ms_lldp = 'LLDP Protocol Driver'; ms_lltdio = 'Link-Layer Topology Discovery Mapper I/O'
         ms_rspndr = 'Link-Layer Topology Discovery Responder'; ms_tcpip6 = 'Internet Protocol Version 6'
     }
+    # One Disable-NetAdapterBinding per adapter, not per component (each call rebinds the adapter: ~3 s apiece).
     Select-Items (Get-NetAdapterBinding | Where-Object { $_.Enabled -and $comp.Contains($_.ComponentID) }) { "{0,-22} {1}" -f $_.Name, $comp[$_.ComponentID] } { $_.ComponentID -notin $Keep } |
-        ForEach-Object { Disable-NetAdapterBinding -Name $_.Name -ComponentID $_.ComponentID; Ok "Unchecked $($comp[$_.ComponentID]) on $($_.Name)" }
+        Group-Object Name | ForEach-Object {
+            $ids = @($_.Group | ForEach-Object { $_.ComponentID })
+            Disable-NetAdapterBinding -Name $_.Name -ComponentID $ids
+            foreach ($id in $ids) { Ok "Unchecked $($comp[$id]) on $($_.Name)" }
+        }
 
     if (Ask "IPv4: untick 'Register this connection's addresses in DNS' and disable NetBIOS over TCP/IP?" $true) {
         Get-NetAdapter | ForEach-Object { Set-DnsClient -InterfaceIndex $_.ifIndex -RegisterThisConnectionsAddress $false -ErrorAction SilentlyContinue }
@@ -1034,8 +1220,17 @@ function Get-AutoAnswer($Question) {
         $alg = ($matches[1] -replace '-', '').ToUpper()
         return (Get-FileHash -LiteralPath $path -Algorithm $alg).Hash.ToLower()
     }
-    if ($Question -match '(?i)\b(decode|encoded|base64|hex)\b') {
+    if ($Question -match '(?i)\bwho\s+(owns|is the owner)|\bowner of\b') {
+        return ((Get-Acl -LiteralPath $path).Owner -split '\\')[-1]
+    }
+    if ($Question -match '(?i)\b(decode|encoded|base64|hex|rot-?13|caesar|url)\b') {
         $s = (Get-Content -LiteralPath $path -Raw).Trim()
+        # rot13 always "decodes" to letters, so only when the question names it.
+        if ($Question -match '(?i)\b(rot-?13|caesar)\b') {
+            return (-join ($s.ToCharArray() | ForEach-Object { $n = [int]$_
+                if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })).Trim()
+        }
+        if ($s -match '%[0-9A-Fa-f]{2}') { $t = [Uri]::UnescapeDataString($s); if ($t -ne $s) { return $t.Trim() } }
         $printable = { param($x) $x -and $x -match '^[\x20-\x7E\r\n\t]+$' }
         $t = try { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)) } catch { $null }
         if (& $printable $t) { return $t.Trim() }
@@ -1045,6 +1240,19 @@ function Get-AutoAnswer($Question) {
         }
         if ($s -match '^[01]{8}(\s+[01]{8})*$') { return (-join ($s -split '\s+' | ForEach-Object { [char][Convert]::ToByte($_, 2) })).Trim() }
     }
+}
+# The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
+# "EXAMPLE: C:\Windows\System32\cmd.exe" - its path, hash or encoded string must not be solved instead of the real one).
+function Get-QuestionText($Text) {
+    $out = @(); $inExample = $false
+    foreach ($l in $Text -split "`r?`n") {
+        if ($l -match '^\s*ANSWER\s*:') { $inExample = $false; continue }
+        if ($l -match '(?i)^\s*(examples?|e\.g\.?|for example|sample answer)\s*:?\s*$') { $inExample = $true; continue }   # label alone: example block follows
+        if ($inExample) { if ($l.Trim()) { continue } else { $inExample = $false } }
+        $l = $l -replace '(?i)\((\s*(e\.g\.?|eg|for example|examples?)\b[^)]*)\)', '' -replace '(?i)\b(examples?|e\.g\.|for example|sample answer)(\s*:|\s+-\s).*$', ''
+        $out += $l
+    }
+    $out -join "`n"
 }
 function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
     $given = if ($Cfg.ForensicsAnswers) { $Cfg.ForensicsAnswers } else { @{} }
@@ -1057,23 +1265,32 @@ function Set-ForensicsAnswers($Dir = [Environment]::GetFolderPath('Desktop')) {
                elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object Text.UTF8Encoding $true }
                else { New-Object Text.UTF8Encoding $false }
         $text = $enc.GetString($bytes); if ($text.Length -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
-        $m = [regex]::Match($text, '(?im)^([ \t]*ANSWER:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)')
-        if (-not $m.Success) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
-        $current = $m.Groups[2].Value; $placeholder = $current -eq '' -or $current -match '^<.*>$'
-        $answer = $null; $from = ''
-        foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answer = "$($given[$k])"; $from = 'config' } }
-        if (-not $answer -and $placeholder) {
-            $question = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*ANSWER:' }) -join "`n"
-            $answer = Get-AutoAnswer $question; $from = 'worked out automatically'
+        $all = @([regex]::Matches($text, '(?im)^([ \t]*ANSWER[ \t]*:)[ \t]*([^\r\n]*?)[ \t]*(?=\r?$)'))
+        if (-not $all) { Warn "$($f.Name): no 'ANSWER:' line - answer it by hand"; continue }
+        # Blank / <Type Answer Here> lines are the ones to fill; an ANSWER line that already has text before them is
+        # the example. Several blank lines = a multi-part question: config gives @('a', 'b') and they fill in order.
+        $blank = @($all | Where-Object { $_.Groups[2].Value -eq '' -or $_.Groups[2].Value -match '^<.*>$' })
+        $answers = @(); $from = ''
+        foreach ($k in $given.Keys) { if ([int]"$k" -eq $num) { $answers = @($given[$k] | ForEach-Object { "$_" } | Where-Object { $_ }); $from = 'config' } }
+        if (-not $answers -and $blank) {
+            $a = Get-AutoAnswer (Get-QuestionText $text); if ($a) { $answers = @($a); $from = 'worked out automatically' }
         }
-        if (-not $answer) {
-            if ($placeholder) { Warn "$($f.Name): not answered - send the forensics report and put the answer in ForensicsAnswers" } else { Say "  [=] $($f.Name): keeping the answer typed in the file ($current)" DarkGreen }
+        $last = $all[-1]
+        if (-not $answers) {
+            if ($blank) { Warn "$($f.Name): not answered - send the forensics report and put the answer in ForensicsAnswers" } else { Say "  [=] $($f.Name): keeping the answer typed in the file ($($last.Groups[2].Value))" DarkGreen }
             continue
         }
-        if ($current -eq $answer) { Say "  [=] $($f.Name): already answered ($answer)" DarkGreen; continue }
-        $new = $text.Substring(0, $m.Index) + "$($m.Groups[1].Value) $answer" + $text.Substring($m.Index + $m.Length)
+        # Already answered (a rerun): no blank lines left - the answer lines are the last ones in the file.
+        $targets = if ($blank) { $blank } else { @($all | Select-Object -Last $answers.Count) }
+        if ($blank.Count -gt 1 -and $answers.Count -eq 1) { Warn "$($f.Name): has $($blank.Count) ANSWER lines but one answer was given - the rest are left blank" }
+        $edits = @(); for ($i = 0; $i -lt [Math]::Min($targets.Count, $answers.Count); $i++) { if ($targets[$i].Groups[2].Value -ne $answers[$i]) { $edits += , @($targets[$i], $answers[$i]) } }
+        if (-not $edits) { Say "  [=] $($f.Name): already answered ($($answers -join ' | '))" DarkGreen; continue }
+        $new = $text
+        foreach ($e in @($edits | Sort-Object { $_[0].Index } -Descending)) {
+            $new = $new.Substring(0, $e[0].Index) + "$($e[0].Groups[1].Value) $($e[1])" + $new.Substring($e[0].Index + $e[0].Length)
+        }
         [IO.File]::WriteAllBytes($f.FullName, $enc.GetPreamble() + $enc.GetBytes($new))
-        Ok "$($f.Name): ANSWER: $answer  ($from)"
+        Ok "$($f.Name): ANSWER: $($answers -join ' | ')  ($from)"
     }
 }
 
@@ -1314,12 +1531,13 @@ function Use-CpConfig($Path) {
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}
+        Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares') {
+    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
@@ -1371,7 +1589,12 @@ function Set-ReadmeGroups {
 # 22. Programs that are on disk but not "installed" (portable tools, planted games)
 #     The installed-programs list misses these: Minesweeper sat in C:\Program Files\Minesweeper, HFS in C:\HFS.
 # ==============================================================================
-$GamePattern = 'minesweeper|solitaire|pinball|mahjong|\bchess|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b'
+$CodeExt = '.exe', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.jar', '.msi', '.lnk'
+# Folder or exe names of games. Word boundaries keep it off business software (no bare "origin", "hearts" or "snake").
+$GamePattern = 'minesweeper|solitaire|freecell|pinball|space ?cadet|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
+    '\bsteam(apps|library)?\b|epic ?games|\bitch(\.io)?\b|gog ?galaxy|battle\.net|riot ?games|valorant|league of legends|fortnite|minecraft|roblox|' +
+    'among ?us|terraria|stardew|counter-?strike|\bcs ?go\b|\bgta\b|candy ?crush|angry birds|plants vs|bejeweled|zuma|supertux|wesnoth|openttd|nethack|' +
+    '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy'
 $RemoteToolPattern = 'teamviewer|anydesk|tightvnc|realvnc|ultravnc|\bvnc|ammyy|radmin|remote utilities|rustdesk|splashtop|logmein|screenconnect|' +
     '\bhfs\b|http file server|netcat|ncat|\bnc(64)?\.exe'
 $DefaultProgramDirs = '^(Common Files|Internet Explorer|Microsoft.*|ModifiableWindowsApps|MSBuild|Reference Assemblies|Windows.*|Uninstall Information|' +
@@ -1396,8 +1619,9 @@ function Find-UnknownPrograms {
         $n = [regex]::Escape($d.Name)
         if ($names | Where-Object { $_ -match $n }) { continue }                                              # folder named after an installed program / its publisher
         if (Test-Required $d.Name) { continue }
-        $exes = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 30)
-        $d | Add-Member NoteProperty Exes $exes -PassThru
+        $code = @(Get-ChildItem -LiteralPath $full -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in $CodeExt } | Select-Object -First 60)
+        if (-not $code) { continue }   # no program or script in it at all (an empty C:\Shared after its share was removed): nothing to decide
+        $d | Add-Member NoteProperty Exes @($code | Where-Object { $_.Extension -eq '.exe' } | Select-Object -First 30) -PassThru
     }
     foreach ($u in $unknown) { Warn "Not an installed program and not in the README: $($u.FullName)   exe files: $(($u.Exes.Name | Select-Object -First 6) -join ', ')" }
     Select-Items $unknown { "$($_.FullName)  ($($_.Exes.Count) exe)" } {
@@ -1456,13 +1680,25 @@ function Remove-DefenderPolicyExclusions {
 # 24. Files that hold passwords or personal data (file CONTENTS, not names: staff.csv in a share)
 # ==============================================================================
 $TextExt = 'txt', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'xml', 'json', 'yml', 'yaml', 'md', 'rtf', 'bak', 'old', 'sql'
-$SensitivePattern = '(?i)\b(pass(word|wd)?s?|pwd|ssn|social security|credit ?card|card ?number|cvv)\b'
-$SensitiveName = '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b'
+$SensitivePattern = '(?i)\b(pass(word|wd)?s?|pwd|ssn|social security|credit ?card|card ?number|cvv)\b|do not share'   # "do not share": ftp-accounts.txt held "vendor-ftp : jjpmic98" lines under that header, no "password"
+$SensitiveName = '(?i)pass(word|wd)?|cred(ential)?s?|secret|\bkeys?\b|logins?\b|\bssn\b|\baccounts\b'
 function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
     $Roots = @($Roots | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
     if (-not $Roots) { return }
     Info "Reading text files under: $($Roots -join ', ')"
-    $hits = Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
+    $hits = @(Get-SensitiveHits $Roots)
+    foreach ($h in $hits) { Warn "Possible passwords / personal data: $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(80, $h.Line.Length)))" }
+    Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } {
+        (CanDestroy) -and (Test-AutoQuarantineSensitive $_ $AutoRoots)
+    } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
+}
+function Test-AutoQuarantineSensitive($h, [string[]]$AutoRoots) {
+    $path = $h.File.FullName
+    $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
+        [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
+}
+function Get-SensitiveHits([string[]]$Roots) {
+    Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|' + $NotScanned } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1470,12 +1706,6 @@ function Find-SensitiveFiles([string[]]$Roots, [string[]]$AutoRoots) {
             # The name alone can give it away (dwg-viewer-update-keys.txt held a password list without the word "password").
             elseif ($_.BaseName -match $SensitiveName) { [pscustomobject]@{ File = $_; Line = "(file name) $((Get-Content -LiteralPath $_.FullName -TotalCount 1 -ErrorAction SilentlyContinue))" } }
         }
-    foreach ($h in $hits) { Warn "Possible passwords / personal data: $($h.File.FullName)   line: $($h.Line.Substring(0, [Math]::Min(80, $h.Line.Length)))" }
-    Select-Items $hits { "$($_.File.FullName)   -> $($_.Line.Substring(0, [Math]::Min(60, $_.Line.Length)))" } {
-        $path = $_.File.FullName
-        (CanDestroy) -and $Cfg.QuarantineSensitiveInShares -and -not (Test-KeptPath $path -SharesToo:$false) -and
-            [bool]($AutoRoots | Where-Object { $_ -and $path.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })
-    } | ForEach-Object { Move-ToQuarantine $_.File.FullName }
 }
 
 # ==============================================================================
@@ -1516,8 +1746,25 @@ function Remove-Backdoor($Path) {
 
 function Find-RenamedTools {
     Info 'Checking every .exe in Windows, System32 and SysWOW64 (takes a minute)...'
+    $sus = @(Get-RenamedToolHits (Get-ChildItem "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\*.exe" -Force -ErrorAction SilentlyContinue))
+    # The Windows features window removes Telnet/TFTP while the run goes on; a file caught mid-removal reads as
+    # unsigned with no version info (telnet.exe on the first Windows 11 run). Only when something was flagged:
+    # let that window finish, then look at the flagged files again.
+    # Only the features window's own files can be caught mid-removal: a planted dwmhostsvc.exe must not wait (84 s).
+    if (@($sus | Where-Object { $_.File.Name -match '^(telnet|tftp|tcpsvcs|tlntsvr|tlntadmn)\.exe$' }) -and $Auto -and $ErrorReport) {
+        $end = (Get-Date).AddMinutes(5)
+        while ((Get-Date) -lt $end -and -not (Select-String -LiteralPath $ErrorReport -Pattern '^===== Windows features' -Quiet -ErrorAction SilentlyContinue)) {
+            Info 'Something looked odd in System32 - waiting for the Windows features window to finish, then checking again...'; Start-Sleep 10
+        }
+        $sus = @(Get-RenamedToolHits @($sus | ForEach-Object { Get-Item -LiteralPath $_.File.FullName -Force -ErrorAction SilentlyContinue }))
+    }
+    foreach ($s in $sus) { Warn "$(if ($s.Bad) { 'BACKDOOR? ' })$($s.File.FullName) $($s.Why)" }
+    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot|Bluefire' } |
+        ForEach-Object { Remove-Backdoor $_.File.FullName }
+}
+function Get-RenamedToolHits($Files) {
     $listening = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).Path } | Where-Object { $_ })
-    $sus = foreach ($f in Get-ChildItem "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\*.exe" -Force -ErrorAction SilentlyContinue) {
+    foreach ($f in @($Files | Where-Object { $_ })) {
         $vi = $f.VersionInfo
         $orig = "$($vi.OriginalFilename)" -replace '\.mui$', ''
         $why = $null; $bad = $false
@@ -1534,9 +1781,6 @@ function Find-RenamedTools {
         }
         if ($why) { [pscustomobject]@{ File = $f; Why = $why; Bad = $bad } }
     }
-    foreach ($s in $sus) { Warn "$(if ($s.Bad) { 'BACKDOOR? ' })$($s.File.FullName) $($s.Why)" }
-    Select-Items $sus { "{0}{1}  - {2}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.File.FullName, $_.Why } { $_.Bad -and (CanDestroy) -and $_.File.FullName -notmatch 'CyberPatriot|Bluefire' } |
-        ForEach-Object { Remove-Backdoor $_.File.FullName }
 }
 
 # Ports -> program name, file, original file name and signature. Several snapshots, because a backdoor that
@@ -1547,7 +1791,9 @@ $KnownPorts = @{
     5900 = 'VNC'; 5800 = 'VNC (web)'; 5938 = 'TeamViewer'; 7070 = 'AnyDesk'; 6568 = 'AnyDesk'; 8080 = 'HTTP (alternate; HFS uses 80 or 8080)'
     4444 = 'Metasploit default'; 1337 = 'common backdoor port'; 31337 = 'common backdoor port'; 6667 = 'IRC'
 }
-function Show-Listeners($Snapshots = 3, $GapSeconds = 8) {
+# One row per listening port + process (several snapshots: a backdoor that restarts on a timer is easy to miss in one).
+# Scripts = script files outside Windows / Program Files that the process runs (powershell.exe -File C:\ProgramData\x.ps1).
+function Get-Listeners($Snapshots = 3, $GapSeconds = 5) {
     $seen = @{}
     for ($i = 0; $i -lt $Snapshots; $i++) {
         if ($i) { Info "next snapshot in $GapSeconds s..."; Start-Sleep -Seconds $GapSeconds }
@@ -1555,12 +1801,13 @@ function Show-Listeners($Snapshots = 3, $GapSeconds = 8) {
             $k = "$($_.LocalPort)|$($_.OwningProcess)"
             if (-not $seen.ContainsKey($k)) {
                 $pr = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-                $seen[$k] = [pscustomobject]@{ Port = [int]$_.LocalPort; Addr = $_.LocalAddress; ProcId = $_.OwningProcess; Name = "$($pr.ProcessName)"; Path = "$($pr.Path)"; Shots = 0 }
+                $cmd = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($_.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine)"
+                $seen[$k] = [pscustomobject]@{ Port = [int]$_.LocalPort; Addr = $_.LocalAddress; ProcId = $_.OwningProcess; Name = "$($pr.ProcessName)"; Path = "$($pr.Path)"; Cmd = $cmd; Scripts = @(Get-LaunchPaths $cmd -ScriptsOnly); Shots = 0 }
             }
             $seen[$k].Shots++
         }
     }
-    $rows = foreach ($r in @($seen.Values) | Sort-Object Port) {
+    foreach ($r in @($seen.Values) | Sort-Object Port) {
         $orig = ''; $sig = ''
         if ($r.Path -and (Test-Path -LiteralPath $r.Path)) {
             $orig = "$((Get-Item -LiteralPath $r.Path).VersionInfo.OriginalFilename)" -replace '\.mui$', ''
@@ -1568,21 +1815,35 @@ function Show-Listeners($Snapshots = 3, $GapSeconds = 8) {
         }
         $flag = ''
         if ($r.Path -match 'CyberPatriot|Bluefire') { }   # scoring engine
+        elseif ($r.Scripts.Count) { $flag = '!!' }
         elseif ($r.Name -match $NcOrig -or $orig -match $NcOrig) { $flag = '!!' }
         elseif ($r.Path -and $sig -ne 'Valid' -and $r.Path -match '^[A-Za-z]:\\Windows\\') { $flag = '!!' }
         elseif ($r.Path -and $sig -ne 'Valid') { $flag = '? ' }
         $r | Add-Member NoteProperty Orig $orig -PassThru | Add-Member NoteProperty Sig $sig -PassThru | Add-Member NoteProperty Flag $flag -PassThru
     }
-    foreach ($r in $rows) {
+}
+# Kills a listener that runs a script and removes what starts it (task / Run key / service) plus the script itself.
+function Remove-ScriptListener($r) {
+    Stop-Process -Id $r.ProcId -Force -ErrorAction SilentlyContinue; Ok "Killed listener $($r.Name) (pid $($r.ProcId), port $($r.Port)) running $($r.Scripts -join ', ')"
+    foreach ($sc in $r.Scripts) { Remove-Backdoor $sc }
+}
+function Show-Listeners($Snapshots = 3, $GapSeconds = 8, $Rows) {
+    if (-not $Rows) { $Rows = @(Get-Listeners $Snapshots $GapSeconds) }
+    foreach ($r in $Rows) {
         $known = if ($KnownPorts.ContainsKey($r.Port)) { "[$($KnownPorts[$r.Port])]" } else { '' }
         $line = "{0,-2} {1,-6} {2,-22} pid {3,-6} {4}  {5} {6}{7}" -f $r.Flag, $r.Port, $r.Name, $r.ProcId, $r.Path, $known,
             $(if ($r.Orig -and $r.Path -and $r.Orig -ne (Split-Path $r.Path -Leaf)) { "(original name: $($r.Orig)) " } else { '' }),
             $(if ($r.Shots -lt $Snapshots) { "(seen in $($r.Shots) of $Snapshots snapshots - comes and goes)" } else { '' })
-        if ($r.Flag -eq '!!') { Warn "LISTENING BACKDOOR? $line" } elseif ($r.Flag -or $r.Shots -lt $Snapshots) { Warn "Listener to check: $line" } else { Say "  $line" }
+        if ($r.Scripts.Count) { Warn "LISTENING BACKDOOR? runs script $($r.Scripts -join ', '): $line" }
+        elseif ($r.Flag -eq '!!') { Warn "LISTENING BACKDOOR? $line" } elseif ($r.Flag -or $r.Shots -lt $Snapshots) { Warn "Listener to check: $line" } else { Say "  $line" }
     }
     Info 'A known remote-tool port (AnyDesk 7070, TeamViewer 5938, VNC 5900) is that tool, not a backdoor: uninstall the tool.'
-    $rows | Where-Object { $_.Flag -eq '!!' -and $_.Path -and $_.Path -notmatch 'CyberPatriot|Bluefire' } | ForEach-Object {
-        if ((CanDestroy "remove listening backdoor $($_.Path)") -and (Ask "Remove $($_.Path) (listening on $($_.Port))?" $true)) { Remove-Backdoor $_.Path }
+    foreach ($r in $Rows | Where-Object { $_.Flag -eq '!!' }) {
+        if ($r.Scripts.Count) {
+            if ((CanDestroy "kill listener $($r.Name) pid $($r.ProcId) running $($r.Scripts -join ', ')") -and (Ask "Kill $($r.Name) (port $($r.Port)) and remove $($r.Scripts -join ', ')?" $true)) { Remove-ScriptListener $r }
+        } elseif ($r.Path -and $r.Path -notmatch 'CyberPatriot|Bluefire') {
+            if ((CanDestroy "remove listening backdoor $($r.Path)") -and (Ask "Remove $($r.Path) (listening on $($r.Port))?" $true)) { Remove-Backdoor $r.Path }
+        }
     }
 }
 
@@ -1702,6 +1963,31 @@ function Invoke-AppCmd($Label) {
     if ($LASTEXITCODE -eq 0) { Ok $Label } else { Warn "$Label : $out" }
 }
 
+# DNS the README needs: keep it running; no zone transfers to any server; AD zones take secure updates only.
+function Set-DnsHardening {
+    if (-not (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue)) { Warn 'DNS is critical but the DnsServer module is missing'; return }
+    foreach ($z in Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated -and $_.ZoneType -eq 'Primary' -and $_.ZoneName -ne 'TrustAnchors' }) {
+        if ("$($z.SecureSecondaries)" -ne 'NoTransfer') { Set-DnsServerPrimaryZone -Name $z.ZoneName -SecureSecondaries NoTransfer -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): zone transfers off" }
+        if ($z.IsDsIntegrated -and "$($z.DynamicUpdate)" -ne 'Secure') { Set-DnsServerPrimaryZone -Name $z.ZoneName -DynamicUpdate Secure -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): secure dynamic updates only" }
+    }
+}
+
+# FTP the README needs: keep it running, but only named accounts may log on (anonymous off, basic on), on every FTP site.
+function Set-FtpSecurity {
+    if (-not (Test-Path $AppCmd)) { Warn 'FTP is critical but IIS (appcmd.exe) is missing'; return }
+    sc.exe config ftpsvc start= auto | Out-Null; Start-Service ftpsvc -ErrorAction SilentlyContinue
+    if ((Get-Service ftpsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'FTP service (ftpsvc) automatic and running' } else { Warn 'ftpsvc is not running - check services.msc' }
+    Enable-NetFirewallRule -DisplayGroup 'FTP Server' -ErrorAction SilentlyContinue
+    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
+    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    if (-not $sites) { Info 'No FTP site found in IIS' }
+    foreach ($s in $sites) {
+        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
+        Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
+        Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" /section:system.ftpServer/security/authorization) -join ' ')"
+    }
+}
+
 # Lists Allow ACEs that give a non-admin principal write/delete/permission rights on a folder.
 function Show-NonAdminWrite($Path) {
     $okSids = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'   # SYSTEM, Admins, CREATOR OWNER, TrustedInstaller
@@ -1731,7 +2017,7 @@ function Set-IIS {
 
     Head 'Sites'
     & $AppCmd list site | ForEach-Object { Say "  $_" }
-    $vdirs = @(& $AppCmd list vdir /text:name | ForEach-Object { $_.TrimEnd('/') })
+    $vdirs = @(& $AppCmd list vdir | ForEach-Object { if ($_ -match '^VDIR "([^"]+)"') { $matches[1].TrimEnd('/') } })
     $roots = Get-IisRoots
     $webConfigs = @(Get-ChildItem $roots -Recurse -Filter web.config -Force -ErrorAction SilentlyContinue)
 
@@ -1744,7 +2030,7 @@ function Set-IIS {
     Invoke-AppCmd 'Request filtering: double escaping blocked' set config /section:system.webServer/security/requestFiltering /allowDoubleEscaping:false
     Invoke-AppCmd 'Detailed errors only for local requests' set config /section:system.webServer/httpErrors /errorMode:DetailedLocalOnly
     Invoke-AppCmd 'IIS logging on' set config /section:system.webServer/httpLogging /dontLog:false
-    Invoke-AppCmd 'Handlers: Read + Script only (no Write/Execute)' set config /section:system.webServer/handlers /accessPolicy:Read,Script
+    Invoke-AppCmd 'Handlers: Read + Script only (no Write/Execute)' set config /section:system.webServer/handlers '/accessPolicy:Read,Script'   # quoted: PowerShell splits an unquoted comma into two arguments
     Invoke-AppCmd 'ASP.NET debug compilation off' set config /commit:WEBROOT /section:system.web/compilation /debug:false
     Invoke-AppCmd 'ASP.NET trace off' set config /commit:WEBROOT /section:system.web/trace /enabled:false
     # ASP.NET's own error pages are a separate setting from IIS httpErrors: mode="Off" shows stack traces to everyone.
@@ -1909,12 +2195,30 @@ function Start-VmwareUserAgent {
 
 # Re-reads the settings that matter most after everything else has run. Scores can lag a minute or two behind.
 function Invoke-FinalCheck {
+    [void](Wait-Wmi)
+    Test-Desired
+    if ("$($Cfg.RemoteDesktop)" -match '^(off|n)' -and (Get-Service TermService -ErrorAction SilentlyContinue).Status -eq 'Running') { Warn 'Remote Desktop service still running but the README does not need it   fix: Stop-Service TermService -Force; Set-Service TermService -StartupType Disabled' }
+    $wmi = @(Get-WmiPersistence)
+    if ($wmi) { Warn "WMI subscriptions still present: $(($wmi | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join '; ')" }
+    if (Test-Path $AppCmd) {
+        # Read the way a scoring engine reads them: effective value at server level / site defaults.
+        $db = "$(& $AppCmd list config /section:system.webServer/directoryBrowse /text:enabled)".Trim()
+        if ($db -eq 'true') { Warn "IIS directory browsing is ON   fix: & '$AppCmd' set config /section:system.webServer/directoryBrowse /enabled:false" } else { Ok 'Checked: IIS directory browsing off' }
+        if ('ftpsvc' -in $GoodServices -or (Get-Service ftpsvc -ErrorAction SilentlyContinue)) {
+            $fa = "$(& $AppCmd list config /section:system.applicationHost/sites /text:siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled)".Trim()
+            if ($fa -eq 'true') { Warn "FTP anonymous logon is ON   fix: & '$AppCmd' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost" } else { Ok 'Checked: FTP anonymous logon off' }
+        }
+    }
     $off = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled })
     if ($off) { Warn "Firewall is OFF for: $($off.Name -join ', ')" } else { Ok 'Checked: firewall on for all profiles' }
     if (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue) {
-        $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue
-        if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on' }
-        $left = @((Get-MpPreference).ExclusionExtension) + @((Get-MpPreference).ExclusionPath) + @((Get-MpPreference).ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|Bluefire' }
+        # Defender answers 0x800106ba while its own update/scan window is busy: give it up to a minute before warning.
+        for ($t = 0; $t -lt 12; $t++) {
+            $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; $pref = Get-MpPreference -ErrorAction SilentlyContinue
+            if ($mp.RealTimeProtectionEnabled -and $pref) { break }; Start-Sleep 5
+        }
+        if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on   fix: Set-MpPreference -DisableRealtimeMonitoring $false' }
+        $left = @($pref.ExclusionExtension) + @($pref.ExclusionPath) + @($pref.ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|Bluefire' }
         if ($left) { Warn "Defender exclusions still present: $($left -join ', ') (set by policy? check gpedit.msc > Microsoft Defender Antivirus > Exclusions)" }
     }
     foreach ($s in $GoodServices) {

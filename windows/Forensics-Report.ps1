@@ -60,6 +60,20 @@ function Show-Decoded($s) {
     if ($s -match '^[01]{8}( [01]{8})+$') { W "    binary -> $(-join ($s -split ' ' | ForEach-Object { [char][Convert]::ToByte($_, 2) }))" }
 }
 
+# Same as Get-QuestionText in CyberPatriot-Toolkit.ps1 (this script runs on its own).
+# The question without its ANSWER lines and without example text (CyberPatriot files show an example answer, e.g.
+# "EXAMPLE: C:\Windows\System32\cmd.exe" - its path, hash or encoded string must not be solved instead of the real one).
+function Get-QuestionText($Text) {
+    $out = @(); $inExample = $false
+    foreach ($l in $Text -split "`r?`n") {
+        if ($l -match '^\s*ANSWER\s*:') { $inExample = $false; continue }
+        if ($l -match '(?i)^\s*(examples?|e\.g\.?|for example|sample answer)\s*:?\s*$') { $inExample = $true; continue }   # label alone: example block follows
+        if ($inExample) { if ($l.Trim()) { continue } else { $inExample = $false } }
+        $l = $l -replace '(?i)\((\s*(e\.g\.?|eg|for example|examples?)\b[^)]*)\)', '' -replace '(?i)\b(examples?|e\.g\.|for example|sample answer)(\s*:|\s+-\s).*$', ''
+        $out += $l
+    }
+    $out -join "`n"
+}
 $questions = @(Get-ChildItem -LiteralPath $QuestionDir -File | Where-Object { $_.Name -match '^Forensics?\s*Question' } | Sort-Object Name)
 if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir" -ForegroundColor Yellow }
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
@@ -71,7 +85,7 @@ foreach ($q in $questions) {
     # The question itself (comment lines kept - they often hold the example answer format).
     $text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { W "  $_" }
     W ''; W '  EVIDENCE'
-    $body = ($text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*ANSWER\s*:' }) -join "`n"
+    $body = Get-QuestionText $text   # no ANSWER lines, no example answer (its hash would send a whole-drive search)
     $wantHash = $body -match '(?i)\b(hash|md5|sha-?1|sha-?256)\b'
 
     # Files the question names: quoted text and anything that looks like name.ext
@@ -134,11 +148,44 @@ Get-LocalGroup | ForEach-Object {
 W 'Shares:'
 Get-SmbShare | ForEach-Object { W ("  {0,-14} {1,-30} {2}" -f $_.Name, $_.Path, ((Get-SmbShareAccess -Name $_.Name | ForEach-Object { "$($_.AccountName)=$($_.AccessRight)" }) -join '; ')) }
 W 'Scheduled tasks outside \Microsoft\:'
-Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object { W "  $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)" }
+Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object {
+    # Questions ask "runs as SYSTEM at every logon": show who it runs as and what starts it.
+    $trig = ($_.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace '^MSFT_Task|Trigger$', '' }) -join ','
+    W "  $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)   [runs as $($_.Principal.UserId) $($_.Principal.RunLevel); trigger $trig]"
+}
 W 'Run keys:'
-foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
+               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
     (Get-ItemProperty $k).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W "  $($_.Name) = $($_.Value)" }
 }
+# Questions ask for "the script in the all-users Startup folder" and "the name of the WMI event filter".
+W 'Startup folders (all users and each user):'
+Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force |
+    Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { W "  $($_.FullName)   -> $((Get-Content -LiteralPath $_.FullName -TotalCount 3) -join ' | ')" }
+W 'WMI event subscriptions (root\subscription; "SCM Event Log" is a Windows default):'
+Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | ForEach-Object { W "  filter   $($_.Name)   [$($_.Query)]" }
+Get-CimInstance -Namespace root/subscription -ClassName __EventConsumer | ForEach-Object { W "  consumer $($_.Name)   [$($_.CommandLineTemplate)$($_.ScriptText)]" }
+Get-CimInstance -Namespace root/subscription -ClassName __FilterToConsumerBinding | ForEach-Object { W "  binding  $($_.Filter) -> $($_.Consumer)" }
+W 'IFEO debuggers and accessibility-tool hijacks (any entry here is a backdoor; sethc/utilman/osk/Magnify/narrator are the usual targets):'
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+    Get-ChildItem $k -ErrorAction SilentlyContinue | ForEach-Object { $d = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).Debugger; if ($d) { W "  $($_.PSChildName) -> Debugger = $d" } }
+}
+foreach ($t in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch', 'AtBroker') {
+    $f = Get-Item "$env:windir\System32\$t.exe" -ErrorAction SilentlyContinue
+    # Windows' own originals differ (utilman2, ScreenMagnifier, SR): flag a shell posing as the tool, or a non-Microsoft file.
+    if ($f -and ("$($f.VersionInfo.OriginalFilename)" -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|nc|ncat|netcat)\b' -or "$($f.VersionInfo.CompanyName)" -notmatch 'Microsoft')) {
+        W "  $($f.FullName) is really '$($f.VersionInfo.OriginalFilename)' ($($f.VersionInfo.FileDescription), $($f.VersionInfo.CompanyName))"
+    }
+}
+$extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'
+if (Test-Path $extras) {
+    . $extras
+    W "Extra findings (fixed only when the name is in the config's Fix list):"
+    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
+}
+W 'Services not from Windows (unknown names can be backdoors):'
+Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |
+    ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }
 W 'Listening TCP ports:'
 Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | ForEach-Object { $p = Get-Process -Id $_.OwningProcess; W ("  {0,-6} {1,-20} {2}" -f $_.LocalPort, $p.ProcessName, $p.Path) }
 W 'Files changed in the last 14 days (outside Windows, Program Files, AppData):'

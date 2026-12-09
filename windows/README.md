@@ -4,7 +4,7 @@ For Windows 10/11 and Windows Server 2016+. Native PowerShell 5.1, nothing to in
 
 These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scripts), reworked so they are driven by a README config the same way the Linux scripts are, with fixes for everything the Round 2 Windows 11 and Server 2022 runs missed.
 
-**Test status: none of this version has been run on Windows.** It was written on a Linux machine with no PowerShell available, so it has not even been through PowerShell's own parser. The only checks done are bracket balance and a read-through. Expect a typo-level error or two on the first run: start with `-Audit` on a snapshotted practice image, and send back the red error text.
+**Test status:** blind end-to-end rounds on Bluefire practice images, 2026-12-08: Windows 11 Pro `windows11-tax-hard` 209/209 Windows Server 2022 `winserver2022-files-hard` 218/218 and `winserver2022-web-hard` 212/212 (the IIS/FTP fixes from that round are in), no penalties caused by the run, all forensics questions answered (the decode and hash questions worked out by the run itself). The main run takes about 4 minutes; every step and section over a few seconds logs its time as a `[t]` line in the run log. `tests\Test-AuditPreview.ps1` checks the audit preview and the forensics answer writer without admin rights.
 
 ## Files
 
@@ -15,20 +15,37 @@ These are a teammate's scripts (`CyberPatriot-Toolkit.ps1` and two per-round scr
 | `cp-config.example.psd1` | Template. Copy to `cp-config.psd1` and fill in from the README. |
 | `configs/` | Filled-in examples for the two CP19 Round 2 images. |
 
+## Fast round (two pastes)
+
+1. On the image, in an admin PowerShell: download this branch as a zip, expand it on the Desktop, and run `Forensics-Report.ps1` from the `windows` folder.
+2. Build `cp-config.psd1` from the README and the report (the `cp-config-windows` Claude skill does this), with the forensics answers in `ForensicsAnswers` and `ForensicsDone = $true`.
+3. One paste writes the config and runs everything:
+   ```powershell
+   [IO.File]::WriteAllBytes("$PWD\cp-config.psd1",[Convert]::FromBase64String('<base64 of the config>')); powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -ForensicsDone
+   ```
+4. Read `CP-Errors-<time>.txt`; points missing: `.\CP-Run.ps1 -Verify`.
+
+About 11 minutes from README to full score on the practice images. `-Audit` (below) is the slower, safer path when the config is uncertain.
+
+## Extra findings (opt-in fixes)
+
+`CP-Extras.ps1` checks 16 more things a CyberPatriot image can plant: privileged groups, Winlogon/AppInit/SilentProcessExit hijacks, netsh portproxy, PowerShell profiles, port-only firewall rules, rogue root certificates, proxy settings, Firefox prefs, event log sizes, legal notice, Store games, domain controller admins/users and DNS zone transfers. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report.
+
 ## Run order
 
 1. Take a VM snapshot (practice). Read the README and every Forensics Question.
 2. Copy `cp-config.example.psd1` to `cp-config.psd1` and fill it in (table below).
-3. Check, changing nothing:
+3. Check, changing nothing (optional once you trust the config: `Forensics-Report.ps1` already lists the users, shares, tasks, autoruns, WMI subscriptions, services, listeners and recent files the run acts on). Besides accounts, services and shares, the audit lists every installed program with a verdict (KEEP = the README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand) and every autorun, scheduled task, backdoor service, IFEO debugger, replaced accessibility tool (sethc, utilman, ...), script-running listener, WMI subscription and file the run would remove (whole-drive scan, a few minutes): check those against the forensics questions first. Autoruns, tasks and services that run a script file (.cmd .bat .ps1 .vbs .js .wsf) from outside Windows and Program Files count as backdoors even though cmd.exe or powershell.exe themselves are fine; the run deletes them, quarantines the script, and restores a replaced sethc/utilman with `sfc /scanfile` (only once ForensicsDone is set).
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Audit
    ```
-4. Answer the forensics questions. Set `ForensicsDone = $true` in the config.
+4. Answer the forensics questions (or put them in `ForensicsAnswers`; questions that only need a file hash or a decode are worked out by the run). Only blank or `<Type Answer Here>` ANSWER lines are written: an example answer in the file is left alone and never solved instead of the real question. Several ANSWER lines take an array: `3 = @('flint', 'mallory')`. Set `ForensicsDone = $true` in the config.
 5. Run:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1
    ```
-6. Read `CP-Errors-<time>.txt` on the Desktop. Every `[!]` line is something a person has to decide.
+6. Read `CP-Errors-<time>.txt` on the Desktop. Every `[!]` line is something a person has to decide. The "removed / quarantined this run" list under it shows what was already dealt with: a file warned about above may be in it (and in `C:\cp-quarantine`).
+   Points missing, or the score dropped? `powershell -ExecutionPolicy Bypass -File .\CP-Run.ps1 -Verify` (read-only) re-checks every registry value and service the run set, plus WMI subscriptions, firewall, Defender and the README accounts, and prints the command that fixes each one that is not in place.
 7. Click through any uninstaller windows, reboot, wait two minutes, read the scoring report.
 8. Use `CyberPatriot-Toolkit.ps1` (menu) for anything left. Menu option `C` loads the same config.
 

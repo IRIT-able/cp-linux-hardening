@@ -15,7 +15,8 @@
 param(
     [string]$Config,
     [switch]$Audit,
-    [switch]$ForensicsDone   # same as ForensicsDone = $true in the config, without editing it
+    [switch]$ForensicsDone,  # same as ForensicsDone = $true in the config, without editing it
+    [switch]$Verify          # read-only: re-check everything the last run set (cp-desired.json) + the final checks
 )
 
 $NoOptions = $PSBoundParameters.Count -eq 0   # read now: dot-sourcing the toolkit below resets $PSBoundParameters
@@ -27,12 +28,14 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     if ($Config) { $extra += " -Config `"$Config`"" }
     if ($Audit)  { $extra += ' -Audit' }
     if ($ForensicsDone) { $extra += ' -ForensicsDone' }
+    if ($Verify) { $extra += ' -Verify' }
     Start-Process powershell.exe "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"$extra" -Verb RunAs
     exit
 }
 $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
+. (Join-Path $PSScriptRoot 'CP-Extras.ps1')   # extra findings: shown always, fixed only when named in the config's Fix list
 
 # No options given: a menu, so nothing long has to be typed on the VM.
 if ($NoOptions) {
@@ -70,6 +73,14 @@ if (-not (Test-Path $Config)) {
 try { Use-CpConfig (Resolve-Path $Config).Path } catch { Warn "The config could not be read: $($_.Exception.Message)"; Read-Host "`n  Press Enter to close" | Out-Null; exit 1 }
 if ($ForensicsDone) { $Cfg.ForensicsDone = $true }
 if ($choice -eq '3') { Head 'Forensics answers'; Set-ForensicsAnswers; Read-Host "`n  Press Enter to close" | Out-Null; exit }
+# -Verify: read-only. Points missing or a score that dropped: what the last run set and is no longer in place, with fixes.
+if ($Verify) {
+    $j = Join-Path $PSScriptRoot 'cp-desired.json'
+    if (Test-Path $j) { Read-Desired $j } else { Warn 'No cp-desired.json: run CP-Run.ps1 first. Only the general checks follow.' }
+    Say "`n  VERIFY - nothing is changed   ($($Desired.Count) settings from the last run)" White
+    Head 'Final check'; Invoke-FinalCheck
+    Read-Host "`n  Press Enter to close" | Out-Null; exit
+}
 if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
@@ -97,13 +108,45 @@ if ($Audit) {
     Head 'Installed programs flagged as prohibited'
     Get-Installed | Where-Object { ($_.DisplayName -match $BadSoftware -or (Test-RemoveListed $_.DisplayName)) -and -not (Test-Required $_.DisplayName) } | ForEach-Object { Warn "Would be uninstalled: $($_.DisplayName) $($_.DisplayVersion)" }
     Get-Installed | Where-Object { $_.DisplayName -match $BadSoftware -and (Test-Required $_.DisplayName) } | ForEach-Object { Info "Kept (README requires it): $($_.DisplayName)" }
+    Head 'Every installed program with its verdict (KEEP = README requires it, REMOVE = would be uninstalled, UNKNOWN = decide by hand)'
+    Get-Installed | ForEach-Object {
+        $v = Get-ProgramVerdict $_.DisplayName; $line = "{0,-8}{1} {2}" -f $v, $_.DisplayName, $_.DisplayVersion
+        if ($v -eq 'REMOVE') { Warn "Would be uninstalled: $line" } elseif ($v -eq 'UNKNOWN') { Warn "UNKNOWN (decide by hand): $line" } else { Info $line }
+    }
     Head 'Services that would be stopped'
     foreach ($n in $BadServices.Keys) { $s = Get-Service $n -ErrorAction SilentlyContinue; if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) { Warn "Would be disabled: $n ($($BadServices[$n])) - now $($s.Status)/$($s.StartType)" } }
+    Get-SuspectServices | ForEach-Object { Warn "Would be removed: service $($_.Name) ($($_.DisplayName)) -> $($_.PathName)" }
+    Show-UnsignedServices
     Head 'Shares'
     Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
+    # Same decisions as the run (shared functions in the toolkit). Forensics evidence often lives here: answer first.
+    Head 'Built-in accounts and logon'
+    Get-LocalUser | Where-Object { $_.SID.Value -match '-(500|501)$' -and $_.Enabled } | ForEach-Object { Warn "Would be disabled: built-in account $($_.Name)" }
+    if ("$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue).AutoAdminLogon)" -eq '1') { Warn 'Would be turned off: automatic logon (AutoAdminLogon = 1)' }
+    Head 'Autoruns, startup items, scheduled tasks, WMI subscriptions'
+    Get-RunEntries | Where-Object { Test-SuspectRun $_ } | ForEach-Object { Warn "Would be removed: Run entry $($_.Name) = $($_.Cmd)" }
+    Get-StartupItems | ForEach-Object { Warn "Would be quarantined: startup item $($_.FullName)" }
+    Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and (Test-SuspectTask $_) } | ForEach-Object { Warn "Would be deleted: task $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)" }
+    Get-WmiPersistence | ForEach-Object { Warn "Would be removed: WMI $($_.Kind) $($_.Name)" }
+    Get-IfeoDebuggers | ForEach-Object { Warn "Would be removed: IFEO debugger on $($_.Exe).exe -> $($_.Debugger)" }
+    Get-AccessibilityFakes | ForEach-Object { Warn "Would be restored with sfc /scanfile: $($_.File) is really $($_.Orig)" }
+    Head 'Files (whole drive, takes a few minutes)'
+    Get-BadFileHits (Get-ScanRoots) $false | Where-Object { $_.File.FullName -notmatch '\\AppData\\' } | ForEach-Object {
+        if (Test-AutoDeleteFile $_) { Warn "Would be deleted: [$($_.Why)] $($_.File.FullName)" } else { Info "Kept, reported: [$($_.Why)] $($_.File.FullName)" }
+    }
+    $sp = @($Cfg.Shares | ForEach-Object { $_.Path } | Where-Object { $_ })
+    $roots = @(@('C:\Users') + $sp + @(Get-IisRoots) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+    Get-SensitiveHits $roots | ForEach-Object {
+        $what = if (Test-AutoQuarantineSensitive $_ (@('C:\Users') + $sp)) { 'Would be quarantined' } else { 'Reported only' }
+        Warn "${what}: passwords / personal data in $($_.File.FullName)"
+    }
     Head 'Listening ports (one snapshot)'
     $Auto = $true; $saved = $Cfg.ForensicsDone; $Cfg.ForensicsDone = $false   # CanDestroy is false: nothing below can remove anything
-    Show-Listeners 1 0
+    $rows = @(Get-Listeners 1 0)
+    $rows | Where-Object { $_.Scripts.Count -and $_.Flag -eq '!!' } | ForEach-Object { Warn "Would be killed: listener $($_.Name) on port $($_.Port) (pid $($_.ProcId)) running $($_.Scripts -join ', '); its launcher and script would be removed" }
+    Show-Listeners 1 0 $rows
+    Head 'Extra findings (fixed only when the name is in the config''s Fix list)'
+    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { Warn "Extra finding [$($f.Name)$(if ($f.Name -in @($Cfg.Fix)) { ' - in Fix, would be fixed' })] $($f.Label): $l" } }
     $Cfg.ForensicsDone = $saved
     Head 'Done'
     Info "Read every [!] line above against the README. Log: $Log"
@@ -155,8 +198,11 @@ Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSo
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
+Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras }
+if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
+if ('ftpsvc' -in $GoodServices) { Step 'FTP (critical): named accounts only' { Set-FtpSecurity } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }
 if ('LanmanServer' -in $GoodServices -or 'Spooler' -in $GoodServices) { Step 'File and printer sharing (critical)' { Enable-FileAndPrinterSharing -Printers:('Spooler' -in $GoodServices) } }
 foreach ($kp in @($Cfg.KeepPaths) + $sharePaths) { Step "Planted permissions under $kp" { if (CanDestroy "fix permissions under $kp") { Repair-FolderAcl $kp } } }
@@ -166,6 +212,7 @@ Step 'Action Center' { Set-ActionCenter }
 if ($Cfg.DefaultBrowser) { Step "Default browser -> $($Cfg.DefaultBrowser)" { Set-DefaultBrowser $Cfg.DefaultBrowser } }
 Step 'Firewall rules left behind by uninstalls' { Remove-StaleFirewallRules }
 Step 'Final check' { Invoke-FinalCheck }
+Save-Desired   # for CP-Run.ps1 -Verify later
 
 Head 'Done'
 Ok "Automatic run finished in $([int]((Get-Date) - $t0).TotalSeconds)s"

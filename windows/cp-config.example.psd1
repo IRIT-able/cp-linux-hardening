@@ -48,7 +48,28 @@
     ForensicsDone = $false
     # Answers written into "Forensics Question N.txt" on the Desktop before anything is fixed. Questions left out here
     # are solved automatically when they only need a file hash or a decode; the rest are reported.
-    ForensicsAnswers = @{}   # e.g. @{ 1 = 'Drawings$'; 2 = 'PlotterQueueHelper' }
+    # Only blank / <Type Answer Here> ANSWER lines are filled; an example answer above them is left alone.
+    ForensicsAnswers = @{}   # e.g. @{ 1 = 'Drawings$'; 2 = 'PlotterQueueHelper'; 3 = @('flint', 'mallory') }  (array = one per ANSWER line)
+
+    # ---- Extra findings (CP-Extras.ps1): always SHOWN by Forensics-Report and -Audit, FIXED only when named here ----
+    # Add a name only when the summary/audit shows that finding and the README does not need it:
+    #   PrivGroups       remove members of Backup Operators, Power Users, Remote Management Users, ... (keeps Groups below)
+    #   PasswordRequired require a password on accounts flagged "password not required"
+    #   Winlogon         restore Userinit / Shell          AppInit     clear AppInit_DLLs (DLLs quarantined)
+    #   SilentExit       remove SilentProcessExit monitors  PortProxy  netsh portproxy reset
+    #   PsProfile        quarantine PowerShell profile scripts
+    #   PortRules        remove inbound allow rules that open a port for no program
+    #   RootCerts        remove the root certificates listed in RemoveRootCerts (thumbprints from the summary)
+    #   Proxy            remove system / per-user / WinHTTP proxy settings
+    #   Firefox          safe browsing, pop-up blocker, add-on install prompts, auto-update, HTTPS-only in every profile
+    #   EventLogs        Application/System 32 MB, Security 192 MB    LegalNotice  set the logon legal notice
+    #   StoreGames       remove Store (AppX) games for all users (never RequiredApps)
+    #   DcAdmins         domain controller: Domain/Enterprise/Schema Admins = README Admins only
+    #   DcUsers          domain controller: DISABLE enabled domain users not in the README
+    #   DnsZones         DNS server: no zone transfers, secure updates on AD zones
+    Fix = @()                # e.g. @('Winlogon', 'PortProxy')
+    RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix
+    LegalNoticeText = ''     # text for 'LegalNotice' (empty = a standard notice)
 
     # ---- Decisions after reading the -Audit output or the error report ----
     RemoveSoftware = @()     # part of a program's name: uninstall it even though the built-in lists do not know it
