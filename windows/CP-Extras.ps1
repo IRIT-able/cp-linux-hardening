@@ -30,21 +30,21 @@ $Extras = [ordered]@{
         Label  = 'Members of privileged groups other than Administrators (fix removes everyone the README Groups does not list)'
         Detect = { foreach ($sid in $PrivGroupSids.Keys) {
                 $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
-                $m = @(Get-LocalGroupMember -Group $g -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\')[-1] })
+                $m = @(Get-ExtraGroupMembers $g.Name)
                 if ($m) { "$($g.Name): $($m -join ', ')" } } }
         Fix    = { foreach ($sid in $PrivGroupSids.Keys) {
                 $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
                 $keep = @($Cfg.Groups[$g.Name])
-                foreach ($m in Get-LocalGroupMember -Group $g -ErrorAction SilentlyContinue) {
-                    $n = ($m.Name -split '\\')[-1]
+                foreach ($n in Get-ExtraGroupMembers $g.Name) {
                     if ($n -in $keep) { continue }
-                    Remove-LocalGroupMember -Group $g -Member $m -ErrorAction SilentlyContinue; Ok "Removed $n from $($g.Name)"
+                    net localgroup "$($g.Name)" "$n" /delete 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) { Ok "Removed $n from $($g.Name)" } else { Warn "Could not remove $n from $($g.Name) - do it in lusrmgr.msc" }
                 } } }
     }
     PasswordRequired = @{
         Label  = 'Enabled accounts flagged "password not required"'
-        Detect = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired } | ForEach-Object { $_.Name } }
-        Fix    = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired } | ForEach-Object { net user $_.Name /passwordreq:yes | Out-Null; Ok "$($_.Name): password now required" } }
+        Detect = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { $_.Name } }
+        Fix    = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { net user $_.Name /passwordreq:yes | Out-Null; Ok "$($_.Name): password now required" } }
     }
     Winlogon = @{
         Label  = 'Winlogon Userinit / Shell hijack'
@@ -102,24 +102,27 @@ $Extras = [ordered]@{
         Fix    = {
             foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings') +
                            @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "$($_.PSPath)\Software\Microsoft\Windows\CurrentVersion\Internet Settings" })) {
-                if (Test-Path $k) { Set-ItemProperty $k ProxyEnable 0 -Type DWord -ErrorAction SilentlyContinue; Remove-ItemProperty $k -Name ProxyServer, AutoConfigURL -ErrorAction SilentlyContinue }
+                if (Test-Path $k) { Set-ItemProperty $k ProxyEnable 0 -Type DWord -ErrorAction SilentlyContinue; Remove-ItemProperty $k -Name ProxyServer, AutoConfigURL -ErrorAction SilentlyContinue
+                    Remove-ItemProperty "$k\Connections" -Name DefaultConnectionSettings, SavedLegacySettings -ErrorAction SilentlyContinue }   # Windows rebuilds these without the proxy
             }
             netsh winhttp reset proxy | Out-Null; Ok 'Proxy settings removed (system, every user, WinHTTP)' }
     }
     Firefox = @{
         Label  = 'Firefox profiles with unsafe settings (safe browsing, pop-ups, add-on installs, updates, HTTPS-only)'
-        Detect = { foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js' -Force -ErrorAction SilentlyContinue) {
+        Detect = { foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue) {
                 $t = Get-Content -LiteralPath $p.FullName -Raw
                 $bad = @($FirefoxSafePrefs.Keys | Where-Object { $t -match ('user_pref\("' + [regex]::Escape($_) + '",\s*(false|true)\)') -and $matches[1] -ne $FirefoxSafePrefs[$_] })
                 if ($bad) { "$($p.FullName): $($bad -join ', ')" } } }
         Fix    = { Get-Process firefox -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-            foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js' -Force -ErrorAction SilentlyContinue) { Set-FirefoxPrefs $p.FullName; Ok "Firefox safe settings written to $($p.FullName)" } }
+            # user.js is re-applied on every start, so a planted one would undo prefs.js: fix both.
+            foreach ($p in Get-ChildItem 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\prefs.js', 'C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\user.js' -Force -ErrorAction SilentlyContinue) { Set-FirefoxPrefs $p.FullName; Ok "Firefox safe settings written to $($p.FullName)" } }
     }
     EventLogs = @{
         Label  = 'Event logs smaller than recommended (Application/System 32 MB, Security 192 MB)'
         Detect = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
                 if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { "$n max $([int]($l.MaximumSizeInBytes / 1KB)) KB" } } }
-        Fix    = { foreach ($n in $EventLogMinKB.Keys) { wevtutil sl $n /ms:$($EventLogMinKB[$n] * 1KB) | Out-Null; Ok "Event log $n max size $($EventLogMinKB[$n]) KB" } }
+        Fix    = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
+                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { wevtutil sl $n /ms:$($EventLogMinKB[$n] * 1KB) | Out-Null; Ok "Event log $n max size $($EventLogMinKB[$n]) KB" } } }
     }
     LegalNotice = @{
         Label  = 'No logon legal notice (fix sets LegalNoticeText from the config, or a standard one)'
@@ -167,6 +170,9 @@ $KnownRootCa = '(?i)Microsoft|DigiCert|VeriSign|Symantec|Thawte|GlobalSign|Entru
     'Starfield|Go Daddy|ISRG|QuoVadis|IdenTrust|Certum|Amazon|Google Trust|AddTrust|Class 3 Public Primary|Copyright \(c\) 1997 Microsoft|' +
     'Hotspot 2\.0|Network Solutions|SwissSign|T-TeleSec|Buypass|Actalis|Certigna|HARICA|SSL\.com|Trustwave|SecureTrust|Security Communication|XRamp|Autoridad|VMware|CFCA|GLOBALTRUST|Chunghwa|Hongkong Post|TWCA|SECOM|emSign|e-Szigno|NetLock|Atos|D-TRUST|TeliaSonera|Telia|OISTE|WISeKey|AffirmTrust|Izenpe|Firmaprofesional|ACCV|Microsec|UCA|GDCA|vTrus|BJCA|TrustCor|Staat der Nederlanden|Government|COMODO'
 
+function Get-ExtraGroupMembers($g) {
+    try { @(([ADSI]"WinNT://$env:COMPUTERNAME/$g,group").psbase.Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) }) } catch { @() }
+}
 function Get-ExtraPortRules {
     $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules' -ErrorAction SilentlyContinue
     if (-not $p) { return }
@@ -189,10 +195,10 @@ function Get-ExtraProxy {
     if ($w -match 'Proxy Server\(s\)\s*:\s*(\S+)') { "WinHTTP proxy: $($matches[1])" }
 }
 function Get-ExtraStoreGames {
-    $rx = if ($GamePattern) { $GamePattern } else { 'solitaire|minesweeper|mahjong|candy ?crush|bubble ?witch|farm ?heroes|minecraft|roblox|asphalt|march ?of ?empires|hidden ?city|royal ?revolt|xbox ?game' }
+    $rx = if ($GamePattern) { $GamePattern } else { 'solitaire|minesweeper|mahjong|candy ?crush|bubble ?witch|farm ?heroes|minecraft|roblox|asphalt|march ?of ?empires|hidden ?city|royal ?revolt' }
     Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -match $rx -and $_.Name -notmatch 'XboxIdentityProvider|XboxSpeechToText|GamingServices|Xbox\.TCUI' -and -not $_.IsFramework -and
-        -not (Get-Command Test-Required -ErrorAction SilentlyContinue | ForEach-Object { Test-Required $_.Name })
+        $_.Name -match $rx -and $_.Name -notmatch 'XboxIdentityProvider|XboxSpeechToText|XboxGameCallableUI|XboxGameOverlay|XboxGamingOverlay|GamingApp|GamingServices|Xbox\.TCUI' -and -not $_.IsFramework -and
+        -not ((Get-Command Test-Required -ErrorAction SilentlyContinue) -and (Test-Required $_.Name))
     }
 }
 # Replaces or appends each safe pref in a Firefox prefs.js (Firefox must be closed: it rewrites prefs.js on exit).
@@ -209,8 +215,9 @@ function Set-FirefoxPrefs($Path) {
 # All extra findings: name, label, the lines found (empty = nothing found). Read-only.
 function Get-ExtraFindings {
     foreach ($n in $Extras.Keys) {
-        $found = @(try { & $Extras[$n].Detect } catch { "(could not check: $(("$($_.Exception.Message)" -split "`r?`n")[0].Trim()))" }) | Where-Object { $_ }
-        [pscustomobject]@{ Name = $n; Label = $Extras[$n].Label; Found = $found }
+        $err = $null
+        $found = @(try { & $Extras[$n].Detect } catch { $err = ("$($_.Exception.Message)" -split "`r?`n")[0].Trim() }) | Where-Object { $_ }
+        [pscustomobject]@{ Name = $n; Label = $Extras[$n].Label; Found = $found; Error = $err }
     }
 }
 # The run: fix only what the config's Fix list names AND what is actually found now.
@@ -218,6 +225,7 @@ function Invoke-Extras {
     $want = @($Cfg.Fix)
     foreach ($n in $want) { if (-not $Extras.Contains("$n")) { Warn "config Fix: unknown name '$n' - one of: $($Extras.Keys -join ', ')" } }
     foreach ($f in Get-ExtraFindings) {
+        if ($f.Error) { Warn "Extra finding $($f.Name): could not check ($($f.Error)) - look by hand" }
         if (-not $f.Found) { continue }
         if ($f.Name -notin $want) { foreach ($l in $f.Found) { Warn "Extra finding (add '$($f.Name)' to Fix to fix it): $($f.Label): $l" }; continue }
         if (CanDestroy "fix $($f.Name)") { try { & $Extras[$f.Name].Fix } catch { Warn "$($f.Name) FAILED: $($_.Exception.Message)" } }

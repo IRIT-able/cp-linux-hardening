@@ -37,7 +37,9 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | A service the README says must stay available ("must remain operational", "staff connect with Remote Desktop", "file and printer sharing must keep working", "spooler must keep running") | `CriticalServices` | Keywords: `RDP`, `IIS`, `SMB`, `FTP`, `DNS`, `SSH`, `Print`, `WinRM`, `SNMP`, `Telnet`, `SMTP`; otherwise the exact service name. Leave out what the README does not need: an unneeded Print Spooler or Remote Registry is a scored removal. `FTP` also turns anonymous FTP logon off (named accounts only). |
 | Remote Desktop must work / must be disabled | `RemoteDesktop = 'required'` / `'off'` | `'leave'` when the README is silent. |
 | Software employees need / that must stay installed | `RequiredApps` | Part of the display name: `'VLC'`, `'Firefox'`, `'7-Zip'`, `'Notepad++'`. Include authorized tools that look like hacking tools, so they are kept. |
-| Software to be kept up to date | `UpdateApps` | winget ids: `Mozilla.Firefox`, `7zip.7zip`, `Google.Chrome`, `Mozilla.Thunderbird`, `TheDocumentFoundation.LibreOffice`, `Notepad++.Notepad++`, `OpenRocket.OpenRocket`, `WinSCP.WinSCP`. Also put the app in `RequiredApps` (uninstalling it never scores). |
+| Software to be kept up to date | `UpdateApps` | winget ids: `Mozilla.Firefox`, `7zip.7zip`, `Google.Chrome`, `Mozilla.Thunderbird`, `TheDocumentFoundation.LibreOffice`, `Notepad++.Notepad++`, `OpenRocket.OpenRocket`, `WinSCP.WinSCP`, `PuTTY.PuTTY`. Also put the app in `RequiredApps` (uninstalling it never scores). |
+| "The guest account must be enabled" | `KeepGuest = $true` | Rare. Otherwise Guest is always disabled. |
+| "Internet Explorer must be available / installed" | `RequiredApps` += `'Internet Explorer'` | Keeps (and turns on) the IE feature, which is otherwise removed. |
 | Default browser | `DefaultBrowser` | `'Chrome'`, `'Firefox'` or `'Edge'`. |
 | "Create group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` | |
 | A folder the README says must stay shared | `Shares = @( @{ Name = 'ShareName'; Path = 'C:\Path' } )` | Also add `'SMB'`. A share with Everyone: Full Control that the README does not name stays OUT of `Shares`: removing it is the scored fix. |
@@ -49,7 +51,7 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | "Do not install feature updates" | `InstallWindowsUpdates = $false` | `$true` installs security updates only. |
 | README needs OneDrive | `DisableOneDrive = $false` | |
 
-Leave alone: `RemoveSoftware = @()`, `RemoveFiles = @()`, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`, `QuarantineSensitiveInShares = $true`.
+Installed programs the README does not authorize but the run cannot judge (a second browser such as LibreWolf, WinRAR, a media app): put part of the display name in `RemoveSoftware` only when the README says they are not allowed or lists the only allowed software. Leave alone: `RemoveSoftware = @()` otherwise, `RemoveFiles = @()`, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`, `QuarantineSensitiveInShares = $true`.
 
 Never put README passwords in the file.
 
@@ -57,7 +59,7 @@ Never put README passwords in the file.
 
 - Read the EVIDENCE under each question and the SYSTEM SUMMARY. Typical answers: the account not in the README (intruder), the share with `Everyone=Full`, a non-Windows task that runs a script as SYSTEM, the WMI filter name.
 - Read triggers exactly: "at every logon" means the task with trigger `Logon`, not the one with `Boot`.
-- The run solves these on its own, so leave them out of `ForensicsAnswers`: SHA-256/SHA-1/MD5 of a named file; base64, hex or binary in a named file; rot13 only when the question says rot13/Caesar; URL-encoded text; "who owns file X". If the report already shows the decoded text, you may still put it in.
+- The run solves these on its own, so leave them out of `ForensicsAnswers`: MD5/SHA-1/SHA-256/SHA-384/SHA-512/RIPEMD-160 of a file (full path, ~user path, or just a file name when only one file has it); "the share name" / "the absolute path of the directory being shared" when exactly one non-default share exists; base64, hex or binary in a named file; rot13 only when the question says rot13 (a Caesar shift is answered by hand); URL-encoded text only when the question says URL-encoded/decoded; "who owns file X". If the report already shows the decoded text, you may still put it in.
 - Real CyberPatriot files show an example answer (`EXAMPLE: ...`) above the blank `ANSWER:` line. Never answer with the example; the run only fills blank / `<Type Answer Here>` lines and ignores example text.
 
 ## Extra findings (`Fix`)

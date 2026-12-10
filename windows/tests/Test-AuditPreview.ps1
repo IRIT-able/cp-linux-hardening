@@ -6,7 +6,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
-       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy'
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -46,6 +46,10 @@ if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'irs-portal-logins.t
 if (@($sens | ForEach-Object { $_.File.Name }) -notcontains 'ftp-list.txt') { throw 'credential list (name : password lines) not found' }
 if (@($sens | ForEach-Object { $_.File.Name }) -contains 'notes.txt') { throw 'plain notes flagged as sensitive' }
 if (-not (Test-AutoQuarantineSensitive $sens[0] @("$t\Users"))) { throw 'login file under an auto root not quarantined' }
+New-Item -ItemType Directory -Force "$t\Finance" | Out-Null; Set-Content "$t\Finance\Accounts Payable 2024.csv" 'vendor,amount'
+$fin = @(Get-SensitiveHits @("$t\Finance")) | Where-Object { $_.File.Name -like 'Accounts*' }
+if (-not $fin) { throw 'accounts file in a share not even reported' }
+if (Test-AutoQuarantineSensitive $fin[0] @("$t\Users", "$t\Finance")) { throw 'business accounts file in a share would be quarantined' }
 if (Test-AutoQuarantineSensitive $sens[0] @("$t\Shares")) { throw 'quarantined outside the auto roots' }
 "login file: quarantined under C:\Users-style root, only reported elsewhere"
 
@@ -155,11 +159,12 @@ if ($all.Count -lt 16) { throw "extras: only $($all.Count) checks" }
 $script:fixed = 0
 $Extras['TestX'] = @{ Label = 'test'; Detect = { 'something' }; Fix = { $script:fixed++ } }
 $Extras['TestY'] = @{ Label = 'test'; Detect = { }; Fix = { $script:fixed += 100 } }
+$Extras['TestZ'] = @{ Label = 'test'; Detect = { throw 'Access is denied' }; Fix = { $script:fixed += 1000 } }
 $Cfg = @{ Fix = @(); ForensicsDone = $true }; $Auto = $false
 Invoke-Extras; if ($script:fixed) { throw 'extras: fixed without being in Fix' }
-$Cfg.Fix = @('TestX', 'TestY'); Invoke-Extras
+$Cfg.Fix = @('TestX', 'TestY', 'TestZ'); Invoke-Extras
 if ($script:fixed -ne 1) { throw "extras: expected only the found + named fix to run, got $($script:fixed)" }
-$Extras.Remove('TestX'); $Extras.Remove('TestY')
+$Extras.Remove('TestX'); $Extras.Remove('TestY'); $Extras.Remove('TestZ')
 $ff = Join-Path $env:TEMP 'cp-prefs-test.js'
 Set-Content $ff "user_pref(`"browser.safebrowsing.malware.enabled`", false);`nuser_pref(`"other.pref`", 1);" -NoNewline
 Set-FirefoxPrefs $ff; $t = Get-Content $ff -Raw; Remove-Item $ff
@@ -170,6 +175,30 @@ if ((Get-AutoAnswer "Decode the rot13 message in $fd\r.txt") -ne 'secret message
 if ((Get-AutoAnswer "Decode the URL-encoded text in $fd\u.txt") -ne 'secret message!') { throw 'url' }
 if (-not (Get-AutoAnswer "Who owns the file $fd\o.txt?")) { throw 'owner' }
 if (Get-AutoAnswer "What does $fd\r.txt say? Decode it.") { throw 'rot13 used without the question naming it' }
+Set-Content "$fd\e.txt" '' -NoNewline
+if (Get-AutoAnswer "Decode the base64 message in $fd\e.txt") { throw 'empty file answered' }   # must not throw either
+[IO.File]::WriteAllBytes("$fd\g.txt", [byte[]](0x25, 0x30, 0x31, 0x25, 0x46, 0x46))   # %01%FF
+if (Get-AutoAnswer "Decode the URL-encoded text in $fd\g.txt") { throw 'non-printable URL decode answered' }
+Set-Content "$fd\b.txt" 'c2VjcmV0' -NoNewline
+if ((Get-AutoAnswer "Decode the note the owner of the company left in $fd\b.txt") -ne 'secret') { throw 'owner check ran before decode' }
+if (Get-AutoAnswer "What URL does the script in $fd\u.txt contact?") { throw 'bare word URL triggered a decode' }
+# Real CyberPatriot hash questions: RIPEMD-160 / SHA-512 (Windows PowerShell 5.1 Get-FileHash has both).
+$want = (Get-FileHash "$fd\o.txt" -Algorithm RIPEMD160).Hash.ToLower()
+if ((Get-AutoAnswer "What is the RIPEMD-160 sum of $fd\o.txt?") -ne $want) { throw 'RIPEMD-160 not answered' }
+if ((Get-AutoAnswer "What is the SHA512 hash of $fd\o.txt?") -ne (Get-FileHash "$fd\o.txt" -Algorithm SHA512).Hash.ToLower()) { throw 'SHA-512 not answered' }
+# Only a file name in the question ("the RIPEMD-160 sum of nina.jpg"): found when it is the only file with that name.
+$rr = Join-Path $env:SystemDrive\ 'cp-fq-roots'; Remove-Item $rr -Recurse -Force -ErrorAction SilentlyContinue   # not under %TEMP%: AppData is never searched
+function Get-ScanRoots { @($rr) }
+New-Item -ItemType Directory -Force "$rr\Users\nina\Pictures", "$rr\a", "$rr\b" | Out-Null
+Set-Content "$rr\Users\nina\Pictures\nina.jpg" 'img' -NoNewline; Set-Content "$rr\a\dup.txt" '1'; Set-Content "$rr\b\dup.txt" '2'
+if ((Get-AutoAnswer 'What is the MD5 hash of nina.jpg?') -ne (Get-FileHash "$rr\Users\nina\Pictures\nina.jpg" -Algorithm MD5).Hash.ToLower()) { throw 'bare file name not found' }
+if (Get-AutoAnswer 'What is the MD5 hash of dup.txt?') { throw 'ambiguous bare file name was guessed' }
+Remove-Item $rr -Recurse -Force
+# Share questions: name vs path, and never when the share only holds the file to hash.
+function Get-NonDefaultShares { @([pscustomobject]@{ Name = 'Plots$'; Path = 'C:\Projects\Archive' }) }
+if ((Get-AutoAnswer 'One folder is shared with Everyone: Full Control under a hidden share name. What is the share name?') -ne 'Plots$') { throw 'share name' }
+if ((Get-AutoAnswer 'What is the absolute path of the directory that is being shared over the network?') -ne 'C:\Projects\Archive') { throw 'share path' }
+if ((Get-AutoAnswer "What is the SHA-256 hash of the file in the shared folder $fd\o.txt?") -ne (Get-FileHash "$fd\o.txt" -Algorithm SHA256).Hash.ToLower()) { throw 'hash question answered with a share' }
 Remove-Item $fd -Recurse -Force
 "extras: Fix gate, Firefox prefs, rot13 / url / owner answers ok"
 

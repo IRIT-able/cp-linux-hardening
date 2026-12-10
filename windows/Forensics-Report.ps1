@@ -42,7 +42,7 @@ function Get-Owner($p) { (Get-Acl -LiteralPath $p).Owner }
 function Show-File($f, [switch]$Hashes) {
     W "    FILE  $($f.FullName)"
     W "          size $($f.Length) bytes | created $($f.CreationTime) | modified $($f.LastWriteTime) | owner $(Get-Owner $f.FullName)"
-    if ($Hashes) { foreach ($a in 'MD5', 'SHA1', 'SHA256') { W ("          {0,-6} {1}" -f $a, (Get-FileHash -LiteralPath $f.FullName -Algorithm $a).Hash) } }
+    if ($Hashes) { foreach ($a in 'MD5', 'SHA1', 'SHA256', 'SHA384', 'SHA512', 'RIPEMD160') { W ("          {0,-6} {1}" -f $a, (Get-FileHash -LiteralPath $f.FullName -Algorithm $a).Hash) } }
     # Small text files: show the contents and decode anything encoded in them (questions like "decode the message in notes.txt").
     if ($f.Length -lt 20KB -and $f.Extension -match '^\.(txt|log|csv|ini|cfg|conf|xml|json|md|cmd|bat|ps1|vbs|html?)$') {
         $body = Get-Content -LiteralPath $f.FullName -Raw
@@ -86,7 +86,7 @@ foreach ($q in $questions) {
     $text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { W "  $_" }
     W ''; W '  EVIDENCE'
     $body = Get-QuestionText $text   # no ANSWER lines, no example answer (its hash would send a whole-drive search)
-    $wantHash = $body -match '(?i)\b(hash|md5|sha-?1|sha-?256)\b'
+    $wantHash = $body -match '(?i)\b(hash|sum|checksum|md5|sha-?1|sha-?256|sha-?384|sha-?512|ripemd-?160)\b'
 
     # Files the question names: quoted text and anything that looks like name.ext
     $names = @([regex]::Matches($body, '"([^"]{2,80})"|''([^'']{2,80})''|\b([\w\-]+\.[A-Za-z][A-Za-z0-9]{1,4})\b') |
@@ -181,7 +181,7 @@ $extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'
 if (Test-Path $extras) {
     . $extras
     W "Extra findings (fixed only when the name is in the config's Fix list):"
-    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
+    foreach ($f in Get-ExtraFindings) { if ($f.Error) { W "  [$($f.Name)] (could not check: $($f.Error))" }; foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
 }
 W 'Services not from Windows (unknown names can be backdoors):'
 Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |

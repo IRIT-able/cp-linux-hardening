@@ -35,7 +35,7 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 $Toolkit = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'
 if (-not (Test-Path $Toolkit)) { Write-Host "CyberPatriot-Toolkit.ps1 must be in the same folder as this script ($PSScriptRoot)." -ForegroundColor Red; Read-Host; exit 1 }
 . $Toolkit
-. (Join-Path $PSScriptRoot 'CP-Extras.ps1')   # extra findings: shown always, fixed only when named in the config's Fix list
+$extras = Join-Path $PSScriptRoot 'CP-Extras.ps1'; if (Test-Path $extras) { . $extras } else { Write-Host 'CP-Extras.ps1 missing - extra findings skipped (download the scripts again)' -ForegroundColor Yellow }   # extra findings: shown always, fixed only when named in the config's Fix list
 
 # No options given: a menu, so nothing long has to be typed on the VM.
 if ($NoOptions) {
@@ -146,7 +146,7 @@ if ($Audit) {
     $rows | Where-Object { $_.Scripts.Count -and $_.Flag -eq '!!' } | ForEach-Object { Warn "Would be killed: listener $($_.Name) on port $($_.Port) (pid $($_.ProcId)) running $($_.Scripts -join ', '); its launcher and script would be removed" }
     Show-Listeners 1 0 $rows
     Head 'Extra findings (fixed only when the name is in the config''s Fix list)'
-    foreach ($f in Get-ExtraFindings) { foreach ($l in $f.Found) { Warn "Extra finding [$($f.Name)$(if ($f.Name -in @($Cfg.Fix)) { ' - in Fix, would be fixed' })] $($f.Label): $l" } }
+    if (Get-Command Get-ExtraFindings -ErrorAction SilentlyContinue) { foreach ($f in Get-ExtraFindings) { if ($f.Error) { Warn "Extra finding $($f.Name): could not check ($($f.Error))" }; foreach ($l in $f.Found) { Warn "Extra finding [$($f.Name)$(if ($f.Name -in @($Cfg.Fix)) { ' - in Fix, would be fixed' })] $($f.Label): $l" } } }
     $Cfg.ForensicsDone = $saved
     Head 'Done'
     Info "Read every [!] line above against the README. Log: $Log"
@@ -198,7 +198,7 @@ Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSo
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }
 Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
-Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras }
+if (Get-Command Invoke-Extras -ErrorAction SilentlyContinue) { Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras } }
 if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }

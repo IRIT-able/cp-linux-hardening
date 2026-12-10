@@ -51,6 +51,10 @@
     # Only blank / <Type Answer Here> ANSWER lines are filled; an example answer above them is left alone.
     ForensicsAnswers = @{}   # e.g. @{ 1 = 'Drawings$'; 2 = 'PlotterQueueHelper'; 3 = @('flint', 'mallory') }  (array = one per ANSWER line)
 
+    # README says the guest account must stay enabled (rare): keep Guest enabled and able to log on at this machine.
+    KeepGuest = $false
+
+    # README requires Internet Explorer: put 'Internet Explorer' in RequiredApps; its Windows feature is then kept (and turned on).
     # ---- Extra findings (CP-Extras.ps1): always SHOWN by Forensics-Report and -Audit, FIXED only when named here ----
     # Add a name only when the summary/audit shows that finding and the README does not need it:
     #   PrivGroups       remove members of Backup Operators, Power Users, Remote Management Users, ... (keeps Groups below)
