@@ -6,7 +6,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
-       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots'
+       'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots', 'Test-SharingNeeded'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache'
@@ -201,6 +201,17 @@ if ((Get-AutoAnswer 'What is the absolute path of the directory that is being sh
 if ((Get-AutoAnswer "What is the SHA-256 hash of the file in the shared folder $fd\o.txt?") -ne (Get-FileHash "$fd\o.txt" -Algorithm SHA256).Hash.ToLower()) { throw 'hash question answered with a share' }
 Remove-Item $fd -Recurse -Force
 "extras: Fix gate, Firefox prefs, rot13 / url / owner answers ok"
+
+# FileSharing = 'off' must not stop the Server service when the README needs file or printer sharing.
+foreach ($need in @(@{ CriticalServices = @('SMB') }, @{ CriticalServices = @('File and Printer Sharing') }, @{ CriticalServices = @('SMB file shares') },
+                   @{ CriticalServices = @('Server') }, @{ CriticalServices = @('LanmanServer') }, @{ CriticalServices = @('Print') }, @{ CriticalServices = @('Spooler') },
+                   @{ CriticalServices = @(); Shares = @(@{ Name = 'Data'; Path = 'C:\Data' }) })) {
+    if (-not (Test-SharingNeeded $need)) { throw "sharing guard missed: $($need | ConvertTo-Json -Compress)" }
+}
+foreach ($free in @(@{ CriticalServices = @('RDP', 'IIS') }, @{ CriticalServices = @(); Shares = @() }, @{ CriticalServices = @('DNS Server') })) {
+    if (Test-SharingNeeded $free) { throw "sharing guard tripped without a reason: $($free | ConvertTo-Json -Compress)" }
+}
+"sharing guard: SMB / file+printer sharing / Server / print / spooler / README share keep the Server service"
 
 'ALL CHECKS PASSED'
 

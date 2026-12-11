@@ -729,6 +729,8 @@ function Set-Services {
         if ($stopping) { Start-Sleep -Milliseconds 500 }
     }
     foreach ($n in $stopping) { Stop-Service $n -Force -ErrorAction SilentlyContinue; $st = (Get-Service $n -ErrorAction SilentlyContinue).Status; if ($st -and $st -ne 'Stopped') { Warn "Service $n is disabled but still $st" } }
+    # FTP server installed but not needed: its service is off now; anonymous logon goes off too.
+    if ((Get-Service ftpsvc -ErrorAction SilentlyContinue) -and 'ftpsvc' -notin $GoodServices) { Disable-FtpAnonymous | Out-Null }
     Head 'Remote management / polling agents (README: company uses none)'
     Select-Items (Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
@@ -1625,6 +1627,12 @@ function Protect-Service($s) {
     }
 }
 
+# $true when the config needs the Server service: a README share, or a critical service that is file or printer
+# sharing (stopping LanmanServer also ends printer sharing, so printing / the spooler count too).
+function Test-SharingNeeded($C) {
+    [bool](@($C.Shares | Where-Object { $_ }).Count -or (@($C.CriticalServices) -match '(?i)smb|file.*shar|printer.*shar|lanmanserver|^server$|spool|print'))
+}
+
 function Use-CpConfig($Path) {
     $c = Import-PowerShellDataFile -LiteralPath $Path -ErrorAction Stop
     $d = @{
@@ -1658,7 +1666,7 @@ function Use-CpConfig($Path) {
         '^(leave|$)' { 'leave'; break }
         default { Warn "config: FileSharing '$_' is not required / off / leave - leaving file sharing as it is"; 'leave' }
     }
-    if ($d.FileSharing -eq 'off' -and ($d.Shares.Count -or @($d.CriticalServices) -match '^(smb|file sharing|file server|LanmanServer)$')) {
+    if ($d.FileSharing -eq 'off' -and (Test-SharingNeeded $d)) {
         Warn "config: FileSharing = 'off' but Shares / CriticalServices need SMB - keeping file sharing"; $d.FileSharing = 'leave'
     }
     $script:Cfg = $d; $script:CfgPath = "$Path"
@@ -1719,7 +1727,10 @@ $CodeExt = '.exe', '.com', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.jar'
 $GamePattern = 'minesweeper|solitaire|freecell|pinball|space ?cadet|mahjong|\bchess|\bcheckers\b|backgammon|sudoku|tetris|pac-?man|\bdoom\b|\bquake\b|freeciv|\bgames?\b|' +
     '\bsteam(apps|library)?\b|epic ?games|\bitch(\.io)?\b|gog ?galaxy|battle\.net|riot ?games|valorant|league of legends|fortnite|minecraft|roblox|' +
     'among ?us|terraria|stardew|counter-?strike|\bcs ?go\b|\bgta\b|candy ?crush|angry birds|plants vs|bejeweled|zuma|supertux|wesnoth|openttd|nethack|' +
-    '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy'
+    '\bpong\b|asteroids|space invaders|\b2048\b|\bfruit ninja|\bcivilization\b|clash of clans|\bhearts\b|\bflappy|' +
+    # Casual/portable games dropped in Downloads or Desktop folders.
+    'bubble ?(pop|shooter|blast|witch|bobble)|\bjigsaw\b|\barcade\b|\bpoker\b|blackjack|\bcasino\b|\bslot ?machine|\bpinochle\b|' +
+    '\bmatch ?3\b|zombie|\bsnake ?game|word ?search|crossword|\bpuzzle ?(quest|game|league)|racing ?(legends|game|rivals)|\bkart\b'
 $RemoteToolPattern = 'teamviewer|anydesk|tightvnc|realvnc|ultravnc|\bvnc|ammyy|radmin|remote utilities|rustdesk|splashtop|logmein|screenconnect|' +
     '\bhfs\b|http file server|netcat|ncat|\bnc(64)?\.exe'
 $DefaultProgramDirs = '^(Common Files|Internet Explorer|Microsoft.*|ModifiableWindowsApps|MSBuild|Reference Assemblies|Windows.*|Uninstall Information|' +
@@ -2101,17 +2112,27 @@ function Set-DnsHardening {
     }
 }
 
+# Anonymous FTP logon off at the site defaults and on every FTP site. Also when FTP is not needed and its service is
+# disabled: an installed FTP server that allows anonymous logon is still a finding. Returns the FTP site names.
+function Disable-FtpAnonymous {
+    if (-not (Test-Path $AppCmd)) { return @() }
+    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
+    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    foreach ($s in $sites) {
+        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
+    }
+    $sites
+}
+
 # FTP the README needs: keep it running, but only named accounts may log on (anonymous off, basic on), on every FTP site.
 function Set-FtpSecurity {
     if (-not (Test-Path $AppCmd)) { Warn 'FTP is critical but IIS (appcmd.exe) is missing'; return }
     sc.exe config ftpsvc start= auto | Out-Null; Start-Service ftpsvc -ErrorAction SilentlyContinue
     if ((Get-Service ftpsvc -ErrorAction SilentlyContinue).Status -eq 'Running') { Ok 'FTP service (ftpsvc) automatic and running' } else { Warn 'ftpsvc is not running - check services.msc' }
     Enable-NetFirewallRule -DisplayGroup 'FTP Server' -ErrorAction SilentlyContinue
-    Invoke-AppCmd 'FTP site defaults: anonymous logon off' set config /section:system.applicationHost/sites '/siteDefaults.ftpServer.security.authentication.anonymousAuthentication.enabled:false' /commit:apphost
-    $sites = @(& $AppCmd list site | ForEach-Object { if ($_ -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+    $sites = Disable-FtpAnonymous
     if (-not $sites) { Info 'No FTP site found in IIS' }
     foreach ($s in $sites) {
-        Invoke-AppCmd "FTP site '$s': anonymous logon off" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.anonymousAuthentication.enabled:false" /commit:apphost
         Invoke-AppCmd "FTP site '$s': basic (named account) logon on" set config /section:system.applicationHost/sites "/[name='$s'].ftpServer.security.authentication.basicAuthentication.enabled:true" /commit:apphost
         Info "FTP site '$s' authorization rules: $((& $AppCmd list config "$s" /section:system.ftpServer/security/authorization) -join ' ')"
     }
