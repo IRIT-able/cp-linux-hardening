@@ -118,7 +118,7 @@ if ($Audit) {
     Get-SuspectServices | ForEach-Object { Warn "Would be removed: service $($_.Name) ($($_.DisplayName)) -> $($_.PathName)" }
     Show-UnsignedServices
     Head 'Shares'
-    Get-SmbShare | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
+    @(try { Get-SmbShare -ErrorAction Stop } catch { }) | Where-Object { $_.Name -notmatch $KeepShares } | ForEach-Object { Warn "Would be removed: share $($_.Name) -> $($_.Path)" }
     # Same decisions as the run (shared functions in the toolkit). Forensics evidence often lives here: answer first.
     Head 'Built-in accounts and logon'
     Get-LocalUser | Where-Object { $_.SID.Value -match '-(500|501)$' -and $_.Enabled } | ForEach-Object { Warn "Would be disabled: built-in account $($_.Name)" }
@@ -193,6 +193,7 @@ Step 'User rights' { if ($IisCritical) { Set-UserRightsIIS } else { Set-UserRigh
 Step 'Security options' { Set-SecurityOptions }
 Step 'Firewall, Defender, auditing' { Set-Protection }
 Step 'Remote Desktop' { Set-ReadmeRdp }
+Step 'File sharing' { Set-FileSharing $Cfg.FileSharing }
 Step 'Services' { Set-Services }
 Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSoftware }
 Step 'Prohibited files (whole drive)' { Find-BadFiles }

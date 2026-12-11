@@ -183,6 +183,15 @@ if (Test-Path $extras) {
     W "Extra findings (fixed only when the name is in the config's Fix list):"
     foreach ($f in Get-ExtraFindings) { if ($f.Error) { W "  [$($f.Name)] (could not check: $($f.Error))" }; foreach ($l in $f.Found) { W "  [$($f.Name)] $l" } }
 }
+# The README names the programs the business needs; anything else listed here (archivers, games, P2P, remote tools) may be prohibited.
+W 'Installed programs (non-Microsoft; Edge/OneDrive/Teams/Office-style Microsoft apps kept):'
+$uk = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') +
+      @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } |
+        ForEach-Object { "Registry::HKEY_USERS\$($_.PSChildName)\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" })
+Get-ItemProperty $uk -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 -and -not $_.ParentKeyName -and
+                   ("$($_.Publisher)" -notmatch '^Microsoft' -or $_.DisplayName -match 'Edge|OneDrive|Teams|Office|365|Skype|Visual Studio Code') } |
+    Sort-Object DisplayName, DisplayVersion -Unique | ForEach-Object { W ("  {0,-50} {1,-18} {2}" -f $_.DisplayName, $_.DisplayVersion, $_.Publisher) }
 W 'Services not from Windows (unknown names can be backdoors):'
 Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |
     ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }

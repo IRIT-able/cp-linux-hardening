@@ -17,6 +17,10 @@
     # ---- Remote Desktop: 'required', 'off', or 'leave' (set to 'required' automatically when RDP is critical) ----
     RemoteDesktop = 'leave'
 
+    # ---- File sharing: 'off' when the README says nothing is shared ("does not use file sharing", "nobody should
+    # browse its folders from another PC") - stops and disables the Server service. 'leave' otherwise. ----
+    FileSharing = 'leave'
+
     # ---- README: software that must stay. Part of the name as it appears in Settings > Apps is enough. ----
     # Anything listed here is never uninstalled or quarantined, even if it looks like a hacking tool (Wireshark, Nmap).
     RequiredApps = @('Google Chrome', 'Notepad++', 'LibreOffice', 'Thunderbird', '7-Zip')
