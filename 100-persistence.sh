@@ -162,7 +162,7 @@ for f in "${RC[@]}"; do
   while IFS= read -r l; do report "$f: PATH starts somewhere unusual: $l"; done < <(grep -En '^[[:space:]]*(export[[:space:]]+)?PATH=["'\'']?(/tmp|/var/tmp|/dev/shm|\.[:/])' "$f")
   [[ ${PERSIST_FIX,,} == no ]] && continue
   is_protected_path "$f" && continue
-  HIJACK_RE='^[[:space:]]*alias[[:space:]]+(sudo|su|passwd|ssh)=|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)'
+  HIJACK_RE='^[[:space:]]*alias[[:space:]]+(sudo|su|passwd|ssh)=|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)|^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)'
   # A profile.d script from no package that hijacks sudo/su or puts a temp/hidden directory first in PATH:
   # removed whole (a copy is kept in the backup folder). Elsewhere only the offending lines are commented out.
   if [[ $f == /etc/profile.d/* ]] && ! owned "$f" && grep -Eq "$HIJACK_RE" "$f"; then
@@ -249,10 +249,43 @@ for f in /etc/ld.so.conf.d/*.conf; do
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# Drop-in directories a boot, network, sleep, log or login event runs. Stock files belong to a package.
+# A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
+for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
+         /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
+         /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
+         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc; do
+  [[ -f $f ]] || continue
+  owned "$f" && continue
+  is_protected_path "$f" && continue
+  report "hook script from no package (runs on a boot, network, sleep, log or login event): $f"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove hook script $f"
+  elif forensics_gate "remove $f"; then fix "remove hook script $f (from no package; copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
+done
+for f in /etc/modprobe.d/*.conf; do [[ -f $f ]] && hook_case "modprobe command" "$f" '^[[:space:]]*(install|remove)[[:space:]]'; done
+# LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
+# commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.
+for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout \
+         /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do
+  [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
+done
 # A line in the skeleton home that runs a program from no package is copied into every new account.
 for f in /etc/skel/.[!.]* /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_profile; do
   [[ -f $f ]] && hook_case "skeleton startup" "$f" '.'
 done
+if command -v getcap >/dev/null 2>&1; then
+  while IFS= read -r line; do
+    capfile=${line%% *}
+    [[ -f $capfile ]] || continue
+    owned "$capfile" && continue
+    is_protected_path "$capfile" && continue
+    report "file capability on a program from no package: $line"
+    [[ ${HOOK_FIX,,} == no ]] && continue
+    if ! is_apply; then would "remove the file capability on $capfile"
+    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile (from no package)" setcap -r -- "$capfile"; fi
+  done < <(getcap -r /usr /opt /home /var /tmp /srv 2>/dev/null || true)
+fi
 # Desktop autostart entries (system-wide and per user) run at every graphical sign-in.
 for f in /etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desktop /root/.config/autostart/*.desktop; do
   [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue

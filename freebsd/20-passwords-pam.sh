@@ -98,7 +98,17 @@ pam_permit_off() { # file: comment out "auth sufficient pam_permit.so" lines
 }
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue
-  grep -nE '^[^#]*pam_exec\.so' "$f" | while IFS= read -r l; do report "$f runs a program at login: $l"; done
+  while IFS= read -r l; do
+    prog=$(grep -oE 'pam_exec\.so.*' <<<"$l" | tr ' ' '\n' | grep -m1 '^/')
+    [[ -n $prog ]] || { report "$f runs a program at login: $l"; continue; }
+    is_pkg_file "$prog" && continue
+    report "$f runs $prog through pam_exec (belongs to no package): $l"
+    if [[ ${PERSIST_FIX,,} == no ]]; then continue; fi
+    if ! is_apply; then would "$f: comment out the pam_exec line for $prog"
+    elif forensics_gate "edit $f"; then
+      fix "$f: comment out the pam_exec line for $prog" safe_sed "$f" pam_sane "\\|^[^#]*pam_exec\\.so.*$(sed 's/[][\.|*^$/]/\\&/g' <<<"$prog")| s|^|# disabled by cp scripts: |"
+    fi
+  done < <(grep -E '^[^#]*pam_exec\.so' "$f")
   grep -nE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_(permit|rootok)\.so' "$f" | while IFS= read -r l; do
     case $(basename "$f"):$l in
       su:*pam_rootok*) ;;

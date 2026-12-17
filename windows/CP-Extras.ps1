@@ -487,6 +487,37 @@ $Extras = [ordered]@{
         Detect = { $v = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' -Name ExecutionPolicy -ErrorAction SilentlyContinue).ExecutionPolicy; if ($v -match '(?i)^(Bypass|Unrestricted)$') { "ExecutionPolicy = $v" } }
         Fix    = { Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell' -Name ExecutionPolicy -Value RemoteSigned -Type String; Ok 'PowerShell execution policy set to RemoteSigned' }
     }
+    AeDebug = @{
+        Label  = 'AeDebug Debugger is not a Windows post-mortem debugger (vsjitdebugger, drwtsn32 or WerFault)'
+        Detect = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') {
+                $d = (Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger
+                if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { "$k = $d" } } }
+        Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') {
+                $d = (Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger
+                if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { Remove-ItemProperty $k -Name Debugger -Force; Ok "Removed AeDebug Debugger at $k" } } }
+    }
+    PrintProcessors = @{
+        Label  = 'A print processor whose driver is not winprint.dll'
+        Detect = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem (Join-Path $_.PSPath 'Print Processors') -ErrorAction SilentlyContinue | ForEach-Object {
+                    $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+                    if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { "$($_.PSChildName) -> $d" } } } }
+        Fix    = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' -ErrorAction SilentlyContinue | ForEach-Object {
+                Get-ChildItem (Join-Path $_.PSPath 'Print Processors') -ErrorAction SilentlyContinue | ForEach-Object {
+                    $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+                    if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed print processor $($_.PSChildName) ($d)" } } } }
+    }
+    VerifierDlls = @{
+        Label  = 'Image File Execution Options VerifierDlls (a DLL loaded into that program; Windows sets none)'
+        Detect = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+                Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+                    $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
+                    if ($v) { "$($_.PSChildName) -> $v" } } } }
+        Fix    = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+                Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+                    if ((Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls) {
+                        Remove-ItemProperty $_.PSPath -Name VerifierDlls -Force; Ok "Removed VerifierDlls on $($_.PSChildName)" } } } }
+    }
 }
 
 # Well-known public root CAs and Windows' own roots (anything else in Root is worth a look).

@@ -336,7 +336,53 @@ akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2}')
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
 fi
-for f in /usr/local/etc/libmap.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && report "libmap file from no package: $f: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"; done
+for f in /usr/local/etc/libmap.d/* /etc/libmap.d/*; do
+  [[ -f $f ]] || continue
+  is_pkg_file "$f" && continue
+  is_protected_path "$f" && continue
+  report "libmap file from no package: $f: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove libmap file $f (from no package)"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove libmap file $f (from no package; copy in the backup folder)" rm -f -- "$f"; fi
+done
+for f in /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
+  [[ -f $f ]] || continue
+  is_pkg_file "$f" && continue
+  is_protected_path "$f" && continue
+  # The log path is an unpackaged file too, and it is the first path on the line. Only an executable counts.
+  hit=""
+  while read -r p; do
+    [[ -n $p && -f $p && -x $p ]] || continue
+    is_pkg_file "$p" && continue
+    is_protected_path "$p" && continue
+    hit=$p
+    break
+  done < <(progs_in "$(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')")
+  [[ -n $hit ]] || continue
+  report "newsyslog file from no package runs $hit: $f"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove newsyslog file $f (runs $hit, from no package)"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove newsyslog file $f (runs $hit; copy in the backup folder)" rm -f -- "$f"; fi
+done
+if [[ -f /etc/hosts.allow ]]; then
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || continue
+    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/hosts.allow runs $p (from no package): $l"
+    elif ! is_apply; then would "comment out in /etc/hosts.allow: $l"
+    elif forensics_gate "edit /etc/hosts.allow"; then fix "/etc/hosts.allow: comment out '$l' ($p is from no package)" hook_comment /etc/hosts.allow; fi
+  done < <(grep -E '^[^#]*(twist|spawn)' /etc/hosts.allow)
+  # Stock FreeBSD hosts.allow starts with "ALL : ALL : allow" so the example rules below it stay inactive.
+  # Commenting that line turns tcp-wrappers' default into deny. Leave it.
+fi
+if [[ -f /etc/login.access ]]; then
+  if grep -Eq '^[[:space:]]*\+[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL' /etc/login.access; then
+    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/login.access grants + : ALL : ALL"
+    elif ! is_apply; then would "comment out + : ALL : ALL in /etc/login.access"
+    elif forensics_gate "edit /etc/login.access"; then
+      fix "/etc/login.access: comment out + : ALL : ALL" safe_sed /etc/login.access true 's|^[[:space:]]*\+[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL|# disabled by cp scripts: &|'
+    fi
+  fi
+fi
 grep -nE 'LD_PRELOAD|LD_LIBRARY_PATH|LD_32_PRELOAD' /etc/login.conf 2>/dev/null | while IFS= read -r l; do report "/etc/login.conf sets a loader variable: $l"; done
 for f in "${SHELL_RC[@]}"; do grep -nE '^[^#]*(LD_PRELOAD|LD_LIBRARY_PATH)' "$f" 2>/dev/null | while IFS= read -r l; do report "$f: $l"; done; done
 while IFS= read -r l; do report "/etc/hosts redirects a well-known site: $l"; done < <(

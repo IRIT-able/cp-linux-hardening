@@ -1143,6 +1143,32 @@ function Get-IfeoDebuggers {
     Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue |
         ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d -and "$d" -notmatch 'CyberPatriot|CCSClient|Bluefire') { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = "$d" } } }
 }
+# AeDebug Debugger is the post-mortem debugger. Windows uses vsjitdebugger, drwtsn32 or WerFault.
+# Anything else is a program registered to run when a process crashes.
+function Get-AeDebugHijacks {
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') {
+        $d = (Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger
+        if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { [pscustomobject]@{ Path = $k; Debugger = "$d" } }
+    }
+}
+# Print processors other than winprint.dll are loaded by the print spooler.
+function Get-ForeignPrintProcessors {
+    Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem (Join-Path $_.PSPath 'Print Processors') -ErrorAction SilentlyContinue | ForEach-Object {
+            $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
+            if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { [pscustomobject]@{ Path = $_.PSPath; Name = $_.PSChildName; Driver = "$d" } }
+        }
+    }
+}
+# VerifierDlls under Image File Execution Options names a DLL loaded into that program. Windows sets none.
+function Get-VerifierDlls {
+    foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+        Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
+            $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
+            if ($v) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Dlls = "$v" } }
+        }
+    }
+}
 # Real attack = a shell copied over the accessibility tool. (Magnify/Narrator are ScreenMagnifier/SR internally - fine.)
 function Get-AccessibilityFakes {
     foreach ($exe in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch') {
@@ -1194,6 +1220,16 @@ function Invoke-Review {
     Select-Items (Get-IfeoDebuggers) { "$($_.Exe) -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
         Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed IFEO debugger on $($_.Exe) -> $($_.Debugger)"
         Remove-LaunchTarget $_.Debugger -ScriptsOnly
+    }
+    Head 'AeDebug debugger, print processors, and verifier DLLs'
+    Select-Items (Get-AeDebugHijacks) { "AeDebug -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
+        Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed AeDebug Debugger (it was not a Windows post-mortem debugger)"
+    }
+    Select-Items (Get-ForeignPrintProcessors) { "Print processor $($_.Name) -> $($_.Driver)" } { CanDestroy } | ForEach-Object {
+        Remove-Item $_.Path -Recurse -Force; Ok "Removed print processor $($_.Name) ($($_.Driver))"
+    }
+    Select-Items (Get-VerifierDlls) { "VerifierDlls on $($_.Exe) -> $($_.Dlls)" } { CanDestroy } | ForEach-Object {
+        Remove-ItemProperty $_.Path -Name VerifierDlls; Ok "Removed VerifierDlls on $($_.Exe)"
     }
     Head 'Accessibility tools replaced by a shell (sethc, utilman, osk...)'
     foreach ($f in @(Get-AccessibilityFakes)) {

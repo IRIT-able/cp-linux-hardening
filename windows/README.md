@@ -51,7 +51,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 
 ## Extra findings (opt-in fixes)
 
-`CP-Extras.ps1` checks 34 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
+`CP-Extras.ps1` checks 49 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
 
 | Name | What it finds (and what the fix does) |
 |---|---|
@@ -88,6 +88,21 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
+| `AdDescription` | A domain account description that contains a password (the description is cleared) |
+| `TimeProvider` | A Windows Time provider DLL that is not the Windows time DLL (the provider is removed) |
+| `DsrmLogon` | The Directory Services Restore Mode administrator can sign in over the network (turned off) |
+| `DnsBlockList` | The DNS global query block list is off (turned on) |
+| `ServiceFailure` | A service runs a command when it fails (the failure command is removed) |
+| `PrintMonitor` | A print monitor whose driver is not a Windows print monitor (the key is removed) |
+| `CmdAutoRun` | Command Prompt runs a script before every command (AutoRun is removed) |
+| `ActiveSetup` | Active Setup runs a program from outside Windows for every user who signs in (the component is removed) |
+| `RogueWsus` | Windows Update is pointed at a configured update server (the server is cleared) |
+| `GppHistory` | A cached Group Policy preference still holds an encrypted password (the file is removed) |
+| `AdminSshKey` | An SSH key in the administrators authorized-keys file is not a local account (that key is removed) |
+| `PsPolicy` | Group Policy sets the PowerShell execution policy to Bypass or Unrestricted (set to RemoteSigned) |
+| `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
+| `PrintProcessors` | A print processor whose driver is not winprint.dll (the key is removed). The main review removes it too |
+| `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
 
 ## Run order
 
@@ -200,7 +215,7 @@ Directory writes that need Domain or Enterprise Admins (a GPO's version number, 
 
 A real question file starts with an instructions block that shows an example question with its own `ANSWER:` lines (one of them blank), then a line of `=====`, then the scored question. Only the part below that line is read, filled in or counted as unanswered.
 
-`CP-Extras.ps1` checks 34 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
+`CP-Extras.ps1` checks 49 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
 
 | Name | What it finds (and what the fix does) |
 |---|---|
@@ -237,3 +252,18 @@ A real question file starts with an instructions block that shows an example que
 | `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
+| `AdDescription` | A domain account description that contains a password (the description is cleared) |
+| `TimeProvider` | A Windows Time provider DLL that is not the Windows time DLL (the provider is removed) |
+| `DsrmLogon` | The Directory Services Restore Mode administrator can sign in over the network (turned off) |
+| `DnsBlockList` | The DNS global query block list is off (turned on) |
+| `ServiceFailure` | A service runs a command when it fails (the failure command is removed) |
+| `PrintMonitor` | A print monitor whose driver is not a Windows print monitor (the key is removed) |
+| `CmdAutoRun` | Command Prompt runs a script before every command (AutoRun is removed) |
+| `ActiveSetup` | Active Setup runs a program from outside Windows for every user who signs in (the component is removed) |
+| `RogueWsus` | Windows Update is pointed at a configured update server (the server is cleared) |
+| `GppHistory` | A cached Group Policy preference still holds an encrypted password (the file is removed) |
+| `AdminSshKey` | An SSH key in the administrators authorized-keys file is not a local account (that key is removed) |
+| `PsPolicy` | Group Policy sets the PowerShell execution policy to Bypass or Unrestricted (set to RemoteSigned) |
+| `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
+| `PrintProcessors` | A print processor whose driver is not winprint.dll (the key is removed). The main review removes it too |
+| `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
