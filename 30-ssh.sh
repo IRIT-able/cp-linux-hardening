@@ -74,6 +74,28 @@ if [[ -z $bad ]]; then ok "AuthorizedKeysFile uses only the users' own .ssh/auth
 elif [[ ${SSH_EXTRA,,} == no ]]; then report "AuthorizedKeysFile has an extra location: $bad"
 else fix "AuthorizedKeysFile back to the default (extra key location: $bad)" akf_fix && is_apply && RELOAD=1; fi
 
+# AuthorizedKeysCommand that runs a program no package installed asks an unknown helper for login keys.
+section "AuthorizedKeysCommand"
+akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2; exit}')
+akc_prog=${akc%% *}
+if [[ -z $akc || $akc == none ]]; then ok "AuthorizedKeysCommand is none"
+elif [[ -n $akc_prog && -e $akc_prog ]] && is_pkg_file "$akc_prog"; then ok "AuthorizedKeysCommand runs $akc_prog (package $(pkg_owner "$akc_prog"))"
+else
+  report "AuthorizedKeysCommand runs ${akc_prog:-$akc}, which no package installed"
+  akc_fix() {
+    local f t
+    for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
+      [[ -f $f ]] || continue
+      grep -Eiq '^[[:space:]]*AuthorizedKeysCommand' "$f" || continue
+      backup_file "$f"; t=$(mktemp) || return 1
+      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysCommand edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
+  }
+  if [[ ${SSH_EXTRA,,} == no ]]; then :
+  else fix "comment out AuthorizedKeysCommand ${akc_prog:-$akc} (from no package)" akc_fix && is_apply && RELOAD=1; fi
+fi
+
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"
   sed -n '/^[[:space:]]*[Mm]atch[[:space:]]/,$p' "$CFG" | sed 's/^/      /' | tee -a "$CP_LOG"

@@ -517,6 +517,25 @@ for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.
   show mysql "$F" local-infile "0"
   show mysql "$F" skip-grant-tables "must NOT be present"
 done
+# root@'%' (and the same class) lets the database administrator log in from any host.
+if command -v mysql >/dev/null && { is_protected_service mysql || systemctl is-active --quiet mysql 2>/dev/null || systemctl is-active --quiet mariadb 2>/dev/null; }; then
+  mysql_bad=$(mysql -N -B -e "SELECT CONCAT(user,'@',host) FROM mysql.user WHERE (user='root' AND host NOT IN ('localhost','127.0.0.1','::1')) OR user=''" 2>/dev/null || true)
+  if [[ -z $mysql_bad ]]; then ok "database has no remote root and no anonymous account"
+  else
+    report "dangerous database account(s): $(echo "$mysql_bad" | tr '\n' ' ')"
+    mysql_drop() {
+      local uh user host
+      while read -r uh; do
+        [[ -n $uh ]] || continue
+        user=${uh%@*}; host=${uh#*@}
+        mysql -e "DROP USER IF EXISTS '${user}'@'${host}'"
+      done <<<"$mysql_bad"
+      mysql -e "FLUSH PRIVILEGES"
+    }
+    if ! is_apply; then would "drop dangerous database account(s): $(echo "$mysql_bad" | tr '\n' ' ')"
+    else fix "drop dangerous database account(s): $(echo "$mysql_bad" | tr '\n' ' ')" mysql_drop; fi
+  fi
+fi
 for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini; do
   [[ -f $F ]] || continue
   show php "$F" expose_php "Off"

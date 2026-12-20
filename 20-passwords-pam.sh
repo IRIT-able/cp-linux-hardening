@@ -76,6 +76,16 @@ for f in /etc/pam.d/*; do
   done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow' "$f")
 done
 (( npp )) || ok "no auth stack ends with pam_permit"
+# "auth sufficient pam_succeed_if.so ... user ingroup NAME" lets that group in with any password.
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    npp=$((npp+1))
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets a group in without a password: $l"; continue; fi
+    fix "$f: comment out '$l' (a group signs in with any password)" safe_sed "$f" pam_sane \
+      's/^([[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_succeed_if\.so.*)$/# disabled by cp scripts: \1/'
+  done < <(grep -E '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_succeed_if\.so' "$f")
+done
 
 section "Null passwords, minimum length, history"
 if grep -Eq '^[^#]*pam_unix\.so.*\bnullok' "$CA"; then
@@ -119,6 +129,9 @@ if [[ -f $PWQ ]]; then
       if [[ $cur =~ ^-[1-9]$ ]]; then ok "$PWQ: $k = $cur"
       else fix "$PWQ: $k = -1 (was ${cur:-unset}): at least one of that character class" pwq_set $k -1; fi
     done
+    cur=$(pwq_get minclass)
+    if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 3 )); then ok "$PWQ: minclass = $cur"
+    else fix "$PWQ: minclass = 3 (was ${cur:-unset}): at least three character classes" pwq_set minclass 3; fi
   fi
   for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
@@ -257,28 +270,64 @@ done < <(human_users)
 
 # ---------- weak password check ----------
 # An obvious guess is changed, not only reported. SET_PASSWORDS wins when that user is listed.
-# Otherwise a random password is set and not printed. Option WEAK_FIX. The account you are
-# logged in as is left alone.
+# A practice image can plant a weak password that is none of the obvious guesses, and the
+# README still says every account other than yours needs a strong password. Administrators
+# keep the password the README lists; other accounts get a new one. Option WEAK_FIX.
+# The account you are logged in as is left alone.
 chpasswd_user() { printf '%s:%s\n' "$1" "$2" | chpasswd; }
-section "Obviously weak passwords (tries 4 guesses per user; can take a minute)"
+listed_password() { local e; for e in "${SET_PASSWORDS[@]}"; do [[ ${e%%:*} == "$1" ]] && return 0; done; return 1; }
+set_strong_pw() { # user reason
+  local u=$1 why=$2 np=""
+  if is_self "$u"; then info "$u (you) $why - the README says you need not change it"; return 0; fi
+  if [[ ${WEAK_FIX,,} == no ]]; then report "$u $why - add a strong one to SET_PASSWORDS"; return 0; fi
+  if ! is_apply; then would "set a strong password for $u ($why)"; return 0; fi
+  forensics_gate "change the password of $u" || return 0
+  listed_password "$u" && return 0
+  np=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20)
+  backup_file /etc/shadow
+  fix "set a strong password for $u ($why)" chpasswd_user "$u" "$np"
+}
+section "Weak passwords"
 while read -r u; do
-  for guess in "$u" password 123456 changeme; do
-    if pw_matches "$u" "$guess"; then
-      if is_self "$u"; then info "$u (you) has the password '$guess' - the README says you need not change it"
-      elif [[ ${WEAK_FIX,,} == no ]]; then report "$u has an obvious password - add a strong one to SET_PASSWORDS"
-      elif ! is_apply; then would "set a strong password for $u (it is one of the four obvious guesses)"
-      elif forensics_gate "change the password of $u"; then
-        np=""
-        if (( ${#SET_PASSWORDS[@]} )); then
-          for e in "${SET_PASSWORDS[@]}"; do [[ ${e%%:*} == "$u" ]] && np=${e#*:}; done
-        fi
-        if [[ -z $np ]]; then np=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20); fi
-        fix "set a strong password for $u (it was an obvious guess)" chpasswd_user "$u" "$np"
-      fi
-      break
-    fi
+  listed_password "$u" && continue
+  weak=""
+  for guess in "$u" "${u}123" "${u}1" password Password1 password1 123456 12345678 123456789 changeme letmein qwerty abc123 admin welcome; do
+    if pw_matches "$u" "$guess"; then weak="has an obvious password"; break; fi
   done
+  if [[ -n $weak ]]; then
+    set_strong_pw "$u" "$weak"
+  elif have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && ! is_self "$u"; then
+    # Not an administrator and the README did not give a password to keep.
+    set_strong_pw "$u" "is not an administrator and the README asks for a strong password"
+  fi
 done < <(human_users)
+
+# An NSS module that no package installed can answer user lookups in place of the real accounts.
+section "Name service modules"
+NSS_OK=' files compat systemd dns nis db ldap sss winbind mdns mdns4 mdns_minimal mdns4_minimal myhostname resolve lwres wins nisplus hesiod cache '
+if [[ -f /etc/nsswitch.conf ]]; then
+  nss_bad=()
+  while read -r db rest; do
+    [[ $db == passwd: || $db == group: || $db == shadow: || $db == initgroups: ]] || continue
+    for tok in $rest; do
+      tok=${tok%%[*}; tok=${tok#\[}; [[ -z $tok || $tok == *=* ]] && continue
+      [[ $NSS_OK == *" $tok "* ]] && continue
+      nss_bad+=("$tok")
+    done
+  done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/nsswitch.conf)
+  if (( ${#nss_bad[@]} == 0 )); then ok "nsswitch.conf uses only known modules"
+  else
+    report "nsswitch.conf names a module that is not a stock NSS source: ${nss_bad[*]}"
+    nss_fix() {
+      local t tok; t=$(mktemp) || return 1; backup_file /etc/nsswitch.conf
+      cp /etc/nsswitch.conf "$t"
+      for tok in "$@"; do sed -E -i "s/[[:space:]]+$tok\\b//g" "$t"; done
+      cat "$t" >/etc/nsswitch.conf; rm -f "$t"
+    }
+    if ! is_apply; then would "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}"
+    else fix "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}" nss_fix "${nss_bad[@]}"; fi
+  fi
+fi
 
 if (( N_CHANGED )); then
   printf '%s\n' "${C_RED}${C_BLD}PAM or passwords changed. In ANOTHER terminal test now:  sudo -k; sudo true   and   su - $SELF_USER${C_RST}"

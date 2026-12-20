@@ -71,7 +71,8 @@ USUAL=" /usr/bin/sudo /usr/bin/su /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn /u
  /usr/sbin/pppd /usr/sbin/unix_chkpwd /usr/sbin/pam_extrausers_chkpwd /usr/sbin/mount.nfs /usr/sbin/mount.cifs
  /usr/sbin/postdrop /usr/sbin/postqueue /usr/sbin/exim4 /usr/sbin/pam-tmpdir-helper
  /usr/lib/dbus-1.0/dbus-daemon-launch-helper /usr/lib/openssh/ssh-keysign /usr/lib/policykit-1/polkit-agent-helper-1
- /usr/libexec/polkit-agent-helper-1 /usr/lib/eject/dmcrypt-get-device /usr/lib/snapd/snap-confine /usr/lib/xorg/Xorg.wrap
+ /usr/lib/polkit-1/polkit-agent-helper-1 /usr/libexec/polkit-agent-helper-1 /usr/lib/eject/dmcrypt-get-device /usr/lib/snapd/snap-confine /usr/lib/xorg/Xorg.wrap
+ /usr/lib/mysql/plugin/auth_pam_tool_dir/auth_pam_tool
  /usr/lib/x86_64-linux-gnu/utempter/utempter /usr/libexec/camel-lock-helper-1.2 /usr/lib/evolution/camel-lock-helper-1.2
  /usr/lib/chromium/chrome-sandbox /usr/sbin/mount.ecryptfs_private /usr/lib/chromium-browser/chrome-sandbox /opt/google/chrome/chrome-sandbox /usr/lib/x86_64-linux-gnu/libexec/kf5/kio/kdesud "
 while IFS= read -r -d '' f; do
@@ -100,7 +101,7 @@ if command -v getcap >/dev/null 2>&1; then
     report "file capability that can become root: $line"
     [[ ${SUID_FIX,,} == no ]] && continue
     if ! is_apply; then would "remove the file capability on $capfile"
-    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile" setcap -r -- "$capfile"; fi
+    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile" setcap -r "$capfile"; fi
   done < <(getcap -r /usr /bin /sbin /opt /home 2>/dev/null || true)
 fi
 

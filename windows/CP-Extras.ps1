@@ -494,7 +494,7 @@ $Extras = [ordered]@{
                 if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { "$k = $d" } } }
         Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') {
                 $d = (Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger
-                if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { Remove-ItemProperty $k -Name Debugger -Force; Ok "Removed AeDebug Debugger at $k" } } }
+                if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { Remove-ItemProperty $k -Name Debugger -Force; Set-ItemProperty $k -Name Auto -Value '0' -Type String -ErrorAction SilentlyContinue; Ok "Removed AeDebug Debugger at $k" } } }
     }
     PrintProcessors = @{
         Label  = 'A print processor whose driver is not winprint.dll'
