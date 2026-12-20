@@ -107,6 +107,12 @@ for f in "${CRONFILES[@]}"; do
     elif forensics_gate "edit $f"; then fix "remove netcat listener line(s) from $f" strip_nc "$f"; fi
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -Ev '^[[:space:]]*#' "$f" | grep -Ev "$NC_CRON" | grep -E "$SUS")
+  # A cron line that decodes a blob and pipes it to a shell is a backdoor even when the decoded program is gone.
+  if grep -Eqv '^[[:space:]]*#' "$f" && grep -Ev '^[[:space:]]*#' "$f" | grep -Eq 'base64[[:space:]]+(-d|--decode)|base64[[:space:]]+-d[[:space:]]*\|'; then
+    if [[ ${PERSIST_FIX,,} == no ]]; then :
+    elif ! is_apply; then would "comment out the encoded shell line(s) in $f"
+    elif forensics_gate "edit $f"; then fix "comment out the encoded shell line(s) in $f" comment_matching "$f" 'base64[[:space:]]+(-d|--decode)'; fi
+  fi
   case $f in
     /var/spool/cron/crontabs/*)
       while IFS= read -r l; do report "crontab of $(basename "$f"): $l"; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") ;;
@@ -195,8 +201,25 @@ section "Programs run from system hooks"
 # pointing at a data directory. Each runs a program no package installed. Option HOOK_FIX: lines are commented out
 # (or the file removed when it is from no package and holds nothing else); backups first; waits for FORENSICS_DONE.
 progs_in() { grep -oE '(^|[[:space:]"=+(;-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;-]//' | sort -u; }
-unowned_prog() { # line -> first absolute path in it that exists and is not from a package
-  local p; while read -r p; do [[ -n $p && -f $p ]] && ! owned "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1
+# A missing path still counts when it sits where a package would not leave a hole
+# (/usr/local, a hidden name, a home or temp directory). Stock start-up files name
+# optional docs under /usr/share that may simply be uninstalled.
+missing_prog() {
+  local p=$1
+  [[ -e $p ]] && return 1
+  case $p in
+    /usr/local/*|/opt/*|/tmp/*|/var/tmp/*|/dev/shm/*|/home/*|/root/*|/srv/*) return 0 ;;
+  esac
+  [[ $(basename "$p") == .* ]] && return 0
+  return 1
+}
+unowned_prog() { # line -> first absolute path in it that is not from a package
+  local p; while read -r p; do
+    [[ -n $p ]] || continue
+    if [[ -f $p ]]; then ! owned "$p" && { echo "$p"; return 0; }
+    elif missing_prog "$p"; then echo "$p"; return 0
+    fi
+  done < <(progs_in "$1"); return 1
 }
 hook_comment() { # file ERE-for-lines
   local f=$1 re=$2 t; t=$(mktemp) || return 1; backup_file "$f"
@@ -283,7 +306,7 @@ if command -v getcap >/dev/null 2>&1; then
     report "file capability on a program from no package: $line"
     [[ ${HOOK_FIX,,} == no ]] && continue
     if ! is_apply; then would "remove the file capability on $capfile"
-    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile (from no package)" setcap -r -- "$capfile"; fi
+    elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile (from no package)" setcap -r "$capfile"; fi
   done < <(getcap -r /usr /opt /home /var /tmp /srv 2>/dev/null || true)
 fi
 # Desktop autostart entries (system-wide and per user) run at every graphical sign-in.
@@ -308,7 +331,29 @@ for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/
 done
 for f in /etc/polkit-1/rules.d/*.rules; do
   [[ -f $f ]] || continue; owned "$f" && continue
-  grep -q 'polkit.Result.YES' "$f" && report "polkit JavaScript rule from no package returns YES: $f - read it"
+  grep -q 'polkit.Result.YES' "$f" || continue
+  report "polkit JavaScript rule from no package returns YES: $f"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove polkit rule $f"
+  elif forensics_gate "remove $f"; then fix "remove polkit rule $f (returns YES; copy in the backup folder)" hook_remove "$f"; fi
+done
+# systemd-tmpfiles recreates files at every boot. A drop-in from no package that writes a sudoers file is a backdoor.
+for f in /etc/tmpfiles.d/*.conf /usr/lib/tmpfiles.d/*.conf /run/tmpfiles.d/*.conf; do
+  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  grep -Eq 'sudoers' "$f" || continue
+  report "tmpfiles rule from no package writes a sudoers file: $f"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove tmpfiles rule $f"
+  elif forensics_gate "remove $f"; then fix "remove tmpfiles rule $f (writes sudoers; copy in the backup folder)" hook_remove "$f"; fi
+done
+# A system-bus service or policy from no package can start a program as root on request.
+for f in /usr/share/dbus-1/system-services/*.service /usr/share/dbus-1/services/*.service \
+         /etc/dbus-1/system-services/*.service /etc/dbus-1/services/*.service /etc/dbus-1/system.d/*.conf; do
+  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  report "D-Bus service or policy from no package: $f"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove D-Bus file $f"
+  elif forensics_gate "remove $f"; then fix "remove D-Bus file $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
 done
 if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
 

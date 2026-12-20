@@ -86,6 +86,14 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_hardlinks 1 "$K"
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
+  # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
+  bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
+  if [[ -n $bpf ]]; then
+    if [[ $bpf =~ ^[0-9]+$ ]] && (( bpf >= 1 )) &&
+       ! grep -Eq '^[[:space:]]*kernel[./]unprivileged_bpf_disabled[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+      ok "kernel.unprivileged_bpf_disabled = $bpf"
+    else want kernel.unprivileged_bpf_disabled "$( [[ $bpf =~ ^[0-9]+$ ]] && (( bpf > 1 )) && echo "$bpf" || echo 1)" "$K" explicit; fi
+  fi
   # yama ptrace_scope: at least 1 (one process may not read another's memory); never lowered (2/3 stay).
   pt=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)
   if [[ -n $pt ]]; then

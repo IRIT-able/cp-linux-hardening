@@ -946,7 +946,7 @@ function Get-Installed {
     Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                      'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
                      'Registry::HKEY_USERS\*\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -and $_.UninstallString -and -not $_.SystemComponent } |
+        Where-Object { $_.DisplayName -and -not $_.SystemComponent } |
         Sort-Object DisplayName -Unique
 }
 
@@ -974,6 +974,13 @@ function Remove-BadSoftware {
 
 function Uninstall-App($p) {
     $cmd = if ($p.QuietUninstallString) { $p.QuietUninstallString } else { $p.UninstallString }
+    # An Add/Remove entry with no uninstall command is still an installed program. Remove the listing.
+    if (-not $cmd) {
+        if ($p.PSPath) { Remove-Item -LiteralPath $p.PSPath -Recurse -Force -ErrorAction SilentlyContinue }
+        if (-not (Get-Installed | Where-Object { $_.DisplayName -eq $p.DisplayName })) { Ok "Removed Add/Remove entry $($p.DisplayName) (it had no uninstaller)" }
+        else { Warn "$($p.DisplayName) is still listed after removing its Add/Remove entry" }
+        return
+    }
     $msi = $cmd -match 'msiexec'
     # WinRAR registers C:\Program Files\WinRAR\uninstall.exe unquoted: cmd /c would run "C:\Program" and nothing happens
     if (-not $msi -and $cmd -notmatch '^\s*"' -and $cmd -match '^\s*(.+?\.exe)(\s.*)?$') { $cmd = "`"$($matches[1])`"$($matches[2])" }
@@ -1223,7 +1230,9 @@ function Invoke-Review {
     }
     Head 'AeDebug debugger, print processors, and verifier DLLs'
     Select-Items (Get-AeDebugHijacks) { "AeDebug -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
-        Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed AeDebug Debugger (it was not a Windows post-mortem debugger)"
+        Remove-ItemProperty $_.Path -Name Debugger -ErrorAction SilentlyContinue
+        Set-ItemProperty $_.Path -Name Auto -Value '0' -Type String -ErrorAction SilentlyContinue
+        Ok "Removed AeDebug Debugger (it was not a Windows post-mortem debugger)"
     }
     Select-Items (Get-ForeignPrintProcessors) { "Print processor $($_.Name) -> $($_.Driver)" } { CanDestroy } | ForEach-Object {
         Remove-Item $_.Path -Recurse -Force; Ok "Removed print processor $($_.Name) ($($_.Driver))"

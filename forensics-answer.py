@@ -755,7 +755,193 @@ def s_recent_media(q):
     return names, "recent files from removable media"
 
 
+def read_maybe_gz(path):
+    try:
+        if path.endswith(".gz"):
+            return gzip.open(path, "rt", errors="replace").read()
+        return open(path, errors="replace").read()
+    except OSError:
+        return ""
+
+
+def s_paste_site(q):
+    """Paste site named in a browser history URL."""
+    urls = []
+    for h in home_dirs():
+        for db in glob.glob(h + "/.mozilla/firefox/*/places.sqlite") + glob.glob(h + "/.config/google-chrome/*/History") \
+                + glob.glob(h + "/.config/chromium/*/History") + glob.glob(h + "/.config/microsoft-edge/*/History"):
+            sql = "select url from moz_places" if db.endswith("places.sqlite") else "select url from urls"
+            urls += sh(["sqlite3", db, sql], 30).splitlines()
+    hosts = []
+    for u in urls:
+        if not re.search(r"paste|hastebin|dpaste|ghostbin|rentry|justpaste|controlc", u, re.I):
+            continue
+        m = HOST_RE.search(u)
+        if m and not IGNORE_HOSTS.search(m.group(1)):
+            hosts.append(m.group(1).lower())
+    hosts = sorted(set(hosts))
+    if len(hosts) == 1:
+        return hosts, "browser history URL on a paste site"
+    return hosts, "paste-site hosts " + ", ".join(hosts[:6])
+
+
+def s_cron_ip(q):
+    """IP address inside a scheduled job, including one hidden in base64 or hex."""
+    files = glob.glob("/etc/cron.d/*") + glob.glob("/etc/cron.hourly/*") + glob.glob("/etc/cron.daily/*") \
+        + glob.glob("/var/spool/cron/crontabs/*") + ["/etc/crontab", "/etc/anacrontab"]
+    found = []
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        blobs = [t] + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t)
+        for b in blobs:
+            texts = [b] + [d for _, d in decode_candidates(b)]
+            for text in texts:
+                found += re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text)
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "IP address in a scheduled job"
+    return found, "scheduled-job addresses " + ", ".join(found[:6])
+
+
+def s_pkg_removed(q):
+    """Package installed and then removed a few minutes later, from apt or dpkg logs."""
+    events = []  # (epoch, action, package)
+    for p in sorted(glob.glob("/var/log/apt/history.log*")):
+        t = read_maybe_gz(p)
+        for block in t.split("Start-Date:"):
+            m = re.search(r"(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})", block)
+            if not m:
+                continue
+            try:
+                ts = time.mktime(time.strptime(m.group(1) + " " + m.group(2), "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                continue
+            for action, key in (("install", "Install"), ("remove", "Remove"), ("remove", "Purge")):
+                mm = re.search(r"^" + key + r":\s*(.+)$", block, re.M)
+                if mm:
+                    for pkg in re.findall(r"([A-Za-z0-9.+-]+):", mm.group(1)):
+                        events.append((ts, action, pkg))
+    for p in sorted(glob.glob("/var/log/dpkg.log*")):
+        for line in read_maybe_gz(p).splitlines():
+            m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (install|remove|purge) ([^:]+)", line)
+            if not m:
+                continue
+            try:
+                ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                continue
+            action = "install" if m.group(2) == "install" else "remove"
+            events.append((ts, action, m.group(3)))
+    hits = []
+    installs = [(ts, pkg) for ts, action, pkg in events if action == "install"]
+    removes = [(ts, pkg) for ts, action, pkg in events if action == "remove"]
+    for ts, pkg in installs:
+        for rts, rpkg in removes:
+            if rpkg == pkg and 0 <= rts - ts <= 3600:
+                hits.append(pkg)
+    hits = sorted(set(hits))
+    if len(hits) == 1:
+        return hits, "package installed and removed within an hour"
+    return hits, "packages installed then removed " + ", ".join(hits[:6])
+
+
+def s_sqli_table(q):
+    """Table name read by a percent-encoded SQL injection in a web server log."""
+    text = ""
+    for g in ("/var/log/nginx/*access*", "/var/log/apache2/*access*", "/var/log/httpd/*access*"):
+        for f in glob.glob(g):
+            text += read_maybe_gz(f) if f.endswith(".gz") else (open(f, errors="replace").read() if os.path.isfile(f) else "")
+            if f.endswith(".gz"):
+                continue
+    tables = []
+    for line in text.splitlines():
+        raw = unquote(unquote(line))
+        if not re.search(r"union|select|information_schema|from\s+\w+", raw, re.I):
+            continue
+        tables += re.findall(r"(?i)\bfrom\s+[`'\"]?([A-Za-z_][A-Za-z0-9_]*)", raw)
+    tables = [t for t in tables if t.lower() not in ("select", "where", "dual")]
+    tables = sorted(set(tables))
+    if len(tables) == 1:
+        return tables, "table named in a decoded web request"
+    return tables, "tables named in decoded web requests " + ", ".join(tables[:6])
+
+
+def s_unix_date(q):
+    """UTC date of an event whose log records Unix timestamps."""
+    paths = []
+    p = path_in(q)
+    if p:
+        paths.append(p)
+    paths += folders_in(q)
+    files = []
+    for p in paths:
+        if os.path.isfile(p):
+            files.append(p)
+        elif os.path.isdir(p):
+            files += [f for f in glob.glob(p + "/*") if os.path.isfile(f)]
+    want_refund = bool(re.search(r"refund", q, re.I))
+    dates = []
+    for f in files:
+        for line in read_maybe_gz(f).splitlines():
+            if want_refund and not re.search(r"refund", line, re.I):
+                continue
+            for stamp in re.findall(r"\b(1[6-9]\d{8}|2\d{9})\b", line):
+                try:
+                    dates.append(time.strftime("%Y-%m-%d", time.gmtime(int(stamp))))
+                except (ValueError, OverflowError, OSError):
+                    pass
+    dates = sorted(set(dates))
+    if len(dates) == 1:
+        return dates, "UTC date of the matching Unix timestamp"
+    return dates, "UTC dates " + ", ".join(dates[:6])
+
+
+def s_checksum_mismatch(q):
+    """File in a published folder whose contents do not match the checksum list beside it."""
+    folders = folders_in(q)
+    bad = []
+    for folder in folders:
+        sums = []
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            if re.search(r"(sha256|sha1|md5|checksum|sums)", name, re.I):
+                sums.append(os.path.join(folder, name))
+        for sf in sums:
+            try:
+                lines = open(sf, errors="replace").read().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                m = re.match(r"\\?([0-9a-fA-F]{32,128})\s+\*?(.+)$", line.strip())
+                if not m:
+                    continue
+                digest, name = m.group(1).lower(), os.path.basename(m.group(2).strip())
+                fp = os.path.join(folder, name)
+                if not os.path.isfile(fp):
+                    continue
+                algo = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}.get(len(digest))
+                if not algo:
+                    continue
+                got = hashlib.new(algo, open(fp, "rb").read()).hexdigest()
+                if got != digest:
+                    bad.append(name)
+    bad = sorted(set(bad))
+    if len(bad) == 1:
+        return bad, "file whose checksum does not match the published list"
+    return bad, "checksum mismatches " + ", ".join(bad[:6])
+
+
 KINDS = [
+    (r"paste site|pastebin|uploaded something", s_paste_site),
+    (r"scheduled job|encoded string.{0,40}IP|cron.{0,40}(IP|address)", s_cron_ip),
+    (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
+    (r"percent-encoded|which table|read the database", s_sqli_table),
+    (r"unix timestamp", s_unix_date),
+    (r"checksum", s_checksum_mismatch),
     (r"file-sharing|uploaded|members list", s_browser_upload),
     (r"desktop session|autostart|starts with every desktop", s_autostart_host),
     (r"sort code|bank account", s_bank),
