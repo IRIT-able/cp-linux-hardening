@@ -159,6 +159,8 @@ SAMBA_SIGNING=""                 # the README's "server signing" value (e.g. "ma
 RSYNC_HARDEN="yes"               # rsyncd.conf: no system-folder modules, no foreign exec, no root module, chroot/strict modes/logging
 RSYNC_HOSTS_ALLOW=""             # the README's network for every module's "hosts allow", e.g. "10.20.0.0/24"; "" leaves it
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+TFTP_HARDEN="yes"                # tftpd-hpa: --secure, no uploads, not as root, folder not writable by others
+TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload files over TFTP
 # Updates: targeted (default) upgrades only security-sensitive programs (browser, mail, ssh, sudo, bash, openssl,
 # polkit, servers) plus REQUIRED_PACKAGES and UPGRADE_PACKAGES - minutes instead of the
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.

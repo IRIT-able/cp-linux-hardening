@@ -746,6 +746,52 @@ if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
   done < <(grep -Ei '^[[:space:]]*secrets file[[:space:]]*=' "$RSYNCD" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
 fi
 
+section "TFTP server (TFTP_HARDEN)"
+# tftpd-hpa (/etc/default/tftpd-hpa): TFTP_OPTIONS always has --secure (chroot to the folder); --create/-c and
+# --permissive/-p go unless TFTP_UPLOADS="yes" (a README that lets devices upload); TFTP_USERNAME root becomes tftp;
+# the served folder (TFTP_DIRECTORY) loses group/others write. Restarted and rolled back if it does not come back.
+TF=/etc/default/tftpd-hpa
+if [[ -f $TF && ${TFTP_HARDEN,,} != no ]] && reviewed tftpd-hpa tftpd-hpa; then
+  tf_get() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$/\1/p" "$TF" | tail -1; }
+  tf_opts_new() { # current options -> hardened options
+    local o w out=() sec=0
+    read -ra o <<<"$1"
+    for w in "${o[@]}"; do
+      case $w in
+        --secure|-s) sec=1; out+=("$w") ;;
+        --create|-c|--permissive|-p) [[ ${TFTP_UPLOADS,,} == yes ]] && out+=("$w") ;;
+        -[a-zA-Z]*) # bundled short flags: drop c and p, note s
+          local f=${w#-} k nf=""; for (( k=0; k<${#f}; k++ )); do case ${f:k:1} in s) sec=1; nf+=s ;; c|p) [[ ${TFTP_UPLOADS,,} == yes ]] && nf+=${f:k:1} ;; *) nf+=${f:k:1} ;; esac; done
+          [[ -n $nf ]] && out+=("-$nf") ;;
+        *) out+=("$w") ;;
+      esac
+    done
+    (( sec )) || out=(--secure "${out[@]}")
+    echo "${out[*]}"
+  }
+  tf_set() { # key value
+    if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$TF"; then safe_sed "$TF" true "s|^[[:space:]]*$1[[:space:]]*=.*|$1=\"$2\"|"
+    else backup_file "$TF"; echo "$1=\"$2\"" >>"$TF"; fi
+  }
+  tf_fix() { # options user
+    tf_set TFTP_OPTIONS "$1" && tf_set TFTP_USERNAME "$2" || return 1
+    if systemctl is-active --quiet tftpd-hpa 2>/dev/null; then
+      systemctl restart tftpd-hpa 2>/dev/null; sleep 1
+      if ! systemctl is-active --quiet tftpd-hpa; then echo "tftpd-hpa did not come back; restoring $TF"; cp -a "$CP_BACKUP$TF" "$TF"; systemctl restart tftpd-hpa; return 1; fi
+    fi
+  }
+  opts=$(tf_get TFTP_OPTIONS); user=$(tf_get TFTP_USERNAME); nopts=$(tf_opts_new "$opts"); nuser=$user
+  [[ -z $user || $user == root ]] && { id tftp >/dev/null 2>&1 && nuser=tftp || nuser=nobody; }
+  if [[ $nopts == "$opts" && $nuser == "$user" ]]; then ok "tftpd-hpa: options '$opts', runs as $user"
+  else fix "tftpd-hpa: TFTP_OPTIONS '$opts' -> '$nopts', TFTP_USERNAME '${user:-unset}' -> '$nuser' (TFTP_HARDEN, TFTP_UPLOADS=${TFTP_UPLOADS:-no})" tf_fix "$nopts" "$nuser"; fi
+  dir=$(tf_get TFTP_DIRECTORY)
+  if [[ -d $dir ]]; then
+    m=$(stat -c %a "$dir")
+    if (( 8#$m & 8#022 )) && [[ ${TFTP_UPLOADS,,} != yes ]]; then fix "chmod go-w $dir (was $m; TFTP folder, nobody but its owner writes there)" chmod go-w "$dir"
+    else ok "TFTP folder $dir is mode $m"; fi
+  fi
+fi
+
 section "SNMP agent (snmpd)"
 # A monitor that only reads values needs no write access, and snmpd must not run programs for whoever queries it
 # (extend/exec/pass lines run as the snmpd user, a planted program as root on older setups). Read-write community
