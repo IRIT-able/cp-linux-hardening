@@ -943,6 +943,7 @@ def s_apt_hist(q):
     """Package installed, in the apt history, by an account that is not on the README lists."""
     auth = authorized_users()
     rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    unsigned = bool(re.search(r"signature|unauthenticated|insecure|without (a )?(valid )?(key|check)", q, re.I))
     pkgs = []
     for p in sorted(glob.glob("/var/log/apt/history.log*")):
         if rotated and p.endswith("history.log"):
@@ -952,11 +953,17 @@ def s_apt_hist(q):
         except OSError:
             continue
         for block in t.split("Start-Date:"):
-            # "Requested-By: name (uid)": the name, not the uid in brackets
-            m = re.search(r"Requested-By:\s*([^\s(]+)", block)
-            user = m.group(1) if m else ""
-            if not user or user in auth or user == "root":
-                continue
+            if unsigned:  # "signature checks switched off on the command line": that install, whoever ran it
+                cl = re.search(r"^Commandline:\s*(.+)$", block, re.M)
+                if not cl or not re.search(r"--allow-unauthenticated|--allow-insecure|--force-yes|AllowUnauthenticated|"
+                                           r"AllowInsecureRepositories|trusted=yes", cl.group(1)):
+                    continue
+            else:
+                # "Requested-By: name (uid)": the name, not the uid in brackets
+                m = re.search(r"Requested-By:\s*([^\s(]+)", block)
+                user = m.group(1) if m else ""
+                if not user or user in auth or user == "root":
+                    continue
             inst = re.search(r"^Install:\s*(.+)$", block, re.M)
             if not inst:
                 continue
@@ -965,6 +972,8 @@ def s_apt_hist(q):
             pkgs += [n for n, v in re.findall(r"(?:^|\),\s*)([A-Za-z0-9][A-Za-z0-9.+-]*):[a-z0-9]+\s*\(([^)]*)", inst.group(1).strip())
                      if "automatic" not in v]
     pkgs = sorted(set(pkgs))
+    if unsigned:
+        return pkgs, "apt history install with signature checks off on the command line"
     if len(pkgs) == 1:
         return pkgs, "apt history install by an account that is not on the staff list"
     return pkgs, "apt history packages installed by a non-staff account"
@@ -4757,7 +4766,146 @@ def s_lookalike_host(q):
     return vals, "similar hosts: " + "; ".join(f"{a} / {b}" for a, b in pairs[:4])
 
 
+# ---------- fish history times, apt-cacher-ng, user crontabs, the dynamic linker ----------
+def s_fish_time(q):
+    """fish history ("- cmd: ..." then "  when: EPOCH"): when the command the question describes ran, in UTC. A
+    question about adding or appending picks a command that appends (tee -a, >>); otherwise the question's words."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        f = os.path.join(h, ".local/share/fish/fish_history")
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"^- cmd:\s*(.*)\n\s+when:\s*(\d+)", text, re.M):
+            rows.append((int(m.group(2)), m.group(1)))
+    if not rows:
+        return [], "no fish history"
+    pick = []
+    if re.search(r"\b(add|added|append|appended|wrote|put)\b", q, re.I):
+        pick = [r for r in rows if re.search(r"\btee\s+(-a|--append)\b|>>", r[1])]
+    if len(pick) != 1:
+        words = q_words(q)
+        pool = pick or rows
+        best = max(sum(w in r[1].lower() for w in words) for r in pool)
+        pick = [r for r in pool if best and sum(w in r[1].lower() for w in words) == best]
+    if not pick:
+        return [], f"{len(rows)} fish history entries, none matches"
+    fmt = "%H:%M:%S" if re.search(r"EXAMPLE:\s*\d{1,2}:\d{2}:\d{2}", q) else "%Y-%m-%d" if re.search(r"EXAMPLE:\s*\d{4}-", q) else "%H:%M"
+    return sorted({time.strftime(fmt, time.gmtime(r[0])) for r in pick}), "fish: " + "; ".join(r[1][:60] for r in pick[:3])
+
+
+ACNG_DIR = "/etc/apt-cacher-ng"
+
+
+def s_acng_local_file(q):
+    """A file of this machine fetched through apt-cacher-ng's published local folder (LocalDirs): transfer log lines
+    "TIME|O|SIZE|CLIENT|PATH" whose path is not a package repository path; the path is percent-decoded."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived|previous", q, re.I))
+    logs = sorted(glob.glob("/var/log/apt-cacher-ng/apt-cacher.log*"))
+    if rotated:
+        logs = [f for f in logs if not f.endswith("apt-cacher.log")] or logs
+    local = set()
+    try:
+        for l in open(os.path.join(ACNG_DIR, "acng.conf"), errors="replace"):
+            m = re.match(r"\s*LocalDirs\s*:\s*(.*)", l, re.I)
+            if m:
+                local |= {e.split()[0] for e in m.group(1).split(";") if e.split()}
+    except OSError:
+        pass
+    vals, ev = [], []
+    for f in logs:
+        for line in read_maybe_gz(f).splitlines():
+            parts = line.split("|")
+            if len(parts) < 5 or parts[1] not in ("O", "I"):
+                continue
+            path = parts[4].strip()
+            if re.search(r"/(dists|pool)/|\.(deb|udeb|dsc|gpg)$|InRelease$|Release$|Packages", path):
+                continue
+            head, _, rest = path.partition("/")
+            if not rest or (local and head not in local):
+                continue
+            v = "/" + unquote(rest).lstrip("/")
+            if v not in vals:
+                vals.append(v); ev.append(f"{f}: {parts[3]} {path[:60]}")
+    return vals, "; ".join(ev[:4]) or "no apt-cacher-ng transfer of a local file"
+
+
+def s_acng_mirror(q):
+    """The upstream server in apt-cacher-ng's lists (backends_* files, Remap- lines) that is not a Debian, Ubuntu or
+    Mint mirror."""
+    official = r"(^|\.)(debian\.org|ubuntu\.com|canonical\.com|linuxmint\.com|debian\.net)$"
+    hosts, ev = [], []
+    for f in sorted(glob.glob(os.path.join(ACNG_DIR, "backends_*")) + glob.glob(os.path.join(ACNG_DIR, "*.conf"))):
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.split("#", 1)[0]
+            if f.endswith(".conf") and not re.match(r"\s*Remap-", line, re.I):
+                continue
+            for h in re.findall(r"\b\w+://(?:[^@/\s]*@)?([A-Za-z0-9.-]+)", line):
+                if not re.search(official, h.lower()) and h not in hosts:
+                    hosts.append(h); ev.append(f"{f}: {line.strip()[:70]}")
+    return hosts, "; ".join(ev[:4]) or "every apt-cacher-ng upstream is an official mirror"
+
+
+LISTENER_RE = re.compile(r"\b(nc|ncat|netcat|nc\.traditional|nc\.openbsd)\b[^|;&]*\s-[a-z]*l|socat\b.*\b(TCP|UDP)\d?-LISTEN|"
+                         r"python3?\s+-m\s+http\.server|\bbash\s+-i\b.*/dev/tcp", re.I)
+
+
+def s_user_cron_listener(q):
+    """The account whose own crontab (crontab -e, in the cron spool) starts or restarts a listener."""
+    users, ev = [], []
+    for f in sorted(glob.glob("/var/spool/cron/crontabs/*") + glob.glob("/var/spool/cron/*")):
+        if not os.path.isfile(f):
+            continue
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for l in lines:
+            if l.lstrip().startswith("#") or not LISTENER_RE.search(l):
+                continue
+            u = os.path.basename(f)
+            if u not in users:
+                users.append(u); ev.append(f"{f}: {l.strip()[:70]}")
+    return users, "; ".join(ev[:4]) or "no user crontab starts a listener"
+
+
+LDSO_STOCK = re.compile(r"^/(usr/)?(local/)?lib(32|64|x32)?(/[a-z0-9_]+-linux-gnu[a-z0-9_]*)?/?$|^/usr/lib/[a-z0-9_]+-linux-gnu/"
+                        r"(libfakeroot|mesa|mesa-egl|libc\.so)?/?$")
+
+
+def s_ldso_dir(q):
+    """The extra folder the dynamic linker searches (ld.so.conf and ld.so.conf.d): one that is not a stock library
+    folder. A folder from a file no package installed comes first."""
+    files = ["/etc/ld.so.conf"] + sorted(glob.glob("/etc/ld.so.conf.d/*"))
+    planted, other, ev = [], [], []
+    for f in files:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for l in lines:
+            l = l.split("#", 1)[0].strip()
+            if not l.startswith("/") or LDSO_STOCK.match(l):
+                continue
+            owned = subprocess.run(["dpkg", "-S", f], capture_output=True, text=True).returncode == 0 if shutil.which("dpkg") else True
+            (other if owned else planted).append(l.rstrip("/") or "/"); ev.append(f"{f}: {l}")
+    vals = sorted(set(planted or other))
+    return vals, "; ".join(ev[:4]) or "no extra folder in ld.so.conf"
+
+
 KINDS = [
+    (r"\bapt\b.{0,40}\bhistory\b.{0,240}\b(signature|unauthenticated|insecure)|\b(signature|unauthenticated)\b.{0,240}\bapt\b.{0,40}\bhistory\b", s_apt_hist),
+    (r"\bfish\b.{0,240}\b(what time|when did|when was)\b|\b(what time|when did|when was)\b.{0,240}\bfish\b", s_fish_time),
+    (r"\bapt-cacher-ng\b.{0,240}\b(log|transfer)\b.{0,240}\b(file|path)\b", s_acng_local_file),
+    (r"\b(upstream|backends?)\b.{0,120}\b(list|mirror|server)\b.{0,160}\b(not a|isn't a|other than)\b.{0,40}\bmirror\b|\bcache'?s? upstream\b|(?=.*\b(host|server|name)\b).*\bapt-cacher-ng\b.{0,160}\b(backends?|upstream)\b", s_acng_mirror),
+    (r"(?=.*\bwhich (account|user)\b|.*\bwhose\b)(.*\blistener\b.{0,160}\bcrontab\b|.*\bcrontab\b.{0,160}\blistener\b)", s_user_cron_listener),
+    (r"\bdynamic linker\b|\bld\.so\.conf\b|\bldconfig\b", s_ldso_dir),
     (r"\btinyproxy\b.{0,240}\bport\s+\d+\b.{0,160}\b(address|IP|device|client)\b|\b(address|IP|device|client)\b.{0,160}\btinyproxy\b.{0,160}\bport\s+\d+", s_tinyproxy_port_client),
     (r"\btinyproxy\b.{0,200}(another proxy|\bupstream\b|parent proxy|\bpass(es|ed)?\b.{0,40}\bon\b)", s_tinyproxy_upstream),
     (r"\.?viminfo\b|\bvim\b.{0,80}(substitut|command[- ]line history)", s_viminfo_subst),

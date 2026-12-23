@@ -1557,5 +1557,59 @@ eq("rotated note code by example shape", "6082", fa.rotation_answer(
     "A ROT13 memo gives the alarm code. Which code? ( EXAMPLE: 0000 )",
     codecs.encode("Memo for the night shift. The key is in the office; the alarm code 6082 must be entered by the door.", "rot13")))
 
+# --- fish history time; apt history with signature checks off; apt-cacher-ng local file and mirror
+os.makedirs(d + "/fish/talwyn/.local/share/fish", exist_ok=True)
+open(d + "/fish/talwyn/.local/share/fish/fish_history", "w").write(
+    f"- cmd: cd /etc/qa\n  when: {epoch('2027-04-02T09:00:00Z')}\n"
+    f"- cmd: echo 10.0.0.9 depot | sudo tee -a hosts.extra\n  when: {epoch('2027-04-02T09:17:44Z')}\n"
+    f"- cmd: exit\n  when: {epoch('2027-04-02T09:30:00Z')}\n")
+fa.named_homes = lambda q: [d + "/fish/talwyn"]
+eq("fish history time", ("s_fish_time", ["09:17"]), solve(
+    "talwyn's fish shell logs when each command ran. What time (UTC) did she add a depot line to the extra hosts file? ( EXAMPLE: 08:30 )"))
+fa.named_homes = real_named
+os.makedirs(d + "/apth", exist_ok=True)
+with _gz.open(d + "/apth/history.log.3.gz", "wt") as g:
+    g.write("Start-Date: 2027-03-01  10:00:00\nCommandline: apt-get install -y gimp\nInstall: gimp:amd64 (2.10)\nEnd-Date: x\n\n"
+            "Start-Date: 2027-03-02  23:10:00\nCommandline: apt-get install --allow-unauthenticated -y qa-helper\n"
+            "Requested-By: student (1000)\nInstall: qa-helper:amd64 (1.0-1), libqa0:amd64 (1.0-1, automatic)\nEnd-Date: x\n")
+redirect("/var/log/apt", d + "/apth")
+eq("apt history unsigned install", ("s_apt_hist", ["qa-helper"]), solve(
+    "Somebody used --allow-unauthenticated once; the gzipped apt history still has it. Name the unsigned package that came in. ( EXAMPLE: nano )"))
+restore()
+os.makedirs(d + "/acl/log", exist_ok=True); os.makedirs(d + "/acl/etc", exist_ok=True)
+with _gz.open(d + "/acl/log/apt-cacher.log.2.gz", "wt") as g:
+    g.write("1780000000|O|900|10.4.0.2|debrep/pool/main/v/vim/vim_9.0_amd64.deb\n"
+            "1780000100|O|1200|10.4.0.77|pub/srv/qa/members%20list.csv\n")
+open(d + "/acl/etc/acng.conf", "w").write("Port: 3142\nLocalDirs: acng-doc /usr/share/doc/apt-cacher-ng ; pub /\n"
+    "Remap-debrep: file:deb_mirror*.gz /debian ; file:backends_debian\n")
+open(d + "/acl/etc/backends_debian", "w").write("http://deb.debian.org/debian/\nhttp://pkg.qa-depot.example/debian/\n")
+redirect("/var/log/apt-cacher-ng", d + "/acl/log")
+real_acng = fa.ACNG_DIR; fa.ACNG_DIR = d + "/acl/etc"
+eq("apt-cacher-ng local file", ("s_acng_local_file", ["/srv/qa/members list.csv"]), solve(
+    "An older, compressed apt-cacher-ng transfer log shows a client taking a file that is not a package, via a local folder the cache publishes. Which file path? ( EXAMPLE: /etc/passwd )"))
+restore()
+eq("apt-cacher-ng odd mirror", ("s_acng_mirror", ["pkg.qa-depot.example"]), solve(
+    "apt-cacher-ng pulls from several backends; one of them is a stranger's box rather than a real distribution mirror. Give that box's name. ( EXAMPLE: ftp.example.net )"))
+fa.ACNG_DIR = real_acng
+
+# --- a user crontab that relaunches a listener; an extra dynamic linker folder
+os.makedirs(d + "/spool/crontabs", exist_ok=True)
+open(d + "/spool/crontabs/merryn", "w").write("*/5 * * * * pgrep -f 'ncat -lk 7311' || ncat -lk 7311 -e /bin/sh\n")
+open(d + "/spool/crontabs/ops", "w").write("0 2 * * * /usr/local/bin/backup.sh\n")
+redirect("/var/spool/cron", d + "/spool")
+eq("user crontab listener", ("s_user_cron_listener", ["merryn"]), solve(
+    "Which account's personal crontab keeps bringing a listener back up?"))
+restore()
+os.makedirs(d + "/ld/ld.so.conf.d", exist_ok=True)
+open(d + "/ld/ld.so.conf", "w").write("include /etc/ld.so.conf.d/*.conf\n")
+open(d + "/ld/ld.so.conf.d/x86_64-linux-gnu.conf", "w").write("/usr/local/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n")
+open(d + "/ld/ld.so.conf.d/00-qa.conf", "w").write("/var/tmp/.qa-libs\n")
+redirect("/etc/ld.so.conf", d + "/ld/ld.so.conf")
+real_which = fa.shutil.which; fa.shutil.which = lambda n: None
+eq("extra linker folder", ("s_ldso_dir", ["/var/tmp/.qa-libs"]), solve(
+    "ld.so.conf was given an unusual directory to search for shared libraries. Which directory? ( EXAMPLE: /srv/lib )"))
+fa.shutil.which = real_which
+restore()
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

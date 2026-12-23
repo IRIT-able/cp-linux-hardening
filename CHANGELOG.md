@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: five more kinds of question (when a fish-history command ran, a file taken through apt-cacher-ng's published folder, the apt-cacher-ng upstream that is not an official mirror, the account whose own crontab relaunches a listener, the extra folder in ld.so.conf), and the apt history solver finds an install with signature checks switched off on the command line.
 - APT (PERSIST_FIX): apt.conf settings that turn signature checks off for every source (APT::Get::AllowUnauthenticated, Acquire::AllowInsecureRepositories, AllowDowngradeToInsecureRepositories, AllowWeakRepositories set to true) are commented out.
 - Lockout: new LOCKOUT_UNLOCK sets faillock's unlock_time (raised only, 0 kept), in faillock.conf and on a pam_faillock.so line, which wins over the file. Fixed: an active faillock.conf line below the stock commented one was left as it was.
 - apt-cacher-ng (ACNG_FIX): PassThroughPattern lines are commented out (they let clients tunnel to any matching host; ACNG_PASSTHROUGH_KEEP), LocalDirs keeps only apt-cacher-ng's own documentation, Remap-debrep and backends_debian keep only debian.org mirrors (ACNG_MIRRORS_KEEP), security.conf becomes 600 for apt-cacher-ng. The service is restarted and the old files are put back if it does not come up.
