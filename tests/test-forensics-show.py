@@ -5,7 +5,7 @@ except standard programs (file, git).
 
 Run: python3 -I -B tests/test-forensics-show.py   (prints "ok", or one FAIL line per broken case)
 """
-import base64, builtins, bz2, gzip, importlib.util, lzma, os, pwd, shutil, sqlite3, subprocess, sys, tempfile, time
+import base64, builtins, json, bz2, gzip, importlib.util, lzma, os, pwd, shutil, sqlite3, subprocess, sys, tempfile, time
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.dont_write_bytecode = True
@@ -184,6 +184,19 @@ out = show("Quillmail's previous, compressed main log shows a login. Which mailb
 check("version digit: quillmail -> quillmail5 configuration", "configuration of quillmail5" in out and "smarthost = relay.quillmail.test" in out, out)
 check("version digit: its rotated log in its own folder", "A=plain:inkwell" in out, out)
 check("its spool folder", "spool file of quillmail5" in out and "H=out.reach.test" in out, out)
+
+# A one-line JSON settings file longer than the line limit is shown indented, so its late keys are not cut off.
+w(f"{d}/home/ivo/.config/quillbrowser/Prefs", json.dumps({"window": {"w": 1270, "h": 1040, "pad": "x" * 280},
+  "session": {"startup_urls": ["https://club.test/", "https://faraway-late.test/page"]}}))
+out = show(f"Which page does the browser setting file {d}/home/ivo/.config/quillbrowser/Prefs open at start?")
+check("long JSON line shown indented, late value kept", "(JSON on long lines, shown indented)" in out and "faraway-late.test" in out, out)
+
+# sudo's rules live in sudoers and sudoers.d, not under its own name.
+w(f"{d}/etc/sudoers", "Defaults env_reset\n")
+w(f"{d}/etc/sudoers.d/30-quill", 'Defaults secure_path="/opt/.quill-bin:/usr/bin:/bin"\n')
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"sudo"}
+out = show("sudo looks for programs in one more folder first. Which folder?")
+check("sudo: sudoers and sudoers.d shown", "configuration of sudo" in out and "/opt/.quill-bin" in out and "env_reset" in out, out)
 
 # ---------------- rule 4: not text, and encoded lines
 blob = b"\x7fELF\x02\x01\x01\0" + b"\0" * 40 + b"beacon-relay-key\0" + os.urandom(300)

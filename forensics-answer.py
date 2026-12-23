@@ -4056,6 +4056,8 @@ EV_CONF_DIRS = ["/etc", "/usr/local/etc"]
 EV_CONF_GLOB_DIRS = ["/usr/local/etc"]
 EV_LOG_DIR = "/var/log"
 EV_SPOOL_DIR = "/var/spool"
+# Settings files a program reads under another name: sudo's rules are in sudoers, cron's in crontab and cron.d.
+EV_CONF_EXTRA = {"sudo": ["sudoers", "sudoers.d"], "cron": ["crontab", "cron.d"], "logrotate": ["logrotate.d"]}
 EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
 EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
 EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
@@ -4400,6 +4402,13 @@ def ev_file(what, path, strip=False, keep="head", transform=None):
     if ev_is_mail(raw, path):
         return [ev_block(what + ", mail", path, ev_mail_lines(text), head, see=ev_see(path))]
     lines = text.splitlines()
+    if any(len(l) > EV_LINE_CHARS for l in lines) and text.lstrip()[:1] in "{[":
+        # Browser and app settings are often one long JSON line: indented, every key and value fits the line limit.
+        try:
+            lines = json.dumps(json.loads(text), indent=1, ensure_ascii=False).splitlines()
+            head.append("(JSON on long lines, shown indented)")
+        except ValueError:
+            pass
     if transform:
         lines = transform(lines)
     if strip:
@@ -4812,6 +4821,7 @@ def ev_conf_files(x, limit=12):
     files, dirs = [], []
     for d in EV_CONF_DIRS:
         cands = [os.path.join(d, x), os.path.join(d, x + ".conf"), os.path.join(d, x + ".d"), os.path.join(d, "default", x)]
+        cands += [os.path.join(d, e) for e in EV_CONF_EXTRA.get(x, [])]
         if d in EV_CONF_GLOB_DIRS:  # /usr/local/etc/X*: ports name their files freely (X.yml, X-server.conf)
             cands += glob.glob(os.path.join(d, x + "*"))
         for c in cands:
