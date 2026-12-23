@@ -257,6 +257,8 @@ for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/
 done
 for f in /etc/udev/rules.d/*.rules; do [[ -f $f ]] && hook_case "udev rule" "$f" '(RUN|PROGRAM|IMPORT\{program\})[[:space:]]*\+?='; done
 for f in /etc/apt/apt.conf.d/*; do [[ -f $f ]] && hook_case "APT hook" "$f" '(Pre|Post)-Invoke|Post-Invoke-Success|Pre-Install-Pkgs'; done
+# dpkg.cfg(.d) "pre-invoke=" / "post-invoke=" lines run a command around every package operation, as root.
+for f in /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d/*; do [[ -f $f ]] && hook_case "dpkg hook" "$f" '^[[:space:]]*(pre|post)-invoke[[:space:]]*='; done
 for f in /etc/systemd/system/*.d/*.conf /etc/systemd/system/*.service /etc/systemd/system/*.timer; do
   [[ -f $f ]] && [[ $f == */*.d/* ]] && hook_case "systemd drop-in" "$f" '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*='
 done
