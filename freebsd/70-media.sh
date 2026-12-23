@@ -77,6 +77,40 @@ for d in "${!BYDIR[@]}"; do
   fi
 done
 
+section "Database dumps and backups in the web roots"
+# Anyone can download them through the web server (a planted SQL dump was scored). WEB_BACKUP_FIX.
+nwb=0
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  nwb=$((nwb+1))
+  if [[ ${WEB_BACKUP_FIX:-yes} == [Nn][Oo] ]]; then report "backup/dump in a web root: $f"; continue; fi
+  if ! is_apply; then would "delete $f (backup or database dump in a web root)"
+  elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete $f (backup or database dump in a web root; copy in the backup folder)" rm -f -- "$f"; fi
+done < <(find -H /usr/local/www /var/www /srv/www -xdev -type f \( -iname '*.sql' -o -iname '*.sql.*' -o -iname '*.dump' \
+          -o -iname '*.bak' -o -iname '*.old' -o -iname '*.orig' -o -iname '*.swp' -o -iname '*~' -o -iname '*.tar' -o -iname '*.tar.gz' \
+          -o -iname '*.tgz' -o -iname '*.zip' -o -iname '*.7z' -o -iname '*.db' -o -iname '*.sqlite*' -o -iname '.env' \
+          -o -iname '*.kdbx' -o -iname '*.pem' -o -iname '*.key' \) -print0 2>/dev/null)
+(( nwb )) || ok "no backups or dumps in the web roots"
+
+section "Files of personal information (names with card, SSN, phone or address columns)"
+# CSV exports of customers or staff in home directories. Deleted (PII_FILES_FIX) only when a header row names two
+# or more personal columns; README-protected paths are kept.
+npii=0
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  hdr=$(head -c 4096 "$f" 2>/dev/null | head -3 | tr 'A-Z' 'a-z')
+  c=0
+  for w in ssn 'social security' 'card' 'credit' 'cvv' 'expir' 'dob' 'birth' 'phone' 'address' 'email' 'salary' 'account' 'routing' 'passport' 'licen'; do
+    [[ $hdr == *"$w"* ]] && c=$((c+1))
+  done
+  (( c >= 2 )) || continue
+  npii=$((npii+1))
+  if [[ ${PII_FILES_FIX:-yes} == [Nn][Oo] ]]; then report "personal information file: $f ($c personal columns)"; continue; fi
+  if ! is_apply; then would "delete $f (personal information: $c personal columns in its header)"
+  elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete $f (personal information: $c personal columns; copy in the backup folder)" rm -f -- "$f"; fi
+done < <(find -H /home /usr/home /root -xdev -type f \( -iname '*.csv' -o -iname '*.tsv' \) -size -20480k ! -path '*/.mozilla/*' ! -path '*/.cache/*' -print0 2>/dev/null)
+(( npii )) || ok "no CSV files of personal information in home directories"
+
 # ---------- images ----------
 section "Images in home directories (report only: wallpapers and work files are normal)"
 name_expr "${IMG_EXT[@]}"

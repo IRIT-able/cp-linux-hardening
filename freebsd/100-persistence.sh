@@ -131,6 +131,10 @@ for f in /var/at/jobs/*; do
   report "queued at job $f (atq lists them, at -c N shows one): $(grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=|export |umask|cd )' "$f" | tail -2 | tr '\n' ' ')"
 done
 
+# Programs a line runs that no package installed (periodic, cron.d, dhclient hooks, mail aliases).
+progs_in() { grep -oE '(^|[[:space:]"=+(;|-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;|-]//' | sort -u; }
+unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
+
 # ---------- periodic ----------
 section "periodic(8) scripts"
 lp=$(periodic_get local_periodic 2>/dev/null)
@@ -151,6 +155,12 @@ for f in /etc/periodic/*/* /usr/local/etc/periodic/*/* ${xp:+$xp/*/*}; do
       if ! is_apply; then would "delete periodic script $f ($bad; starts a listener) - asks first"
       elif forensics_gate "delete $f" && confirm "Delete periodic script $f ($bad; it starts a listener)?"; then fix "delete periodic script $f" remove_file "$f"; fi
     else report "periodic script $f starts a listener (lines above)"; fi
+  elif [[ -n $bad ]] && p=$(while IFS= read -r l; do unowned_prog "$l" && break; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")); then
+    # The daily security run is root: a script from no package that starts a program from no package is a way back
+    # in every night. Deleted (backup kept) under CRON_FIX.
+    if [[ ${CRON_FIX,,} == no ]]; then report "periodic script $f $bad and runs $p (from no package)"
+    elif ! is_apply; then would "delete periodic script $f ($bad; runs $p, from no package) - asks first"
+    elif forensics_gate "delete $f" && confirm "Delete periodic script $f ($bad; it runs $p, from no package)?"; then fix "delete periodic script $f (runs $p)" remove_file "$f"; fi
   elif [[ -n $bad ]]; then
     report "periodic script $f $bad - read it: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | head -3 | tr '\n' ' ')"
   fi
@@ -248,12 +258,10 @@ done
 etc_status /etc/profile; [[ $ES == modified || $ES == newer ]] && info "/etc/profile differs from stock ($ES); compare: diff $STOCK/etc/profile /etc/profile"
 
 # ---------- keys, preloads, hosts, temp ----------
-section "Programs from no package run by cron.d files, mail aliases and the console (HOOK_FIX)"
+section "Programs from no package run by cron.d files, dhclient hooks, mail aliases and the console (HOOK_FIX)"
 # A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
 # that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
 # by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
-progs_in() { grep -oE '(^|[[:space:]"=+(;|-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;|-]//' | sort -u; }
-unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
 hook_comment() { # file prefix: comment out active lines that run a program from no package
   local f=$1 pre=${2:-#} t l; t=$(mktemp) || return 1
   [[ -n $(ls -ol "$f" 2>/dev/null | awk '$5 ~ /schg|uchg|sappnd|uappnd/') ]] && chflags noschg,nouchg,nosappnd,nouappnd "$f"
@@ -263,7 +271,8 @@ hook_comment() { # file prefix: comment out active lines that run a program from
   done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
 }
 nhk=0
-for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab; do
+# dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
+for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   while IFS= read -r l; do
@@ -325,9 +334,16 @@ else
 fi
 
 section "Other persistence spots (report only)"
-for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do
-  [[ -s $k ]] || continue
-  report "SSH keys allowed in $k: $(grep -cEv '^[[:space:]]*(#|$)' "$k") key(s): $(awk '!/^[[:space:]]*(#|$)/{print $NF}' "$k" | tr '\n' ' ')- does the README mention them?"
+for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2 /usr/home/*/.ssh/authorized_keys; do
+  [[ -s $k && ! -L $k ]] || continue
+  nk=$(grep -cEv '^[[:space:]]*(#|$)' "$k"); ku=$(file_owner "$k")
+  report "SSH keys allowed in $k: $nk key(s): $(awk '!/^[[:space:]]*(#|$)/{print $NF}' "$k" | tr '\n' ' ')- does the README mention them?"
+  (( nk )) || continue
+  # SSH_KEYS_FIX (as on Linux): keys nobody in the README asked for are a way back in (a key in root's file was
+  # scored). Users in SSH_KEYS_KEEP keep theirs; the file is moved to the backup folder, so a key can be put back.
+  if [[ ${SSH_KEYS_FIX:-yes} == [Nn][Oo] ]] || in_list "$ku" "${SSH_KEYS_KEEP[@]}"; then continue; fi
+  if ! is_apply; then would "remove $k ($nk key(s); $ku is not in SSH_KEYS_KEEP)"
+  elif forensics_gate "remove $k"; then unflag "$k"; backup_file "$k"; fix "remove $k ($nk key(s) the README does not mention; copy in the backup folder)" rm -f -- "$k"; fi
 done
 akf=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile"{$1=""; print}')
 [[ -n $akf && $akf != *".ssh/authorized_keys"* ]] && report "sshd AuthorizedKeysFile is unusual:$akf"
@@ -336,6 +352,18 @@ akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2}')
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
 fi
+# Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
+# runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
+for f in /usr/local/lib/python3*/site-packages/*.pth /home/*/.local/lib/python3*/site-packages/*.pth /usr/home/*/.local/lib/python3*/site-packages/*.pth /root/.local/lib/python3*/site-packages/*.pth; do
+  [[ -f $f ]] || continue
+  is_pkg_file "$f" && continue
+  is_protected_path "$f" && continue
+  pth_runs_code "$f" || continue
+  report "Python .pth file from no package runs code at every python start: $f: $(grep -E '^[[:space:]]*import' "$f" | head -1 | cut -c1-120)"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove Python start-up hook $f (from no package; copy in the backup folder)" rm -f -- "$f"; fi
+done
 for f in /usr/local/etc/libmap.d/* /etc/libmap.d/*; do
   [[ -f $f ]] || continue
   is_pkg_file "$f" && continue

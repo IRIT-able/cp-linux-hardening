@@ -49,6 +49,18 @@ eq "nullok at end" $'auth\trequired\tpam_unix.so\tno_warn try_first_pass' "$(cat
 printf 'default:\\\n\t:passwd_format=sha512:\\\n\t:umask=022:\n\nstandard|Standard class:\\\n\t:tc=default:\nxuser:\\\n\t:tc=default:\n' >"$T/lc"
 eq "logincap_classes" $'default\nstandard\nxuser' "$(logincap_classes "$T/lc")"
 eq "logincap_days d" 90 "$(logincap_days 90d)"; eq "logincap_days w" 14 "$(logincap_days 2w)"
+# login.conf path: temp, relative and other-writable directories dropped; the rest kept in order
+mkdir -p "$T/ww"; chmod 777 "$T/ww"
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+eq "login path: /var/tmp dropped" "/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin" \
+  "$(login_path_clean "/var/tmp/.tools/bin /sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin")"
+eq "login path: relative and /tmp dropped" "/bin /usr/bin" "$(login_path_clean ". /bin bin /tmp/x /usr/bin")"
+eq "login path: world-writable dir dropped" "/bin" "$(login_path_clean "$T/ww /bin")"
+eq "login path: stock kept" "/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin" \
+  "$(login_path_clean "/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin")"
+printf 'default:\\\n\t:path=/var/tmp/.m/bin /sbin /bin ~/bin:\\\n\t:umask=022:\n' > "$T/lcp"
+eq "login path: logincap_get with spaces" "/var/tmp/.m/bin /sbin /bin ~/bin" "$(logincap_get "$T/lcp" default path)"
+eq "login path: set keeps spaces" "/sbin /bin ~/bin" "$(logincap_set_stream "$T/lcp" default path "/sbin /bin ~/bin" > "$T/lcp2"; logincap_get "$T/lcp2" default path)"
 eq "logincap_days s" 1 "$(logincap_days 86400)"; eq "logincap_days bad" "" "$(logincap_days 3h)"
 
 # ---------- pf ----------

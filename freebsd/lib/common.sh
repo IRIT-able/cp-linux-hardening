@@ -364,6 +364,19 @@ logincap_set() { # file class cap value, then cap_mkdb
 }
 
 # ---------- accounts ----------
+login_path_clean() { # login.conf path value -> the same list without temp, relative or other-writable directories
+  local d out=()
+  for d in $1; do
+    case $d in
+      /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|.|./*|..|../*) continue ;;
+      /*|~/bin|'~/bin') ;;
+      *) continue ;;   # relative entries search the current directory
+    esac
+    if [[ $d == /* && -d $d ]]; then local m; m=$(file_mode "$d/."); [[ -n $m ]] && (( 8#$m & 8#002 )) && continue; fi
+    out+=("$d")
+  done
+  echo "${out[*]}"
+}
 human_users() { awk -F: -v min="$UID_MIN" '$3>=min && $3<60000 {print $1}' /etc/passwd; }
 user_hash() { awk -F: -v u="$1" '$1==u {print $2; exit}' "$MASTER_PASSWD" 2>/dev/null; }
 user_exists() { pw usershow -n "$1" >/dev/null 2>&1 || id "$1" >/dev/null 2>&1; }
