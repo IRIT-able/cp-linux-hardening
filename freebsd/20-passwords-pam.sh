@@ -167,10 +167,17 @@ for u in "${HUMANS[@]}"; do
   hash_usable "$h" || continue
   case $h in \$6\$*) ;; \$2*) info "$u: bcrypt hash - the weak-password guesses cannot be checked" ;;
     *) report "$u: password stored with an old hash format (${h:0:3}) - it is rehashed with sha512 when next set" ;; esac
+  weak=""
   for guess in "$u" password 123456 changeme Password1 letmein qwerty; do
     pw_matches "$u" "$guess"
-    if (( $? == 0 )); then weak_fix "$u" "has the password '$guess'"; break; fi
+    if (( $? == 0 )); then weak="has the password '$guess'"; break; fi
   done
+  if [[ -n $weak ]]; then weak_fix "$u" "$weak"
+  elif have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && ! is_self "$u"; then
+    # As on Linux: a practice image can plant a weak password that is none of the guesses, and the README asks
+    # for strong passwords on every account but yours. Administrators keep the password the README lists.
+    weak_fix "$u" "is not an administrator and the README asks for a strong password"
+  fi
 done
 
 # ---------- expiry ----------

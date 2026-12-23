@@ -105,6 +105,12 @@ while IFS=: read -r u hash uid _ _ _ _ _ home shell; do
     confirm "Delete hidden user $u (UID $uid: ${reasons[*]})?" || continue
     backup_accounts
     fix "delete hidden user $u" del_user "$u"
+  elif on SYSTEM_SHELL_FIX && [[ ${reasons[*]} == "login shell $shell" && $u != toor ]] && (( USER_CHANGES_OK )); then
+    # A stock service account (games, news, uucp...) given a real login shell and nothing else: back to nologin,
+    # as on Linux. The account itself stays. Option SYSTEM_SHELL_FIX.
+    if ! is_apply; then would "$u (UID $uid): login shell $shell -> /usr/sbin/nologin (a system account needs no interactive login)"; continue; fi
+    backup_accounts
+    fix "$u (UID $uid): login shell $shell -> /usr/sbin/nologin (a system account needs no interactive login)" pw usermod -n "$u" -s /usr/sbin/nologin
   else
     report "$u (UID $uid): ${reasons[*]} - service accounts can be legitimate; check the README"
   fi
