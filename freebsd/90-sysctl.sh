@@ -36,6 +36,7 @@ else
   want security.bsd.unprivileged_proc_debug 0 "$S"
   want security.bsd.hardlink_check_uid 1 "$S"
   want security.bsd.hardlink_check_gid 1 "$S"
+  want kern.sugid_coredump 0 "$S (set-id programs write no core dumps holding their secrets)"
 
   section "Network stack"
   want net.inet.tcp.blackhole 2 "$S (closed ports answer nothing)"

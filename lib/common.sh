@@ -229,6 +229,31 @@ svc_key() { # normalise a service name for comparison only
   esac
 }
 
+# App settings files the README names (APP_CONF_FILES, 110-apps-desktop.sh on Linux and FreeBSD).
+# app_conf_fix_stream FILE: key = value / key: value lines with debug on -> off, insecure cookies -> secure/HttpOnly,
+# admin allow-lists open to everyone -> 127.0.0.1. listen/bind/port keys are never touched (READMEs protect them).
+app_conf_fix_stream() {
+  awk '
+    function val(l,   v) { v = l; sub(/^[^=:]*[=:][ \t]*/, "", v); return v }
+    function setv(l, nv,   p) { p = l; match(p, /^[^=:]*[=:][ \t]*/); return substr(p, 1, RLENGTH) nv }
+    /^[ \t]*[#;]/ || !/[=:]/ { print; next }
+    {
+      k = $0; sub(/[ \t]*[=:].*/, "", k); gsub(/^[ \t]+/, "", k); lk = tolower(k); v = val($0); lv = tolower(v)
+      q = ""; if (v ~ /^".*"$/) q = "\""; else if (v ~ /^'"'"'.*'"'"'$/) q = "'"'"'"
+      bare = lv; gsub(/["'"'"' \t]/, "", bare)
+      if (lk ~ /^(listen|bind|port|host|server_port|http_port)/) { print; next }
+      if ((lk ~ /(^|[_.-])debug([_.-]mode)?$/ || lk == "debug" || lk ~ /^(app|flask|django)[_.-]debug$/) && bare ~ /^(true|yes|on|1)$/) { print setv($0, q "false" q); next }
+      if (lk ~ /cookie[_.-]?(secure|httponly)$|^secure[_.-]cookies?$|^(session|csrf)[_.-]cookie[_.-]secure$/ && bare ~ /^(false|no|off|0)$/) { print setv($0, q "true" q); next }
+      if (lk ~ /^admin[_.-]?(allow|allowed|hosts?|from|ips?|networks?|access)$|^allowed[_.-]admin/ && bare ~ /^(0\.0\.0\.0(\/0)?|\*|any|all|::\/0|0\.0\.0\.0\/0,::\/0)$/) { print setv($0, q "127.0.0.1" q); next }
+      print
+    }' "$1"
+}
+app_conf_apply() { # file: rewrite with app_conf_fix_stream, then no access for others and no group write
+  local t; t=$(mktemp) || return 1
+  app_conf_fix_stream "$1" >"$t" && { cmp -s "$t" "$1" || cat "$t" >"$1"; }
+  rm -f "$t"; chmod g-w,o-rwx "$1"
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')

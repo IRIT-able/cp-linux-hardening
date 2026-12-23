@@ -168,6 +168,7 @@ PURGE_GAMES_SECTION="yes"
 
 # ---- FTP (only used when vsftpd is in REQUIRED_SERVICES) ----
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
+APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
 FTP_MODE=""
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.

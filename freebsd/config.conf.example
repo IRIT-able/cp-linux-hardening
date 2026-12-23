@@ -143,6 +143,7 @@ NGINX_HARDEN="yes"               # server_tokens off; (nginx -t checked)
 PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, display_errors Off in /usr/local/etc/php.ini
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
+APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
 MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless the README says remote access
 CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
 CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)
@@ -165,6 +166,13 @@ PAM_PERMIT_FIX="yes"
 UMASK_FIX="yes"
 # cron.d lines and mail aliases ("|/path") that run a program from no package: commented out.
 HOOK_FIX="yes"
+# Move aside authorized_keys files (root's included) of users not in SSH_KEYS_KEEP (copy kept in the backup).
+SSH_KEYS_FIX="yes"
+SSH_KEYS_KEEP=()                 # users the README says log in with SSH keys, e.g. (deploy)
+# Delete database dumps and backup archives under the web roots (/usr/local/www, /var/www).
+WEB_BACKUP_FIX="yes"
+# Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
+PII_FILES_FIX="yes"
 # /etc/ttys: console insecure, so single-user mode asks for the root password.
 CONSOLE_FIX="yes"
 # pkgbase: base programs whose checksum differs from their package (a replaced sockstat) are reinstalled.
