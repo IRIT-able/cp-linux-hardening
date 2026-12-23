@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: Full-Audit's FILES section skips a file it cannot read (in use, access denied) instead of counting the section as failed; office and moorland audits showed 'FILES FAILED 1x: Access is denied'.
+
 - Windows: AccessibilityAT and Full-Audit treat a tool whose program lies anywhere under the Windows folder as Windows' own (Speech Recognition starts C:\Windows\speech\common\sapisvr.exe, which was reported).
 
 - Windows: the NetProviders fix also removes the provider's own NetworkProvider registration and quarantines its DLL when it lies outside Windows; network-provider and SSP password loggers (NPPSpy and look-alikes, mimilib, memssp) count as hacking tools in the toolkit, Hunt and Full-Audit.
