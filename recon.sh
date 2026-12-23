@@ -225,6 +225,13 @@ if command -v postconf >/dev/null; then
   for k in always_bcc sender_bcc_maps recipient_bcc_maps; do v=$(postconf -nh "$k" 2>/dev/null); [[ -n $v ]] && flag 1 "postfix $k = $v (a copy of mail goes there)"; done
   grep -nE '^[^#]*:[^#]*\|' /etc/aliases 2>/dev/null | while IFS= read -r l; do flag 2 "/etc/aliases pipes mail to a program: $l"; done
 fi
+for f in /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.d/*.conf; do
+  [[ -f $f ]] || continue
+  grep -Ev '^[[:space:]]*(#|$)' "$f" | sed -E 's/^([[:space:]]*(ro|rw)(community6?)[[:space:]]+)[^[:space:]]+/\1(set)/' | sed "s|^|      $f: |" | tee -a "$CP_LOG"
+  grep -Eq '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" && flag 1 "snmpd: write access (rwcommunity/rwuser) in $f"
+  snmp_prog_lines "$f" | while IFS=$'\t' read -r n prog; do is_pkg_file "$prog" || flag 1 "snmpd runs $prog (from no package) for anyone who queries it ($f line $n)"; done
+  (( 8#$(stat -c %a "$f") & 8#077 )) && flag 2 "$f is open to other users (mode $(stat -c %a "$f"); it holds the community strings)"
+done
 if [[ -f /etc/redis/redis.conf ]]; then
   grep -Ev '^[[:space:]]*(#|$)' /etc/redis/redis.conf | grep -Ei '^(bind|port|protected-mode|requirepass|enable-|rename-command|dir|dbfilename|loadmodule|user)' | sed -E 's/^(requirepass[[:space:]]+).*/\1(set)/; s/^/      redis: /' | tee -a "$CP_LOG"
   redis_todo /etc/redis/redis.conf 16 | while IFS=$'\t' read -r k v why; do flag 2 "redis: $why"; done
@@ -388,7 +395,8 @@ if command -v dconf >/dev/null; then
   for h in /home/*; do
     u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
     for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled \
-             /org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never; do
+             /org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never \
+             /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen; do
       v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read "$k" 2>/dev/null)
       [[ -z $v ]] && continue
       line "dconf $u $k = $v"
@@ -396,6 +404,7 @@ if command -v dconf >/dev/null; then
         */idle-delay) n=${v##* }; [[ $n =~ ^[0-9]+$ ]] && { (( n == 0 )) && flag 2 "$u: screen never blanks ($k = 0)"; (( n > 900 )) && flag 2 "$u: screen blanks only after $((n/60)) min ($k)"; } ;;
         */lock-enabled) [[ $v == false ]] && flag 2 "$u: screen lock is off ($k)" ;;
         */autorun-never) [[ $v == false ]] && flag 3 "$u: removable media may autorun ($k = false)" ;;
+        */disable-lock-screen) [[ $v == true ]] && flag 2 "$u: the lock screen can be switched off ($k = true)" ;;
       esac
     done
   done
