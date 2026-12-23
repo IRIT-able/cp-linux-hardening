@@ -380,7 +380,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
     $d = Get-ADDomain
     W "DOMAIN $($d.DNSRoot) ($($d.NetBIOSName))  level $($d.DomainMode)"
     W 'Domain users (name, enabled, last logon, password set, flags, description):'
-    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf |
+    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, altSecurityIdentities, info, comment |
         Sort-Object SamAccountName | ForEach-Object {
             $u = $_.userAccountControl; $fl = @()
             if ($u -band 0x400000) { $fl += 'NO-PREAUTH (AS-REP roastable)' }; if ($u -band 0x20) { $fl += 'PASSWORD-NOT-REQUIRED' }
@@ -389,6 +389,10 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
             if ($_.'msDS-AllowedToDelegateTo') { $fl += "delegates-to: $($_.'msDS-AllowedToDelegateTo' -join ',')" }
             if ($_.adminCount -eq 1) { $fl += 'adminCount=1' }
             W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, ($fl -join ' '), $_.Description)
+            if ($_.scriptPath) { W "      logon script: $($_.scriptPath)" }
+            foreach ($m in @($_.altSecurityIdentities)) { if ($m) { W "      certificate mapping (altSecurityIdentities): $m" } }
+            if ($_.info) { W "      notes (info): $($_.info)" }
+            if ($_.comment) { W "      comment: $($_.comment)" }
         }
     W 'Privileged domain groups:'
     foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins', 'Administrators', 'Account Operators', 'Backup Operators', 'Server Operators', 'Print Operators', 'DnsAdmins', 'Group Policy Creator Owners', 'Remote Desktop Users') {
@@ -418,11 +422,26 @@ W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ') 
 W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
 Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object {
     W "  $($_.FullName)"
-    try {
-        $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($_.FullName))
-        [regex]::Matches($text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}') | ForEach-Object { $_.Value } | Sort-Object -Unique | ForEach-Object { W "    $_" }
-    } catch { W "    (could not read: $($_.Exception.Message))" }
+    # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.
+    # Read shared, so a browser that is open does not stop it.
+    $urls = foreach ($f in @($_.FullName, "$($_.FullName)-wal", "$($_.FullName)-journal")) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        try {
+            $fs = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete'); $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $fs.Close()
+            $text = [Text.Encoding]::ASCII.GetString($ms.ToArray())
+            [regex]::Matches($text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}') | ForEach-Object { $_.Value }
+        } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
+    }
+    @($urls) | Sort-Object -Unique | ForEach-Object { W "    $_" }
 }
+W 'Winlogon values (Windows sets Userinit and Shell; Taskman, AppSetup, GinaDLL and per-user Shell are not set by a normal install):'
+$wl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+foreach ($n in 'Userinit', 'Shell', 'Taskman', 'AppSetup', 'GinaDLL', 'VMApplet', 'System', 'UIHost') { if ($wl.$n) { W "  $n = $($wl.$n)" } }
+W 'Profiler environment variables (a .NET profiler DLL is loaded into every .NET program, PowerShell included):'
+$envKeys = @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment') + @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "$($_.PSPath)\Environment" })
+foreach ($k in $envKeys) { $e = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    foreach ($n in 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'CORECLR_ENABLE_PROFILING', 'CORECLR_PROFILER', 'CORECLR_PROFILER_PATH') {
+        if ($e.$n) { W "  $(($k -split '::')[-1]) : $n = $($e.$n)" } } }
 W 'Service failure commands (run when a service fails):'
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
     $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand

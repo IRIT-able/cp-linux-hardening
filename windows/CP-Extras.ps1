@@ -3,6 +3,45 @@
 # Put a name in Fix only when the summary/audit shows that finding and the README does not need it.
 # Detect blocks are self-contained (Forensics-Report loads this file on its own); Fix blocks use toolkit helpers.
 
+# Users with an explicit certificate mapping (altSecurityIdentities): a certificate issued to someone else signs in as them.
+function Get-ExtraCertMappedUsers { Get-ADUser -LDAPFilter '(altSecurityIdentities=*)' -Properties altSecurityIdentities }
+# Users whose own logon script (scriptPath) is not the one most accounts share, or whose script downloads or runs encoded code.
+# A script the config lists in KeepLogonScripts is kept.
+function Get-ExtraOwnLogonScripts {
+    $all = @(Get-ADUser -LDAPFilter '(scriptPath=*)' -Properties scriptPath)
+    if (-not $all) { return }
+    $common = $all | Group-Object { "$($_.scriptPath)".ToLower() } | Sort-Object Count -Descending | Select-Object -First 1
+    $commonName = if ($common.Count -ge 3) { $common.Name } else { '' }
+    $net = "$env:SystemRoot\SYSVOL\domain\scripts"
+    foreach ($u in $all) {
+        $sp = "$($u.scriptPath)"
+        if ($sp -in @($Cfg.KeepLogonScripts)) { continue }
+        $f = Join-Path $net $sp; $body = if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        $bad = "$body" -match '(?i)DownloadString|DownloadFile|Invoke-WebRequest|iwr |curl |bitsadmin|certutil.*-urlcache|-enc(odedcommand)? |FromBase64String|IEX'
+        $users = @($all | Where-Object { "$($_.scriptPath)".ToLower() -eq $sp.ToLower() }).Count
+        # Removed only when it is clear: the script downloads or runs encoded code, or most accounts share one script and
+        # this one belongs to a single account. Anything else (no common script, or one shared by two people) is reported.
+        if ($bad) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'downloads or runs encoded code' } }
+        elseif ($commonName -and $sp.ToLower() -ne $commonName -and $users -eq 1) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'not the logon script the other accounts share' } }
+        elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
+    }
+}
+# Text in an AD attribute that may hold a password: reported (Detect). Wide on purpose; it also matches room numbers and "temp".
+$AdPwRx = '(?i)pass|pwd|secret|temp|\d{4,}|\b\S*\d{2,}\S*[!#$%&*@]\S*\b|\b\S*[!#$%&*@]\S*\d{2,}\S*\b'
+# Cleared automatically only when the text names a password with a value after it ("pwd: x", "password is x",
+# "login = x"), or holds one password-like word: 8 or more characters with letters, digits and a symbol that is not
+# an e-mail address. Phone numbers, extensions, dates and badge numbers have no letters, so they never count.
+# Dashes, dots, slashes and colons are not enough: computer names, asset tags and links have them (LAPTOP-0042).
+function Test-AdTextPassword([string]$Text) {
+    if (-not $Text) { return $false }
+    if ($Text -match '(?i)\b(pass(word|wd|code)?|pwd|pw|secret|credentials?|login)\b\s*(:|=|\bis\b)\s*\S') { return $true }
+    if ($Text -match '(?i)\b(pass(word|wd|code)?|pwd|pw|secret|credentials?)\s+\S*[\d!#$%&*@?^+=]\S*') { return $true }
+    foreach ($w in ($Text -split '\s+')) {
+        $w = $w.Trim('.,;:()[]"''')
+        if ($w.Length -ge 8 -and $w -match '[A-Za-z]' -and $w -match '\d' -and $w -match '[!#$%&*@?^+=~]' -and $w -notmatch '^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$') { return $true }
+    }
+    $false
+}
 $PrivGroupSids = [ordered]@{
     'S-1-5-32-551' = 'Backup Operators'; 'S-1-5-32-547' = 'Power Users'; 'S-1-5-32-556' = 'Network Configuration Operators'
     'S-1-5-32-580' = 'Remote Management Users'; 'S-1-5-32-573' = 'Event Log Readers'; 'S-1-5-32-578' = 'Hyper-V Administrators'
@@ -30,9 +69,20 @@ function Get-ExtraWinlogon {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ("$($w.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { "Userinit = $($w.Userinit)   (should be C:\Windows\system32\userinit.exe,)" }
     if ("$($w.Shell)".Trim() -notmatch '^explorer\.exe$') { "Shell = $($w.Shell)   (should be explorer.exe)" }
+    foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($w.$n) { "$n = $($w.$n)   (a normal Windows install does not set it)" } }
     foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
         $s = (Get-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -ErrorAction SilentlyContinue).Shell
         if ($s) { "per-user Shell for $($u.PSChildName) = $s   (should not be set)" }
+    }
+}
+# .NET profiler environment variables, machine-wide and per user. Windows sets none.
+function Get-ExtraProfilerEnv {
+    $keys = @(@{ Where = 'machine'; Key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' }) +
+        @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { @{ Where = "user $($_.PSChildName)"; Key = "$($_.PSPath)\Environment" } })
+    foreach ($k in $keys) {
+        $e = Get-ItemProperty $k.Key -ErrorAction SilentlyContinue
+        foreach ($n in 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'CORECLR_ENABLE_PROFILING', 'CORECLR_PROFILER', 'CORECLR_PROFILER_PATH', 'CORECLR_PROFILER_PATH_32', 'CORECLR_PROFILER_PATH_64') {
+            if ($e.$n) { [pscustomobject]@{ Where = $k.Where; Key = $k.Key; Name = $n; Value = "$($e.$n)" } } }
     }
 }
 # Image File Execution Options entries whose GlobalFlag has 0x200 (FLG_MONITOR_SILENT_PROCESS_EXIT) set.
@@ -84,14 +134,20 @@ $Extras = [ordered]@{
         Fix    = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { net user $_.Name /passwordreq:yes | Out-Null; Ok "$($_.Name): password now required" } }
     }
     Winlogon = @{
-        Label  = 'Winlogon Userinit / Shell hijack'
+        Label  = 'Winlogon Userinit / Shell / Taskman / AppSetup / GinaDLL hijack'
         Detect = { Get-ExtraWinlogon }
         Fix    = {
             $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
             Set-ItemProperty $k Userinit 'C:\Windows\system32\userinit.exe,'; Set-ItemProperty $k Shell 'explorer.exe'; Ok 'Winlogon Userinit / Shell set to the Windows defaults'
+            foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).$n) { Remove-ItemProperty $k -Name $n -Force; Ok "Winlogon $n removed (Windows does not set it)" } }
             foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
                 Remove-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name Shell -ErrorAction SilentlyContinue
             } }
+    }
+    ProfilerEnv = @{
+        Label  = 'A .NET profiler set through environment variables (COR_PROFILER / CORECLR_PROFILER): its DLL is loaded into every .NET program, PowerShell included'
+        Detect = { Get-ExtraProfilerEnv | ForEach-Object { "$($_.Where): $($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($x in Get-ExtraProfilerEnv) { Remove-ItemProperty $x.Key -Name $x.Name -Force -ErrorAction SilentlyContinue; Ok "Removed $($x.Name) from $($x.Where) environment ($($x.Value))" } }
     }
     AppInit = @{
         Label  = 'AppInit_DLLs (a DLL loaded into every GUI program), or AppInit DLL loading switched on'
@@ -322,6 +378,8 @@ $Extras = [ordered]@{
                     ForEach-Object { "user may act on behalf of others (constrained delegation): $($_.SamAccountName) -> $($_.'msDS-AllowedToDelegateTo' -join ', ')" }
                 Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { "resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
                 Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" }
+                Get-ExtraCertMappedUsers | ForEach-Object { "explicit certificate mapping (a certificate can sign in as this user): $($_.SamAccountName) = $($_.altSecurityIdentities -join ' | ')" }
+                Get-ExtraOwnLogonScripts | ForEach-Object { "user runs a logon script of its own: $($_.User.SamAccountName) -> $($_.Script) ($($_.Why))" }
                 Get-ExtraRoastableUsers | ForEach-Object { "user with a service principal name (Kerberoastable): $($_.SamAccountName) = $($_.ServicePrincipalName -join ', ')" }
                 Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" }
                 Get-ExtraReplicationAces | Group-Object Who | ForEach-Object { "user $($_.Name) may copy every password hash from the domain (DCSync): $(($_.Group | ForEach-Object Right | Sort-Object -Unique) -join ', ') on $dn" } } }
@@ -338,6 +396,9 @@ $Extras = [ordered]@{
             Get-ADUser -LDAPFilter '(msDS-AllowedToDelegateTo=*)' | ForEach-Object { Set-ADUser $_ -Clear 'msDS-AllowedToDelegateTo'; Ok "Constrained delegation removed from $($_.SamAccountName)" }
             Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { Set-ADObject $_ -Clear 'msDS-AllowedToActOnBehalfOfOtherIdentity'; Ok "Resource-based delegation removed from $($_.Name)" }
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
+            foreach ($u in Get-ExtraCertMappedUsers) { Set-ADUser $u -Clear altSecurityIdentities; Ok "Certificate mapping removed from $($u.SamAccountName) ($($u.altSecurityIdentities -join ' | '))" }
+            foreach ($x in Get-ExtraOwnLogonScripts) { if (-not $x.Remove) { Warn "Logon script $($x.Script) of $($x.User.SamAccountName) left in place ($($x.Why)): check it against the README"; continue }
+                Set-ADUser $x.User -Clear scriptPath; Ok "Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why)); the file in NETLOGON is left for you to check" }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
             $rep = @(Get-ExtraReplicationAces)
@@ -401,11 +462,14 @@ $Extras = [ordered]@{
                 [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
     }
     AdDescription = @{
-        Label  = 'A domain account description that contains a password'
+        Label  = 'A domain account description, Notes (info) or comment that contains a password (any domain user can read them)'
         Detect = { if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) {
-                Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object { "$($_.SamAccountName) description: $($_.Description)" } } }
-        Fix    = { Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object {
-                Set-ADUser $_ -Clear Description; Ok "Cleared the description of $($_.SamAccountName) (it contained a password)" } }
+                Get-ADUser -Filter * -Properties Description, info, comment | ForEach-Object { $u = $_
+                    foreach ($a in 'Description', 'info', 'comment') { if ("$($u.$a)" -match $AdPwRx) { "$($u.SamAccountName) ${a}: $($u.$a)" } } } } }
+        Fix    = { Get-ADUser -Filter * -Properties Description, info, comment | ForEach-Object { $u = $_
+                foreach ($a in 'Description', 'info', 'comment') { $t = "$($u.$a)"; if ($t -notmatch $AdPwRx) { continue }
+                    if (-not (Test-AdTextPassword $t)) { Warn "$($u.SamAccountName) ${a} may hold a password, left as it is: '$t'"; continue }
+                    Set-ADUser $u -Clear $a; Ok "Cleared $a of $($u.SamAccountName) (it contained a password): change that password too. Old text, to put back if needed: '$t'" } } }
     }
     TimeProvider = @{
         Label  = 'A Windows Time provider DLL that is not the Windows time DLL'

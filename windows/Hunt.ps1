@@ -94,7 +94,8 @@ foreach ($f in $all) {
 }
 
 Head 'UNSIGNED programs in Windows / Program Files created in the window'
-foreach ($f in $planted) { if ($f.Name -match '\.(exe|dll|sys|scr|com|cpl|ocx)$') { $s = Get-AuthenticodeSignature -LiteralPath $f.FullName; if ($s.Status -ne 'Valid') { W "  !! unsigned $($f.FullName) ($($s.Status), $($f.LastWriteTime))" } } }
+# A file can be locked or vanish while it is read (Defender's own update in C:\Windows\SystemTemp did): skip it, do not end the sweep.
+foreach ($f in $planted) { if ($f.Name -match '\.(exe|dll|sys|scr|com|cpl|ocx)$') { $s = try { Get-AuthenticodeSignature -LiteralPath $f.FullName -ErrorAction Stop } catch { W "  (could not read $($f.FullName): $($_.Exception.Message))"; continue }; if ($s.Status -ne 'Valid') { W "  !! unsigned $($f.FullName) ($($s.Status), $($f.LastWriteTime))" } } }
 
 Head 'SENSITIVE-looking files (names) outside Windows'
 foreach ($f in $all) { if ($f.Name -match $sens -and $f.Name -match '\.(txt|csv|xls|xlsx|doc|docx|rtf|json|xml|ini|conf|cfg|log|kdbx|ovpn|pem|ppk|pfx|p12|key|bak|db|sql|zip|7z|rar|rdp|vnc|ps1|bat|cmd)$|^id_rsa' -and $f.FullName -notmatch '^C:\\(Windows|Program Files)' -and $f.FullName -notmatch '\\AppData\\Local\\(Microsoft|Google|Mozilla)|\\ProgramData\\Microsoft|cp-linux-hardening|cp-quarantine') { W "  ?? $($f.FullName)  ($($f.Length) b)" } }

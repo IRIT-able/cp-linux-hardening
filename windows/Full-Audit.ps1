@@ -25,7 +25,7 @@ function Chk($path, $name, $want, $label) {
     $ok = if ($want -is [scriptblock]) { & $want $v } else { "$v" -eq "$want" }
     if ($ok) { W "  ok  $label ($name = $v)" } else { F "$label : $path\$name = '$v' (want $(if ($want -is [scriptblock]) { $want } else { $want }))" }
 }
-function Sig($p) { if ($p -and (Test-Path -LiteralPath $p)) { $s = Get-AuthenticodeSignature -LiteralPath $p; "$($s.Status)|$($s.SignerCertificate.Subject -replace '^CN=([^,]+).*','$1')" } else { 'missing' } }
+function Sig($p) { if ($p -and (Test-Path -LiteralPath $p)) { $s = try { Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { return 'unreadable' }; "$($s.Status)|$($s.SignerCertificate.Subject -replace '^CN=([^,]+).*','$1')" } else { 'missing' } }
 function ExePath($cmd) { if ("$cmd" -match '^\s*"([^"]+)"') { $matches[1] } elseif ("$cmd" -match '^\s*(\S+?\.(exe|dll|cmd|bat|ps1|vbs|js))') { $matches[1] } else { ("$cmd" -split '\s')[0] } }
 "Full audit $(Get-Date)  $($OS.Caption) $($OS.Version)  $env:COMPUTERNAME  user $env:USERNAME  DC=$IsDC" | Out-File $out -Encoding utf8
 
@@ -33,7 +33,7 @@ $t0 = Get-Date
 # ------------------------------------------------------------------------------------------------
 Sec 'ACCOUNTS'
 if ($IsDC -and (Get-Command Get-ADUser)) {
-    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo'
+    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo', altSecurityIdentities, info, comment
     T ($users | Select-Object SamAccountName, Enabled, PasswordLastSet, LastLogonDate, whenCreated, AdminCount, Description)
     Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { F "Resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
     foreach ($u in $users) {
@@ -48,6 +48,9 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
         if ($u.TrustedForDelegation) { F "$n : unconstrained delegation" }
         if ($u.TrustedToAuthForDelegation) { F "$n : constrained delegation with protocol transition" }
         if ($u.'msDS-AllowedToDelegateTo') { F "$n : may act on behalf of others (constrained delegation) to $($u.'msDS-AllowedToDelegateTo' -join ', ')" }
+        if ($u.altSecurityIdentities) { F "$n : explicit certificate mapping (a certificate can sign in as this account): $($u.altSecurityIdentities -join ' | ')" }
+        if ($u.ScriptPath -and ($users | Where-Object { $_.ScriptPath -eq $u.ScriptPath }).Count -lt 3) { F "$n : logon script of its own: $($u.ScriptPath)" }
+        foreach ($a in 'info', 'comment') { if ("$($u.$a)" -match '(?i)pass|pwd|secret|temp|\d{4,}') { F "$n : $a (Notes) may hold a password: $($u.$a)" } }
         if ($u.ServicePrincipalName) { F "$n : has SPN (Kerberoastable) $($u.ServicePrincipalName -join ', ')" }
         if ($u.SIDHistory) { F "$n : SIDHistory $($u.SIDHistory -join ', ')" }
         if ($u.PrimaryGroupID -and $u.PrimaryGroupID -notin 513, 514, 515, 516, 521) { F "$n : primary group id $($u.PrimaryGroupID)" }
@@ -113,7 +116,7 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
     Get-ChildItem "$env:windir\SYSVOL" -Recurse -Include *.xml -File | Select-String -Pattern 'cpassword="[^"]+' | ForEach-Object { F "GPP password (cpassword) in $($_.Path)" }
     Get-ChildItem "$env:windir\SYSVOL" -Recurse -File | Where-Object { $_.Extension -match '\.(bat|cmd|ps1|vbs|js|exe|txt|kix)$' } | ForEach-Object {
         W "  SYSVOL file: $($_.FullName) ($($_.Length) b, $($_.LastWriteTime))"
-        if ($_.Length -lt 200kb -and (Select-String -LiteralPath $_.FullName -Pattern 'password|passwd|net user|/add|Invoke-WebRequest|DownloadString|http' -Quiet)) { F "Suspicious content in SYSVOL script $($_.FullName)" }
+        if ($_.Length -lt 200kb -and (Select-String -LiteralPath $_.FullName -Pattern 'password|passwd|net user|/add|Invoke-WebRequest|DownloadString|http|-EncodedCommand|-enc |FromBase64String' -Quiet)) { F "Suspicious content in SYSVOL script $($_.FullName)" }
     }
     $acl = Get-Acl "$env:windir\SYSVOL\sysvol"; foreach ($a in $acl.Access) { if ("$($a.IdentityReference)" -match 'Everyone|Authenticated Users|Domain Users|\\Users$' -and "$($a.FileSystemRights)" -match 'Write|Modify|FullControl') { F "SYSVOL folder: $($a.IdentityReference) has $($a.FileSystemRights)" } }
 } else {
@@ -416,6 +419,7 @@ foreach ($f in $files) {
     $n = $f.Name
     if ($n -match $media -and $f.FullName -notmatch '\\(AccountPictures|Account Pictures|Themes|Wallpaper|Sample|Assets|Icons|images|img|static|wwwroot|inetpub)\\' -and $f.Length -gt 20kb) { F "MEDIA $($f.FullName) ($([int]($f.Length/1kb)) KB)" }
     elseif ($n -match $tools) { F "TOOL/LOOT $($f.FullName)" }
+    elseif ($f.Length -lt 5mb -and $f.Extension -match '^\.(txt|log|csv|out|hash|hashes|ntds|pot|dat)?$' -and (Get-Content -LiteralPath $f.FullName -TotalCount 50 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(?:[\w.-]+\\)?[\w.$-]+:\d+:[0-9a-fA-F]{32}:[^:\s]*:::' } | Select-Object -First 1)) { F "Password-hash dump (user:RID:LM:NT:::) $($f.FullName)" }
     elseif ($n -match $code -and $f.FullName -match '\\Users\\[^\\]+\\(Desktop|Downloads|Documents|Music|Videos|Pictures|Favorites|Links|Contacts|Saved Games|Searches)\\|\\Users\\Public\\|\\ProgramData\\[^\\]+\.|\\Temp\\|^C:\\(tmp|Temp)\\|\\ProgramData\\(tmp|temp)\\' -and $n -notmatch '^(desktop\.ini|.*\.url)$' -and $f.FullName -notmatch '\\(Microsoft Edge|Google Chrome|Firefox|VLC media player|CyberPatriot.*|Bluefire.*)\.lnk$') { F "Program/script in user or temp folder: $($f.FullName)" }
     elseif ($n -match 'pass|pwd|cred|secret|login|account|key|token|hash|dump|loot|valid|found|shadow|confidential|ssn|social|payroll|salary|credit|card|bank|customer|client|patient|employee|hr[-_ ]|\.kdbx$|\.ovpn$|id_rsa|\.pem$|\.ppk$|\.pfx$|\.p12$' -and $n -match '\.(txt|csv|xls|xlsx|doc|docx|rtf|json|xml|ini|conf|cfg|log|kdbx|ovpn|pem|ppk|pfx|p12|key|bak|db|sql|zip|7z|rar)$|^id_rsa') { F "Sensitive-looking file: $($f.FullName)" }
 }
@@ -468,7 +472,10 @@ $ac = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\A
 if ($ac) { $ac.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { F "AppCertDlls $($_.Name) -> $($_.Value)" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify' | ForEach-Object { F "Winlogon Notify package $($_.PSChildName) -> $(Reg $_.PSPath DllName)" }
 W '  --- Local Group Policy files (Registry.pol): every entry with its value. Stock Windows has none, so each one is flagged'
-foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") {
+# Local policy files, and on a domain controller every domain policy's files (they reach every computer in the domain)
+$polFiles = @("$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") +
+    @(Get-ChildItem "$env:windir\SYSVOL\domain\Policies" -Recurse -Filter Registry.pol -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
+foreach ($pol in $polFiles) {
     if (-not (Test-Path -LiteralPath $pol)) { continue }
     $by = [IO.File]::ReadAllBytes($pol); $u = [Text.Encoding]::Unicode; $ents = @(); $i = 8
     # Body: [key;value;type;size;data] in UTF-16, type and size as 4-byte little-endian numbers
@@ -484,6 +491,7 @@ foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:
     }
     W "  $pol : $(@($ents).Count) entries"
     $scope = if ($pol -match '\\User\\') { 'user' } else { 'computer' }
+    if ($pol -match '\\Policies\\(\{[^}]+\})\\') { $gp = $Matches[1]; $gn = try { (Get-GPO -Guid $gp.Trim('{}') -ErrorAction Stop).DisplayName } catch { $gp }; $scope = "$scope, domain policy '$gn'" }
     foreach ($e in $ents) {
         $n = if ($e.Name -match '^\*\*') { "$($e.Name) (a delete or delete-values instruction)" } else { $e.Name }
         F "Registry.pol policy ($scope): $($e.Key)\$n = $($e.Value)"
@@ -548,6 +556,11 @@ if (Test-Path -LiteralPath $dhive) {
         } finally { $r = $null; $p = $null; $pp = $null; [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $mnt 2>&1 | Out-Null; Remove-Item -LiteralPath $tmpHive, "$tmpHive.LOG1", "$tmpHive.LOG2" -Force }
     } else { W '  (could not load the copy of the Default profile hive)'; if ($script:cur) { $script:cur.Errors++; $script:cur.Note = 'Default profile hive copy did not load' } }
 }
+W '  --- Winlogon values and .NET profiler environment variables'
+$wl0 = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($wl0.$n) { F "Winlogon $n = $($wl0.$n) (a normal Windows install does not set it)" } }
+$pe = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+foreach ($n in 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'CORECLR_ENABLE_PROFILING', 'CORECLR_PROFILER', 'CORECLR_PROFILER_PATH') { if ($pe.$n) { F "Machine environment $n = $($pe.$n) (a .NET profiler loaded into every .NET program)" } }
 W '  --- Remote-control servers and browsers: password prompts and saved passwords'
 $tv = Get-ItemProperty 'HKLM:\SOFTWARE\TightVNC\Server'
 if ($tv) {

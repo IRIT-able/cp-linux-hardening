@@ -244,6 +244,16 @@ function Set-DcUserRights {
     Remove-Item $t, $db -ErrorAction SilentlyContinue
     gpupdate /target:computer /force | Out-Null
     $after = Get-EffectiveRights; $left = @($want.Keys | Where-Object { (ConvertTo-RightList $after[$_]) -ne (ConvertTo-RightList $want[$_]) })
+    # Something can write the policy file again while the run works (a practice DC put a removed account back within a minute):
+    # read the file, write the rights that are still wrong once more, bump the version and refresh, up to two more times.
+    for ($try = 1; $left -and $try -le 2; $try++) {
+        $gp = Get-GpoFolder $DcPolicyGuid; $inf = Join-Path $gp 'MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf'
+        foreach ($k in $left) { $l = @(Get-Content -LiteralPath $inf -ErrorAction SilentlyContinue | Where-Object { $_ -match "^\s*$k\s*=" }) -join ' | '; Warn "User right $k did not hold (try $try): the policy file has '$l', in effect '$($after[$k])'; writing it again" }
+        $fix = [ordered]@{}; foreach ($k in $left) { $fix[$k] = $want[$k] }
+        if (-not (Set-GpoSecSection $DcPolicyGuid 'Privilege Rights' $fix)) { break }
+        [void](Step-GpoVersion $DcPolicyGuid); Start-Sleep 5; gpupdate /target:computer /force | Out-Null
+        $after = Get-EffectiveRights; $left = @($want.Keys | Where-Object { (ConvertTo-RightList $after[$_]) -ne (ConvertTo-RightList $want[$_]) })
+    }
     if ($left) { foreach ($k in $left) { Warn "User right $k is still '$($after[$k])' - set it in gpmc.msc > Default Domain Controllers Policy" } }
     else { Ok "User rights: all $($want.Count) set in the Default Domain Controllers Policy$(if ($v) { " (version $v)" })" }
 }
@@ -281,6 +291,11 @@ function Set-DcSecurity {
     if (Set-GpoSecSection $DcPolicyGuid 'Registry Values' ([ordered]@{ 'MACHINE\System\CurrentControlSet\Services\NTDS\Parameters\LDAPServerIntegrity' = '4,2' })) { [void](Step-GpoVersion $DcPolicyGuid) }
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' LDAPServerIntegrity 2 'Domain controller: LDAP server signing required'
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' LdapEnforceChannelBinding 2 'Domain controller: LDAP channel binding always'
+    # Zerologon: an allow list lets the accounts it names use the vulnerable Netlogon secure channel (Everyone, when planted). Windows sets none.
+    $nl = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters'
+    $va = (Get-ItemProperty $nl -Name VulnerableChannelAllowList -ErrorAction SilentlyContinue).VulnerableChannelAllowList
+    if ($va) { Remove-ItemProperty $nl -Name VulnerableChannelAllowList -Force -ErrorAction SilentlyContinue; Ok "Netlogon vulnerable secure-channel allow list removed ($va)" }
+    Set-Reg $nl FullSecureChannelProtection 1 'Domain controller: Netlogon secure channel enforced for every account'
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' RefusePasswordChange 0 'Domain controller: machine account password changes accepted'
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' FullSecureChannelProtection 1 'Netlogon: secure channel protection enforced'
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' SubmitControl 0 'Domain controller: server operators cannot schedule tasks'
