@@ -645,10 +645,8 @@ def s_browser_upload(q):
     """Host a browser history uploaded a file to. One host, the one whose URL looks like an upload."""
     urls = []
     for h in home_dirs():
-        for db in glob.glob(h + "/.config/google-chrome/*/History") + glob.glob(h + "/.config/chromium/*/History") \
-                + glob.glob(h + "/.config/microsoft-edge/*/History") + glob.glob(h + "/.mozilla/firefox/*/places.sqlite"):
-            sql = "select url from moz_places" if db.endswith("places.sqlite") else "select url from urls"
-            urls += sh(["sqlite3", db, sql], 30).splitlines()
+        for db in browser_dbs(h):
+            urls += history_urls(db)
     hosts = []
     for u in urls:
         if not re.search(r"upload|share|transfer|/files", u, re.I):
@@ -764,14 +762,43 @@ def read_maybe_gz(path):
         return ""
 
 
+def browser_dbs(home):
+    """Every browser history database under a home: Firefox and Firefox ESR (old profiles too), Chrome, Chromium, Edge."""
+    dbs = []
+    for d in (".mozilla/firefox", ".mozilla/firefox-esr", "snap/firefox/common/.mozilla/firefox"):
+        dbs += glob.glob(os.path.join(home, d, "*", "places.sqlite"))
+    for d in (".config/google-chrome", ".config/chromium", ".config/microsoft-edge", "snap/chromium/common/chromium"):
+        dbs += glob.glob(os.path.join(home, d, "*", "History"))
+    return dbs
+
+
+def history_urls(db):
+    """URLs in one history database. Python's sqlite3 reads a copy (a running browser holds a lock, and the sqlite3
+    program is often not installed); the sqlite3 program is the fallback."""
+    sql = "select url from moz_places" if db.endswith("places.sqlite") else "select url from urls"
+    try:
+        import sqlite3, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            c = os.path.join(t, "h.sqlite")
+            shutil.copy2(db, c)
+            for ext in ("-wal", "-shm"):
+                if os.path.exists(db + ext):
+                    shutil.copy2(db + ext, c + ext)
+            con = sqlite3.connect(c)
+            try:
+                return [r[0] for r in con.execute(sql) if r and r[0]]
+            finally:
+                con.close()
+    except Exception:
+        return sh(["sqlite3", db, sql], 30).splitlines()
+
+
 def s_paste_site(q):
     """Paste site named in a browser history URL."""
     urls = []
     for h in home_dirs():
-        for db in glob.glob(h + "/.mozilla/firefox/*/places.sqlite") + glob.glob(h + "/.config/google-chrome/*/History") \
-                + glob.glob(h + "/.config/chromium/*/History") + glob.glob(h + "/.config/microsoft-edge/*/History"):
-            sql = "select url from moz_places" if db.endswith("places.sqlite") else "select url from urls"
-            urls += sh(["sqlite3", db, sql], 30).splitlines()
+        for db in browser_dbs(h):
+            urls += history_urls(db)
     hosts = []
     for u in urls:
         if not re.search(r"paste|hastebin|dpaste|ghostbin|rentry|justpaste|controlc", u, re.I):
@@ -871,8 +898,14 @@ def s_sqli_table(q):
     return tables, "tables named in decoded web requests " + ", ".join(tables[:6])
 
 
+UNIX_DATE_STOP = set("""the a an in on of to was were is which what when date day utc log logs logged file files stores store
+stores times time timestamp timestamps unix epoch recorded record entry line shows show this that from at by for and or
+""".split())
+
+
 def s_unix_date(q):
-    """UTC date of an event whose log records Unix timestamps."""
+    """UTC date of an event whose log records Unix timestamps. Only lines that share the most words with the question
+    count, so a log with several events still gives one date."""
     paths = []
     p = path_in(q)
     if p:
@@ -884,21 +917,56 @@ def s_unix_date(q):
             files.append(p)
         elif os.path.isdir(p):
             files += [f for f in glob.glob(p + "/*") if os.path.isfile(f)]
-    want_refund = bool(re.search(r"refund", q, re.I))
-    dates = []
+    words = {w for w in re.findall(r"[a-z]{3,}", re.sub(r"\(.*?\)|/[\w./-]+", " ", q.lower())) if w not in UNIX_DATE_STOP}
+    hits = []  # (shared words, date)
     for f in files:
         for line in read_maybe_gz(f).splitlines():
-            if want_refund and not re.search(r"refund", line, re.I):
+            stamps = re.findall(r"\b(1[6-9]\d{8}|2\d{9})\b", line)
+            if not stamps:
                 continue
-            for stamp in re.findall(r"\b(1[6-9]\d{8}|2\d{9})\b", line):
+            lw = set(re.findall(r"[a-z]{3,}", line.lower()))
+            # "login" in the question also matches "logins"/"logged in": compare 5-letter stems as well
+            shared = len(words & lw) + len({w[:5] for w in words if len(w) > 5} & {w[:5] for w in lw if len(w) > 5})
+            for stamp in stamps:
                 try:
-                    dates.append(time.strftime("%Y-%m-%d", time.gmtime(int(stamp))))
+                    hits.append((shared, time.strftime("%Y-%m-%d", time.gmtime(int(stamp)))))
                 except (ValueError, OverflowError, OSError):
                     pass
-    dates = sorted(set(dates))
+    best = max((h[0] for h in hits), default=0)
+    dates = sorted({d for n, d in hits if n == best}) if best else sorted({d for _, d in hits})
     if len(dates) == 1:
-        return dates, "UTC date of the matching Unix timestamp"
+        return dates, "UTC date of the Unix timestamp on the line that matches the question"
     return dates, "UTC dates " + ", ".join(dates[:6])
+
+
+def s_rsyslog_forward(q):
+    """Address a syslog daemon forwards messages to: rsyslog "@host" / "@@host" / target="..." lines, and
+    syslog-ng destinations, in the main config and its drop-ins."""
+    files = glob.glob("/etc/rsyslog.conf") + glob.glob("/etc/rsyslog.d/*") + glob.glob("/etc/syslog.conf") \
+        + glob.glob("/etc/syslog.d/*") + glob.glob("/etc/syslog-ng/syslog-ng.conf") + glob.glob("/etc/syslog-ng/conf.d/*") \
+        + glob.glob("/usr/local/etc/rsyslog.d/*") + glob.glob("/usr/local/etc/syslog.d/*")
+    want_ip = bool(re.search(r"\bIP\b|address", q, re.I)) and not re.search(r"host ?name|domain", q, re.I)
+    found = []
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        for line in read_maybe_gz(f).splitlines():
+            line = line.split("#", 1)[0].strip()
+            if not line:
+                continue
+            targets = re.findall(r"(?:^|\s)@@?(?:\([^)]*\))?\[?([\w.:-]+?)\]?(?::\d+)?(?:;|\s|$)", line)
+            targets += re.findall(r"\b(?:target|host)\s*=\s*\"([^\"]+)\"", line)
+            targets += re.findall(r"\b(?:network|tcp|udp|syslog)\s*\(\s*\"([^\"]+)\"", line)
+            for t in targets:
+                if want_ip and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}|[0-9a-f:]+:[0-9a-f:]*", t, re.I):
+                    continue
+                if re.match(r"127\.|::1$|localhost", t):
+                    continue
+                found.append(t.lower())
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "syslog forwarding target"
+    return found, "syslog forwarding targets " + ", ".join(found[:6])
 
 
 def s_checksum_mismatch(q):
@@ -941,6 +1009,7 @@ KINDS = [
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
     (r"percent-encoded|which table|read the database", s_sqli_table),
     (r"unix timestamp", s_unix_date),
+    (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
     (r"checksum", s_checksum_mismatch),
     (r"file-sharing|uploaded|members list", s_browser_upload),
     (r"desktop session|autostart|starts with every desktop", s_autostart_host),
