@@ -100,6 +100,8 @@ if [[ ${SSH_FORWARDING,,} != yes ]]; then
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
   want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+, sshd_config(5))"
+  want PermitOpen none "no forwarded connection to any other machine, even where a Match block allows forwarding"
+  want PermitListen none "no listening port opened for others through SSH (OpenSSH 7.8+)"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.
