@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Audits: the "what those files say" part leaves out the files the round itself wrote (this toolkit, its logs, state and reports) and desktop runtime and cache files, so its 40 places go to the files a question can be about.
 - Required services: a service that was not running before the step, or that still does not start, gets its last 15 journal lines in the output (FreeBSD: its last lines in /var/log/messages), so the reason it stopped is kept in the run log.
 - Audits (recon.sh and the FreeBSD full-audit.sh): under the list of files changed after the install, what those files say: the newest 40 small text files from no package (first 60 lines each) and the rotated or compressed logs from the same window, decompressed (show_text in lib/common.sh). Binary content, private keys, password databases and files over 64 KB are left out.
 - tinyproxy: a directive that takes one value (XTinyproxy, DisableViaHeader, User, Group, LogLevel) and a repeated ConnectPort are written once; later copies are commented out, so a second run on a file that got the same lines again stays clean.

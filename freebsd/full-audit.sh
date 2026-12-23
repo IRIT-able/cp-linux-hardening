@@ -218,6 +218,7 @@ info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files
 k=0
 while IFS=$'\t' read -r m p; do
   (( k < 40 )) || break
+  show_skip "$p" && continue
   out=$(show_text "$p" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
 done <"$TMPD/changed-top"
 grep -E $'\t/var/log/[^\t]*(\\.[0-9]+|\\.(gz|bz2|xz|zst))$' "$TMPD/changed-nopkg" | tail -r | head -20 | while IFS=$'\t' read -r m p; do

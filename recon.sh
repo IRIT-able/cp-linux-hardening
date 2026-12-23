@@ -70,7 +70,10 @@ cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
 # so a question about one of them can be answered from this report (show_text in lib/common.sh).
 info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files, then rotated and compressed logs)"
 k=0
-for (( i = ${#shown[@]} - 1; i >= 0 && k < 40; i-- )); do out=$(show_text "${shown[i]}" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }; done
+for (( i = ${#shown[@]} - 1; i >= 0 && k < 40; i-- )); do
+  show_skip "${shown[i]}" && continue
+  out=$(show_text "${shown[i]}" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
+done
 grep -E ' /var/log/[^ ]*(\.[0-9]+|\.(gz|bz2|xz|zst))$' "$TMPD/changed" | tail -20 | while read -r t p; do show_text "$p" 60 | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------

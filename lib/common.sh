@@ -647,6 +647,17 @@ dovecot_harden() {
 # log) under the audit's list of changed files, so the answer can be read in recon.txt without opening the file.
 # Binary content, private keys, password databases and files over 64 KB (before decompressing) are skipped; lines
 # are cut at 220 characters. Prints nothing (status 1) when the file is not shown.
+# show_skip PATH: files the "what those files say" part of the audits leaves out because the round itself wrote them
+# (this toolkit, its logs, state and reports) or the desktop session keeps them (runtime and cache files).
+show_skip() {
+  case $1 in
+    "$CP_ROOT"/*|/root/cp-*|"${CP_STATE_DIR:-/root/cp-state}"/*|*/Desktop/Forensics-Report-*|*/cp-log-*.txt|*/cp-recon-*.txt) return 0 ;;
+    */.config/ibus/*|*/.local/state/*|*/.config/pulse/*|*/.cache/*|*/.local/share/recently-used.xbel|*/.xsession-errors*) return 0 ;;
+    /var/lib/PackageKit/*|/var/lib/plymouth/*|/var/lib/NetworkManager/timestamps|/var/lib/NetworkManager/seen-bssids|/var/lib/systemd/*) return 0 ;;
+    /var/lib/dhcp/*|/var/lib/upower/*|/var/lib/lightdm/*|/var/lib/AccountsService/*|/var/lib/fwupd/*|/var/cache/*|/etc/resolv.conf) return 0 ;;
+  esac
+  return 1
+}
 show_text() {
   local f=$1 n=${2:-40} sz t dec=cat
   [[ -f $f && -r $f ]] || return 1
