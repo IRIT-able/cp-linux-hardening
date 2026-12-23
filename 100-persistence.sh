@@ -157,7 +157,10 @@ for f in /home/*/.config/autostart/* /root/.config/autostart/*; do
   report "user autostart entry $f : $(grep -m1 '^Exec=' "$f" 2>/dev/null)"
 done
 
-section "Shell start-up files (report only, except listeners and hijacks)"
+# Lines that switch shell history off (HISTFILE=/dev/null or empty, HISTSIZE/HISTFILESIZE 0, unset HISTFILE,
+# set +o history): commands typed afterwards leave no trace (CIS 5.4.5 keeps history; MITRE T1070.003).
+HISTOFF_RE='^[[:space:]]*((export|readonly|declare[[:space:]]+-[a-zA-Z]+)[[:space:]]+)?(HISTFILE=(/dev/null|""|'"''"')?([[:space:];]|$)|HIST(FILE)?SIZE=["'"'"']?0["'"'"']?([[:space:];]|$))|^[[:space:]]*unset[[:space:]]+(-v[[:space:]]+)?HIST(FILE|SIZE)|^[[:space:]]*set[[:space:]]+\+o[[:space:]]+history'
+section "Shell start-up files (report only, except listeners, hijacks and history switched off)"
 RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout)
 for f in /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do [[ -f $f ]] && RC+=("$f"); done
 for f in "${RC[@]}"; do
@@ -176,9 +179,9 @@ for f in "${RC[@]}"; do
     elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (from no package; hijacks sudo/su or PATH; copy in the backup folder)" rm -f -- "$f"; fi
     continue
   fi
-  if grep -Eq "$LISTEN_RE|$HIJACK_RE" "$f"; then
-    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack lines"
-    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE"; fi
+  if grep -Eq "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE" "$f"; then
+    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack / history-off lines"
+    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack / history-off lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE"; fi
   fi
 done
 
