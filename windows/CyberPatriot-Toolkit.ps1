@@ -2278,7 +2278,7 @@ function Test-AutoQuarantineSensitive($h, [string[]]$AutoRoots) {
 }
 function Get-SensitiveHits([string[]]$Roots) {
     Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|CCSClient|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|' + $NotScanned } |
+        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|CCSClient|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|\\Full-Audit-\d{6}\.txt$|' + $NotScanned } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($m) { [pscustomobject]@{ File = $_; Line = "$($m.Line)".Trim() } }

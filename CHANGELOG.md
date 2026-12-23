@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: the personal-data sweep leaves Full-Audit's own reports (Full-Audit-HHmmss.txt on the Desktop) alone; it moved them to quarantine because they quote account findings.
+
 - Windows: Defender protection is switched on with retries while Defender answers 0x800106ba (busy), and read back; before, a busy Defender left real-time and cloud protection off without a warning until the closing check. The closing check switches it on once more.
 - Windows: Windows Error Reporting Hangs Debugger / ReflectDebugger and a SafeBoot AlternateShell other than cmd.exe are found, removed (AlternateShell set back to cmd.exe), shown in the forensics report and flagged by Full-Audit. Application Verifier's GlobalFlag 0x100 is cleared with VerifierDlls and flagged by Full-Audit.
 - Windows: the server side of SSL 2.0 / 3.0 and TLS 1.0 / 1.1 is switched off in SCHANNEL, and Full-Audit checks TLS 1.0 / 1.1.
