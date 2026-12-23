@@ -31,7 +31,7 @@ if (( USER_CHANGES_OK )); then
   done
   for e in "${NEW_USERS[@]}"; do
     u=${e%%:*}; role=${e#*:}
-    if ! is_authorized "$u"; then err "NEW_USERS: $u is not in the authorized lists - add it there first"; continue; fi
+    is_authorized "$u" || { err "NEW_USERS: $u is not authorized (the config did not load?)"; continue; }
     if user_exists "$u"; then ok "user $u exists"
     else
       backup_accounts

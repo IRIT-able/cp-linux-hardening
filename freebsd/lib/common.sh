@@ -90,6 +90,7 @@ load_config() {
   # shellcheck disable=SC1090
   . "$CP_CONFIG"
   CONFIG_LOADED=1
+  authorize_new_users
   local n
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
