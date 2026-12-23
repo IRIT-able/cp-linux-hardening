@@ -369,15 +369,30 @@ def example_shape(q):
     return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
 
 
+def example_shape_loose(q):
+    """For an EXAMPLE whose letter and digit runs are joined by separators ("M-SCRATCH-F1", "LANE_3/B"): the same
+    pattern with any run lengths ("W-ELIM-H1" fits). None for an example with no separator or no letters."""
+    m = re.search(r"EXAMPLE:\s*([^\s)]+)\s*\)?", q, re.I)
+    if not m:
+        return None
+    ex = m.group(1).rstrip(".,;")
+    if not re.search(r"[A-Za-z]", ex) or not re.search(r"[A-Za-z0-9][-_/][A-Za-z0-9]", ex) or "." in ex:
+        return None
+    rx = ""
+    for run in re.findall(r"[A-Z]+|[a-z]+|\d+|.", ex):
+        rx += r"\d+" if run.isdigit() else ("[A-Z]+" if run.isupper() else "[a-z]+") if run.isalpha() else re.escape(run)
+    return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
+
+
 def pick_from_sentence(q, text):
     """The word or number a question asks for, from one sentence of evidence ("set to 71 percent" -> 71).
     The preposition the question starts with ("To what", "With what", "From which") is tried first, then "to".
     An all-digit EXAMPLE in the question asks for a number. None when nothing fits."""
-    shape = example_shape(q)
-    if shape:
-        hits = [h for h in shape.findall(text) if h not in q]
-        if hits:
-            return hits[0]
+    for shape in (example_shape(q), example_shape_loose(q)):
+        if shape:
+            hits = [h for h in shape.findall(text) if h not in q]
+            if hits:
+                return hits[0]
     # "Which code?" (the noun alone): the value that follows that noun in the evidence ("voucher code TIDE-25").
     m = re.search(r"\b(?:which|what)\s+(number|name|code|id|word|label|key|password|tag)\b", q, re.I)
     if m:
@@ -4053,7 +4068,134 @@ def s_pam_exec_prog(q):
     return sorted({r[2] for r in (unowned or rows)}), f"pam_exec: {rows[:4]}"
 
 
+
+CHRONY_CONF_GLOBS = ("/etc/chrony/chrony.conf", "/etc/chrony.conf", "/etc/chrony/conf.d/*.conf", "/etc/chrony/sources.d/*.sources",
+                     "/usr/local/etc/chrony.conf")
+
+
+def chrony_sources():
+    """(file, keyword, host) for every server/pool/peer line in chrony's settings."""
+    rows = []
+    for g in CHRONY_CONF_GLOBS:
+        for f in sorted(glob.glob(g)):
+            for l in read_maybe_gz(f).splitlines():
+                p = l.split("#")[0].split()
+                if len(p) >= 2 and p[0] in ("server", "pool", "peer"):
+                    rows.append((f, p[0], p[1]))
+    return rows
+
+
+def s_chrony_source_file(q):
+    """A time server chrony was given apart from the stock pool and the README's own: server/pool/peer lines in a
+    sources file (sources.d) first, then in conf.d, never *.pool.ntp.org."""
+    rows = [r for r in chrony_sources() if not re.search(r"(^|\.)pool\.ntp\.org$", r[2])]
+    if not rows:
+        return [], "no chrony server lines besides the pool"
+    named = [h for h in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q)]
+    rows = [r for r in rows if r[2] not in named]
+    for sel in ([r for r in rows if "/sources.d/" in r[0]] if re.search(r"\bsources? file", q, re.I) else [],
+                [r for r in rows if not is_pkg_path(r[0])], rows):
+        if sel:
+            # the README's own server is usually the one in the main settings file: prefer the others when both exist
+            other = [r for r in sel if not re.match(r"^\d", r[2])] if re.search(r"host ?name", q, re.I) else sel
+            return sorted({r[2] for r in (other or sel)}), f"chrony sources: {sel[:4]}"
+    return [], "no chrony server lines"
+
+
+def s_chrony_measure(q):
+    """chrony's measurements/statistics logs (rotated ones included): a source whose offset is far from the others
+    (seconds rather than micro- or milliseconds), not one chrony's settings name."""
+    known = {r[2] for r in chrony_sources()}
+    off = collections.defaultdict(list)
+    for f in sorted(glob.glob("/var/log/chrony/measurements.log*") + glob.glob("/var/log/chrony/statistics.log*")):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split()
+            if len(p) >= 12 and re.fullmatch(r"\d{4}-\d\d-\d\d", p[0]) and re.fullmatch(r"[0-9a-fA-F.:]+", p[2]):
+                vals = [x for x in p[3:] if re.fullmatch(r"[-+]?\d\.\d+e[-+]\d+", x)]
+                if vals:
+                    off[p[2]].append(abs(float(vals[0])))
+    if not off:
+        return [], "no chrony measurement lines"
+    med = {ip: sorted(v)[len(v) // 2] for ip, v in off.items()}
+    far = [ip for ip, m in med.items() if m >= 0.5 and ip not in known]
+    if not far:
+        far = [max(med, key=med.get)] if re.search(r"\b(away|offset|off by|wrong)\b", q, re.I) else []
+    return sorted(far), f"median |offset| per source: {sorted(med.items(), key=lambda x: -x[1])[:5]}"
+
+
+def s_chronyc_clients(q):
+    """A saved "chronyc clients" report: the address that sent command packets (Cmd > 0) and no time requests, other
+    than this machine's loopback; or the busiest NTP client when the question asks for time requests."""
+    roots = folders_in(q) or ["/srv", "/opt", "/var/backups", "/root", "/tmp", "/var/tmp"] + home_dirs()
+    rows = []
+    for f in files_under(roots):
+        t = read_maybe_gz(f)
+        if not re.search(r"^\s*Hostname\s+NTP\s+Drop\s+Int\s+IntL\s+Last\s+Cmd", t, re.M):
+            continue
+        for l in t.splitlines():
+            p = l.split()
+            if len(p) >= 8 and p[1].isdigit() and p[6].isdigit():
+                rows.append((p[0], int(p[1]), int(p[6]), f))
+    if not rows:
+        return [], "no saved chronyc clients report"
+    if re.search(r"\bcommand|\bchronyc\b.{0,40}\b(packets|access)|\bcmd\b", q, re.I):
+        sel = [r for r in rows if r[2] > 0 and r[0] not in ("127.0.0.1", "::1", "localhost")]
+        if re.search(r"rather than time|not time|no time", q, re.I):
+            sel = [r for r in sel if r[1] == 0] or sel
+    else:
+        sel = sorted(rows, key=lambda r: -r[1])[:1]
+    return sorted({r[0] for r in sel}), f"chronyc clients: {rows[:6]}"
+
+
+def s_clock_set(q):
+    """The clock set by hand in a user's shell history (date -s / --set, timedatectl set-time, hwclock --set
+    --date): the value, or just its time of day when the question asks for a time of day."""
+    hist = history_text(named_homes(q) or None)
+    vals = []
+    for l in hist.splitlines():
+        m = re.search(r"\b(?:date\s+(?:-s|--set(?:=|\s))|timedatectl\s+set-time|hwclock\s+--set\s+--date(?:=|\s))\s*[\"']?([^\"'\n;|&]+)", l)
+        if m:
+            vals.append(m.group(1).strip())
+    if not vals:
+        return [], "no clock set by hand in shell history"
+    if re.search(r"\btime of day\b|EXAMPLE:\s*\d\d:\d\d", q, re.I):
+        tod = [re.search(r"\b\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?\b", v) for v in vals]
+        vals = [t.group(0) for t in tod if t] or vals
+    return vals[-1:], f"clock set: {vals}"
+
+
+PIP_CONF_FILES = ("/etc/pip.conf", "/etc/xdg/pip/pip.conf", "/usr/local/etc/pip.conf")
+
+
+def s_pip_index(q):
+    """pip set up to fetch from somewhere other than PyPI: index-url / extra-index-url / find-links in pip's
+    settings files (system and per user) or PIP_INDEX_URL in an environment file: the host."""
+    files = list(PIP_CONF_FILES)
+    for h in home_dirs() + ["/root"]:
+        files += [h + "/.pip/pip.conf", h + "/.config/pip/pip.conf", h + "/.pydistutils.cfg"]
+    rows = []
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            m = re.match(r"\s*(index-url|extra-index-url|find-links|index_url)\s*[=:]\s*(\S+)", l, re.I)
+            if m:
+                rows.append((f, m.group(2)))
+    for f in ["/etc/environment", "/etc/profile"] + glob.glob("/etc/profile.d/*") + [h + "/.bashrc" for h in home_dirs()]:
+        for m in re.finditer(r"\bPIP_(?:EXTRA_)?INDEX_URL\s*=\s*[\"']?([^\s\"']+)", read_maybe_gz(f)):
+            rows.append((f, m.group(1)))
+    host = lambda u: re.sub(r"^\w+://(?:[^@/]*@)?", "", u).split("/")[0].split(":")[0]
+    hosts = [host(u) for f, u in rows if host(u) and not re.search(r"(^|\.)(pypi\.org|pythonhosted\.org)$", host(u))]
+    if not hosts:
+        return [], f"pip uses PyPI only: {rows}"
+    full = re.search(r"\b(full |whole )?(URL|address of the index)\b", q) and not re.search(r"\bhost\b", q, re.I)
+    return sorted({u for f, u in rows if host(u) in hosts} if full else set(hosts)), f"pip index settings: {rows}"
+
+
 KINDS = [
+    (r"\bchrony\b.{0,60}\b(measurements?|statistics)\b.{0,30}\blog\b", s_chrony_measure),
+    (r"\bchronyc\b.{0,80}\breport\b.{0,200}\b(command|address|machine)|\bchronyc clients\b", s_chronyc_clients),
+    (r"\bchrony\b.{0,120}\b(time server|source)\b.{0,80}\b(sources? file|conf\.d|settings file)\b|\bsources? file\b.{0,80}\bchrony\b|\bchrony sources? file\b.{0,120}\b(time server|host)", s_chrony_source_file),
+    (r"\b(system )?clock\b.{0,30}\bset\b.{0,30}\bby hand\b|\bset the (system )?clock\b|\bdate -s\b", s_clock_set),
+    (r"\bpip\b.{0,200}\b(download|fetch|install)\w*\b.{0,120}\b(host|index|server|somewhere)\b|\bpip\b.{0,60}\bindex\b", s_pip_index),
     (r"\bvsftpd\b.{0,30}\blog\b.{0,240}\b(upload\w*|download\w*|delet\w*|renam\w*|made|creat\w*)\b", s_vsftpd_log),
     (r"\blftp\b", s_lftp_log),
     (r"\b(KDM|key delivery message|certificate|X\.?509)\b.{0,240}\b(subject|recipient|issuer)\b.{0,120}(\((O|CN|OU)=\)|organi[sz]ation|common name)|\b(KDM|key delivery message)\b.{0,240}(\((O|CN|OU)=\)|organi[sz]ation|common name).{0,120}\b(subject|recipient|issuer)\b|\bsubject name\b.{0,80}\((O|CN|OU)=\)", s_cert_subject),

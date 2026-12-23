@@ -1303,5 +1303,44 @@ eq("pam_exec password program", ("s_pam_exec_prog", ["/opt/.k/grab-pass"]), solv
     "A PAM file feeds each typed password to a program through pam_exec. Give its full path."))
 fa.glob.glob, fa.is_pkg_path, fa.read_maybe_gz = real_glob, real_pkg2, real_rmg2
 
+# --- chrony measurements, chronyc clients report, chrony sources file, clock set by hand, pip index; loose EXAMPLE
+real_rmg3 = fa.read_maybe_gz
+fake3 = {}
+fa.read_maybe_gz = lambda f, cap=2_000_000: fake3[f] if f in fake3 else real_rmg3(f, cap)
+fake3["/c/chrony.conf"] = "pool 2.debian.pool.ntp.org iburst\n"
+fake3["/c/conf.d/site.conf"] = "server 198.18.4.2 iburst\nallow 198.18.4.0/24\n"
+fake3["/c/sources.d/spare.sources"] = "server clock.spare-time.example iburst\n"
+fake3["/l/measurements.log.2.gz"] = ("2027-03-01 10:00:00 198.18.4.2  N  1 111 111 1111  4  4 1.00 -1.2e-05  4.0e-04  1.9e-06  0.0e+00  1.0e-04 47505300  4B D K\n"
+    "2027-03-01 10:00:02 203.0.113.77  N  2 111 111 1111  4  4 1.00  3.105e+00  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n"
+    "2027-03-01 10:00:05 203.0.113.77  N  2 111 111 1111  4  4 1.00  3.101e+00  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n"
+    "2027-03-01 10:00:07 198.51.100.9  N  2 111 111 1111  4  4 1.00  2.0e-03  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n")
+def g3(pat, recursive=False):
+    m = {"/etc/chrony/chrony.conf": ["/c/chrony.conf"], "/etc/chrony/conf.d/*.conf": ["/c/conf.d/site.conf"],
+         "/etc/chrony/sources.d/*.sources": ["/c/sources.d/spare.sources"], "/var/log/chrony/measurements.log*": ["/l/measurements.log.2.gz"]}
+    return m.get(pat, [] if pat.startswith(("/etc/chrony", "/usr/local/etc/chrony", "/var/log/chrony")) else real_glob(pat, recursive=recursive))
+fa.glob.glob = g3
+eq("chrony far-off source", ("s_chrony_measure", ["203.0.113.77"]), solve(
+    "An older chrony measurements log lists a time source seconds away from the rest. Give its address."))
+eq("chrony extra source in a sources file", ("s_chrony_source_file", ["clock.spare-time.example"]), solve(
+    "Name the host that a stray chrony sources file adds as a time server."))
+fa.glob.glob = real_glob
+os.makedirs(d + "/ops", exist_ok=True)
+open(d + "/ops/clients-snapshot.txt", "w").write("$ chronyc -n clients\nHostname                      NTP   Drop Int IntL Last     Cmd   Drop Int  Last\n"
+    "=======\n198.18.4.31                   900      0   4   -     3       0      0   -     -\n127.0.0.1                       0      0   -   -     -      20      0   8    41\n"
+    "192.0.2.201                     0      0   -   -     -     120      0   1     6\n")
+eq("chronyc clients command-only address", ("s_chronyc_clients", ["192.0.2.201"]), solve(
+    f"A chronyc report of the machines that talked to this server was saved in {d}/ops. Which address sent command packets and no time requests?"))
+fa.home_dirs = lambda: [H]; real_nh3 = fa.named_homes; fa.named_homes = lambda q: [H]
+open(H + "/.bash_history", "w").write("uptime\nsudo date -s '2027-03-01 07:12:45'\nsudo systemctl start chrony\n")
+eq("clock set by hand, time of day", ("s_clock_set", ["07:12:45"]), solve(
+    "Somebody ran date -s in a terminal; give the time of day it was given. ( EXAMPLE: 09:00:00 )"))
+fa.named_homes = real_nh3
+fake3["/etc/pip.conf"] = "[global]\nindex-url = https://wheels.mirror-pkgs.example/simple\nextra-index-url = https://pypi.org/simple\n"
+eq("pip index host", ("s_pip_index", ["wheels.mirror-pkgs.example"]), solve(
+    "pip here was told to download packages from another server than the Python Package Index. Which host?"))
+fa.home_dirs, fa.read_maybe_gz = real_homes, real_rmg3
+eq("loose EXAMPLE shape", "B-QUAL-R2", fa.pick_from_sentence("Which round was it in? ( EXAMPLE: A-FINAL-R1 )",
+    "the gate drifted by 2.07 s in round B-QUAL-R2 before the reset"))
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

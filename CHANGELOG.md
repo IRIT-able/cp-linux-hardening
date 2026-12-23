@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: new solvers for chrony's measurements/statistics logs (a source seconds away from the others), a saved chronyc clients report (the address that sent only command packets), a time server a chrony sources file adds, the clock set by hand in shell history (date -s, timedatectl set-time, hwclock --set; the time of day when asked), and pip's package index (index-url, extra-index-url, find-links, PIP_INDEX_URL; PyPI itself skipped). An EXAMPLE whose runs are joined by - _ or / (M-SCRATCH-F1) now also matches answers with other run lengths.
 - SSH (Linux and FreeBSD): MaxAuthTries goes to 3 (was 4; CIS allows at most 4).
 - chrony (CHRONY_FIX="yes"): chronyd runs as its own account (user root goes), cmdallow for other machines and a bindcmdaddress off the loopback address are commented out, a local line is commented out (CHRONY_LOCAL_KEEP="yes" keeps it), allow / allow all becomes the README's networks (CHRONY_ALLOW), and with CHRONY_SERVERS given every other server/pool/peer line goes (*.pool.ntp.org stays); chronyd -p checks the result and the files come back if it fails. Config files lose go-w, chrony.keys becomes 640. A required chrony or ntp service opens 123/udp. Without CHRONY_SERVERS, servers in files from no package are reported.
 - Kernel: net.ipv6.conf.default.accept_redirects and net.ipv6.conf.default.accept_source_route go to 0 too (CIS: interfaces that come up later), with the usual handling of a later file that sets them back.
