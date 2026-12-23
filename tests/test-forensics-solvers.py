@@ -944,5 +944,62 @@ eq("tagged message folder of a removal", ("s_syslog_tag", ["Invoices 2025"]), so
     "Entries tagged vault_audit show a file being removed. Which folder held it?"))
 fa.all_logs, fa.journal = real_all, real_j
 
+# --- a tagged message: the name of the uploaded file (uploads first)
+real_all, real_j = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: ("Mar  1 02:00:00 kiosk pure-ftpd[77]: (anon@203.0.113.8) RETR menu-week9.pdf\n"
+                                                  "Mar  1 02:01:00 kiosk pure-ftpd[77]: (anon@203.0.113.8) STOR /pub/incoming/till-patch.sh\n")
+fa.journal = lambda args="": ""
+eq("tagged upload file name", ("s_syslog_tag", ["till-patch.sh"]), solve(
+    "Lines tagged pure-ftpd show a visitor uploading something. What is the name of that file?"))
+fa.all_logs, fa.journal = real_all, real_j
+
+# --- SNMP community strings in a compressed router backup: the read-write one
+os.makedirs(d + "/srv/netcfg", exist_ok=True)
+with gzip.open(d + "/srv/netcfg/core-rtr.conf.gz", "wt") as g:
+    g.write("hostname core-rtr\nsnmp-server community glasswing RO\nsnmp-server community otterbank RW\n")
+open(d + "/srv/netcfg/notes.txt", "w").write("rocommunity pebblemoss 10.0.0.0/8\n")
+eq("snmp read-write community", ("s_snmp_community", ["otterbank"]), solve(
+    f"The router's archived config under {d}/srv/netcfg has an SNMP community that may alter settings. Name it."))
+eq("snmp read-only community", ("s_snmp_community", ["glasswing", "pebblemoss"]), solve(
+    f"Which SNMP community strings under {d}/srv/netcfg may only read values?"))
+
+# --- SSH client settings: the real host behind an alias with a reverse tunnel
+ACCTS4 = {"corwin": _Pw("corwin", d + "/home/corwin")}
+fa.pwd.getpwnam = lambda n: ACCTS4[n] if n in ACCTS4 else (_ for _ in ()).throw(KeyError(n))
+os.makedirs(d + "/home/corwin/.ssh", exist_ok=True)
+open(d + "/home/corwin/.ssh/config", "w").write("Host attic\n  HostName 10.9.9.9\n\nHost lantern\n  HostName gate.northlight.example\n"
+                                                "  User drop\n  RemoteForward 9022 localhost:22\n\nHost cellar\n  HostName c.northlight.example\n"
+                                                "  DynamicForward 1080\n")
+fa.home_dirs = lambda: [d + "/home/corwin"]
+eq("ssh reverse tunnel host", ("s_ssh_client_tunnel", ["gate.northlight.example"]), solve(
+    "corwin's ssh config has an entry that sets up a reverse tunnel. To which real host does it connect?"))
+eq("ssh socks tunnel host", ("s_ssh_client_tunnel", ["c.northlight.example"]), solve(
+    "A Host block in someone's SSH client settings opens a SOCKS (dynamic) forward. Which host does it reach?"))
+
+# --- recent files on removable media: the volume label, not the file
+os.makedirs(d + "/home/corwin/.local/share", exist_ok=True)
+open(d + "/home/corwin/.local/share/recently-used.xbel", "w").write(
+    '<xbel><bookmark href="file:///home/corwin/a.txt"/><bookmark href="file:///media/corwin/KESTREL_08/payroll-q2.ods"/>'
+    '<bookmark href="file:///run/media/corwin/SPARE/holiday.jpg"/></xbel>')
+eq("recent media volume label", ("s_recent_media", ["KESTREL_08"]), solve(
+    "corwin opened the payroll sheet from a memory stick, according to the desktop's recently used files list. What is the volume label of that stick?"))
+fa.home_dirs = real_homes; fa.pwd.getpwnam = real_pwd_nam
+
+# --- PolicyKit: the ordinary account a rule gives everything without a password
+real_glob = fa.glob.glob
+os.makedirs(d + "/pk/rules.d", exist_ok=True); os.makedirs(d + "/pk/la/50-local.d", exist_ok=True)
+open(d + "/pk/rules.d/49-x.rules", "w").write('polkit.addRule(function(action, subject) {\n  if (subject.user == "mabyn") {\n'
+                                               '    return polkit.Result.YES;\n  }\n});\npolkit.addRule(function(a, s) { if (s.user == "ewan") return polkit.Result.NO; });\n')
+open(d + "/pk/la/50-local.d/x.pkla", "w").write("[all]\nIdentity=unix-group:mappers\nAction=*\nResultAny=yes\n")
+fa.glob.glob = lambda pat, **k: (real_glob(d + "/pk/rules.d/*.rules") if pat == "/etc/polkit-1/rules.d/*.rules" else
+                                 real_glob(d + "/pk/la/*/*.pkla") if pat == "/etc/polkit-1/localauthority/*/*.pkla" else
+                                 [] if "polkit" in pat else real_glob(pat, **k))
+real_admins = fa.readme_admins; fa.readme_admins = lambda: {"student"}
+eq("polkit account", ("s_polkit_account", ["mabyn"]), solve(
+    "Which non-administrator does a PolicyKit rule let skip every password prompt?"))
+eq("polkit group", ("s_polkit_account", ["mappers"]), solve(
+    "A local PolicyKit authority file says yes to everything for one group. Which group?"))
+fa.glob.glob, fa.readme_admins = real_glob, real_admins
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

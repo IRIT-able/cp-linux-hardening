@@ -16,7 +16,7 @@ Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cro
 """
 import ipaddress
 import socket
-import base64, binascii, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
+import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
 
 APPLY = "--apply" in sys.argv
@@ -235,7 +235,18 @@ IGNORE_HOSTS = re.compile(r"(^|\.)(local|localdomain|localhost|lan|home|internal
                           r"freebsd\.org|mozilla\.(org|com|net)|google\.com|gnome\.org|canonical\.com|example\.(com|org|net))$", re.I)
 
 
-def authorized_users():
+def readme_admins():
+    """Administrators: AUTHORIZED_ADMINS of the toolkit config, and members of the sudo, wheel and admin groups."""
+    names = set(authorized_users(("AUTHORIZED_ADMINS",)))
+    for g in ("sudo", "wheel", "admin"):
+        try:
+            names |= set(grp.getgrnam(g).gr_mem)
+        except KeyError:
+            pass
+    return names
+
+
+def authorized_users(keys=("AUTHORIZED_ADMINS", "AUTHORIZED_USERS")):
     """Users listed in the toolkit config next to this script (README lists), empty when there is none."""
     names = set()
     for c in (os.path.join(HERE, "config.conf"), os.path.join(HERE, "freebsd", "config.conf")):
@@ -243,7 +254,7 @@ def authorized_users():
             t = open(c, errors="replace").read()
         except OSError:
             continue
-        for k in ("AUTHORIZED_ADMINS", "AUTHORIZED_USERS"):
+        for k in keys:
             m = re.search(k + r"=\(([^)]*)\)", t, re.S)
             if m:
                 names |= set(re.findall(r"[a-z_][a-z0-9_.-]*", re.sub(r"#[^\n]*", "", m.group(1))))
@@ -913,8 +924,18 @@ def s_recent_media(q):
                 continue
             for href in re.findall(r'href="([^"]+)"', t):
                 if re.search(r"/media/|/mnt/|/run/media/", href, re.I):
-                    names.append(os.path.basename(unquote(href)))
-    names = sorted(set(names))
+                    path = unquote(href)
+                    if re.search(r"\blabel\b|\bvolume\b|name of (?:the|that) (?:stick|drive|disk|card)|which (?:stick|drive|disk|card)", q, re.I):
+                        # /media/USER/LABEL/..., /run/media/USER/LABEL/..., /mnt/LABEL/...: the volume, not the file
+                        m = re.search(r"/(?:run/)?media/[^/]+/([^/]+)/", path) or re.search(r"/mnt/([^/]+)/", path)
+                        if m:
+                            words = {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", q)}
+                            hit = any(w in os.path.basename(path).lower() for w in words)
+                            names.append((0 if hit else 1, m.group(1)))
+                        continue
+                    names.append((1, os.path.basename(path)))
+    best = min((r for r, _ in names), default=1)
+    names = sorted({n for r, n in names if r == best})
     if len(names) == 1:
         return names, "recently-used file opened from removable media"
     return names, "recent files from removable media"
@@ -1306,6 +1327,20 @@ def s_syslog_tag(q):
                        for t in (lines or msgs) for m in [re.search(r"/[^|\t\n]+/[^|\t\n/]+", t)] if m})
         if dirs:
             return dirs, f"tagged {tag}: {(lines or msgs)[:3]}"
+    if re.search(r"\bname of (?:that|the|this) file\b|\bfile ?name\b|\bwhich file\b|\bwhat file\b", q, re.I):
+        # "a file being written to it rather than read" -> lines of uploads first (TFTP WRQ, FTP STOR, PUT)
+        up = [t for t in msgs if re.search(r"\bWRQ\b|\bSTOR\b|\bPUT\b|upload|writ|creat|receiv", t, re.I)]
+        down = [t for t in msgs if re.search(r"\bRRQ\b|\bRETR\b|\bGET\b|download|read|sent|serv", t, re.I)]
+        lines = up if re.search(r"writ|upload|put\b|sent to|pushed|creat|stor", q, re.I) else \
+            (down if re.search(r"\bread\b|download|fetch|retriev", q, re.I) else msgs)
+        names = []
+        for t in lines or msgs:
+            m = re.search(r"\b(?:file ?name|file)[=:\s]+[\"']?([^\s\"',;]+)", t, re.I) or re.search(r"[\"']([^\"'\s]+\.[A-Za-z0-9]{1,8})[\"']", t) \
+                or re.search(r"(/[^\s\"',;]+)", t) or re.search(r"\b([\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7})\b", t)
+            if m:
+                names.append(os.path.basename(m.group(1)) if re.search(r"\bname\b", q, re.I) else m.group(1))
+        if names:
+            return sorted(set(names)), f"tagged {tag}: {(lines or msgs)[:3]}"
     if re.search(r"\b(IP|IP address|address)\b", q) and not re.search(r"e-?mail|MAC address", q, re.I):
         ips = sorted({ip for t in msgs for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", t) if not ip.startswith(("127.", "0."))})
         if ips:
@@ -2616,7 +2651,140 @@ def s_search_terms(q):
     return [found[-1][1]], f"searches: {[x[1] for x in found][:4]}"
 
 
+SNMP_COMM_RE = re.compile(r"^\s*(?:snmp-server\s+community\s+(\S+)\s+(RO|RW)\b|(rw|ro)community6?\s+(\S+)|community\s+(\S+)\s+(?:authorization\s+)?(read-write|read-only|rw|ro)\b)", re.I | re.M)
+
+
+def s_snmp_community(q):
+    """An SNMP community string in a config file or a (compressed) backup of one: the read-write one when the
+    question says it can change settings, else the read-only one. Files in the folders the question names, then the
+    usual SNMP and backup places."""
+    write = bool(re.search(r"change|write|modify|set\b|read-?write|\bRW\b|alter|reconfigur", q, re.I))
+    dirs = folders_in(q) or ["/etc/snmp", "/usr/local/etc/snmp", "/var/backups", "/srv", "/opt", "/root", "/home"]
+    found = []
+    for d in dirs:
+        for dp, dns, fns in os.walk(d):
+            dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".git")]
+            for fn in fns:
+                f = os.path.join(dp, fn)
+                try:
+                    if f.endswith(".gz"):
+                        t = gzip.open(f, "rt", errors="replace").read(400000)
+                    elif f.endswith((".bz2",)):
+                        t = bz2.open(f, "rt", errors="replace").read(400000)
+                    elif os.path.getsize(f) < 400000:
+                        t = open(f, errors="replace").read()
+                    else:
+                        continue
+                except Exception:
+                    continue
+                for m in SNMP_COMM_RE.finditer(t):
+                    if m.group(1):
+                        name, rw = m.group(1), m.group(2).upper() == "RW"
+                    elif m.group(3):
+                        name, rw = m.group(4), m.group(3).lower() == "rw"
+                    else:
+                        name, rw = m.group(5), m.group(6).lower() in ("read-write", "rw")
+                    found.append((f, name, rw))
+    pick = sorted({n for f, n, rw in found if rw == write})
+    return pick, f"community lines: {[(os.path.basename(f), n, 'RW' if rw else 'RO') for f, n, rw in found][:6]}"
+
+
+def ssh_client_hosts():
+    """(file, Host alias, {key: value}) of every user's ~/.ssh/config and the system ssh_config files."""
+    files = [os.path.join(h, ".ssh", "config") for h in home_dirs()] + ["/etc/ssh/ssh_config"] + \
+        sorted(glob.glob("/etc/ssh/ssh_config.d/*.conf")) + ["/usr/local/etc/ssh/ssh_config"]
+    out = []
+    for f in files:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        cur, kv = None, {}
+        for l in lines + ["Host __end__"]:
+            m = re.match(r"\s*(\w+)\s*(?:=\s*|\s+)(.*?)\s*$", l)
+            if not m or l.lstrip().startswith("#"):
+                continue
+            k, v = m.group(1).lower(), m.group(2)
+            if k in ("host", "match"):
+                if cur is not None:
+                    out.append((f, cur, kv))
+                cur, kv = v, {}
+            elif cur is not None:
+                kv.setdefault(k, v)
+    return out
+
+
+def s_ssh_client_tunnel(q):
+    """A user's SSH client settings: the host alias that opens a tunnel (RemoteForward for a reverse tunnel,
+    LocalForward / DynamicForward / ProxyCommand otherwise) - its real HostName, or the alias when asked for it."""
+    homes = named_homes(q)
+    if re.search(r"reverse|back into|remote ?forward|remoteforward", q, re.I):
+        keys = ("remoteforward",)
+    elif re.search(r"socks|dynamic", q, re.I):
+        keys = ("dynamicforward",)
+    elif re.search(r"proxy|jump", q, re.I):
+        keys = ("proxycommand", "proxyjump")
+    else:
+        keys = ("remoteforward", "localforward", "dynamicforward")
+    hits = [(f, h, kv) for f, h, kv in ssh_client_hosts() if any(k in kv for k in keys)
+            and (not homes or any(f.startswith(x + "/") for x in homes))]
+    if not hits:
+        return [], f"no Host with {keys} in the SSH client settings"
+    alias = re.search(r"\b(short|alias|nick)\w*\b.{0,40}\b(what|which) is it|\bwhich (short|alias)", q, re.I) and not re.search(r"real host|connect to|connects to", q, re.I)
+    vals = sorted({h if alias else kv.get("hostname", h) for f, h, kv in hits})
+    return vals, f"tunnel hosts: {[(f, h, kv.get('hostname')) for f, h, kv in hits][:4]}"
+
+
+def polkit_grants():
+    """(file, kind, name) for every PolicyKit grant that returns YES / ResultAny=yes to a user or group:
+    JavaScript rules (subject.user == "x", subject.isInGroup("g")) and old .pkla files (Identity=unix-user:x)."""
+    out = []
+    for f in sorted(glob.glob("/etc/polkit-1/rules.d/*.rules") + glob.glob("/usr/share/polkit-1/rules.d/*.rules") +
+                    glob.glob("/usr/local/etc/polkit-1/rules.d/*.rules")):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for blk in re.split(r"addRule\s*\(", t)[1:]:
+            if not re.search(r"polkit\.Result\.YES", blk):
+                continue
+            for u in re.findall(r"subject\.user\s*===?\s*[\"']([^\"']+)[\"']", blk):
+                out.append((f, "user", u))
+            for g in re.findall(r"subject\.isInGroup\s*\(\s*[\"']([^\"']+)[\"']", blk):
+                out.append((f, "group", g))
+    for f in sorted(glob.glob("/etc/polkit-1/localauthority/*/*.pkla") + glob.glob("/var/lib/polkit-1/localauthority/*/*.pkla")):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for sec in re.split(r"^\s*\[", t, flags=re.M)[1:]:
+            if not re.search(r"^\s*Result(Any|Active|Inactive)\s*=\s*yes", sec, re.I | re.M):
+                continue
+            idm = re.search(r"^\s*Identity\s*=\s*(.+)$", sec, re.M)
+            for ident in (idm.group(1).split(";") if idm else []):
+                m = re.match(r"\s*unix-(user|group):(\S+)", ident)
+                if m:
+                    out.append((f, m.group(1), m.group(2)))
+    return out
+
+
+def s_polkit_account(q):
+    """The ordinary account (not root, not an administrator in the README) that a PolicyKit rule lets do things
+    without a password; a group when the question asks for one."""
+    grants = polkit_grants()
+    if not grants:
+        return [], "no PolicyKit rule that returns YES"
+    if re.search(r"\bgroup\b", q, re.I):
+        return sorted({n for f, k, n in grants if k == "group"}), f"grants: {grants[:5]}"
+    admins = set(readme_admins()) | {"root"}
+    users = sorted({n for f, k, n in grants if k == "user" and n not in admins})
+    return users or sorted({n for f, k, n in grants if k == "user"}), f"grants: {grants[:5]}"
+
+
 KINDS = [
+    (r"\bcommunity\b.{0,120}\b(string|name)\b|\bsnmp\b.{0,160}\bcommunity\b|\bcommunity string", s_snmp_community),
+    (r"\bssh\b.{0,60}\b(client|config|settings)\b.{0,200}\b(tunnel|forward|proxy|jump)|\b(reverse tunnel|remoteforward|localforward|dynamicforward)\b", s_ssh_client_tunnel),
+    (r"\b(polkit|policykit)\b", s_polkit_account),
     (r"\bsamba\b.{0,200}\b(program|script|command)\b|\b(program|script|command)\b.{0,160}\bsamba\b", s_samba_exec),
     (r"\bsamba\b.{0,60}\blog\b.{0,200}(machine|netbios|client)|\bnetbios\b.{0,80}name", s_samba_log_machine),
     (r"(encoded|-enc\w*)\b.{0,60}powershell|powershell.{0,60}\b(encoded|-enc\w*)", s_ps_encoded_host),
@@ -2677,7 +2845,7 @@ KINDS = [
     (r"desktop session|autostart|starts with every desktop", s_autostart_host),
     (r"sort code|bank account", s_bank),
     (r"history log.{0,80}package|package.{0,80}(installed|history)", s_apt_hist),
-    (r"recently opened|USB stick|removable", s_recent_media),
+    (r"recently (opened|used)|recent files|recently-used|(USB|memory|flash) (stick|drive)|removable|volume label", s_recent_media),
     (r"(note|comment|message|tag).{0,40}not (part of|in) the|extended attribute|xattr", s_xattr),
     (r"(replaced|trojan|modified|doctored|tampered|altered|fake|copy of a system tool).{0,120}hides?|hides? one .{0,20}port", s_hidden_port),
     (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
