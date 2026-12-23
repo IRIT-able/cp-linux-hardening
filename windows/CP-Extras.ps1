@@ -318,6 +318,9 @@ $Extras = [ordered]@{
                 if ($h.Length -ge 7 -and $h[6] -eq '2') { "anonymous LDAP access is allowed (dsHeuristics = $h)" }
                 foreach ($m in @((Get-ADGroup 'S-1-5-32-554' -Properties member).member)) { if ($m -match 'CN=S-1-1-0,|CN=S-1-5-7,') { "Pre-Windows 2000 Compatible Access contains $(if ($m -match 'S-1-1-0') { 'Everyone' } else { 'Anonymous Logon' })" } }
                 Get-ADUser -Filter 'TrustedForDelegation -eq $true -or TrustedToAuthForDelegation -eq $true' | ForEach-Object { "user trusted for delegation: $($_.SamAccountName)" }
+                Get-ADUser -LDAPFilter '(msDS-AllowedToDelegateTo=*)' -Properties 'msDS-AllowedToDelegateTo' | Where-Object { -not ($_.TrustedForDelegation -or $_.TrustedToAuthForDelegation) } |
+                    ForEach-Object { "user may act on behalf of others (constrained delegation): $($_.SamAccountName) -> $($_.'msDS-AllowedToDelegateTo' -join ', ')" }
+                Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { "resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
                 Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" }
                 Get-ExtraRoastableUsers | ForEach-Object { "user with a service principal name (Kerberoastable): $($_.SamAccountName) = $($_.ServicePrincipalName -join ', ')" }
                 Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" }
@@ -332,6 +335,8 @@ $Extras = [ordered]@{
                 Set-ADAccountControl $_ -TrustedForDelegation $false -TrustedToAuthForDelegation $false
                 if ($_.'msDS-AllowedToDelegateTo') { Set-ADUser $_ -Clear 'msDS-AllowedToDelegateTo' }
                 Ok "Delegation removed from $($_.SamAccountName)" }
+            Get-ADUser -LDAPFilter '(msDS-AllowedToDelegateTo=*)' | ForEach-Object { Set-ADUser $_ -Clear 'msDS-AllowedToDelegateTo'; Ok "Constrained delegation removed from $($_.SamAccountName)" }
+            Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { Set-ADObject $_ -Clear 'msDS-AllowedToActOnBehalfOfOtherIdentity'; Ok "Resource-based delegation removed from $($_.Name)" }
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
@@ -779,6 +784,9 @@ function Get-ExtraDefaultProfile($Root) {
             [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\$rk"; Name = $v.Name; Value = "$($v.Value)"; Kind = 'run' }
         }
     }
+    # a script in every Command Prompt a new account opens (Windows sets none)
+    $ca = (Get-ItemProperty "$Root\Software\Microsoft\Command Processor" -ErrorAction SilentlyContinue).AutoRun
+    if ($ca) { [pscustomobject]@{ Key = 'Software\Microsoft\Command Processor'; Name = 'AutoRun'; Value = "$ca"; Kind = 'run' } }
     # a logon script for every new account (Environment\UserInitMprLogonScript; Windows sets none)
     $ls = (Get-ItemProperty "$Root\Environment" -ErrorAction SilentlyContinue).UserInitMprLogonScript
     if ($ls) { [pscustomobject]@{ Key = 'Environment'; Name = 'UserInitMprLogonScript'; Value = "$ls"; Kind = 'run' } }
