@@ -1138,23 +1138,29 @@ sudo_rule_escape() {
   return 1
 }
 # sudo_weak_default LINE: the weakened option in a Defaults line (a negative timestamp_timeout keeps the password
-# for ever; visiblepw shows it), or nothing.
+# for ever; visiblepw shows it; !syslog stops sudo logging what it runs; !use_pty lets a command keep running on the
+# caller's terminal after sudo ends, CIS 5.3.2), or nothing.
+SUDO_WEAK_ERE='timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|visiblepw|!syslog|!use_pty'
 sudo_weak_default() {
   [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
-  grep -oE 'timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|(^|[[:space:],])visiblepw' <<<"$1" | head -1 | sed -E 's/^[[:space:],]+//'
+  local t; t=$(sed -E 's/^[[:space:]]*Defaults[^[:space:]]*[[:space:]]*//' <<<"$1")
+  tr ',' '\n' <<<"$t" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | grep -xE "$SUDO_WEAK_ERE" | head -1
 }
 # sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
 # line left with nothing is commented out).
 sudo_drop_default_stream() {
-  awk '
+  awk -v weak="^(${SUDO_WEAK_ERE//\[\[:space:\]\]/[ \t]})\$" '
     /^[ \t]*Defaults/ {
-      l = $0
-      gsub(/,[ \t]*timestamp_timeout[ \t]*=[ \t]*-[0-9]+/, "", l); gsub(/timestamp_timeout[ \t]*=[ \t]*-[0-9]+[ \t]*,?[ \t]*/, "", l)
-      gsub(/,[ \t]*visiblepw/, "", l); gsub(/[ \t]visiblepw[ \t]*,?[ \t]*/, " ", l)
-      if (l != $0) {
-        t = l; sub(/^[ \t]*Defaults[^ \t]*[ \t]*/, "", t)
-        if (t ~ /^[ \t]*$/) { print "# disabled by cp scripts: " $0; next }
-        sub(/[ \t]+$/, "", l); print l; next
+      hd = $0; match(hd, /^[ \t]*Defaults[^ \t]*[ \t]*/); pre = substr(hd, 1, RLENGTH); rest = substr(hd, RLENGTH + 1)
+      n = split(rest, o, ","); out = ""; drop = 0
+      for (i = 1; i <= n; i++) { x = o[i]; gsub(/^[ \t]+|[ \t]+$/, "", x)
+        if (x ~ weak) { drop = 1; continue }
+        if (x == "") continue
+        y = o[i]; if (out == "") sub(/^[ \t]+/, "", y)   # the kept options keep their own spacing
+        out = out (out == "" ? "" : ",") y }
+      if (drop) {
+        if (out == "") { print "# disabled by cp scripts: " $0; next }
+        print pre out; next
       }
     }
     { print }' "$1"

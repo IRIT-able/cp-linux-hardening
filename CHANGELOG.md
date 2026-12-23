@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- sudo: Defaults !syslog (sudo stops logging what it runs) and !use_pty are weak options too: taken out of their Defaults line, and a line left empty is commented out.
 - Permissions: a root-owned file under /var/lib or /var/spool that anyone may write (a service's generated settings or queue file) loses group and other write; such files owned by other accounts are still only reported.
 - run-all.sh: after every module, a required service that is still not running gets one more start (lib/required-last.sh), and one that stays down is an end-of-run warning with its journal lines. A later step can remove what kept it down.
 - netdata: runs as netdata, "allow connections/dashboard from" no longer every address (NETDATA_ALLOW), management and the settings page for this machine only, only the stock plugin folders, a stream.conf API key no longer accepts metrics (NETDATA_STREAM_KEYS keeps one), a custom_sender that runs a program from no package off; restarted and put back if netdata does not start (NETDATA_FIX).

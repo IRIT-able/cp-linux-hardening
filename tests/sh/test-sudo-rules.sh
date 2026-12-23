@@ -26,4 +26,13 @@ eq "only option: commented" "# disabled by cp scripts: Defaults timestamp_timeou
 eq "option dropped, rest kept" "Defaults env_reset, mail_badpass" "$(sed -n 2p <<<"$out")"
 eq "per-user Defaults with only visiblepw" "# disabled by cp scripts: Defaults:pilot visiblepw" "$(sed -n 3p <<<"$out")"
 eq "rules untouched" "%sudo ALL=(ALL:ALL) ALL" "$(sed -n 4p <<<"$out")"
+eq "!syslog is weak" "!syslog" "$(sudo_weak_default 'Defaults !syslog')"
+eq "!use_pty among others is weak" "!use_pty" "$(sudo_weak_default 'Defaults:quill env_reset, !use_pty')"
+eq "use_pty itself is fine" "" "$(sudo_weak_default 'Defaults use_pty')"
+eq "a syslog facility is fine" "" "$(sudo_weak_default 'Defaults syslog=authpriv')"
+printf 'Defaults !syslog\nDefaults:quill mail_badpass, !use_pty\n# Defaults !syslog\nDefaults syslog=authpriv\n' > "$T/s2"
+out=$(sudo_drop_default_stream "$T/s2")
+eq "!syslog alone: commented" "# disabled by cp scripts: Defaults !syslog" "$(sed -n 1p <<<"$out")"
+eq "!use_pty dropped, rest kept" "Defaults:quill mail_badpass" "$(sed -n 2p <<<"$out")"
+eq "comment and facility untouched" "# Defaults !syslog|Defaults syslog=authpriv" "$(sed -n '3,4p' <<<"$out" | paste -sd'|')"
 echo "$pass passed, $fail failed"; (( fail == 0 ))
