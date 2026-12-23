@@ -50,6 +50,29 @@ elif [[ ${ENABLE_LOCKOUT,,} == yes ]] || confirm_strict "Enable account lockout 
   info "locked out by accident?  faillock --user NAME --reset"
 fi
 
+# /etc/security/faillock.conf (read by pam_faillock): lock after LOCKOUT_DENY failures, for 15 minutes. Only made
+# stricter; written whether or not the PAM profile is on yet, since scoring checks read the file.
+FLC=/etc/security/faillock.conf
+if [[ -f $FLC ]]; then
+  flc_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$FLC"; }
+  flc_set() { backup_file "$FLC"
+    if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
+    else printf '%s = %s\n' "$1" "$2" >>"$FLC"; fi; }
+  cur=$(flc_get deny)
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= LOCKOUT_DENY )); then ok "$FLC: deny = $cur"
+  else fix "$FLC: deny = $LOCKOUT_DENY (was ${cur:-unset})" flc_set deny "$LOCKOUT_DENY"; fi
+  cur=$(flc_get unlock_time)
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= 900 )); then ok "$FLC: unlock_time = $cur"
+  else fix "$FLC: unlock_time = 900 (was ${cur:-unset})" flc_set unlock_time 900; fi
+fi
+# deny= on a pam_faillock.so line wins over faillock.conf: one larger than LOCKOUT_DENY is lowered.
+for f in "$CA" /etc/pam.d/common-account; do
+  [[ -f $f ]] || continue
+  cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^deny=/) v=substr($i,6)} END{print v}' "$f")
+  [[ $cur =~ ^[0-9]+$ ]] && (( cur > LOCKOUT_DENY || cur == 0 )) &&
+    fix "$f: deny=$LOCKOUT_DENY on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/deny=[0-9]+/deny=$LOCKOUT_DENY/"
+done
+
 # ---------- null passwords ----------
 CP_CAT="PAM"
 section "Authentication that lets anyone in (pam_permit)"
@@ -133,6 +156,10 @@ if [[ -f $PWQ ]]; then
     if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 3 )); then ok "$PWQ: minclass = $cur"
     else fix "$PWQ: minclass = 3 (was ${cur:-unset}): at least three character classes" pwq_set minclass 3; fi
   fi
+  # difok: characters that must differ from the old password (README "differ in at least N"). Raised only.
+  cur=$(pwq_get difok)
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_DIFOK )); then ok "$PWQ: difok = $cur"
+  else fix "$PWQ: difok = $PASS_DIFOK (was ${cur:-unset}): new passwords differ from the old one in that many characters" pwq_set difok "$PASS_DIFOK"; fi
   for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
     if [[ $1 == enforce_for_root ]]; then grep -Eq '^[[:space:]]*enforce_for_root' "$PWQ" && { ok "$PWQ: enforce_for_root"; continue; }
