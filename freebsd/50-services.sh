@@ -4,6 +4,7 @@
 # daemons are offered for disabling (sysrc <rcvar>=NO; service <name> onestop). Which daemons are unneeded is a README
 # decision: only DISABLE_SERVICES are switched off without asking.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$CP_BSD/lib/inetd.sh"
 cp_init "SERVICES" "$@"
 on() { [[ ${!1,,} != no ]]; }
 
@@ -99,7 +100,36 @@ inetd_needed=0
 { is_protected_service inetd || is_protected_service telnetd; } && inetd_needed=1
 is_protected_service ftpd && grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf 2>/dev/null | grep -Eq '^ftp[[:space:]]' && inetd_needed=1
 if (( inetd_needed )); then
-  info "inetd is needed by a required service - left on; comment out the inetd.conf lines the README does not need"
+  info "inetd is needed by a required service - left on"
+  # INETD_KEEP (the README's inetd services, e.g. (tftp)): every other active line of inetd.conf is commented out.
+  # A line that runs a program from no package goes whatever its name (a practice image hid a root program on the
+  # POP3 port). A kept tftp line loses -w/-c (phones never create files), gets -l (log every request) and -s with
+  # INETD_TFTP_DIR when it is not locked into a folder below /. inetd.conf and that folder lose others-write.
+  inetd_bad=$(inetd_unowned /etc/inetd.conf)
+  inetd_stream() { inetd_rewrite /etc/inetd.conf "$inetd_bad"; }
+  inetd_fix() {
+    local t; t=$(mktemp) || return 1
+    inetd_stream >"$t" || { rm -f "$t"; return 1; }
+    backup_file /etc/inetd.conf; cat "$t" >/etc/inetd.conf; rm -f "$t"
+    if svc_running inetd; then
+      service inetd restart >/dev/null 2>&1; sleep 1
+      if ! svc_running inetd; then echo "inetd did not come back; restoring /etc/inetd.conf"; cp -p "$CP_BACKUP/etc/inetd.conf" /etc/inetd.conf; service inetd restart; return 1; fi
+    fi
+  }
+  if [[ -f /etc/inetd.conf ]]; then
+    (( ${#INETD_KEEP[@]} )) || report "INETD_KEEP is empty: no inetd service is turned off by name - list the README's inetd services there (e.g. (tftp))"
+    ch=$(diff <(inetd_stream) /etc/inetd.conf | grep -c '^<')
+    if (( ch == 0 )); then ok "inetd.conf: only ${INETD_KEEP[*]:-the existing} services, no program from no package"
+    else
+      diff <(inetd_stream) /etc/inetd.conf | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+      fix "inetd.conf: $ch line(s) (keep: ${INETD_KEEP[*]:-all}; programs from no package off; tftp -l -s, no -w)" inetd_fix
+    fi
+    m=$(file_mode /etc/inetd.conf); (( 8#$m & 8#022 )) && fix "chmod go-w /etc/inetd.conf (was $m)" chmod go-w /etc/inetd.conf
+    td=$(awk '!/^[[:space:]]*#/ && $1 ~ /^tftp/ {for (i = 8; i < NF; i++) if ($i == "-s") print $(i + 1)}' /etc/inetd.conf | head -1)
+    if [[ -n $td && $td != / && -d $td && ${TFTP_UPLOADS:-no} != [Yy][Ee][Ss] ]]; then
+      m=$(file_mode "$td"); (( 8#$m & 8#022 )) && fix "chmod go-w $td (was $m; TFTP folder)" chmod go-w "$td"
+    fi
+  fi
 elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
   if on INETD_DISABLE; then fix "disable and stop inetd (inetd_enable=NO; it is not required)" disable_svc inetd
   else report "inetd is enabled - telnet/ftp-style services are reachable"; fi

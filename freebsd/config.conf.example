@@ -73,7 +73,7 @@ WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get 
 # =====================================================================================================================
 SSH_HARDEN="yes"                 # PermitRootLogin no, PermitEmptyPasswords no (sshd -t checked, then service sshd reload)
 SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 4, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
-SSH_FORWARDING="no"              # "no": AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
+SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 
 # =====================================================================================================================
@@ -91,6 +91,9 @@ REQUIRED_SERVICES_START="yes"    # required services: <rcvar>=YES and service st
 SYSLOGD_NO_NETWORK="yes"         # syslogd_flags="-ss" (no network socket)
 SENDMAIL_DISABLE="yes"           # sendmail_enable=NONE and the submit/outbound/msp_queue daemons off (unless required)
 INETD_DISABLE="yes"              # inetd_enable=NO (telnetd, ftpd and friends run from it) unless required
+INETD_KEEP=()                    # when inetd is required: the README's inetd services, e.g. (tftp); every other line is commented out
+INETD_TFTP_DIR="/tftpboot"       # the folder a kept tftp line is locked into (-s) when it serves / today
+TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload over TFTP (keeps -w)
 
 # =====================================================================================================================
 # 60-software.sh

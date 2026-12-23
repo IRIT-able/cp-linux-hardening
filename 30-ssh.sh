@@ -82,6 +82,7 @@ if [[ ${SSH_FORWARDING,,} != yes ]]; then
   want PermitTunnel no "tun devices over SSH: a VPN into the network"
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
+  want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+); scored on a practice image"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.

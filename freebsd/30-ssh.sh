@@ -86,6 +86,7 @@ if [[ ${SSH_FORWARDING:-no} == [Nn][Oo] ]]; then
   want PermitTunnel no "tun devices over SSH: a VPN into the network"
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
+  want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+); scored on a practice image"
 fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then

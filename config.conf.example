@@ -134,7 +134,7 @@ PII_FILES_FIX="yes"
 # sshd: PermitUserEnvironment no, MaxAuthTries 4, HostbasedAuthentication no, IgnoreRhosts yes, and an
 # AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
 SSH_EXTRA="yes"
-SSH_FORWARDING="no"              # "no": AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
+SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
