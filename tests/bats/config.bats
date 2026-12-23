@@ -12,12 +12,19 @@ teardown() { for u in alice mallory cfgowner; do id "$u" >/dev/null 2>&1 && user
 conf() { printf '%s\n' 'CURRENT_USER="alice"' 'AUTHORIZED_ADMINS=(alice)' 'AUTHORIZED_USERS=()' 'FORENSICS_DONE="yes"' >"$CP_CONFIG"; chmod "${1:-600}" "$CP_CONFIG"; }
 gone() { ! id "$1" >/dev/null 2>&1; }
 
-@test "a world-writable config stops the run with a message that names the file and the mode" {
+@test "your own config left writable by others (a planted umask) is tightened, with a message that names the file and the mode" {
   conf 666
+  run "$REPO/10-users.sh" --audit --config "$CP_CONFIG"
+  [ "$status" -eq 0 ]
+  [[ $output == *"$CP_CONFIG was mode 666 (writable by others"* ]]
+  [ "$(stat -c %a "$CP_CONFIG")" = 644 ]
+}
+@test "a world-writable config that belongs to somebody else is refused and not read" {
+  conf 666; echo 'touch "$CP_STATE_DIR/was-sourced"' >>"$CP_CONFIG"; chown mallory "$CP_CONFIG"
   run "$REPO/10-users.sh" --apply --config "$CP_CONFIG"
   [ "$status" -ne 0 ]
-  [[ $output == *"world-writable"* && $output == *"$CP_CONFIG"* ]]
-  id mallory >/dev/null
+  [[ $output == *"owned by 'mallory' with mode 666"* ]]
+  [ ! -e "$CP_STATE_DIR/was-sourced" ]
 }
 @test "the same config with mode 644 and 600 is accepted" {
   for m in 600 640 644; do conf $m; run "$REPO/10-users.sh" --audit --config "$CP_CONFIG"; [ "$status" -eq 0 ]; done

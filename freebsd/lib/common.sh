@@ -120,7 +120,8 @@ cp_init() { # category "$@"
   if (( EUID != 0 )); then echo "Run as root:  sudo $0 --$MODE"; exit 1; fi
   detect_os
   if [[ $OS_ID != freebsd && ${CP_ALLOW_NON_FREEBSD:-0} != 1 ]]; then echo "These are the FreeBSD scripts; this is $(uname -s). Use the scripts in the repository root."; exit 1; fi
-  mkdir -p "$CP_STATE_DIR/cp-backup"; touch "$CP_LOG"; chmod 600 "$CP_LOG"
+  is_apply && mkdir -p "$CP_STATE_DIR/cp-backup"   # an audit leaves nothing but its log
+  touch "$CP_LOG"; chmod 600 "$CP_LOG"
   INVOKER="${SUDO_USER:-${DOAS_USER:-$(logname 2>/dev/null || echo root)}}"
   local m; m=$(awk -F= '$1=="minuid"{gsub(/[^0-9]/,"",$2); print $2}' /etc/pw.conf 2>/dev/null); UID_MIN=${m:-1000}
   section "$(basename "$0")  mode=$MODE  os=$OS_NAME  log=$CP_LOG"
@@ -300,6 +301,7 @@ periodic_set() { # key value: /etc/periodic.conf (and periodic.conf.local if it 
 kv_eq_get() { # file key -> last active value
   awk -F= -v k="$2" '/^[ \t]*#/ {next} {key=$1; gsub(/[ \t]/,"",key)} key==k {v=$2; sub(/[ \t]*#.*$/,"",v); gsub(/[ \t]/,"",v)} END{print v}' "$1" 2>/dev/null
 }
+autologin_off_stream() { sed -E 's/^([[:space:]]*autologin-user[[:space:]]*=.*)/# disabled by cp scripts: \1/' "$1"; }  # file -> stdout
 kv_eq_set_stream() { # file key value -> stdout (every active line for key replaced by one key=value)
   awk -v k="$2" -v v="$3" '
     /^[ \t]*#/ { print; next }

@@ -9,7 +9,14 @@ $OS = Get-CimInstance Win32_OperatingSystem
 $IsDC = $OS.ProductType -eq 2
 $IsServer = $OS.ProductType -ne 1
 function W($t) { "$t" | Out-File $out -Append -Encoding utf8; Write-Host $t }
-function Sec($t) { W ''; W ('=' * 100); W $t; W ('=' * 100) }
+# Each section's time and errors are listed at the end. A failing command records an error for its section and the audit goes on.
+$secLog = New-Object System.Collections.Generic.List[object]; $script:cur = $null
+function Sec($t) {
+    if ($script:cur) { $script:cur.Sec = [int]((Get-Date) - $script:cur.Start).TotalSeconds }
+    $script:cur = [pscustomobject]@{ Name = $t; Start = Get-Date; Sec = 0; Errors = 0; Note = '' }; $secLog.Add($script:cur)
+    W ''; W ('=' * 100); W $t; W ('=' * 100)
+}
+trap { if ($script:cur) { $script:cur.Errors++; if (-not $script:cur.Note) { $script:cur.Note = "$($_.Exception.Message)".Trim() } }; continue }
 function F($t) { $flags.Add("$t"); W "  !! $t" }
 function T($obj) { ($obj | Format-Table -AutoSize -Wrap | Out-String -Width 250).TrimEnd() -split "`r?`n" | ForEach-Object { W "  $_" } }
 function Reg($path, $name) { try { (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name } catch { $null } }
@@ -26,8 +33,9 @@ $t0 = Get-Date
 # ------------------------------------------------------------------------------------------------
 Sec 'ACCOUNTS'
 if ($IsDC -and (Get-Command Get-ADUser)) {
-    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory
+    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo'
     T ($users | Select-Object SamAccountName, Enabled, PasswordLastSet, LastLogonDate, whenCreated, AdminCount, Description)
+    Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { F "Resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
     foreach ($u in $users) {
         $n = $u.SamAccountName
         if ($n -eq 'krbtgt') { W "  krbtgt password last set $($u.PasswordLastSet)"; continue }
@@ -39,6 +47,7 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
         if ($u.UseDESKeyOnly) { F "$n : DES only" }
         if ($u.TrustedForDelegation) { F "$n : unconstrained delegation" }
         if ($u.TrustedToAuthForDelegation) { F "$n : constrained delegation with protocol transition" }
+        if ($u.'msDS-AllowedToDelegateTo') { F "$n : may act on behalf of others (constrained delegation) to $($u.'msDS-AllowedToDelegateTo' -join ', ')" }
         if ($u.ServicePrincipalName) { F "$n : has SPN (Kerberoastable) $($u.ServicePrincipalName -join ', ')" }
         if ($u.SIDHistory) { F "$n : SIDHistory $($u.SIDHistory -join ', ')" }
         if ($u.PrimaryGroupID -and $u.PrimaryGroupID -notin 513, 514, 515, 516, 521) { F "$n : primary group id $($u.PrimaryGroupID)" }
@@ -255,6 +264,11 @@ Chk 'HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters' NoNameReleaseOnDe
 Chk 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient' EnableMulticast 0 'LLMNR off'
 Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance' fAllowToGetHelp 0 'Remote Assistance off (control)'
 Chk 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit' ProcessCreationIncludeCmdLine_Enabled 1 'Command line in process events'
+Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' DisableExceptionChainValidation { param($v) "$v" -in '', '0' } 'SEHOP on'
+Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Print' RpcAuthnLevelPrivacyEnabled { param($v) "$v" -in '', '1' } 'Print spooler RPC packet privacy'
+Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' AllowRemoteRPC { param($v) "$v" -in '', '0' } 'RDP sessions not controllable over remote RPC'
+Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\Wds\rdpwd' StartupPrograms { param($v) "$v" -match '(?i)^\s*(rdpclip)?\s*$' } 'RDP sessions start only rdpclip'
+Chk 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation' AllowDefaultCredentials { param($v) "$v" -in '', '0' } 'CredSSP: no default credentials to remote servers'
 Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' ClearPageFileAtShutdown { param($v) $true } 'Clear pagefile (info)'
 Chk 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' DisableAutomaticRestartSignOn { param($v) $true } 'ARSO (info)'
 Chk 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate { param($v) "$v" -in '', '0' } 'Automatic updates not disabled'
@@ -427,7 +441,7 @@ W "  Windows Update service $((Get-Service wuauserv).Status)/$((Get-Service wuau
 if ((Get-Service wuauserv).StartType -eq 'Disabled') { F 'Windows Update service disabled' }
 W "  Time zone $((Get-TimeZone).Id); time $(Get-Date)"
 W "  Screen saver policies: $((Get-ItemProperty 'Registry::HKEY_USERS\*\Software\Policies\Microsoft\Windows\Control Panel\Desktop' | ForEach-Object { "$($_.ScreenSaveActive)/$($_.ScreenSaverIsSecure)/$($_.ScreenSaveTimeOut)" }) -join ' ')"
-$bit = Get-BitLockerVolume -MountPoint C:; if ($bit) { W "  BitLocker C: $($bit.ProtectionStatus)" }
+if (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue) { $bit = Get-BitLockerVolume -MountPoint C:; if ($bit) { W "  BitLocker C: $($bit.ProtectionStatus)" } } else { W '  BitLocker: not available on this edition' }
 W "  PowerShell v2 engine: $((Get-WindowsOptionalFeature -Online -FeatureName MicrosoftWindowsPowerShellV2Root).State)"
 W "  WinRM listeners: $((winrm enumerate winrm/config/listener 2>$null | Select-String 'Transport|Port|Enabled') -join ' ')"
 W "  Credential Manager: $((cmdkey /list 2>$null | Select-String 'Target') -join '; ')"
@@ -453,15 +467,26 @@ W '  --- AppCert DLLs / Winlogon notify'
 $ac = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls'
 if ($ac) { $ac.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { F "AppCertDlls $($_.Name) -> $($_.Value)" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Notify' | ForEach-Object { F "Winlogon Notify package $($_.PSChildName) -> $(Reg $_.PSPath DllName)" }
-W '  --- Local Group Policy files (Registry.pol: values that turn security off)'
+W '  --- Local Group Policy files (Registry.pol): every entry with its value. Stock Windows has none, so each one is flagged'
 foreach ($pol in "$env:windir\System32\GroupPolicy\Machine\Registry.pol", "$env:windir\System32\GroupPolicy\User\Registry.pol") {
     if (-not (Test-Path -LiteralPath $pol)) { continue }
-    $txt = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($pol))
-    $ents = [regex]::Matches($txt, '\[([^;\]]+);([^;\]]*);') | ForEach-Object { "$($_.Groups[1].Value)\$($_.Groups[2].Value)".Trim([char]0) }
+    $by = [IO.File]::ReadAllBytes($pol); $u = [Text.Encoding]::Unicode; $ents = @(); $i = 8
+    # Body: [key;value;type;size;data] in UTF-16, type and size as 4-byte little-endian numbers
+    while ($i + 2 -le $by.Length) {
+        if ($u.GetString($by, $i, 2) -ne '[') { $i += 2; continue }
+        $j = $i + 2; $parts = @(); $st = $j
+        while ($parts.Count -lt 2 -and $j + 2 -le $by.Length) { if ($u.GetString($by, $j, 2) -eq ';') { $parts += $u.GetString($by, $st, $j - $st).Trim([char]0); $st = $j + 2 }; $j += 2 }
+        if ($parts.Count -lt 2 -or $j + 10 -gt $by.Length) { break }
+        $type = [BitConverter]::ToUInt32($by, $j); $size = [BitConverter]::ToUInt32($by, $j + 6); $d = $j + 12
+        if ($d + $size -gt $by.Length) { break }
+        $val = switch ($type) { 4 { if ($size -ge 4) { [BitConverter]::ToUInt32($by, $d) } } { $_ -in 1, 2, 7 } { $u.GetString($by, $d, $size).TrimEnd([char]0) -replace [char]0, ';' } default { "($size bytes, type $type)" } }
+        $ents += [pscustomobject]@{ Key = $parts[0]; Name = $parts[1]; Value = $val }; $i = $d + $size + 2
+    }
     W "  $pol : $(@($ents).Count) entries"
+    $scope = if ($pol -match '\\User\\') { 'user' } else { 'computer' }
     foreach ($e in $ents) {
-        W "    $e"
-        if ($e -match '(?i)Windows Defender|WindowsUpdate|DisableAntiSpyware|DisableRealtime|NoAutoUpdate|DisableBehavior|SpynetReporting|TamperProtection|Exclusions') { F "Registry.pol policy: $e ($pol)" }
+        $n = if ($e.Name -match '^\*\*') { "$($e.Name) (a delete or delete-values instruction)" } else { $e.Name }
+        F "Registry.pol policy ($scope): $($e.Key)\$n = $($e.Value)"
     }
 }
 W '  --- Chrome profiles (Preferences values that score; managed policies did not on real images)'
@@ -490,6 +515,47 @@ foreach ($s in Get-CimInstance Win32_Service) {
         if (@($pairs | Where-Object { $_ -in 'DC', 'WD', 'WO', 'GA', 'GW' }).Count) { F "Service $($s.Name) can be reconfigured by $($ace.Groups[2].Value) ($rights): $($s.PathName)" }
     }
 }
+W '  --- Default profile (C:\Users\Default\NTUSER.DAT, copied to every new account): read from a temporary copy'
+$dhive = "$env:SystemDrive\Users\Default\NTUSER.DAT"
+if (Test-Path -LiteralPath $dhive) {
+    $hd = (Get-Item -LiteralPath $dhive -Force).LastWriteTime; W "  NTUSER.DAT last written $hd (Windows was installed $($OS.InstallDate))"
+    if ($hd -gt $OS.InstallDate.AddHours(2)) { F "Default profile hive changed after Windows was installed ($hd): check what new accounts get" }
+    $tmpHive = Join-Path $env:TEMP "cp-audit-default-$PID.dat"; Copy-Item -LiteralPath $dhive $tmpHive -Force
+    $mnt = "HKU\CP_AuditDefault$PID"; & reg.exe load $mnt $tmpHive 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        try {
+            $r = "Registry::HKEY_USERS\CP_AuditDefault$PID"
+            foreach ($k in 'Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce', 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run') {
+                $p = Get-ItemProperty "$r\$k"; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object { F "Default profile autostart $k\$($_.Name) = $($_.Value)" } }
+            }
+            $env0 = Get-ItemProperty "$r\Environment"
+            if ($env0) { $env0.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and $_.Name -notmatch '^(TEMP|TMP|Path|OneDrive)$' } | ForEach-Object { F "Default profile Environment\$($_.Name) = $($_.Value) (UserInitMprLogonScript runs at every logon)" } }
+            $wl0 = Get-ItemProperty "$r\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"; if ($wl0.Shell) { F "Default profile Winlogon Shell = $($wl0.Shell)" }
+            $cp0 = (Get-ItemProperty "$r\Software\Microsoft\Command Processor").AutoRun; if ($cp0) { F "Default profile autostart Command Processor\AutoRun = $cp0 (runs in every Command Prompt a new account opens)" }
+            $dt0 = Get-ItemProperty "$r\Control Panel\Desktop"
+            if ($dt0) { W "  Screen saver: SCRNSAVE.EXE=$($dt0.'SCRNSAVE.EXE') ScreenSaverIsSecure=$($dt0.ScreenSaverIsSecure) ScreenSaveActive=$($dt0.ScreenSaveActive)"; if ("$($dt0.ScreenSaverIsSecure)" -eq '0') { F "Default profile screen saver resumes without a password (ScreenSaverIsSecure = 0)" } }
+            # every policy value in the Default profile (stock Windows has a few Explorer/System ones at most): listed, the unusual ones flagged
+            foreach ($pk in 'Software\Policies', 'Software\Microsoft\Windows\CurrentVersion\Policies') {
+                Get-ChildItem "$r\$pk" -Recurse | ForEach-Object {
+                    $kp = $_.Name -replace '^HKEY_USERS\\CP_AuditDefault\d+\\', ''; $pp = Get-ItemProperty $_.PSPath
+                    $pp.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' } | ForEach-Object {
+                        $l = "Default profile policy $kp\$($_.Name) = $($_.Value)"
+                        if ($kp -match '(?i)\\Explorer\\Run$') { } elseif ("$kp\$($_.Name)" -match '(?i)Explorer\\(NoDriveTypeAutoRun|NoAutorun)$|\\System\\(DisableTaskMgr|DisableRegistryTools|DisableCMD)|Associations|Attachments|Internet Settings|Windows Defender|WindowsUpdate|NoSecurityTab|NoControlPanel|ScreenSave|Script') { F $l } else { W "  $l" }
+                    }
+                }
+            }
+            Get-ChildItem "$r\Software\Classes\CLSID" | ForEach-Object { F "Default profile registers COM class $($_.PSChildName) for every new account: $((Get-ItemProperty "$($_.PSPath)\InprocServer32").'(default)')$((Get-ItemProperty "$($_.PSPath)\LocalServer32").'(default)')" }
+        } finally { $r = $null; $p = $null; $pp = $null; [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $mnt 2>&1 | Out-Null; Remove-Item -LiteralPath $tmpHive, "$tmpHive.LOG1", "$tmpHive.LOG2" -Force }
+    } else { W '  (could not load the copy of the Default profile hive)'; if ($script:cur) { $script:cur.Errors++; $script:cur.Note = 'Default profile hive copy did not load' } }
+}
+W '  --- Remote-control servers and browsers: password prompts and saved passwords'
+$tv = Get-ItemProperty 'HKLM:\SOFTWARE\TightVNC\Server'
+if ($tv) {
+    W "  TightVNC: UseVncAuthentication=$($tv.UseVncAuthentication) UseControlAuthentication=$($tv.UseControlAuthentication) password set=$([bool]$tv.Password) AcceptRfbConnections=$($tv.AcceptRfbConnections)"
+    if ($tv.UseVncAuthentication -eq 0) { F 'TightVNC accepts connections without a password (UseVncAuthentication = 0)' }
+    if ($tv.UseControlAuthentication -eq 0) { F 'TightVNC control interface without a password (UseControlAuthentication = 0)' }
+}
+Chk 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' PasswordManagerEnabled { param($v) "$v" -eq '0' } 'Edge does not save passwords (policy)'
 W '  --- Same password on several local accounts (LAPS-style reuse; compares password-last-set only, read-only)'
 $lu = Get-LocalUser | Where-Object { $_.Enabled -and $_.PasswordLastSet }
 $lu | Group-Object { $_.PasswordLastSet.ToString('yyyy-MM-dd HH:mm:ss') } | Where-Object Count -gt 1 | ForEach-Object { W "  set together $($_.Name): $(($_.Group | ForEach-Object Name) -join ', ')" }
@@ -500,6 +566,19 @@ foreach ($q in @(@{ LogName = 'Security'; Id = 1102 }, @{ LogName = 'System'; Id
 Get-WinEvent -ListLog * | Where-Object { -not $_.IsEnabled -and $_.LogName -match 'PowerShell|Sysmon|TaskScheduler/Operational|Windows Defender|Security-Auditing|TerminalServices' } | ForEach-Object { F "Event log disabled: $($_.LogName)" }
 
 # ------------------------------------------------------------------------------------------------
+Sec 'WHOLE-DRIVE SWEEP (Hunt.ps1: planted, disguised, hidden, media, tools, streams, Recycle Bin, Store apps, extensions)'
+$huntPs = Join-Path $PSScriptRoot 'Hunt.ps1'
+if (Test-Path -LiteralPath $huntPs) {
+    $before = @(Get-Content -LiteralPath $out -Encoding utf8).Count
+    try { & $huntPs -Out $out -NoOpen | Out-Null } catch { $script:cur.Errors++; $script:cur.Note = "$($_.Exception.Message)".Trim() }
+    # the sweep marks its findings with !! : they go into the FLAGS list too
+    $hl = @(Get-Content -LiteralPath $out -Encoding utf8 | Select-Object -Skip $before)
+    $hl | Where-Object { $_ -match '^\s+!! ' } | ForEach-Object { $flags.Add('Hunt: ' + ($_ -replace '^\s+!! ', '').Trim()) }
+    $hf = @($hl | Where-Object { $_ -match '^\s+\(a step failed: ' })
+    if ($hf.Count) { $script:cur.Errors += $hf.Count; if (-not $script:cur.Note) { $script:cur.Note = ($hf[0] -replace '^\s+\(a step failed: |\)$', '') } }
+    if (-not ($hl -match '^=== DONE in ')) { $script:cur.Errors++; if (-not $script:cur.Note) { $script:cur.Note = 'the sweep did not reach its end' } }
+} else { W "  SKIPPED: $huntPs is not next to this script"; $script:cur.Note = 'skipped: Hunt.ps1 missing' }
+
 Sec 'NEVER TOUCH (scoring client, README requirements) - leave these exactly as they are'
 foreach ($p in 'C:\CyberPatriot', "$env:ProgramFiles\CyberPatriot", "${env:ProgramFiles(x86)}\CyberPatriot") { if (Test-Path -LiteralPath $p) { W "  folder $p" } }
 Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  service $($_.Name) [$($_.State)] $($_.PathName)" }
@@ -509,12 +588,35 @@ $mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionPro
 Get-ChildItem ([Environment]::GetFolderPath('CommonDesktopDirectory')), ([Environment]::GetFolderPath('Desktop')) -Filter '*README*' -Force | ForEach-Object { W "  README $($_.FullName) - everything it requires stays" }
 
 # ------------------------------------------------------------------------------------------------
+Sec 'SECTIONS: time taken, and any that failed or were skipped'
+$script:cur.Sec = 0
+foreach ($x in $secLog) { W ("  {0,5} s  {1}{2}" -f $x.Sec, $x.Name, $(if ($x.Errors) { "   FAILED $($x.Errors)x: $($x.Note)" } elseif ($x.Note) { "   $($x.Note)" })) }
+$failed = @($secLog | Where-Object { $_.Errors -or $_.Note -match '^skipped' })
+W "  $(if ($failed.Count) { "$($failed.Count) section(s) failed or were skipped: their output above may be incomplete" } else { 'every section ran' })"
+
 Sec "FLAGS ($($flags.Count)) - paste this list back. Took $([int]((Get-Date) - $t0).TotalSeconds) s. Full file: $out"
 # Prioritised: P1 = backdoors and credential theft, P2 = accounts and security switched off, P3 = the rest.
 function Prio($f) {
+    if ($f -match '(?i)^Default profile (autostart|Environment|Winlogon|registers COM)') { return 1 }
+    # whole-drive sweep: installed program folders and Windows are noise (help files, icons); planted places matter
+    if ($f -match '(?i)^Hunt: ') {
+        if ($f -match '(?i)[A-Z]:\\(Program Files( \(x86\))?|Windows|ProgramData\\Microsoft)\\') { return 3 }
+        if ($f -match '(?i)TOOL|unsigned|hidden folder|stream|is really \[(exe|zip|rar|7z)\]|\.(exe|dll|ps1|bat|cmd|vbs|scr)\b') { return 2 }
+        return 3
+    }
     if ($f -match '(?i)backdoor|netcat|ncat|chisel|tunnel|LSA|Notification|Security package|IFEO|SilentProcessExit|accessibility|sethc|utilman|WMI|hidden scheduled|AppCert|AppInit|Winlogon|Userinit|Shell|portproxy|COM hijack|PowerShell profile|reconfigured by|Driver|Service DLL|Suspicious service|Event 1102|cleared|listener|TightVNC|VNC|credential|password log|ntds|valid\.txt|spray') { 1 }
     elseif ($f -match '(?i)admin|Guest|password|Kerberos|pre-?auth|AS-REP|delegation|Defender|exclusion|firewall|Update|Registry\.pol|audit|DEP|Control Flow|SMB|RDP|NLA|zone transfer|anonymous|LDAP|Safe Browsing|Protected View|macros') { 2 }
     else { 3 }
 }
-$flags | Sort-Object -Unique | Sort-Object { Prio $_ }, { $_ } | ForEach-Object { $l = "!! P$(Prio $_) $_"; $l | Out-File $out -Append -Encoding utf8; Write-Host $l -ForegroundColor $(if ((Prio $_) -eq 1) { 'Red' } else { 'Yellow' }) }
+# Repeats (the same finding on many files, services or values) become one line with a count and an example;
+# every one of them is still in the section above, so the list stays short enough to read in full.
+function Shape($f) { ($f -replace '(?i)[A-Z]:\\[^\s,;()''"]*', '<path>' -replace '(?i)\\\\[^\s]+', '<path>' -replace '\b[0-9a-f]{8}-[0-9a-f-]{27,}\b', '<id>' -replace '\d+', 'N' -replace '= .*$', '= <value>') }
+$groups = $flags | Sort-Object -Unique | Group-Object { Shape $_ } | Sort-Object { Prio $_.Group[0] }, { $_.Group[0] }
+foreach ($g in $groups) {
+    $f = $g.Group[0]; $pr = Prio $f
+    $l = if ($g.Count -gt 3) { "!! P$pr ($($g.Count)x) $f   ... and $($g.Count - 1) more like it (all listed above)" } else { $null }
+    $lines = if ($l) { @($l) } else { @($g.Group | ForEach-Object { "!! P$pr $_" }) }
+    foreach ($x in $lines) { $x | Out-File $out -Append -Encoding utf8; Write-Host $x -ForegroundColor $(if ($pr -eq 1) { 'Red' } else { 'Yellow' }) }
+}
+W "  ($(@($flags | Sort-Object -Unique).Count) findings in $(@($groups).Count) groups; P1 $(@($groups | Where-Object { (Prio $_.Group[0]) -eq 1 }).Count), P2 $(@($groups | Where-Object { (Prio $_.Group[0]) -eq 2 }).Count), P3 $(@($groups | Where-Object { (Prio $_.Group[0]) -eq 3 }).Count) groups)"
 Start-Process notepad.exe $out

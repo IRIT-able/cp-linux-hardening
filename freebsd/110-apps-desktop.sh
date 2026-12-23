@@ -41,7 +41,12 @@ if [[ -d $LD ]]; then
   LFILES=("$LD/lightdm.conf"); for f in "$LD"/lightdm.conf.d/*.conf; do [[ -f $f ]] && LFILES+=("$f"); done
   for f in "${LFILES[@]}"; do
     [[ -f $f ]] || continue
-    al=$(ini_get "$f" 'Seat:*' autologin-user); [[ -n $al ]] && info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"
+    al=$(ini_get "$f" 'Seat:*' autologin-user)
+    # Auto-login for an account other than the README's own (CURRENT_USER) is a way into a desktop session without a
+    # password: commented out. The image's own auto-login is deliberate. Option AUTOLOGIN_OTHERS_FIX.
+    if [[ -n $al && -n ${CURRENT_USER:-} && $al != "$CURRENT_USER" && ${AUTOLOGIN_OTHERS_FIX,,} != no ]]; then
+      fix "$f: LightDM auto-login for '$al' commented out (only $CURRENT_USER logs in on its own; AUTOLOGIN_OTHERS_FIX)" edit_with "$f" autologin_off_stream "$f"
+    elif [[ -n $al ]]; then info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"; fi
     [[ $(ini_get "$f" 'Seat:*' greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
   done
   LDC=$LD/lightdm.conf
@@ -156,6 +161,9 @@ done
 section "Firefox"
 FFDIRS=(); for d in /usr/local/lib/firefox /usr/local/lib/firefox-esr; do [[ -d $d ]] && FFDIRS+=("$d"); done
 WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+# No saved site passwords (PasswordManagerEnabled/OfferToSaveLogins false; scored on practice images). Option
+# FIREFOX_PASSWORD_MANAGER="yes" when the README lets users keep saved passwords.
+[[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false, "OfferToSaveLogins": false}'
 ff_policy() { # policies.json : merge WANT_POL into it (python), or write it fresh (no python, no file)
   local f=$1
   mkdir -p "$(dirname "$f")"
@@ -186,7 +194,8 @@ for d in "${FFDIRS[@]}"; do
     info "Firefox policy file $P:"; sed 's/^/      /' "$P" | head -40 | tee -a "$CP_LOG"
     grep -Eq '"(Proxy|Certificates|ExtensionSettings|Extensions|Homepage|DisableAppUpdate|SSLVersionMin|DNSOverHTTPS|OverrideFirstRunPage|DisableSecurityBypass)"' "$P" &&
       report "$P sets policies that may be planted (proxy, certificates, extensions, homepage, updates off) - read it"
-    grep -Eq '"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" && { ok "$P blocks pop-ups and telemetry"; continue; }
+    grep -Eq '"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
+      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } && { ok "$P blocks pop-ups and telemetry"; continue; }
   fi
   if [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"; continue; fi
   fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy "$P"

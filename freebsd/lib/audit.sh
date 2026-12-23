@@ -14,8 +14,9 @@ logcat() {
 }
 # log_family DIR BASE: the log and its rotations (auth.log auth.log.0 auth.log.0.bz2 ...), oldest first.
 log_family() {
-  local d=$1 b=$2 f
-  for f in "$d/$b".[0-9]*; do [[ -f $f ]] && echo "$f"; done | sort -t. -k3,3nr 2>/dev/null
+  local d=$1 b=$2 f n
+  # Sorted by the number right after the log's own name: the path and the name can hold any number of dots (messages.0.bz2).
+  for f in "$d/$b".[0-9]*; do [[ -f $f ]] && { n=${f#"$d/$b".}; printf '%s\t%s\n' "${n%%[!0-9]*}" "$f"; }; done | sort -k1,1nr | cut -f2-
   [[ -f $d/$b ]] && echo "$d/$b"
 }
 

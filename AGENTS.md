@@ -49,7 +49,8 @@ Both repos are PUBLIC. Remotes: `fork` = 8866CJ/cp-linux-hardening, `origin` = I
 
 ## Build, test, run
 
-There is nothing to build. Test:
+There is nothing to build. Every test with one table, in containers and without GitHub Actions: `bash tests/run-tests.sh`
+(`tests/README.md`). Single tests:
 
 ```bash
 for f in *.sh lib/*.sh freebsd/*.sh freebsd/lib/*.sh; do bash -n "$f" || echo "SYNTAX: $f"; done   # every script must parse
