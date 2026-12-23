@@ -212,6 +212,17 @@ while IFS=$'\t' read -r m p; do
   case $p in /etc/*|/usr/local/etc/*|/boot/*|/root/*|/opt/*|/usr/bin/*|/usr/sbin/*|/bin/*|/sbin/*|/usr/lib/*|/lib/*) flag 2 "changed after the install, from no package: $p ($(fdate "$m"))" ;; esac
 done <"$TMPD/changed-top"
 cut -f2- "$TMPD/changed-nopkg" >>"$CP_LOG"
+# The evidence itself: what those files say, and the rotated or compressed logs from the same window, so a question
+# about one of them can be answered from this report (show_text in lib/common.sh).
+info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files, then rotated and compressed logs)"
+k=0
+while IFS=$'\t' read -r m p; do
+  (( k < 40 )) || break
+  out=$(show_text "$p" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
+done <"$TMPD/changed-top"
+grep -E $'\t/var/log/[^\t]*(\\.[0-9]+|\\.(gz|bz2|xz|zst))$' "$TMPD/changed-nopkg" | tail -r | head -20 | while IFS=$'\t' read -r m p; do
+  show_text "$p" 60 | tee -a "$CP_LOG"
+done
 
 info "-- media, archives, scripts and tools in user, web, temp and service directories (Hunt)"
 MEDIA_RE='\.(mp3|mp4|m4a|m4v|wav|wma|wmv|avi|mkv|mov|flac|aac|ogg|oga|ogv|opus|flv|webm|mpg|mpeg|3gp|aiff|mid|midi)$'

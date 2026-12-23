@@ -643,6 +643,27 @@ dovecot_harden() {
 # A line that sets one of these to the unsafe value is rewritten in place, inside a VirtualHost too. In the main file
 # (second argument "main") a setting that is missing everywhere is added in the global part, before the first
 # VirtualHost / Component line. PROSODY_REGISTRATION="yes" keeps registration when the README wants it.
+# Evidence for the player: show_text FILE [LINES] prints a short text file (or the start of a compressed or rotated
+# log) under the audit's list of changed files, so the answer can be read in recon.txt without opening the file.
+# Binary content, private keys, password databases and files over 64 KB (before decompressing) are skipped; lines
+# are cut at 220 characters. Prints nothing (status 1) when the file is not shown.
+show_text() {
+  local f=$1 n=${2:-40} sz t dec=cat
+  [[ -f $f && -r $f ]] || return 1
+  case $f in /etc/shadow*|/etc/gshadow*|/etc/master.passwd|/etc/spwd.db|/etc/pwd.db|*/.ssh/id_*[!b]|*.key|*.pem|*.p12|*.pfx) return 1 ;; esac
+  sz=$(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f" 2>/dev/null) || return 1
+  (( sz > 0 && sz <= 65536 )) || return 1
+  case $f in
+    *.gz|*.Z) dec="gzip -dc" ;; *.bz2) dec="bzip2 -dc" ;; *.xz) dec="xz -dc" ;; *.zst) dec="zstd -dcq" ;;
+  esac
+  t=$(mktemp) || return 1
+  $dec -- "$f" 2>/dev/null | head -c 131072 >"$t"
+  if [[ ! -s $t ]] || ! LC_ALL=C grep -qI . "$t" || grep -q 'PRIVATE KEY-----' "$t"; then rm -f "$t"; return 1; fi
+  printf '      == %s\n' "$f"
+  head -n "$n" "$t" | cut -c1-220 | sed 's/^/      | /'
+  (( $(wc -l <"$t") > n )) && printf '      | ... (%s more lines)\n' "$(( $(wc -l <"$t") - n ))"
+  rm -f "$t"
+}
 prosody_stream() {
   local f=$1 main=${2:-} reg=false
   [[ ${PROSODY_REGISTRATION:-no} == [Yy][Ee][Ss] ]] && reg=true

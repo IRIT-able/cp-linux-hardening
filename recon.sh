@@ -53,12 +53,12 @@ find /etc /usr /var /opt /home /root /srv /boot -xdev \
      -o -path /opt/CyberPatriot -o -path /var/lib/ucf -o -path '/root/.cp-recon.*' -o -path /root/cp-state \) -prune -o \
   -type f -newermt "@$((inst + 3600))" -printf '%T@ %p\n' 2>/dev/null | sort -n >"$TMPD/changed"
 info "$(wc -l <"$TMPD/changed") files changed after the install (list in the log); the last 60 that no package owns:"
-n=0
+n=0; shown=()
 while read -r t p; do
   is_protected_path "$p" && continue
   case $p in /var/log/*|/home/*/.local/share/recently-used*|/home/*/.config/pulse/*|*/.xsession-errors*) continue ;; esac
   if ! is_pkg_file "$p"; then
-    line "$(date -d @"${t%.*}" '+%F %T')  $p"; n=$((n+1))
+    line "$(date -d @"${t%.*}" '+%F %T')  $p"; n=$((n+1)); shown+=("$p")
     case $p in
       /etc/*|/usr/*|/boot/*|/root/*|/opt/*) flag 2 "not from any package, changed after the install: $p" ;;
     esac
@@ -66,6 +66,12 @@ while read -r t p; do
 done <"$TMPD/changed"
 (( n )) || ok "no unpackaged file changed after the install"
 cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
+# The evidence itself: what the newest of those files say, and the rotated or compressed logs from the same window,
+# so a question about one of them can be answered from this report (show_text in lib/common.sh).
+info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files, then rotated and compressed logs)"
+k=0
+for (( i = ${#shown[@]} - 1; i >= 0 && k < 40; i-- )); do out=$(show_text "${shown[i]}" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }; done
+grep -E ' /var/log/[^ ]*(\.[0-9]+|\.(gz|bz2|xz|zst))$' "$TMPD/changed" | tail -20 | while read -r t p; do show_text "$p" 60 | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------
 sec "R2 Package files that differ from the package (dpkg --verify of every installed package)"
