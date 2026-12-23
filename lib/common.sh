@@ -33,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+UFW_ALLOW=(); XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -423,6 +423,25 @@ hosts_bad_lines() {
 # were a reference), "allow" for everybody replaced by the README's networks (CHRONY_ALLOW), and server/pool/peer
 # lines for hosts the README does not name commented out when CHRONY_SERVERS is given (*.pool.ntp.org kept).
 # Args: file svc-user ("_chrony" or "chrony"). Prints the new file.
+# ini_set_stream FILE "Section|key|value"...: prints FILE with each key set in its [Section] (the line replaced where
+# it is, else added at the end of that section; a missing section is added at the end). Key names match exactly.
+ini_set_stream() {
+  local f=$1; shift
+  awk -v sets="$(printf '%s\n' "$@")" '
+    BEGIN { n = split(sets, S, "\n"); for (i = 1; i <= n; i++) { split(S[i], p, "|"); if (p[1] == "") continue
+              k = p[1] SUBSEP p[2]; V[k] = substr(S[i], length(p[1]) + length(p[2]) + 3); SEC[p[1]] = 1; ORD[++m] = k } }
+    function flush(sec,   i, k, a) { for (i = 1; i <= m; i++) { k = ORD[i]; split(k, a, SUBSEP)
+                                       if (a[1] == sec && !(k in DONE)) { print a[2] "=" V[k]; DONE[k] = 1 } } }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(cur); cur = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); SEEN[cur] = 1; print; next }
+    {
+      line = $0; key = line; sub(/[ \t]*=.*/, "", key); sub(/^[ \t]+/, "", key)
+      k = cur SUBSEP key
+      if (line ~ /=/ && line !~ /^[ \t]*[#;]/ && (k in V)) { if (!(k in DONE)) print key "=" V[k]; DONE[k] = 1; next }
+      print
+    }
+    END { flush(cur); for (sec in SEC) if (!(sec in SEEN)) { print ""; print "[" sec "]"; flush(sec) } }' "$f"
+}
+
 chrony_stream() {
   awk -v su="$2" -v allow="${CHRONY_ALLOW[*]:-}" -v servers="${CHRONY_SERVERS[*]:-}" -v keeplocal="${CHRONY_LOCAL_KEEP:-no}" '
     function dis(why) { print "# disabled by cp scripts (" why "): " $0 }

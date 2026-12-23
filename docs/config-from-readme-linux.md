@@ -138,6 +138,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |
+| `XRDP_GROUP` | `""` | README names who may start remote desktop sessions: `"remoteusers"` |
 | `CHRONY_FIX` | `"yes"` | README wants chrony's settings left alone: `"no"` |
 | `CHRONY_ALLOW` | `()` | README names the NTP client network: `("10.0.0.0/24")` |
 | `CHRONY_SERVERS` | `()` | README names the time servers: `("10.0.0.2")` (*.pool.ntp.org stays) |

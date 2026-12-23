@@ -113,6 +113,50 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "xrdp settings (XRDP_FIX)"
+# xrdp.ini(5) and sesman.ini(5): connections encrypted with TLS (security_layer rdp -> tls), high encryption, TLS 1.2
+# and 1.3 only; the session manager only on the loopback address, no root logins, at most 3 password tries, a
+# disconnected session closed within an hour; with XRDP_GROUP (the README's group) only its members get a session
+# (TerminalServerUsers, AlwaysGroupCheck=true). xrdp is restarted, and the files come back if it does not start.
+if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
+  xi=/etc/xrdp/xrdp.ini; si=/etc/xrdp/sesman.ini; xs=(); ss=()
+  iget() { awk -F= -v sec="$2" -v k="$3" '/^[ \t]*\[/ { c=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",c); next } c==sec && $1==k { v=$2 } END { print v }' "$1" 2>/dev/null; }
+  if [[ -f $xi ]]; then
+    [[ $(iget $xi Globals security_layer) == rdp ]] && xs+=("Globals|security_layer|tls")
+    case $(iget $xi Globals crypt_level) in none|low|medium|client) xs+=("Globals|crypt_level|high") ;; esac
+    sp=$(iget $xi Globals ssl_protocols); [[ -n $sp && $sp =~ TLSv1(,|$|[[:space:]]|\.1) ]] && xs+=("Globals|ssl_protocols|TLSv1.2, TLSv1.3")
+  fi
+  if [[ -f $si ]]; then
+    la=$(iget $si Globals ListenAddress); [[ -n $la && ! $la =~ ^(127\.0\.0\.1|::1|localhost)$ ]] && ss+=("Globals|ListenAddress|127.0.0.1")
+    [[ $(iget $si Security AllowRootLogin) =~ ^([Tt]rue|1|[Yy]es)$ ]] && ss+=("Security|AllowRootLogin|false")
+    mr=$(iget $si Security MaxLoginRetry); [[ $mr =~ ^[0-9]+$ ]] && (( mr == 0 || mr > 3 )) && ss+=("Security|MaxLoginRetry|3")
+    if [[ -n $XRDP_GROUP ]]; then
+      [[ $(iget $si Security TerminalServerUsers) == "$XRDP_GROUP" ]] || ss+=("Security|TerminalServerUsers|$XRDP_GROUP")
+      [[ $(iget $si Security AlwaysGroupCheck) =~ ^([Tt]rue|1)$ ]] || ss+=("Security|AlwaysGroupCheck|true")
+      getent group "$XRDP_GROUP" >/dev/null || report "XRDP_GROUP $XRDP_GROUP does not exist yet (GROUPS_CREATE makes it in 10-users.sh)"
+    fi
+    dt=$(iget $si Sessions DisconnectedTimeLimit); [[ $dt =~ ^[0-9]+$ ]] && (( dt == 0 || dt > 3600 )) && ss+=("Sessions|DisconnectedTimeLimit|3600")
+  fi
+  xr_fix() {
+    local bak; bak=$(mktemp -d) || return 1
+    [[ -f $xi ]] && cp -a "$xi" "$bak/"; [[ -f $si ]] && cp -a "$si" "$bak/"
+    (( ${#xs[@]} )) && { edit_file_with "$xi" ini_set_stream "$xi" "${xs[@]}" || return 1; }
+    (( ${#ss[@]} )) && { edit_file_with "$si" ini_set_stream "$si" "${ss[@]}" || return 1; }
+    systemctl restart xrdp-sesman xrdp 2>/dev/null; sleep 1
+    if systemctl is-enabled --quiet xrdp 2>/dev/null && ! systemctl is-active --quiet xrdp; then
+      [[ -f $bak/xrdp.ini ]] && cp -a "$bak/xrdp.ini" "$xi"; [[ -f $bak/sesman.ini ]] && cp -a "$bak/sesman.ini" "$si"
+      systemctl restart xrdp-sesman xrdp 2>/dev/null; rm -rf "$bak"; echo "xrdp did not start with the new settings - files restored"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#xs[@]} + ${#ss[@]} )); then
+    if [[ ${XRDP_FIX:-yes} == [Nn][Oo] ]]; then report "xrdp settings left (XRDP_FIX=no): ${xs[*]} ${ss[*]}"
+    else fix "xrdp: ${xs[*]} ${ss[*]} (xrdp restarted)" xr_fix; fi
+  else ok "xrdp: TLS, high encryption, TLS 1.2+, sesman on loopback, no root, at most 3 tries"; fi
+  for f in "$xi" "$si"; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  [[ -z $XRDP_GROUP ]] && info "XRDP_GROUP is not set - if the README names who may start remote desktop sessions, set it (TerminalServerUsers)"
+fi
+
 section "chrony settings (CHRONY_FIX)"
 cr_files=(); for f in /etc/chrony/chrony.conf /etc/chrony.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.sources; do
   [[ -f $f && $f != *.dpkg-* ]] && cr_files+=("$f"); done

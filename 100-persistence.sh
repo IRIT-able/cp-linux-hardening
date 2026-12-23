@@ -372,7 +372,9 @@ done
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
 # desktop login, a quiet way to persist (MITRE ATT&CK T1546.004), so it is commented out, or the file removed when that
 # is all it does. A user's own ~/bin is left.
-for f in /etc/xprofile /home/*/.xsessionrc /home/*/.xprofile /home/*/.xinitrc /home/*/.xsession /root/.xsessionrc /root/.xprofile /root/.xinitrc; do
+# xrdp runs startwm.sh (and reconnectwm.sh) for every remote desktop session the same way.
+for f in /etc/xprofile /home/*/.xsessionrc /home/*/.xprofile /home/*/.xinitrc /home/*/.xsession /root/.xsessionrc /root/.xprofile /root/.xinitrc \
+         /etc/xrdp/startwm.sh /etc/xrdp/reconnectwm.sh; do
   [[ -f $f ]] && hook_case "desktop login file" "$f" '(^|[[:space:];&|(`"=])/(usr|opt|var|srv|tmp|etc|bin|sbin|lib|dev/shm)/'
 done
 # A line in the skeleton home that runs a program from no package is copied into every new account.
