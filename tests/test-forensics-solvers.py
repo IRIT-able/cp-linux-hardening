@@ -1342,5 +1342,27 @@ fa.home_dirs, fa.read_maybe_gz = real_homes, real_rmg3
 eq("loose EXAMPLE shape", "B-QUAL-R2", fa.pick_from_sentence("Which round was it in? ( EXAMPLE: A-FINAL-R1 )",
     "the gate drifted by 2.07 s in round B-QUAL-R2 before the reset"))
 
+# --- mountd table copy, daily setuid diff, devd action; file-name EXAMPLE and capitalised name picks
+os.makedirs(d + "/bk", exist_ok=True)
+open(d + "/bk/mountdtab.old", "w").write("1700000000 rig1.mill.lan /srv/cards\n1700000100 snoop.badnet.example /usr/home\n")
+eq("mountdtab home folders", ("s_mountdtab", ["snoop.badnet.example"]), solve(
+    f"Under {d}/bk is an old mountdtab; name the client host that had the home folders."))
+open(d + "/daily.old", "w").write("Checking setuid files and devices:\nhost setuid diffs:\n3a4\n> 2001 -r-sr-xr-x  1 root  wheel  100 Dec  1 01:02:03 2026 /usr/local/sbin/.hidden-su\n\nChecking for uids of 0:\nroot 0\n")
+eq("daily security run setuid diff", ("s_daily_setuid", ["/usr/local/sbin/.hidden-su"]), solve(
+    f"In {d}/daily.old (a daily security report), give the program the setuid diff adds."))
+open(d + "/devd-x.conf", "w").write('notify 0 { match "system" "IFNET"; match "type" "LINK_DOWN"; action "/sbin/dhclient $subsystem"; };\n'
+    'notify 100 {\n  match "system" "IFNET";\n  match "type" "LINK_UP";\n  action "/opt/.n/linkhook $subsystem";\n};\n')
+fa.glob.glob = lambda pat: [d + "/devd-x.conf"] if pat == "/etc/devd/*.conf" else ([] if pat == "/usr/local/etc/devd/*.conf" else real_glob(pat))
+real_pkg3 = fa.is_pkg_path; fa.is_pkg_path = lambda p: p.startswith("/sbin/")
+eq("devd link-up action", ("s_devd_action", ["/opt/.n/linkhook"]), solve(
+    "A devd rule starts a program each time a network link comes up. Give that program's full path."))
+fa.glob.glob, fa.is_pkg_path = real_glob, real_pkg3
+eq("file-name EXAMPLE gives a name without its folder", "spare-run.wv", fa.pick_from_sentence(
+    "Which file was it switched to? ( EXAMPLE: plan.wv )", "unit 2: switched mid-run to /data/wv/spare-run.wv by console"))
+eq("domain EXAMPLE is not a file name", None, fa.pick_from_sentence(
+    "Which file host? ( EXAMPLE: example.com )", "copied /data/a.tar to the share"))
+eq("capitalised buyer name", "Hollin & Webb Textiles", fa.pick_from_sentence(
+    "To which buyer was it sold?", "sold to Hollin & Webb Textiles, 300 GBP, collect Friday"))
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

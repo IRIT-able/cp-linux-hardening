@@ -409,6 +409,19 @@ def pick_from_sentence(q, text):
             hits = [h for h in shape.findall(text) if h not in q]
             if hits:
                 return hits[0]
+    # An EXAMPLE that is a file name ("pattern.jc"): a file name with that extension in the evidence, without its folder.
+    fx = re.search(r"EXAMPLE:\s*[\w-]+\.([A-Za-z0-9]{1,5})\s*\)", q)
+    if fx and fx.group(1).lower() in ("com", "org", "net", "edu", "gov", "io", "uk", "de", "info", "biz", "local", "lan", "example"):
+        fx = None  # a domain, not a file name
+    if fx and re.search(r"\bfile\b|\bfile name\b|\bspreadsheet\b|\bdocument\b", q, re.I) and not re.search(r"\bfull path\b", q, re.I):
+        hits = [os.path.basename(h) for h in re.findall(r"[\w./-]+\.%s\b" % re.escape(fx.group(1)), text) if h not in q]
+        if hits:
+            return hits[0]
+    # "To which buyer / customer / company": the whole capitalised name after the preposition ("sold to Hart & Co, ...").
+    if re.search(r"\b(which|what)\s+(buyer|customer|client|company|firm|organi[sz]ation|business|shop|dealer|person)\b|\bto whom\b", q, re.I):
+        m = re.search(r"\b(?:to|by|for)\s+([A-Z][\w'&.-]*(?:\s+(?:&\s+)?[A-Z][\w'&.-]*){0,4})", text)
+        if m and m.group(1).split()[0].lower() not in STOP_SENT:
+            return m.group(1).rstrip(".")
     # "Which code?" (the noun alone): the value that follows that noun in the evidence ("voucher code TIDE-25").
     m = re.search(r"\b(?:which|what)\s+(number|name|code|id|word|label|key|password|tag)\b", q, re.I)
     if m:
@@ -4206,7 +4219,75 @@ def s_pip_index(q):
     return sorted({u for f, u in rows if host(u) in hosts} if full else set(hosts)), f"pip index settings: {rows}"
 
 
+
+def s_mountdtab(q):
+    """mountd's table of client mounts (/var/db/mountdtab and saved copies, "time host folder" lines): the client
+    that had the folder the question names mounted (home folders: /home or /usr/home)."""
+    files = [p for p in glob.glob("/var/db/mountdtab*") + glob.glob("/var/backups/*mountdtab*") + glob.glob("/root/*mountdtab*") if os.path.isfile(p)]
+    for r in folders_in(q):
+        files += [p for p in files_under([r]) if "mountdtab" in os.path.basename(p)]
+    rows = []
+    for f in sorted(set(files)):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split()
+            if len(p) >= 3 and p[0].isdigit() and p[2].startswith("/"):
+                rows.append((p[1], p[2]))
+    if not rows:
+        return [], "no mountdtab lines"
+    if re.search(r"\bhome (folders|directories)\b", q, re.I):
+        want = [r for r in rows if re.fullmatch(r"(/usr)?/home/?", r[1])]
+    else:
+        named = [x.rstrip("/.,?") for x in re.findall(r"(/[\w./-]+)", q)]
+        want = [r for r in rows if r[1].rstrip("/") in named] or rows
+    return sorted({r[0] for r in want}), f"mountdtab: {rows[:6]}"
+
+
+def s_daily_setuid(q):
+    """The daily security run's set-user-ID diff (daily.log, security mail, /var/log/security*): programs it lists as
+    new ("> ..." lines below "setuid diffs")."""
+    files = [f for f in glob.glob("/var/log/daily.log*") + glob.glob("/var/log/security*") + glob.glob("/var/mail/root")
+             + [p.rstrip(".,;:") for p in re.findall(r"(/[\w./-]+)", q)] if os.path.isfile(f)]
+    added = []
+    for f in sorted(set(files)):
+        sect = False
+        for l in read_maybe_gz(f).splitlines():
+            if re.search(r"setuid (diffs|files)|set-?uid", l, re.I):
+                sect = True; continue
+            if sect and re.match(r"^\S.*:\s*$", l) and not l.startswith(">"):
+                sect = False
+            m = re.match(r"^>\s.*?(/\S+)\s*$", l)
+            if sect and m:
+                added.append(m.group(1))
+    return sorted(set(added)), f"setuid additions: {added[:5]}" if added else "no setuid diff lines"
+
+
+def s_devd_action(q):
+    """devd rules (devd.conf, /etc/devd, /usr/local/etc/devd): the program an action runs, for the event the question
+    names (link up/down, attach, ...); one from no package first."""
+    ev = None
+    for w, e in (("link (comes |goes )?up|link_up", "LINK_UP"), ("link (goes |is )?down|link_down", "LINK_DOWN"),
+                 ("attach|plugged", "attach"), ("detach|unplug", "detach")):
+        if re.search(w, q, re.I):
+            ev = e; break
+    rows = []
+    for f in ["/etc/devd.conf"] + sorted(glob.glob("/etc/devd/*.conf") + glob.glob("/usr/local/etc/devd/*.conf")):
+        t = re.sub(r"#[^\n]*", "", read_maybe_gz(f))
+        for blk in re.findall(r"\b(?:notify|attach|detach|nomatch)\s+\d+\s*\{(.*?)\};", t, re.S):
+            for a in re.findall(r'\baction\s+"([^"]+)"', blk):
+                prog = a.split()[0] if a.split() else ""
+                if prog.startswith("/"):
+                    rows.append((f, ev is None or ev in blk, prog))
+    if not rows:
+        return [], "no devd action lines"
+    sel = [r for r in rows if r[1]] or rows
+    unowned = [r for r in sel if not is_pkg_path(r[2])]
+    return sorted({r[2] for r in (unowned or sel)}), f"devd actions: {sel[:4]}"
+
+
 KINDS = [
+    (r"\bmountd\b.{0,80}\btable\b|\bmountdtab\b|\bclient mounts\b", s_mountdtab),
+    (r"\b(daily|periodic) security\b.{0,200}\b(set-?user-?ID|setuid|suid)\b|\bdaily\.log\b.{0,200}\b(set-?user-?ID|setuid)\b", s_daily_setuid),
+    (r"\bdevd\b.{0,200}\b(program|script|runs|action)\b", s_devd_action),
     (r"\bchrony\b.{0,60}\b(measurements?|statistics)\b.{0,30}\blog\b", s_chrony_measure),
     (r"\bchronyc\b.{0,80}\breport\b.{0,200}\b(command|address|machine)|\bchronyc clients\b", s_chronyc_clients),
     (r"\bchrony\b.{0,120}\b(time server|source)\b.{0,80}\b(sources? file|conf\.d|settings file)\b|\bsources? file\b.{0,80}\bchrony\b|\bchrony sources? file\b.{0,120}\b(time server|host)", s_chrony_source_file),
