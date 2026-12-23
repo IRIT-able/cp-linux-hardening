@@ -458,6 +458,15 @@ function Set-SecurityOptions {
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'NoWarningNoElevationOnInstall', 0, 'Point and Print: warn and elevate when installing drivers'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'UpdatePromptSettings', 0, 'Point and Print: warn and elevate when updating drivers'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowDefaultCredentials', 0, 'CredSSP: do not hand default credentials to remote servers'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowSavedCredentialsWhenNTLMOnly', 0, 'CredSSP: do not hand saved credentials to servers that only offer NTLM'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowFreshCredentialsWhenNTLMOnly', 0, 'CredSSP: do not hand typed credentials to servers that only offer NTLM'),
+        # The server side of SSL 2.0 / 3.0 and TLS 1.0 / 1.1 off (SCHANNEL; IIS, RDP and WinRM use TLS 1.2 and 1.3)
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no SSL 2.0'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no SSL 3.0'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no TLS 1.0'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server', 'Enabled', 0, 'SCHANNEL: server accepts no TLS 1.1'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server', 'DisabledByDefault', 1, 'SCHANNEL: TLS 1.0 not offered by default (server)'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server', 'DisabledByDefault', 1, 'SCHANNEL: TLS 1.1 not offered by default (server)'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'NoHeapTerminationOnCorruption', 0, 'File Explorer ends on heap corruption (policy)'),
         @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'ScanWithAntiVirus', 3, 'Attachments are scanned by the antivirus before they open'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredUI', 'EnumerateAdministrators', 0, 'Elevation prompt does not list administrator accounts (policy)'),
@@ -641,9 +650,15 @@ function Set-Protection {
     if ($null -ne (Get-ItemProperty $dp -ErrorAction SilentlyContinue).PUAProtection -and "$((Get-ItemProperty $dp).PUAProtection)" -ne '1') {
         Set-Reg $dp PUAProtection 1 'Defender policy: block potentially unwanted apps' }
     if (Get-Command Set-MpPreference -ErrorAction SilentlyContinue) {
-        Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
-            -DisableScriptScanning $false -PUAProtection Enabled -MAPSReporting Advanced -ErrorAction SilentlyContinue
-        Ok 'Defender real-time / behavior / PUA protection on'
+        # Defender answers 0x800106ba while it is busy (its update, or the service starting): a silent failure here left
+        # real-time and cloud protection off, so the call is retried and the result read back.
+        try {
+            Invoke-WithRetry { Set-MpPreference -DisableRealtimeMonitoring $false -DisableBehaviorMonitoring $false -DisableIOAVProtection $false `
+                -DisableScriptScanning $false -PUAProtection Enabled -MAPSReporting Advanced -ErrorAction Stop } 'Switching Defender protection on' 6 10
+        } catch { Warn "Could not switch Defender protection on: $($_.Exception.Message.Trim())" }
+        $st = $null; for ($t = 0; $t -lt 6; $t++) { $st = Get-MpComputerStatus -ErrorAction SilentlyContinue; if ($st.RealTimeProtectionEnabled) { break }
+            Start-Sleep 10; Set-MpPreference -DisableRealtimeMonitoring $false -MAPSReporting Advanced -ErrorAction SilentlyContinue }
+        if ($st.RealTimeProtectionEnabled) { Ok 'Defender real-time / behavior / PUA protection on' } else { Warn 'Defender real-time protection still off after switching it on (Tamper Protection, a policy, or the service stopped?)' }
         $p = Invoke-WithRetry { Get-MpPreference -ErrorAction Stop } 'Reading Defender settings'   # busy (0x800106ba) while the Defender update window runs
         $ex = foreach ($t in 'Path', 'Process', 'Extension') { foreach ($v in $p."Exclusion$t") { if ($v) { [pscustomobject]@{ Type = $t; Value = $v } } } }
         # The scoring engine lives in C:\CyberPatriot - removing its exclusion can break the image.
@@ -763,7 +778,7 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint$', '^(NoWarningNoElevationOnInstall|UpdatePromptSettings)$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint$', '^RestrictDriverInstallationToAdministrators$', 'eq', 0, 1),
         # CredSSP: hand the signed-in user's credentials to remote servers without asking
-        @('\\Policies\\Microsoft\\Windows\\CredentialsDelegation$', '^(AllowDefaultCredentials|AllowDefCredentialsWhenNTLMOnly)$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows\\CredentialsDelegation$', '^(AllowDefaultCredentials|AllowDefCredentialsWhenNTLMOnly|AllowSavedCredentialsWhenNTLMOnly|AllowFreshCredentialsWhenNTLMOnly)$', 'ne', 0, 0),
         # process creation events without their command line
         @('\\Windows\\CurrentVersion\\Policies\\System\\Audit$', '^ProcessCreationIncludeCmdLine_Enabled$', 'eq', 0, 1),
         # File Explorer keeps running after heap corruption (an exploit can retry)
@@ -1282,6 +1297,15 @@ function Get-AeDebugHijacks {
         if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { [pscustomobject]@{ Path = $k; Debugger = "$d" } }
     }
 }
+# Programs Windows starts in rare moments: Windows Error Reporting's Hangs Debugger / ReflectDebugger (when a program
+# stops responding; Windows sets neither) and the SafeBoot AlternateShell (Safe Mode with Command Prompt; Windows sets cmd.exe).
+function Get-RecoveryHijacks {
+    $h = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Hangs'
+    foreach ($n in 'Debugger', 'ReflectDebugger') { $d = (Get-ItemProperty $h -Name $n -ErrorAction SilentlyContinue).$n
+        if ($d -and "$d" -notmatch '(?i)^none$') { [pscustomobject]@{ Path = $h; Name = $n; Value = "$d"; Safe = $null } } }
+    $s = 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot'; $a = (Get-ItemProperty $s -Name AlternateShell -ErrorAction SilentlyContinue).AlternateShell
+    if ($a -and "$a".Trim() -notmatch '(?i)^cmd\.exe$') { [pscustomobject]@{ Path = $s; Name = 'AlternateShell'; Value = "$a"; Safe = 'cmd.exe' } }
+}
 # Print processors other than winprint.dll are loaded by the print spooler.
 function Get-ForeignPrintProcessors {
     Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -1296,7 +1320,9 @@ function Get-VerifierDlls {
     foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
         Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
             $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
-            if ($v) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Dlls = "$v" } }
+            $g = (Get-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue).GlobalFlag
+            $gv = if ("$g" -match '^\d+$') { [int64]"$g" } elseif ("$g" -match '^0x([0-9a-fA-F]+)$') { [Convert]::ToInt64($matches[1], 16) } else { 0 }
+            if ($v -or ($gv -band 0x100)) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Dlls = $(if ($v) { "$v" } else { '(GlobalFlag 0x100: Application Verifier on)' }); Flag = $gv } }
         }
     }
 }
@@ -1358,11 +1384,19 @@ function Invoke-Review {
         Set-ItemProperty $_.Path -Name Auto -Value '0' -Type String -ErrorAction SilentlyContinue
         Ok "Removed AeDebug Debugger (it was not a Windows post-mortem debugger)"
     }
+    Select-Items (Get-RecoveryHijacks) { "$(Split-Path $_.Path -Leaf) $($_.Name) -> $($_.Value)" } { CanDestroy } | ForEach-Object {
+        if ($_.Safe) { Set-ItemProperty $_.Path -Name $_.Name -Value $_.Safe -Type String; Ok "$($_.Name) set back to $($_.Safe) (was $($_.Value))" }
+        else { Remove-ItemProperty $_.Path -Name $_.Name -ErrorAction SilentlyContinue; Ok "Removed $(Split-Path $_.Path -Leaf) $($_.Name) (was $($_.Value))" }
+        Remove-LaunchTarget $_.Value -ScriptsOnly
+    }
     Select-Items (Get-ForeignPrintProcessors) { "Print processor $($_.Name) -> $($_.Driver)" } { CanDestroy } | ForEach-Object {
         Remove-Item $_.Path -Recurse -Force; Ok "Removed print processor $($_.Name) ($($_.Driver))"
     }
     Select-Items (Get-VerifierDlls) { "VerifierDlls on $($_.Exe) -> $($_.Dlls)" } { CanDestroy } | ForEach-Object {
-        Remove-ItemProperty $_.Path -Name VerifierDlls; Ok "Removed VerifierDlls on $($_.Exe)"
+        Remove-ItemProperty $_.Path -Name VerifierDlls -ErrorAction SilentlyContinue; Ok "Removed VerifierDlls on $($_.Exe)"
+        if ($_.Flag -band 0x100) { $f = $_.Flag -band (-bnot 0x100)
+            if ($f) { Set-ItemProperty $_.Path GlobalFlag ([int]$f) -Type DWord } else { Remove-ItemProperty $_.Path -Name GlobalFlag -ErrorAction SilentlyContinue }
+            Ok "Cleared the Application Verifier flag (GlobalFlag 0x100) on $($_.Exe)" }
     }
     Head 'Accessibility tools replaced by a shell (sethc, utilman, osk...)'
     foreach ($f in @(Get-AccessibilityFakes)) {
@@ -2244,7 +2278,7 @@ function Test-AutoQuarantineSensitive($h, [string[]]$AutoRoots) {
 }
 function Get-SensitiveHits([string[]]$Roots) {
     Get-ChildItem -LiteralPath $Roots -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|CCSClient|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|' + $NotScanned } |
+        Where-Object { $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in $TextExt -and $_.FullName -notmatch '\\AppData\\|CyberPatriot|CCSClient|Bluefire|cp-quarantine|Forensic|README|cp-log-|CP-Errors|\\Full-Audit-\d{6}\.txt$|' + $NotScanned } |
         ForEach-Object {
             $m = Select-String -LiteralPath $_.FullName -Pattern $SensitivePattern -List -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($m) { [pscustomobject]@{ File = $_; Line = "$($m.Line)".Trim() } }
@@ -2271,7 +2305,7 @@ function Test-CredentialLines([string[]]$Lines, [string[]]$Accounts) {
 }
 # Password-hash dump lines (pwdump / secretsdump / hashdump: user:RID:LM hash:NT hash:::). No business file has them,
 # so these are looked for in the user folders too, where the account-name rule below would match ordinary text.
-$HashDumpRe = '^(?:[\w.-]+\\)?[\w.$-]+:\d+:[0-9a-fA-F]{32}:[^:\s]*:::'
+$HashDumpRe = '^(?:[\w.-]+\\)?[\w.$-]+:\d+:[0-9a-fA-F]{32}:[^:\s]*:::|^\s*\$krb5(tgs|asrep|pa)\$\d+\$'   # also Kerberoast / AS-REP roast output
 function Get-HashDumps {
     Get-ChildItem -LiteralPath 'C:\Users' -Recurse -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Length -gt 0 -and $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in ($TextExt + 'dat', 'out', 'hash', 'hashes', 'ntds', 'pot', '') -and
@@ -2819,7 +2853,9 @@ function Invoke-FinalCheck {
         # Defender answers 0x800106ba while its own update/scan window is busy: give it up to a minute before warning.
         for ($t = 0; $t -lt 12; $t++) {
             $mp = Get-MpComputerStatus -ErrorAction SilentlyContinue; $pref = Get-MpPreference -ErrorAction SilentlyContinue
-            if ($mp.RealTimeProtectionEnabled -and $pref) { break }; Start-Sleep 5
+            if ($mp.RealTimeProtectionEnabled -and $pref) { break }
+            if ($t -eq 3) { Set-MpPreference -DisableRealtimeMonitoring $false -MAPSReporting Advanced -ErrorAction SilentlyContinue }
+            Start-Sleep 5
         }
         if ($mp -and $mp.RealTimeProtectionEnabled) { Ok 'Checked: Defender real-time protection on' } else { Warn 'Defender real-time protection is NOT on   fix: Set-MpPreference -DisableRealtimeMonitoring $false' }
         $left = @($pref.ExclusionExtension) + @($pref.ExclusionPath) + @($pref.ExclusionProcess) | Where-Object { $_ -and $_ -notmatch 'CyberPatriot|CCSClient|Bluefire' }

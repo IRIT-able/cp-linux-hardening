@@ -607,7 +607,13 @@ $Extras = [ordered]@{
         Fix    = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
                 Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
                     if ((Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls) {
-                        Remove-ItemProperty $_.PSPath -Name VerifierDlls -Force; Ok "Removed VerifierDlls on $($_.PSChildName)" } } } }
+                        Remove-ItemProperty $_.PSPath -Name VerifierDlls -Force; Ok "Removed VerifierDlls on $($_.PSChildName)"
+                        # GlobalFlag 0x100 (FLG_APPLICATION_VERIFIER) is what makes Windows load the provider DLL
+                        $g = (Get-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue).GlobalFlag
+                        $gv = if ("$g" -match '^\d+$') { [int64]"$g" } elseif ("$g" -match '^0x([0-9a-fA-F]+)$') { [Convert]::ToInt64($matches[1], 16) } else { 0 }
+                        if ($gv -band 0x100) { $f = $gv -band (-bnot 0x100)
+                            if ($f) { Set-ItemProperty $_.PSPath GlobalFlag ([int]$f) -Type DWord } else { Remove-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue }
+                            Ok "Cleared the Application Verifier flag (GlobalFlag 0x100) on $($_.PSChildName)" } } } } }
     }
 }
 
