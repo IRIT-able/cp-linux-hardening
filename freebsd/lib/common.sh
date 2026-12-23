@@ -31,7 +31,7 @@ SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
 # 50 services
 REQUIRED_SERVICES_START="yes"; SYSLOGD_NO_NETWORK="yes"; SENDMAIL_DISABLE="yes"; INETD_DISABLE="yes"
-INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"
+INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"; INETD_FLAGS=()
 # 60 software
 PURGE_GAMES_SECTION="yes"; PKG_REMOVE_PROHIBITED="yes"
 # 70 media
@@ -149,6 +149,7 @@ svc_key() { # normalise a service name to its FreeBSD rc.d script name
     cups|cupsd) echo cupsd ;;
     postgres|postgresql) echo postgresql ;;
     telnet|telnetd) echo telnetd ;;
+    rwho|rwhod) echo rwho ;;
     *) echo "$s" ;;
   esac
 }

@@ -156,6 +156,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PERIODIC_FIX`, `FREEBSD_UPDATE`, `PKG_UPGRADE`, `PKG_AUDIT` | `"yes"` | README forbids upgrading (e.g. a pinned application version) |
 | `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
 | `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
+| `INETD_FLAGS` | `()` | README gives a kept inetd service's exact options: `("ftp=-l -l -h")` |
 
 ## Output
 

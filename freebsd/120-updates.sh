@@ -13,7 +13,8 @@ section "periodic(8) daily security checks (/etc/periodic.conf)"
 PERIODIC_WANT=(daily_status_security_enable security_status_chksetuid_enable security_status_chkmounts_enable
                security_status_chkuid0_enable security_status_passwdless_enable security_status_logincheck_enable
                security_status_neggrpperm_enable security_status_loginfail_enable security_status_kernelmsg_enable
-               security_status_pkgaudit_enable security_status_pkg_checksum_enable daily_backup_passwd_enable)
+               security_status_pkgaudit_enable security_status_pkg_checksum_enable daily_backup_passwd_enable
+               security_status_chkportsum_enable)
 [[ $(rc_get pf_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_pfdenied_enable)
 [[ $(rc_get firewall_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_ipfwdenied_enable security_status_ipfwlimit_enable)
 for k in "${PERIODIC_WANT[@]}"; do
@@ -21,6 +22,23 @@ for k in "${PERIODIC_WANT[@]}"; do
   if [[ ${cur^^} == YES ]]; then ok "$k=YES"; continue; fi
   if [[ ${PERIODIC_FIX,,} == no ]]; then report "$k=${cur:-unset} (PERIODIC_FIX=no)"; continue; fi
   fix "$k=YES in /etc/periodic.conf (was ${cur:-unset})" periodic_set "$k" YES
+done
+# daily_local / weekly_local / monthly_local: extra scripts periodic runs as root. Stock is /etc/<period>.local only;
+# an entry that is not that and comes from no package (a practice image added a hidden script) is dropped from the
+# list. The script itself stays for 100-persistence.sh's checks and the forensics.
+for per in daily weekly monthly; do
+  k=${per}_local; cur=$(periodic_get "$k" 2>/dev/null); keep=""; drop=""
+  for e in $cur; do
+    if [[ $e == "/etc/$per.local" || ( -e $e && $(is_pkg_file "$e" && echo y) == y ) ]]; then keep+="$e "
+    else drop+="$e "; fi
+  done
+  [[ -z $drop ]] && continue
+  report "periodic $k runs script(s) from no package as root: $drop"
+  if [[ ${PERIODIC_FIX,,} == no ]]; then continue; fi
+  if forensics_gate "edit $k"; then
+    periodic_local_fix() { local f; for f in /etc/periodic.conf /etc/periodic.conf.local; do [[ -f $f ]] && has_immutable_flag "$f" && clear_flags "$f"; done; periodic_set "$1" "$2"; }
+    fix "$k=\"${keep% }\" (dropped ${drop% }: from no package)" periodic_local_fix "$k" "${keep% }"
+  fi
 done
 # Process accounting (accton/lastcomm): a record of every command run; stock FreeBSD ships it off.
 acct_on() { rc_set accounting_enable YES || return 1; service accounting onestart >/dev/null 2>&1 || service accounting start >/dev/null 2>&1; return 0; }

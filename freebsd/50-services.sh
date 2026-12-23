@@ -136,9 +136,18 @@ elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
 else ok "inetd is off"; fi
 
 # ---------- other network daemons ----------
+section "ftpd chroot list (/etc/ftpchroot)"
+if [[ -f /etc/ftpchroot ]]; then
+  if [[ -n $(diff <(ftpchroot_stream /etc/ftpchroot) /etc/ftpchroot) ]]; then
+    fix "/etc/ftpchroot: drop the / folder after a name (it locks nobody in; the name alone means their home folders)" \
+      edit_file_with /etc/ftpchroot ftpchroot_stream /etc/ftpchroot
+  else ok "/etc/ftpchroot names no / folder"; fi
+  m=$(file_mode /etc/ftpchroot); (( 8#$m & 8#022 )) && fix "chmod go-w /etc/ftpchroot (was $m)" chmod go-w /etc/ftpchroot
+fi
+
 section "Network services that are not in REQUIRED_SERVICES"
 KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
-       ypxfrd ypupdated bootparamd rwhod rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
+       ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
        postgresql named dnsmasq dovecot postfix exim redis memcached mongod slapd rsyncd cupsd xrdp xrdp-sesman tor
        minidlna transmission qbittorrent znc inspircd ircd_hybrid squid hostapd ftp-proxy ppp sdpd hcsecd bthidd
        iscsictl ctld hastd jail bhyve vboxwebsrv x11vnc vncserver)

@@ -36,4 +36,15 @@ INETD_KEEP=(tftp); TFTP_UPLOADS=yes
 printf '%s\n' $'tftp\tdgram\tudp\twait\troot\t/usr/libexec/tftpd\ttftpd -l -w -s /srv/tftp' >"$T/i2"
 eq "uploads allowed keep -w and the folder" $'tftp\tdgram\tudp\twait\troot\t/usr/libexec/tftpd\ttftpd -l -w -s /srv/tftp' "$(inetd_rewrite "$T/i2" " ")"
 
+
+# INETD_FLAGS: exact options for a kept service
+INETD_KEEP=(ftp); INETD_FLAGS=("ftp=-l -l -h"); TFTP_UPLOADS=no
+printf '%s\n' $'ftp\tstream\ttcp\tnowait\troot\t/usr/libexec/ftpd\tftpd -R -l' $'login\tstream\ttcp\tnowait\troot\t/usr/libexec/rlogind\trlogind' >"$T/i3"
+eq "INETD_FLAGS sets the options, other services off" $'ftp\tstream\ttcp\tnowait\troot\t/usr/libexec/ftpd\tftpd -l -l -h' "$(inetd_rewrite "$T/i3" " " | grep -v '^#')"
+INETD_FLAGS=()
+
+# ftpchroot: a / folder after a name is dropped
+printf '%s\n' '# users locked in' '@crew /' 'guest /var/ftp' 'olly' >"$T/ftpchroot"
+eq "ftpchroot / dropped, other folders kept" '# users locked in|@crew|guest /var/ftp|olly' "$(ftpchroot_stream "$T/ftpchroot" | paste -sd'|' -)"
+
 echo "inetd: $PASS passed, $FAIL failed"; (( FAIL == 0 ))

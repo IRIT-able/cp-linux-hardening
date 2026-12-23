@@ -98,6 +98,12 @@ while IFS= read -r -d '' f; do
   owner=""; is_pkg_file "$f" && owner=$(pkg_owner "$f")
   if [[ -n $owner ]] || from_base "$f"; then
     [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue
+    # A base-system program outside the usual list whose inode changed after the install (chmod sets the ctime,
+    # not the mtime) had the bit added: a practice image gave /usr/bin/head the set-UID bit.
+    if [[ ${owner:-FreeBSD-} == FreeBSD-* && ${SUID_FIX,,} != no ]] && (( $(stat -f %c "$f") > REF + 86400 )); then
+      fix "remove SUID/SGID from $f ($mode; a base program that does not ship with it, mode changed $(stat -f %Sc "$f"))" chmod u-s,g-s "$f"
+      continue
+    fi
     report "unusual SUID/SGID: $f ($mode, from ${owner:-base}) - if it should not have it: chmod u-s,g-s $f"
   elif [[ ${SUID_FIX,,} != no ]]; then
     # A SUID/SGID file neither base nor a package installed is a planted root shell or helper.
