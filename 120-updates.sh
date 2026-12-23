@@ -65,6 +65,18 @@ while IFS= read -r -d '' f; do
   src_off() { backup_file "$1"; sed -E -i 's/^([[:space:]]*deb.*\[[^]]*(trusted=yes|allow-insecure=yes).*)$/# disabled by cp scripts: \1/' "$1"; }
   fix "$f: comment out the package source with apt's signature checks turned off (trusted=yes)" src_off "$f"
 done < <(find /etc/apt/sources.list /etc/apt/sources.list.d -maxdepth 1 -type f -name '*.list' -print0 2>/dev/null)
+# apt.conf settings that switch the signature checks off for every source: APT::Get::AllowUnauthenticated installs
+# packages apt cannot authenticate, Acquire::AllowInsecureRepositories / AllowDowngradeToInsecureRepositories use
+# repositories without a valid signature, and Acquire::Check-Valid-Until "false" accepts a replayed old index.
+# A "true" (or "false" for Check-Valid-Until) is commented out with //; apt's default is the safe value.
+APT_UNSAFE_RE='^[[:space:]]*(APT::Get::AllowUnauthenticated|Acquire::AllowInsecureRepositories|Acquire::AllowDowngradeToInsecureRepositories|Acquire::AllowWeakRepositories)[[:space:]]+"?(1|true|yes|on)"?[[:space:]]*;'
+for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
+  [[ -f $f ]] || continue
+  grep -Eqi "$APT_UNSAFE_RE" "$f" || continue
+  if [[ ${PERSIST_FIX,,} == no ]]; then report "$f: apt setting that turns signature checks off: $(grep -Ei "$APT_UNSAFE_RE" "$f" | head -1)"; continue; fi
+  aconf_off() { backup_file "$1"; sed -E -i "/$APT_UNSAFE_RE/I s|^|// disabled by cp scripts (signature checks): |" "$1"; }
+  fix "$f: comment out the apt setting that turns signature checks off ($(grep -Eio 'Allow[A-Za-z]+' <(grep -Ei "$APT_UNSAFE_RE" "$f") | sort -u | tr '\n' ' '))" aconf_off "$f"
+done
 
 section "Install updates (UPGRADE_MODE=${UPGRADE_MODE:-targeted})"
 # targeted (default): only the packages a README or scoring asks about - the security-sensitive programs below, the
