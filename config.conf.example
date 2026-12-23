@@ -111,7 +111,7 @@ CUPS_BACKEND_FIX="yes"           # move CUPS backends that no package installed 
 PERSIST_FIX="yes"
 # Give system accounts (UID 1-999) that have an interactive shell /usr/sbin/nologin (not root, not README users).
 SYSTEM_SHELL_FIX="yes"
-SYSTEM_SHELL_KEEP=(postgres)     # system accounts that keep their login shell (their package gives them one)
+SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga)  # system accounts that keep their login shell (logins, git over SSH, check_by_ssh)
 # Delete world-readable copies of the shadow file (password hashes) outside /etc (a copy is kept in the backup folder).
 SHADOW_COPY_FIX="yes"
 # Delete ufw ALLOW rules for ports no required service or UFW_ALLOW needs (plain port/name rules only).

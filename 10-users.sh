@@ -94,6 +94,11 @@ fi
 # ---------- hidden accounts: UID below UID_MIN that look like a person's login ----------
 section "Hidden login accounts (UID 1-$((UID_MIN-1)))"
 found_hidden=0
+# svc_login_keys USER HOME: true when USER runs a required service and HOME/.ssh/authorized_keys has a key line.
+svc_login_keys() {
+  in_list "$1" "${REQUIRED_SERVICES[@]}" || is_protected_service "$1" || return 1
+  [[ -s $2/.ssh/authorized_keys ]] && grep -qvE '^[[:space:]]*(#|$)' "$2/.ssh/authorized_keys" 2>/dev/null
+}
 while IFS=: read -r u _ uid _ _ home shell; do
   (( uid >= 1 && uid < UID_MIN )) || continue
   reasons=()
@@ -113,12 +118,16 @@ while IFS=: read -r u _ uid _ _ home shell; do
     backup_accounts
     fix "delete hidden user $u" del_user "$u"
   elif [[ ${SYSTEM_SHELL_FIX,,} != no ]] && grep -qxF "$shell" /etc/shells 2>/dev/null && [[ $shell != */nologin && $shell != */false ]] &&
-       ! in_list "$u" "${SYSTEM_SHELL_KEEP[@]}"; then
+       ! in_list "$u" "${SYSTEM_SHELL_KEEP[@]}" && ! svc_login_keys "$u" "$home"; then
     # A required service's account (dnsmasq, mysql, ...) runs the daemon; nobody logs in as it, so it loses the shell
-    # too. Accounts whose package gives them one (postgres) are in SYSTEM_SHELL_KEEP.
+    # too. SYSTEM_SHELL_KEEP lists the accounts that need one (postgres; git over SSH; backuppc, jenkins and nagios
+    # log in to other hosts or are logged in to by them). A required service's account with SSH keys in its home is
+    # used for logins, so it is only reported (svc_login_keys).
     # A stock service account (news, games, lp, ...) given a real login shell: back to nologin. The account itself
     # stays, so whatever owns files under it keeps working. Scored on a practice image.
     fix "$u (UID $uid): login shell $shell -> /usr/sbin/nologin (a system account needs no interactive login)" usermod -s /usr/sbin/nologin "$u"
+  elif [[ ${SYSTEM_SHELL_FIX,,} != no ]] && svc_login_keys "$u" "$home"; then
+    report "$u (UID $uid): login shell $shell kept - it runs a required service and $home/.ssh/authorized_keys is not empty (logins use it)"
   else
     report "$u (UID $uid): ${reasons[*]} - service accounts such as postgres can be legitimate; check the README"
   fi
