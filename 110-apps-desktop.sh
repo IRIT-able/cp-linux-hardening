@@ -461,6 +461,75 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
   for k in smtpd_tls_security_level smtpd_helo_required disable_vrfy_command smtpd_relay_restrictions smtpd_recipient_restrictions inet_interfaces; do
     info "postfix $k = $(postconf -h "$k" 2>/dev/null)"
   done
+  # POSTFIX_HARDEN: clients must say HELO, VRFY does not reveal which mailboxes exist, and no hidden copy of the
+  # mail goes anywhere (always_bcc, sender_bcc_maps, recipient_bcc_maps removed). postfix check, reload, SMTP test,
+  # main.cf restored on failure.
+  pf_todo=()
+  [[ $(postconf -h smtpd_helo_required 2>/dev/null) == yes ]] || pf_todo+=("smtpd_helo_required = yes")
+  [[ $(postconf -h disable_vrfy_command 2>/dev/null) == yes ]] || pf_todo+=("disable_vrfy_command = yes")
+  pf_bcc=()
+  for k in always_bcc sender_bcc_maps recipient_bcc_maps; do
+    v=$(postconf -nh "$k" 2>/dev/null); [[ -n $v ]] && { report "postfix $k = $v (a copy of mail goes there)"; pf_bcc+=("$k"); }
+  done
+  if (( ${#pf_todo[@]} + ${#pf_bcc[@]} )) && [[ ${POSTFIX_HARDEN:-yes} != [Nn][Oo] ]]; then
+    pf_harden() {
+      local mc=/etc/postfix/main.cf kv k; backup_file "$mc"; cp -a "$mc" "$mc.cp-tmp"
+      PF_SMTP_BEFORE=0; timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220 && PF_SMTP_BEFORE=1
+      for kv in "${pf_todo[@]}"; do postconf -e "$kv" || return 1; done
+      for k in "${pf_bcc[@]}"; do postconf -X "$k" || return 1; done
+      if postfix check && { systemctl reload postfix || systemctl restart postfix; } && sleep 1 && pf_smtp_ok; then rm -f "$mc.cp-tmp"; return 0; fi
+      echo "postfix check / reload / SMTP test failed; restoring main.cf"; mv -f "$mc.cp-tmp" "$mc"; systemctl restart postfix; return 1
+    }
+    pf_smtp_ok() { (( PF_SMTP_BEFORE )) || return 0; timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220; }
+    fix "postfix: ${pf_todo[*]}${pf_bcc:+; remove ${pf_bcc[*]}} (postfix check, reload, SMTP test)" pf_harden
+  else ok "postfix requires HELO, refuses VRFY and keeps no hidden copies"; fi
+  # /etc/aliases: an alias that pipes mail to a program from no package runs it for every message (as nobody/the
+  # alias owner). Commented out, then newaliases. Option HOOK_FIX.
+  if [[ -f /etc/aliases ]]; then
+    while IFS= read -r l; do
+      p=$(grep -oE '"?\|[[:space:]]*"?/[^ ",]+' <<<"$l" | head -1 | sed -E 's/^"?\|[[:space:]]*"?//')
+      [[ -n $p ]] || continue
+      [[ -e $p ]] && is_pkg_file "$p" && continue
+      report "/etc/aliases pipes mail to $p (from no package): $l"
+      [[ ${HOOK_FIX,,} == no ]] && continue
+      al_fix() { backup_file /etc/aliases; local t; t=$(mktemp); awk -v l="$1" '$0 == l { print "# disabled by cp scripts: " $0; next } { print }' /etc/aliases >"$t" && cat "$t" >/etc/aliases; rm -f "$t"; newaliases; }
+      fix "/etc/aliases: comment out the alias that pipes mail to $p, newaliases" al_fix "$l"
+    done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
+  fi
+fi
+# Dovecot (DOVECOT_HARDEN): no password over an unencrypted connection, TLS required, no passwords in the logs.
+# The setting is changed where it is set (every file under /etc/dovecot), else in conf.d/99-cp-hardening.conf;
+# doveconf -n must show the new values, and dovecot must restart, or /etc/dovecot is restored.
+if command -v doveconf >/dev/null && [[ -d /etc/dovecot ]]; then
+  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
+  dv_plain=disable_plaintext_auth; dv_plain_want=yes
+  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
+  dv_todo=()
+  for kv in "$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no"; do
+    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+    case $k in auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;; *) [[ $cur == "$want" ]] && continue ;; esac
+    report "dovecot $k = ${cur:-unset} (want $want)"; dv_todo+=("$kv")
+  done
+  if (( ${#dv_todo[@]} == 0 )); then ok "dovecot: no plaintext passwords, TLS required, no passwords in logs"
+  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
+    dv_apply() {
+      local bak kv k v f hit extra=/etc/dovecot/conf.d/99-cp-hardening.conf; bak=$(mktemp -d) || return 1
+      tar -C / -cf "$bak/dv.tar" etc/dovecot 2>/dev/null
+      for kv in "$@"; do
+        k=${kv%%=*}; v=${kv#*=}; hit=0
+        while read -r f; do backup_file "$f"; sed -Ei "s/^([[:space:]]*)${k}[[:space:]]*=.*/\1${k} = ${v}/" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" /etc/dovecot 2>/dev/null)
+        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
+      done
+      for kv in "$@"; do
+        k=${kv%%=*}; v=${kv#*=}
+        [[ $(doveconf -h "$k" 2>/dev/null) == "$v" ]] || { echo "doveconf shows $k = $(doveconf -h "$k" 2>/dev/null), not $v; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+      done
+      systemctl restart dovecot; sleep 1
+      if ! systemctl is-active --quiet dovecot; then echo "dovecot did not start; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; systemctl restart dovecot; rm -rf "$bak"; return 1; fi
+      rm -rf "$bak"
+    }
+    fix "dovecot: ${dv_todo[*]} (doveconf checked, restart, rollback on failure)" dv_apply "${dv_todo[@]}"
+  fi
 fi
 if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   show nginx /etc/nginx/nginx.conf server_tokens "off;"
