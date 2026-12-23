@@ -306,10 +306,35 @@ STOP_SENT = set("a an the of to for on in at by with from as is was were be been
                 "has have had into onto over under via per after before then than".split())
 
 
+def example_shape(q):
+    """A regex for answers shaped like the question's EXAMPLE when the example is distinctive: letters and digits
+    mixed ("HM0000000GB" -> [A-Z]{2}[0-9]{7}[A-Z]{2}), or a long run of digits. None for plain words or short numbers."""
+    m = re.search(r"EXAMPLE:\s*([^\s)]+)\s*\)?", q, re.I)
+    if not m:
+        return None
+    ex = m.group(1).rstrip(".,;")
+    if not (re.search(r"[A-Za-z]", ex) and re.search(r"\d", ex)) and not re.fullmatch(r"\d{6,}", ex):
+        return None
+    rx = ""
+    for run in re.findall(r"[A-Z]+|[a-z]+|\d+|.", ex):
+        if run.isdigit():
+            rx += r"\d{%d}" % len(run)
+        elif run.isalpha():
+            rx += ("[A-Z]{%d}" if run.isupper() else "[a-z]{%d}") % len(run)
+        else:
+            rx += re.escape(run)
+    return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
+
+
 def pick_from_sentence(q, text):
     """The word or number a question asks for, from one sentence of evidence ("set to 71 percent" -> 71).
     The preposition the question starts with ("To what", "With what", "From which") is tried first, then "to".
     An all-digit EXAMPLE in the question asks for a number. None when nothing fits."""
+    shape = example_shape(q)
+    if shape:
+        hits = [h for h in shape.findall(text) if h not in q]
+        if hits:
+            return hits[0]
     qw = set(w.lower() for w in re.findall(r"[A-Za-z0-9.-]+", q))
     numeric = bool(re.search(r"EXAMPLE:\s*\d+\s*\)?\s*$|\(\s*EXAMPLE:\s*\d+", q, re.I)) or re.search(r"\b(how many|percent|number)\b", q, re.I)
     m = re.match(r"\W*(to|with|from|by|into|as)\s+(what|which|whom)\b", q, re.I)
@@ -349,7 +374,7 @@ def s_xattr(q):
     vals = sorted({v for _, _, v in found})
     # A note that is a sentence, and a question that asks for one thing in it: answer that thing, not the sentence.
     if not wants_full_text(q):
-        picked = sorted({x for x in (pick_from_sentence(q, v) for v in vals if len(v.split()) >= 4) if x})
+        picked = sorted({x for x in (pick_from_sentence(q, v) for v in vals if len(v.split()) >= 4 or example_shape(q)) if x})
         if picked:
             vals = picked
     return vals, "; ".join(f"{p} {n}={v[:60]}" for p, n, v in found[:6]) or f"no user extended attributes under {roots[:4]}"
@@ -464,16 +489,20 @@ def s_history_host(q):
 
 def s_cert(q):
     field = "O" if re.search(r"\bO=|organi[sz]ation", q, re.I) else "CN"
-    dirs = [d for d in folders_in(q)] or ["/usr/local/share/ca-certificates", "/usr/local/share/certs", "/usr/local/etc/ssl/certs",
-                                         "/etc/ssl/certs", "/usr/share/ca-certificates"]
+    # "ambrose downloaded a certificate..." - that user's own folders come first; the stock CA bundle never answers.
+    users = set(re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+(?:downloaded|saved|received|was sent|installed))", q))
+    homes = [h for h in home_dirs() if os.path.basename(h) in users and h != "/root"]
+    dirs = [d for d in folders_in(q)] or homes or ["/usr/local/share/ca-certificates", "/usr/local/share/certs",
+                                                    "/usr/local/etc/ssl/certs", "/etc/ssl/certs", "/usr/share/ca-certificates"]
     vals = {}
     for d in dirs:
         for dp, dns, fns in os.walk(d):
+            dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".thunderbird", ".local", ".git", "mozilla")]
             for f in fns:
                 p = os.path.join(dp, f)
                 if os.path.islink(p) or not re.search(r"\.(crt|pem|cer|der)$", f, re.I):
                     continue
-                if d == "/etc/ssl/certs":
+                if d == "/etc/ssl/certs" or "/usr/share/ca-certificates/mozilla/" in p:
                     continue
                 subj = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip() \
                     or sh(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip()
@@ -1224,6 +1253,137 @@ def s_pf_anchor(q):
     return names, f"anchors in {conf}: {names}"
 
 
+def s_db_history(q):
+    """A database client history (.mysql_history, .psql_history, .sqlite_history): the file a table was exported to,
+    or the statements themselves."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    homes = [h for h in home_dirs() if not users or os.path.basename(h) in users]
+    lines = []
+    for h in homes:
+        for n in (".mysql_history", ".mariadb_history", ".psql_history", ".sqlite_history", ".rediscli_history"):
+            p = os.path.join(h, n)
+            if os.path.isfile(p):
+                t = open(p, errors="replace").read().replace("\\040", " ").replace("\\011", "\t")
+                lines += [(p, l) for l in t.splitlines() if l.strip() and not l.startswith("_HiStOrY_")]
+    if not lines:
+        return [], f"no database client history in {homes[:4]}"
+    if re.search(r"file|export|dump|wr[io]te|saved|outfile", q, re.I):
+        files = []
+        for _, l in lines:
+            for m in re.finditer(r"into\s+(?:out|dump)file\s+['\"]([^'\"]+)|\\copy\b.*?\bto\s+['\"]?([^'\";\s]+)|"
+                                 r"\bcopy\b.*?\bto\s+['\"]([^'\"]+)|^\.(?:output|once)\s+(\S+)|\\o\s+(\S+)", l, re.I):
+                f = next(g for g in m.groups() if g)
+                if f.upper() != "STDOUT":
+                    files.append(f)
+        if files:
+            want_path = re.search(r"full path|absolute path|which path|where", q, re.I)
+            vals = sorted({f if want_path else os.path.basename(f) for f in files})
+            return vals, f"export targets in history: {files[:4]}"
+    m = re.search(r"which table|what table", q, re.I)
+    if m:
+        tabs = sorted({t for _, l in lines for t in re.findall(r"\bfrom\s+`?([A-Za-z_][\w.]*)", l, re.I)})
+        return tabs, f"tables read: {tabs[:6]}"
+    return [], f"{len(lines)} history line(s), nothing the question asks for"
+
+
+ACCESS_RE = re.compile(r'^(\S+) \S+ (\S+) \[[^\]]+\] "(?:[A-Z]+) (\S+)[^"]*" (\d{3}) ')
+
+
+def s_fail_count(q):
+    """How many failed attempts one address made (before it got in): web access logs (status 401/403, or the status
+    the question names), else SSH 'Failed password' lines before an 'Accepted'."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    until_in = bool(re.search(r"before (it|they|he|she) (got|logged|signed|was let) in|before succeeding|then got in", q, re.I))
+    st = re.search(r"status\s+(\d{3})", q, re.I)
+    web = re.search(r"apache|nginx|web|access log|http|admin page|status \d{3}", q, re.I)
+    counts, ok_at = {}, {}
+    if web:
+        text = ""
+        for d in ("apache2", "httpd", "nginx", "apache24"):
+            text += all_logs([f"{d}/access.log", f"{d}/access_log", f"{d}/*access*"], rotated_only=rotated)
+        bad = {st.group(1)} if st else {"401", "403"}
+        for l in text.splitlines():
+            m = ACCESS_RE.match(l)
+            if not m:
+                continue
+            ip, _, path, code = m.groups()
+            if ip in ok_at:
+                continue
+            if code in bad:
+                counts.setdefault(ip, {}).setdefault(path, 0)
+                counts[ip][path] += 1
+            elif code.startswith("2") and path in counts.get(ip, {}):
+                ok_at[ip] = path
+        per = {ip: c[ok_at[ip]] if ip in ok_at else max(c.values()) for ip, c in counts.items()}
+    else:
+        text = all_logs(["auth.log", "secure", "messages"], rotated_only=rotated) + journal("_COMM=sshd")
+        per = {}
+        for l in text.splitlines():
+            m = re.search(r"Failed password for (?:invalid user )?\S+ from (\S+)", l)
+            if m and m.group(1) not in ok_at:
+                per[m.group(1)] = per.get(m.group(1), 0) + 1
+            m = re.search(r"Accepted \S+ for \S+ from (\S+)", l)
+            if m and m.group(1) in per:
+                ok_at.setdefault(m.group(1), True)
+    if not per:
+        return [], "no failed attempts found in the logs"
+    pool = {ip: n for ip, n in per.items() if ip in ok_at} if until_in and ok_at else per
+    top = max(pool.values())
+    return sorted({str(n) for ip, n in pool.items() if n == top}), f"failed attempts per address (got in: {sorted(ok_at)}): {sorted(per.items(), key=lambda x: -x[1])[:5]}"
+
+
+def mailboxes(users):
+    """Mailbox files of the named users (all users when none is named): /var/mail, mbox, Maildir, Thunderbird."""
+    out = []
+    homes = [h for h in home_dirs() if not users or os.path.basename(h) in users]
+    for h in homes:
+        u = os.path.basename(h)
+        out += [p for p in (f"/var/mail/{u}", f"/var/spool/mail/{u}", os.path.join(h, "mbox")) if os.path.isfile(p)]
+        for md in glob.glob(os.path.join(h, "Maildir")) + glob.glob(os.path.join(h, "Maildir", ".*")):
+            for sub in ("cur", "new"):
+                out += glob.glob(os.path.join(md, sub, "*"))
+        for pat in (".thunderbird/*/Mail/*/*", ".thunderbird/*/ImapMail/*/*", ".thunderbird/*/Mail/*/*.sbd/*",
+                    "snap/thunderbird/common/.thunderbird/*/Mail/*/*"):
+            out += [p for p in glob.glob(os.path.join(h, pat)) if os.path.isfile(p) and not re.search(r"\.(msf|dat|json|sqlite)$", p)]
+    return sorted(set(out))
+
+
+URL_HOST_RE = re.compile(r"(?:https?|ftp)://([A-Za-z0-9.-]+)", re.I)
+
+
+def s_mail_link(q):
+    """The domain a link in an email points to. The message whose words best match the question wins; the sender's
+    own domain and well-known hosts are left out."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    qwords = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)} - {"which", "domain", "link", "point", "email", "mailbox", "local", "holds", "that", "their", "asked"}
+    best, why = [], "no link found in the mailboxes"
+    best_score = -1
+    for mb in mailboxes(users):
+        try:
+            t = open(mb, errors="replace").read()
+        except OSError:
+            continue
+        msgs = re.split(r"(?m)^From (?=\S)", t)
+        for i, raw in enumerate(msgs):
+            if i:  # the rest of the mbox "From " separator line is not a header
+                raw = raw.split("\n", 1)[1] if "\n" in raw else ""
+            if not raw.strip():
+                continue
+            body = "\n".join(mail_parts(raw)) or raw
+            frm = re.search(r"(?im)^From:.*@([A-Za-z0-9.-]+)", raw)
+            own = frm.group(1).lower() if frm else ""
+            hosts = [h.lower().rstrip(".") for h in URL_HOST_RE.findall(body)]
+            # Planted hosts are often under the documentation domains (example.net), so only the bare ones are left out.
+            hosts = [h for h in hosts if h != own and not PRIVATE.match(h) and not re.fullmatch(r"(www\.)?example\.(com|org|net)", h)
+                     and not (IGNORE_HOSTS.search(h) and not re.search(r"\.example\.(com|org|net)$", h))]
+            if not hosts:
+                continue
+            score = sum(1 for w in qwords if w in body.lower() or w in raw.lower())
+            if score > best_score:
+                best_score, best, why = score, sorted(set(hosts)), f"{mb}: links to {sorted(set(hosts))} (from {own or '?'})"
+    return best, why
+
+
 KINDS = [
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
@@ -1235,6 +1395,9 @@ KINDS = [
     (r"\bpf\b.{0,80}anchor|anchor.{0,80}\bpf\b|anchor'?s name", s_pf_anchor),
     (r"history.{0,120}(base64|encoded|decoded).{0,200}\b(IP|address|host)\b", s_history_b64_ip),
     (r"\btag(ged)?\s+[\"'(]?[A-Za-z0-9_.-]+|log.{0,60}message from .{0,60}\(tag", s_syslog_tag),
+    (r"(mariadb|mysql|psql|postgres|sqlite|database client).{0,120}history|history.{0,80}(mariadb|mysql|sql\b|statements)", s_db_history),
+    (r"how many (failed|unsuccessful|wrong).{0,80}(attempts|tries|logins|guesses)|failed (attempts|logins) \(status", s_fail_count),
+    (r"(mail|e-?mail|message|mailbox).{0,160}\blink\b.{0,80}(domain|host|site|point)|\blink\b.{0,60}point(ed)? to", s_mail_link),
     (r"unix timestamp", s_unix_date),
     (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
     (r"(which|what) (e-?mail )?address|mailbox|e-?mail address|name@", s_folder_email),

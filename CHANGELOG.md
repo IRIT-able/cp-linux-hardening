@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- forensics-answer.py: an answer shaped like the question's EXAMPLE (letters and digits) is picked out of a note; new solvers for database client histories (export file), failed attempts before an address got in (web access logs, SSH), and the domain a link in an email points to; certificates a named user downloaded are read from that user's home first, never from the stock CA bundle.
 - Firewall: the stock 22/ssh/OpenSSH allow rules are kept only when sshd listens on port 22 (a README that moved SSH to another port wants 22 closed).
 - forensics-answer.py: a note or log line that is a sentence answers with the word the question asks for (pick_from_sentence); new solvers for a syslog message by tag, a base64 command in a user's shell history (the IP it sent to), and the pf anchor that opens a port (it used to answer that as a port).
 - SSH_FORWARDING (default "no"): AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding no, on Linux and FreeBSD (FreeBSD had none of them).

@@ -225,5 +225,72 @@ eq("pf anchor", ("s_pf_anchor", ["cave-maint"]), solve(
     "pf loads extra rules from an anchor that opens a port nobody needs. What is the anchor's name?"))
 restore()
 
+# --- answer shaped like the EXAMPLE, picked out of a note
+eq("shape from example", "QX5512093UK", fa.pick_from_sentence(
+    "Which parcel number does the note give? ( EXAMPLE: AB0000000CD )", "parcel diverted, use QX5512093UK from now"))
+eq("plain example gives no shape", None, fa.example_shape("Which colour? ( EXAMPLE: blue )"))
+eq("short number gives no shape", None, fa.example_shape("How many? ( EXAMPLE: 3 )"))
+real_x, real_f = fa.xattr_values, fa.folders_in
+fa.folders_in = lambda q: [d + "/batches"]
+fa.xattr_values = lambda p: {"courier": "redirected parcel, new tracking QX5512093UK"} if p.endswith("b.csv") else {}
+eq("xattr shaped answer", ("s_xattr", ["QX5512093UK"]), solve(
+    "One file in /srv/x carries a note hidden in an extended attribute. Which courier tracking number does the note give? ( EXAMPLE: AB0000000CD )"))
+fa.xattr_values, fa.folders_in = real_x, real_f
+
+# --- database client history: the export file
+real_homes = fa.home_dirs
+os.makedirs(d + "/home/nell")
+open(d + "/home/nell/.mysql_history", "w").write(
+    "_HiStOrY_V2_\nuse\\040shop;\nselect\\040*\\040from\\040buyers\\040into\\040outfile\\040'/tmp/buyers-dump.csv';\nexit\n")
+fa.home_dirs = lambda: [d + "/home/nell", d + "/home/other"]
+eq("mysql history export", ("s_db_history", ["buyers-dump.csv"]), solve(
+    "nell's MariaDB client keeps a history of the statements typed into it. Into which file name was the buyers table exported? ( EXAMPLE: export.csv )"))
+open(d + "/home/nell/.psql_history", "w").write("\\copy orders to '/var/tmp/orders.out' csv\n")
+os.remove(d + "/home/nell/.mysql_history")
+eq("psql \\copy export", ("s_db_history", ["orders.out"]), solve(
+    "nell's PostgreSQL client history shows a table being exported. Into which file name? ( EXAMPLE: export.csv )"))
+fa.home_dirs = real_homes
+
+# --- failed web logins before success, compressed access log
+os.makedirs(d + "/wlog/apache2")
+rows = ['198.51.100.4 - - [1/Apr/2026:10:00:00 +0000] "GET /admin/ HTTP/1.1" 401 10 "-" "x"'] * 3 + \
+       ['192.0.2.50 - - [1/Apr/2026:10:00:01 +0000] "GET /admin/ HTTP/1.1" 401 10 "-" "x"'] * 5 + \
+       ['192.0.2.50 - - [1/Apr/2026:10:00:09 +0000] "GET /admin/ HTTP/1.1" 200 99 "-" "x"',
+        '192.0.2.50 - - [1/Apr/2026:10:00:10 +0000] "GET /admin/ HTTP/1.1" 401 10 "-" "x"']
+with gzip.open(d + "/wlog/apache2/access.log.2.gz", "wt") as fh:
+    fh.write("\n".join(rows) + "\n")
+open(d + "/wlog/apache2/access.log", "w").write(rows[0] + "\n")
+redirect("/var/log/", d + "/wlog/")
+real_j, real_sh = fa.journal, fa.sh
+fa.journal = lambda a="": ""
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log/", d + "/wlog/"), "rt").read() if cmd[0] == "zcat" else real_sh(cmd, timeout)
+eq("401s before getting in", ("s_fail_count", ["5"]), solve(
+    "An older, compressed Apache access log shows one address guessing the password of the admin page. How many failed attempts (status 401) did it make before it got in? ( EXAMPLE: 3 )"))
+restore(); fa.journal, fa.sh = real_j, real_sh
+
+# --- link domain in a base64 HTML mail
+os.makedirs(d + "/vmail")
+html = base64.b64encode(b'<p>Please confirm your card at <a href="https://pay-verify.example.net/x">this page</a>.</p>').decode()
+open(d + "/vmail/rhoda", "w").write(
+    "From shop@coop.example Tue Apr 14 20:51:09 2026\nFrom: Shop <shop@coop.example>\nSubject: card details\n"
+    "MIME-Version: 1.0\nContent-Type: text/html; charset=UTF-8\nContent-Transfer-Encoding: base64\n\n" + html + "\n\n"
+    "From news@coop.example Tue Apr 14 21:00:00 2026\nFrom: News <news@coop.example>\nSubject: newsletter\n\n"
+    "See https://events.example.org/ for the fair.\n")
+fa.home_dirs = lambda: [d + "/home/rhoda"]
+real_mb = fa.mailboxes; fa.mailboxes = lambda users: [d + "/vmail/rhoda"]
+eq("mail link domain", ("s_mail_link", ["pay-verify.example.net"]), solve(
+    "rhoda's local mailbox holds an email that asked members to re-enter their card details. Which domain did its link point to? ( EXAMPLE: example.com )"))
+fa.mailboxes, fa.home_dirs = real_mb, real_homes
+
+# --- a CA file a named user downloaded, not the stock bundle
+import subprocess
+os.makedirs(d + "/home/osric/Downloads")
+subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=Plugin Root CA/O=Gatekeeper Trust Ltd",
+                "-keyout", d + "/k.pem", "-out", d + "/home/osric/Downloads/plugin-ca.pem"], capture_output=True, check=True)
+fa.home_dirs = lambda: ["/root", d + "/home/osric"]
+eq("cert in the user's downloads", ("s_cert", ["Gatekeeper Trust Ltd"]), solve(
+    "osric downloaded a certificate authority file that a 'security plug-in' asked him to trust. Which organization (O=) does its subject name? ( EXAMPLE: Example Ltd )"))
+fa.home_dirs = real_homes
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
