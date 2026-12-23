@@ -78,6 +78,12 @@ if on SSH_EXTRA; then
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
+  # AuthorizedKeysFile: each user's own ~/.ssh/authorized_keys (sshd_config(5) default). A file outside the user's .ssh
+  # (a shared folder, /tmp, another account's keys) lets keys be planted where the owner never looks.
+  akf=$(effective authorizedkeysfile)
+  if [[ -n $akf ]] && grep -qvE '^(%h/)?\.ssh/authorized_keys2?$' < <(tr ' ' '\n' <<<"$akf" | grep -v '^$'); then
+    want AuthorizedKeysFile ".ssh/authorized_keys .ssh/authorized_keys2" "sshd_config(5) default: keys only in the user's own .ssh (was: $akf)"
+  else ok "AuthorizedKeysFile ${akf:-default}"; fi
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored

@@ -95,7 +95,8 @@ akf_fix() {
   for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
     [[ -f $f && -n $(akf_bad "$f") ]] || continue
     backup_file "$f"; t=$(mktemp) || return 1
-    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    # The default is written out, not only the bad line commented out, so the file itself says where keys are read.
+    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; if (!w) print "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2"; w=1; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
   done
   if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysFile edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
 }

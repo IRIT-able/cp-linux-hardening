@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH (SSH_EXTRA): on Linux an AuthorizedKeysFile with an extra location is now replaced by the default line .ssh/authorized_keys .ssh/authorized_keys2 written out, not only commented out, so the file says where keys are read; FreeBSD gets the same check (it had only a report).
 - FreeBSD: a user's ~/.login_conf that sets a loader variable (LD_PRELOAD, LD_LIBRARY_PATH) in setenv loses it (LOGIN_CONF_FIX), as /etc/login.conf classes already did; the rest of the file stays and is reported. Empty ~/.login_conf files are no longer reported.
 - rsyncd on FreeBSD (RSYNC_HARDEN, RSYNC_MODULES_KEEP, RSYNC_HOSTS_ALLOW): the Linux rules now apply to /usr/local/etc/rsync/rsyncd.conf too; rsyncd is restarted and the file restored if it does not come back; secrets files become root-owned 600. The editor moved to lib/common.sh (rsyncd_stream) for both. New RSYNC_LIST="no" (default, both): every module gets "list = no", so a client asking for the module list sees none.
 - SSH (Linux and FreeBSD): ClientAliveInterval is held to 300 seconds or less; 0, the default, never checks whether an idle client is still there.
