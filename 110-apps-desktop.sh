@@ -775,58 +775,20 @@ section "rsync daemon (RSYNC_HARDEN)"
 # any client read or write the module's folder as root.
 RSYNCD=""; for f in /etc/rsyncd.conf /etc/rsync/rsyncd.conf; do [[ -f $f ]] && { RSYNCD=$f; break; }; done
 if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
-  rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }
-  rsync_stream() { # conf -> stdout
-    local bad="" p
-    while read -r p; do rsync_prog_bad "$p" && bad+=" $p"; done < <(grep -Ei '^[[:space:]]*(pre-xfer|post-xfer|early) exec[[:space:]]*=' "$1" | grep -oE '/[^[:space:]"'"'"';]+')
-    local owners="" sec path
-    while IFS=$'\t' read -r sec path; do
-      [[ -d $path ]] && owners+="$sec=$(stat -c %U "$path"):$(stat -c %G "$path") "
-    done < <(awk '/^[ \t]*\[/ {s=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",s); next} /^[ \t]*path[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print s "\t" v}' "$1")
-    awk -v bad=" $bad " -v keep=" ${RSYNC_MODULES_KEEP[*]} " -v allow="${RSYNC_HOSTS_ALLOW:-}" -v owners=" $owners " '
-      function low(x) { return tolower(x) }
-      function owner(s, w,  i, j, o) { i = index(owners, " " s "="); if (!i) return ""; o = substr(owners, i + length(s) + 2); j = index(o, " "); o = substr(o, 1, j - 1)
-                                       split(o, a, ":"); return w == "u" ? a[1] : a[2] }
-      function flush(  i, k, need) {
-        if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; return }
-        drop = (path ~ /^\/(etc|root|boot|usr|var|bin|sbin|lib|lib64|proc|sys|dev|home)?\/?$/ && index(keep, " " sec " ") == 0)
-        for (i = 1; i <= n; i++) print (drop && buf[i] !~ /^[ \t]*$/ ? "# disabled by cp scripts (module offers a system folder): " buf[i] : buf[i])
-        if (!drop) {
-          split("use chroot|strict modes|transfer logging", need, "|")
-          for (k = 1; k <= 3; k++) if (!(need[k] in seen)) print "    " need[k] " = yes"
-          if (allow != "" && !("hosts allow" in seen)) print "    hosts allow = " allow
-        }
-        n = 0; delete seen
-      }
-      /^[ \t]*\[/ { flush(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); path = ""; buf[++n] = $0; next }
-      /^[ \t]*[#;]/ || !/=/ { buf[++n] = $0; next }
-      { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k); k = low(k)
-        v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); ind = $0; sub(/[^ \t].*$/, "", ind)
-        if (k == "path") path = v
-        if (k ~ /^(pre-xfer|post-xfer|early) exec$/) { p = v; if (match(p, /\/[^ \t"\047;]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { buf[++n] = "# disabled by cp scripts (program from no package): " $0; next } }
-        if (sec != "") seen[k] = 1
-        if (sec != "" && (k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }
-        if (sec != "" && k == "hosts allow" && allow != "" && v != allow) { buf[++n] = ind "hosts allow = " allow; next }
-        if ((k == "uid" || k == "gid") && low(v) ~ /^(root|0)$/) {
-          o = owner(sec, k == "uid" ? "u" : "g"); if (o == "" || o == "root") o = (k == "uid" ? "nobody" : "nogroup")
-          buf[++n] = ind k " = " o; next }
-        buf[++n] = $0 }
-      END { flush() }' "$1"
-  }
   rsync_fix() {
     local t; t=$(mktemp) || return 1
-    rsync_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
+    rsyncd_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
     backup_file "$RSYNCD"; cat "$t" >"$RSYNCD"; rm -f "$t"
     if systemctl is-active --quiet rsync 2>/dev/null; then
       systemctl restart rsync 2>/dev/null; sleep 1
       if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD"; cp -a "$CP_BACKUP$RSYNCD" "$RSYNCD"; systemctl restart rsync; return 1; fi
     fi
   }
-  ch=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep -c '^<')
+  ch=$(diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | grep -c '^<')
   if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on"
   else
-    diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
-    rs_dropped=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
     fix "rsyncd: $ch line(s) in $RSYNCD (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged})" rsync_fix
     while IFS= read -r mod; do
       [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"

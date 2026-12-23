@@ -466,6 +466,37 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
 fi
 
+section "rsync daemon (RSYNC_HARDEN)"
+# The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
+# pre/post-xfer exec of a program from no package off, no module as root, use chroot / strict modes / transfer logging
+# yes, RSYNC_HOSTS_ALLOW as "hosts allow", "list = no" (RSYNC_LIST). rsyncd is restarted and the file restored if it
+# does not come back. The secrets files become root-owned 600 and the config not writable by others.
+RSF=""; for f in "$LE/rsync/rsyncd.conf" "$LE/rsyncd.conf"; do [[ -f $f ]] && { RSF=$f; break; }; done
+if [[ -n $RSF && ${RSYNC_HARDEN,,} != no ]] && reviewed rsyncd rsyncd; then
+  rs_apply() {
+    edit_with "$RSF" rsyncd_stream "$RSF" || return 1
+    if svc_restart_ok rsyncd restart; then return 0; fi
+    echo "rsyncd did not come back with the new settings; restoring $RSF"; restore "$RSF"; svc_restart_ok rsyncd restart; return 1
+  }
+  ch=$(diff <(rsyncd_stream "$RSF") "$RSF" | grep -c '^<')
+  if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on, unlisted"
+  else
+    diff <(rsyncd_stream "$RSF") "$RSF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsyncd_stream "$RSF") "$RSF" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    fix "rsyncd: $ch line(s) in $RSF (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, list ${RSYNC_LIST:-no}, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged}); restart, rolled back if it does not come up" rs_apply
+    while IFS= read -r mod; do
+      [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
+    done <<<"$rs_dropped"
+  fi
+  [[ -z $RSYNC_HOSTS_ALLOW ]] && info "RSYNC_HOSTS_ALLOW is not set - if the README names the network that may use rsync, set it (hosts allow)"
+  m=$(file_mode "$RSF"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSF (was $m)" chmod go-w "$RSF"
+  while read -r sf; do
+    [[ -f $sf ]] || continue
+    m=$(file_mode "$sf"); [[ $m == 600 || $m == 400 ]] && [[ $(file_owner "$sf") == root ]] && continue
+    fix "secrets file $sf: root-owned, mode 600 (was $m, $(file_owner "$sf"))" sh -c 'chown root "$1" && chmod 600 "$1"' _ "$sf"
+  done < <(grep -Ei '^[[:space:]]*secrets file[[:space:]]*=' "$RSF" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
+fi
+
 section "Mail and other servers (report only)"
 if [[ -d /etc/mail ]]; then
   [[ -f /etc/mail/mailer.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf | grep -Ev '/usr/libexec/(sendmail/sendmail|dma)|/usr/local/sbin/sendmail' |

@@ -88,6 +88,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
 | `SYSCTL_SYSRQ` | `"0"` | README needs the magic SysRq key (another value), or `""` to leave it |
 | `RSYNC_HOSTS_ALLOW` | `""` | README names the network allowed to reach the rsync daemon (every module gets "hosts allow") |
+| `RSYNC_LIST` | `"no"` | README wants clients to see the module list: `"yes"` |
 | `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
 | `TFTP_UPLOADS` | `"no"` | README lets devices upload files over TFTP (keeps --create and a writable folder) |
 | `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |

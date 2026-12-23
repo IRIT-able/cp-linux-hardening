@@ -152,6 +152,10 @@ PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, displa
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
+RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+RSYNC_HOSTS_ALLOW=""             # the README's network for "hosts allow" in every module, e.g. "10.0.0.0/24"
+RSYNC_LIST="no"                  # "yes" only if the README wants the module list shown to clients
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE, runs as redis
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept

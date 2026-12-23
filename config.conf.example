@@ -182,6 +182,7 @@ SAMBA_VALID_USERS=()             # e.g. ("crews=@coaches"): the README's valid u
 SAMBA_ADMIN_USERS_KEEP="no"      # "yes" only when the README keeps an "admin users" line (they act as root on the share)
 RSYNC_HARDEN="yes"               # rsyncd.conf: no system-folder modules, no foreign exec, no root module, chroot/strict modes/logging
 RSYNC_HOSTS_ALLOW=""             # the README's network for every module's "hosts allow", e.g. "10.20.0.0/24"; "" leaves it
+RSYNC_LIST="no"                  # "no": "list = no" in every rsyncd module (the module names are not shown); "yes" only if the README wants them listed
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
 TFTP_HARDEN="yes"                # tftpd-hpa: --secure, no uploads, not as root, folder not writable by others
 TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload files over TFTP
