@@ -11,11 +11,14 @@ NEED_LOAD=0
 # Files that systemd-sysctl applies AFTER /etc/sysctl.conf (99-sysctl.conf): any *.conf in /etc, /run, /usr/lib,
 # /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
 # planted zz-*.conf). Lines in such files from no package are commented out (backup first).
-late_files() { # key -> files (name sorts after 99-sysctl.conf) that set it
+# A file from no package that sets the key to another value counts too, whatever its name: sysctl.conf wins at boot,
+# but the wrong line stays where a reader (or a scorer) of that file finds it (a practice image planted one in
+# /usr/lib/sysctl.d with an early name).
+late_files() { # key -> files that set it: any whose name sorts after 99-sysctl.conf, and any from no package
   local k=$1 f
   for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
     [[ -f $f && ! -L $f ]] || continue
-    [[ $(basename "$f") > 99-sysctl.conf ]] || continue
+    [[ $(basename "$f") > 99-sysctl.conf ]] || ! is_pkg_file "$f" || continue
     grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" && echo "$f"
   done | sort -u
 }
@@ -41,7 +44,7 @@ want() { # key value source [explicit]
     lv=$(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$lf" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
     [[ -n $lf && $lv != "$v" ]] && late+="$lf=$lv "
   done < <(late_files "$k")
-  [[ -n $late ]] && { fix "$k: comment out the later file(s) that override sysctl.conf at boot: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
+  [[ -n $late ]] && { fix "$k: comment out the line in file(s) from no package or applied after sysctl.conf: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
   if [[ $cur == "$v" && ( $fv == "$v" || ( -z $fv && -z $explicit ) ) ]]; then ok "$k = $v"; return; fi
   fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" kv_eq_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
   local other
@@ -59,6 +62,8 @@ want net.ipv4.tcp_syncookies 1 "answer keys" explicit
 want kernel.randomize_va_space 2 "answer key" explicit
 want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS; scored on a practice image (bogus ICMP error replies ignored)" explicit
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
+# SYSCTL_SYSRQ: the magic SysRq key ("0" = off, scored on a practice image; "" leaves it; a README may name a mask).
+[[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ); scored on a practice image" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else

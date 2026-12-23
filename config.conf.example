@@ -73,6 +73,7 @@ ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a sna
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
+SYSCTL_SYSRQ="0"                 # kernel.sysrq: "0" = magic SysRq key off; "" leaves it; a README may give another value
 
 # ---- Sudoers ----
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
