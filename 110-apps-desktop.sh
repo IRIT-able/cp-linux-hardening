@@ -710,6 +710,60 @@ if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
   else fix "bind: ${bind_todo[*]} (named-checkconf, restart, rollback on failure)" bind_apply "${bind_todo[@]}"; fi
 fi
 
+section "Mosquitto MQTT broker"
+# MOSQUITTO_HARDEN: no client without an account (allow_anonymous false, only when a password_file or auth plugin
+# exists), every connection logged (connection_messages true), no client without an ID (allow_zero_length_clientid
+# false), no bridge that copies messages to a broker outside the private networks, settings not writable by others
+# and the password file not readable by them. A key is changed where it is set, else added to the main file;
+# mosquitto must restart, or /etc/mosquitto is restored.
+if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; then
+  MQ=/etc/mosquitto/mosquitto.conf
+  mq_files=(); for f in "$MQ" /etc/mosquitto/conf.d/*.conf; do [[ -f $f ]] && mq_files+=("$f"); done
+  mq_get() { awk -v k="$1" '$0 !~ /^[ \t]*#/ && $1 == k { v = $2 } END { print v }' "${mq_files[@]}"; }
+  mq_todo=()
+  auth=$(cat "${mq_files[@]}" | grep -Ec '^[[:space:]]*(password_file|auth_plugin|plugin)[[:space:]]')
+  if [[ $(mq_get allow_anonymous) != false ]]; then
+    if (( auth )); then report "mosquitto lets clients in without an account (allow_anonymous $(mq_get allow_anonymous))"; mq_todo+=("set:allow_anonymous:false")
+    else report "mosquitto allow_anonymous is not false, but no password_file or auth plugin is set - add accounts first (mosquitto_passwd)"; fi
+  fi
+  [[ $(mq_get connection_messages) == false ]] && { report "mosquitto does not log client connections"; mq_todo+=("set:connection_messages:true"); }
+  [[ $(mq_get allow_zero_length_clientid) != false ]] && { report "mosquitto accepts clients with no client ID"; mq_todo+=("set:allow_zero_length_clientid:false"); }
+  for f in "${mq_files[@]}"; do
+    while IFS=$'\t' read -r a b nm ad; do
+      mqtt_outside "$ad" || continue
+      report "$f: bridge \"$nm\" copies messages to $ad (outside the private networks)"; mq_todo+=("bridge:$f:$a:$b")
+    done < <(mqtt_bridges "$f")
+    (( 8#$(stat -c %a "$f") & 8#022 )) && { report "$f is writable by group/others"; mq_todo+=("perm:$f"); }
+  done
+  pwf=$(cat "${mq_files[@]}" | awk '$0 !~ /^[ \t]*#/ && $1 == "password_file" { print $2 }' | tail -1)
+  [[ -n $pwf && -f $pwf ]] && (( 8#$(stat -c %a "$pwf") & 8#007 )) && { report "$pwf (mosquitto accounts) is readable by others"; mq_todo+=("pwperm:$pwf"); }
+  mq_apply() {
+    local bak x k v f a b t hit; bak=$(mktemp -d) || return 1
+    tar -C / -cf "$bak/mq.tar" etc/mosquitto 2>/dev/null
+    for x in $(printf '%s\n' "$@" | grep '^bridge:' | sort -t: -k3,3nr); do
+      IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
+      awk -v a="$a" -v b="$b" 'NR >= a && NR <= b && $0 !~ /^[ \t]*#/ && NF { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    for x in "$@"; do
+      case $x in
+        set:*) IFS=: read -r _ k v <<<"$x"; hit=0
+               for f in "${mq_files[@]}"; do grep -Eq "^[[:space:]]*$k[[:space:]]" "$f" || continue
+                 backup_file "$f"; t=$(mktemp); mqtt_set_stream "$f" "$k" "$v" >"$t" && cat "$t" >"$f"; rm -f "$t"; hit=1; done
+               (( hit )) || { backup_file "$MQ"; printf '%s %s\n' "$k" "$v" >>"$MQ"; } ;;
+        perm:*) chmod go-w "${x#perm:}" ;;
+        pwperm:*) chmod o-rwx "${x#pwperm:}"; chgrp mosquitto "${x#pwperm:}" 2>/dev/null; chmod g+r "${x#pwperm:}" ;;
+      esac
+    done
+    systemctl restart mosquitto; sleep 2
+    if ! systemctl is-active --quiet mosquitto; then
+      echo "mosquitto did not start with the changes; restoring /etc/mosquitto"; rm -rf /etc/mosquitto; tar -C / -xf "$bak/mq.tar"; systemctl restart mosquitto; rm -rf "$bak"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#mq_todo[@]} == 0 )); then ok "mosquitto: accounts required, connections logged, client IDs required, no outside bridge"
+  elif [[ ${MOSQUITTO_HARDEN:-yes} != [Nn][Oo] ]]; then fix "mosquitto: ${mq_todo[*]} (restart, rollback on failure)" mq_apply "${mq_todo[@]}"; fi
+fi
+
 section "squid proxy"
 # A required proxy must not let every client through ("http_access allow all") or hand requests to a program no
 # package installed (url_rewrite_program and friends see every URL). Those lines are commented out; "allow all"

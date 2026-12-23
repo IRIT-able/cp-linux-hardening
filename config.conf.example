@@ -179,6 +179,7 @@ PURGE_GAMES_SECTION="yes"
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
 BIND_HARDEN="yes"                # installed bind9: run as bind, key files 640, no zone transfers to any, outside-address zones from no package commented out
 BIND_ZONES_KEEP=()               # zones the README says this DNS server serves, e.g. (office.lan)
+MOSQUITTO_HARDEN="yes"           # installed mosquitto: allow_anonymous false (when accounts exist), connection_messages, client IDs required, outside bridges off
 SQUID_HARDEN="yes"               # installed squid: comment out "http_access allow all" (-> allow localnet) and helpers from no package
 FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out)
 FIREFOX_BLOCK_ABOUT_CONFIG="no"  # "yes" when the README says about:config must be blocked (policy BlockAboutConfig)

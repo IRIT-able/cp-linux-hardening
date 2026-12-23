@@ -464,6 +464,30 @@ bind_opts_user_fix() {
 # start executes those lines; stock .pth files only add paths or import a package's own hook).
 pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
 
+# Mosquitto (110-apps-desktop.sh). mqtt_bridges FILE: "start<TAB>end<TAB>name<TAB>address" for each bridge
+# ("connection NAME" up to the next connection/listener line or the end), so an outside one can be commented out.
+mqtt_bridges() {
+  awk '
+    function flush(e) { if (st) print st "\t" e "\t" nm "\t" ad; st = 0 }
+    /^[ \t]*#/ { next }
+    /^[ \t]*connection[ \t]/ { flush(NR - 1); st = NR; nm = $2; ad = ""; next }
+    /^[ \t]*(listener|per_listener_settings|include_dir)[ \t]/ { flush(NR - 1) }
+    st && /^[ \t]*(address|addresses)[ \t]/ { ad = $2 }
+    END { flush(NR) }' "$1" 2>/dev/null
+}
+# mqtt_outside ADDRESS: true when a bridge address (host[:port]) is not on the loopback or a private network.
+mqtt_outside() {
+  local h=${1%%:*}
+  [[ $h =~ ^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|localhost$|::1$) ]] && return 1
+  return 0
+}
+# mqtt_set_stream FILE KEY VALUE: every active KEY line set to VALUE; one appended when there is none.
+mqtt_set_stream() {
+  awk -v k="$2" -v v="$3" '
+    $1 == k && $0 !~ /^[ \t]*#/ { print k " " v; done = 1; next } { print }
+    END { if (!done) print k " " v }' "$1"
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')

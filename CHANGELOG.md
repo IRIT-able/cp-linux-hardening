@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Mosquitto (MOSQUITTO_HARDEN): allow_anonymous false when accounts exist, connection_messages, no empty client IDs, bridges to brokers outside the private networks commented out, config go-w, password file not world-readable; restart and rollback.
 - Mail servers: POSTFIX_HARDEN (smtpd_helo_required, disable_vrfy_command, hidden bcc copies removed; postfix check, reload, SMTP test, rollback), /etc/aliases entries that pipe mail to a program from no package (HOOK_FIX), DOVECOT_HARDEN (no cleartext passwords, ssl = required, no passwords in logs; doveconf-checked, rollback).
 - BIND (BIND_HARDEN, BIND_ZONES_KEEP): named runs as bind, key files not readable by others, no zone transfers to any, a master zone from no package that points names at public addresses commented out; named-checkconf, restart, rollback.
 - squid (SQUID_HARDEN): http_access allow all commented out (allow localnet when that acl exists) and helper programs from no package; squid -k parse, reload, rollback. profile.d, LightDM *-script and GDM login scripts that run a program from no package (HOOK_FIX). FIREFOX_PROXY_REQUIRED and FIREFOX_BLOCK_ABOUT_CONFIG for READMEs that ask.
