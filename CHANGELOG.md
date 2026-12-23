@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH (Linux and FreeBSD): MaxAuthTries goes to 3 (was 4; CIS allows at most 4).
 - chrony (CHRONY_FIX="yes"): chronyd runs as its own account (user root goes), cmdallow for other machines and a bindcmdaddress off the loopback address are commented out, a local line is commented out (CHRONY_LOCAL_KEEP="yes" keeps it), allow / allow all becomes the README's networks (CHRONY_ALLOW), and with CHRONY_SERVERS given every other server/pool/peer line goes (*.pool.ntp.org stays); chronyd -p checks the result and the files come back if it fails. Config files lose go-w, chrony.keys becomes 640. A required chrony or ntp service opens 123/udp. Without CHRONY_SERVERS, servers in files from no package are reported.
 - Kernel: net.ipv6.conf.default.accept_redirects and net.ipv6.conf.default.accept_source_route go to 0 too (CIS: interfaces that come up later), with the usual handling of a later file that sets them back.
 - Desktop: the locked system dconf database also sets lock on suspend (Cinnamon lock-on-suspend, GNOME ubuntu-lock-on-suspend). Firefox/Thunderbird default pref files: extensions.blocklist.enabled false, security.enterprise_roots.enabled true and security.cert_pinning.enforcement_level 0 are commented out with the other weak prefs (MOZ_CFG_FIX="no" keeps them).

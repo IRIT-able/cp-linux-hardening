@@ -72,7 +72,7 @@ WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get 
 # 30-ssh.sh
 # =====================================================================================================================
 SSH_HARDEN="yes"                 # PermitRootLogin no, PermitEmptyPasswords no (sshd -t checked, then service sshd reload)
-SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 4, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
+SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 3, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 

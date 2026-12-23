@@ -69,7 +69,7 @@ else
 fi
 if on SSH_EXTRA; then
   want X11Forwarding no "common hardening; untested for score"
-  want MaxAuthTries 4 "common hardening; untested for score"
+  want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want PermitUserEnvironment no "OpenSSH default"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"

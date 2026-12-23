@@ -64,7 +64,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
   # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
   want PermitUserEnvironment no "CIS; scored on a practice image"
-  want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
+  want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"

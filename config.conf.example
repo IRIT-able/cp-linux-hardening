@@ -137,7 +137,7 @@ WEB_BACKUP_FIX="yes"
 SSH_KEYS_FIX="yes"
 # Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
 PII_FILES_FIX="yes"
-# sshd: PermitUserEnvironment no, MaxAuthTries 4, HostbasedAuthentication no, IgnoreRhosts yes, and an
+# sshd: PermitUserEnvironment no, MaxAuthTries 3, HostbasedAuthentication no, IgnoreRhosts yes, and an
 # AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
