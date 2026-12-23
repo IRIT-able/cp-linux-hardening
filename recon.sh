@@ -370,17 +370,32 @@ for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share
   [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
 done
 grep -rEiq '^[[:space:]]*(greeter-)?allow-guest[[:space:]]*=[[:space:]]*true' /etc/lightdm 2>/dev/null && flag 1 "LightDM guest session is allowed"
+# Auto-login: the image's own account logs in on its own on purpose; any other account doing so is a way in.
+me=${SELF_USER:-${CURRENT_USER:-${SUDO_USER:-}}}
+for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
+  [[ -f $f ]] || continue
+  grep -Ei '^[[:space:]]*autologin-user[[:space:]]*=' "$f" | while IFS= read -r l; do
+    a=${l#*=}; a=${a//[[:space:]]/}; [[ -n $a && -n $me && $a != "$me" ]] && flag 1 "auto-login for '$a' (not $me) in $f"
+  done
+done
+for f in /etc/gdm3/daemon.conf /etc/gdm3/custom.conf; do
+  [[ -f $f ]] && grep -Eiq '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*true' "$f" || continue
+  a=$(grep -Ei '^[[:space:]]*AutomaticLogin[[:space:]]*=' "$f" | tail -1); a=${a#*=}; a=${a//[[:space:]]/}
+  [[ -n $a && -n $me && $a != "$me" ]] && flag 1 "GDM auto-login for '$a' (not $me) in $f"
+done
 # Screen lock and idle time as each user's desktop reads them (their own dconf, then any locked system value).
 if command -v dconf >/dev/null; then
   for h in /home/*; do
     u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
-    for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled; do
+    for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled \
+             /org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never; do
       v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read "$k" 2>/dev/null)
       [[ -z $v ]] && continue
       line "dconf $u $k = $v"
       case $k in
         */idle-delay) n=${v##* }; [[ $n =~ ^[0-9]+$ ]] && { (( n == 0 )) && flag 2 "$u: screen never blanks ($k = 0)"; (( n > 900 )) && flag 2 "$u: screen blanks only after $((n/60)) min ($k)"; } ;;
         */lock-enabled) [[ $v == false ]] && flag 2 "$u: screen lock is off ($k)" ;;
+        */autorun-never) [[ $v == false ]] && flag 3 "$u: removable media may autorun ($k = false)" ;;
       esac
     done
   done
@@ -414,6 +429,11 @@ find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) -path '*/.moz
 done
 for d in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed /etc/firefox/policies /usr/lib/firefox/distribution; do
   [[ -d $d ]] && for f in "$d"/*.json; do [[ -f $f ]] && { line "policy $f:"; sed 's/^/        /' "$f" | head -30 | tee -a "$CP_LOG"; }; done
+done
+for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/policies.json /usr/lib/firefox-esr/distribution/policies.json; do
+  [[ -f $f ]] || continue
+  grep -Eq '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*true' "$f" && flag 3 "Firefox policy turns the password manager on ($f)"
+  grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*true' "$f" && flag 3 "Firefox policy offers to save passwords ($f)"
 done
 
 # ---------------------------------------------------------------------------------------------------------------
