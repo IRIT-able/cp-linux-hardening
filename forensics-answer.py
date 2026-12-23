@@ -18,6 +18,7 @@ import ipaddress
 import socket
 import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
+import json, urllib.parse
 
 APPLY = "--apply" in sys.argv
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -1348,6 +1349,13 @@ def s_syslog_tag(q):
         if ips:
             return ips, f"tagged {tag}: {msgs[:3]}"
     vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
+    if not vals and re.search(r"\b(which|what)\s+\w+\s*\??\s*(\(|$)", q.strip(), re.I):
+        # "Which boat?" when the line names it without the noun ("single scull Kestrel signed out"): the one
+        # capitalised word that is not the line's first word and is not in the question.
+        qw = {w.lower() for w in re.findall(r"[A-Za-z]+", q)}
+        caps = {w for t in msgs for i, w in enumerate(re.findall(r"[A-Za-z][\w'-]*", t)) if i and w[0].isupper() and not w.isupper() and w.lower() not in qw}
+        if len(caps) == 1:
+            return sorted(caps), f"tagged {tag}: the one name in {msgs[:2]}"
     return vals, f"tagged {tag}: {msgs[:3]}"
 
 
@@ -1413,6 +1421,13 @@ def s_db_history(q):
                 lines += [(p, l) for l in t.splitlines() if l.strip() and not l.startswith("_HiStOrY_")]
     if not lines:
         return [], f"no database client history in {homes[:4]}"
+    if re.search(r"just before|right before|before (that|it|the export|doing so)|prior to", q, re.I) and re.search(r"export|written|wr[io]te|dump|saved|output", q, re.I):
+        exp = [i for i, (_, l) in enumerate(lines) if re.search(r"^\.(?:output|once)\s+(?!stdout)\S|into\s+(?:out|dump)file|\\copy\b.*\bto\b|\bcopy\b.*\bto\s+'|\\o\s+\S", l, re.I)]
+        if exp:
+            for _, l in reversed(lines[:exp[0]]):
+                m = re.search(r"\bwhere\b.*?(?:=|\blike\b)\s*['\"]?([^'\";\s]+)", l, re.I)
+                if m:
+                    return [m.group(1)], f"looked up before the export: {l.strip()[:80]}"
     if re.search(r"file|export|dump|wr[io]te|saved|outfile", q, re.I):
         files = []
         for _, l in lines:
@@ -3180,7 +3195,358 @@ def s_doas_account(q):
     return sorted(set(ids)), f"doas rules: {rules[:4]}"
 
 
+PORT_WORDS = [(r"raw print|jetdirect|\b9100\b", "9100"), (r"\bipp\b|\bcups\b|internet printing", "631"), (r"\blpd\b|line printer", "515"),
+              (r"file-?sharing|\bsmb\b|\bsamba\b|\bcifs\b", "445"), (r"\bnetbios\b", "139"), (r"\bssh\b|secure shell", "22"),
+              (r"\btelnet\b", "23"), (r"\bftp\b", "21"), (r"\bhttps\b", "443"), (r"\bhttp\b|\bweb\b", "80"), (r"\bdns\b", "53"),
+              (r"\bsmtp\b|\bmail\b", "25"), (r"\brdp\b|remote desktop", "3389"), (r"\bvnc\b", "5900"), (r"\bmysql\b|mariadb", "3306"),
+              (r"\bpostgres", "5432"), (r"\bsnmp\b", "161"), (r"\btftp\b", "69"), (r"\brsync\b", "873"), (r"\bntp\b", "123")]
+
+
+def q_ports(q):
+    """Port numbers a question names, by number ("port 9100") or by service ("the raw printing port")."""
+    ports = re.findall(r"\bport\s+(\d{1,5})\b|\b(\d{1,5})/(?:tcp|udp)\b", q, re.I)
+    out = [a or b for a, b in ports]
+    if not out:
+        out = [n for rx, n in PORT_WORDS if re.search(rx, q, re.I)]
+        if "445" in out and re.search(r"file-?sharing", q, re.I):
+            out.append("139")
+    return out
+
+
+def files_under(dirs, limit=4000):
+    out = []
+    for d in dirs:
+        for dp, dns, fns in os.walk(d):
+            for fn in fns:
+                out.append(os.path.join(dp, fn))
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def read_maybe_gz(f, cap=2_000_000):
+    try:
+        if f.endswith(".gz"):
+            return gzip.open(f, "rt", errors="replace").read(cap)
+        if f.endswith(".bz2"):
+            return bz2.open(f, "rt", errors="replace").read(cap)
+        return open(f, errors="replace").read(cap)
+    except (OSError, EOFError, ValueError):
+        return ""
+
+
+CAPTURE_RE = re.compile(r"\bIP6?\s+([0-9a-fA-F.:]+)\.(\d+)\s+>\s+([0-9a-fA-F.:]+)\.(\d+):")
+
+
+def s_capture_outside(q):
+    """A saved text summary of captured traffic (tcpdump lines "IP a.b.c.d.port > e.f.g.h.port"): the outside address
+    this host talked to on the port the question names (by number or service)."""
+    dirs = folders_in(q) or ["/var/log", "/root", "/home", "/srv", "/tmp"]
+    ports = q_ports(q)
+    hits = {}
+    for f in files_under(dirs):
+        t = read_maybe_gz(f, 600_000) if re.search(r"\.(txt|log|out|cap|dump|gz|bz2)$|capture|tcpdump|pcap|traffic", f, re.I) else ""
+        for m in CAPTURE_RE.finditer(t):
+            src, sp, dst, dp = m.groups()
+            for ip, port in ((dst, dp), (src, sp)):
+                if not PRIVATE.match(ip) and (not ports or port in ports):
+                    hits[ip] = hits.get(ip, 0) + 1
+    if not hits:
+        return [], f"no outside address on ports {ports or 'any'} in capture text under {dirs}"
+    top = max(hits.values())
+    return sorted(ip for ip, n in hits.items() if n == top or len(hits) == 1), f"capture lines: {sorted(hits.items())[:4]}"
+
+
+def s_fw_log_blocked(q):
+    """Firewall logs (UFW/iptables "SRC= ... DPT=", pf/ipfw): the outside address turned away most often on the port
+    the question names."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    globs = ["/var/log/ufw.log.*", "/var/log/kern.log.*", "/var/log/messages.*", "/var/log/syslog.*", "/var/log/security.*"] if rotated else \
+        ["/var/log/ufw.log*", "/var/log/kern.log*", "/var/log/messages*", "/var/log/syslog*", "/var/log/security*"]
+    text = logs(globs) + ("" if rotated else journal("-k"))
+    ports = q_ports(q)
+    cnt = {}
+    for l in text.splitlines():
+        if not re.search(r"BLOCK|DROP|DENY|REJECT|Deny|block", l):
+            continue
+        m = re.search(r"\bSRC=([0-9a-fA-F.:]+)", l); d = re.search(r"\bDPT=(\d+)", l)
+        if not m:
+            m2 = re.search(r"\b((?:\d{1,3}\.){3}\d{1,3})[.:](\d+)\s+(?:>|->)\s+(?:\d{1,3}\.){3}\d{1,3}[.:](\d+)", l)
+            if not m2:
+                continue
+            ip, port = m2.group(1), m2.group(3)
+        else:
+            ip, port = m.group(1), (d.group(1) if d else "")
+        if PRIVATE.match(ip) and re.search(r"outside|external|foreign|stranger|internet", q, re.I):
+            continue
+        if ports and port not in ports:
+            continue
+        cnt[ip] = cnt.get(ip, 0) + 1
+    if not cnt:
+        return [], f"no blocked lines on ports {ports or 'any'}"
+    top = max(cnt.values())
+    return sorted(ip for ip, n in cnt.items() if n == top), f"blocked sources: {sorted(cnt.items(), key=lambda x: -x[1])[:4]}"
+
+
+def s_cups_error_host(q):
+    """CUPS error_log: the host a job's queue sends to ("Connecting to ipp://HOST"), for the queue the question
+    describes (a second or extra queue: not the queue most jobs use)."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = logs(["/var/log/cups/error_log.*"] if rotated else ["/var/log/cups/error_log", "/var/log/cups/error_log.*"])
+    queue, host = {}, {}
+    for l in text.splitlines():
+        m = re.search(r"\[Job (\d+)\] Queued on \"([^\"]+)\"", l)
+        if m:
+            queue[m.group(1)] = m.group(2)
+        m = re.search(r"\[Job (\d+)\].*?(?:Connecting to|connect(?:ing)? to|DEVICE_URI=?)\s*\"?[a-z]+://(?:[^@/\s]*@)?([A-Za-z0-9.-]+)", l)
+        if m:
+            host[m.group(1)] = m.group(2)
+    if not host:
+        return [], "no 'Connecting to' lines in the CUPS error log"
+    counts = {}
+    for j, qn in queue.items():
+        counts[qn] = counts.get(qn, 0) + 1
+    main = max(counts, key=counts.get) if counts else None
+    if re.search(r"second|another|extra|other|copy|duplicate", q, re.I) and main:
+        pick = [h for j, h in host.items() if queue.get(j) and queue[j] != main]
+    else:
+        pick = list(host.values())
+    pick = [h for h in pick if h not in ("localhost", "127.0.0.1")] or pick
+    return sorted(set(pick)), f"queues {counts}; hosts {sorted(set(host.values()))[:4]}"
+
+
+def s_cups_convs_filter(q):
+    """CUPS conversion rules (*.convs: source destination cost filter): the filter no package installed."""
+    out = []
+    for f in glob.glob("/etc/cups/*.convs") + glob.glob("/usr/share/cups/mime/*.convs") + glob.glob("/usr/local/etc/cups/*.convs"):
+        for l in read_maybe_gz(f).splitlines():
+            w = l.split()
+            if len(w) >= 4 and not w[0].startswith("#") and w[3].startswith("/") and not is_pkg_path(w[3]):
+                out.append(w[3])
+    if re.search(r"postscript", q, re.I):
+        ps = [p for f in glob.glob("/etc/cups/*.convs") + glob.glob("/usr/share/cups/mime/*.convs")
+              for l in read_maybe_gz(f).splitlines() for w in [l.split()] if len(w) >= 4 and "postscript" in w[0] and w[3] in out for p in [w[3]]]
+        out = ps or out
+    return sorted(set(out)), f"conversion filters from no package: {sorted(set(out))[:4]}"
+
+
+def s_filezilla(q):
+    """FileZilla's saved servers (recentservers.xml, sitemanager.xml): the password (base64 when encoding="base64"),
+    host or user of the last (or named) server."""
+    import xml.etree.ElementTree as ET
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        for n in (".config/filezilla/recentservers.xml", ".filezilla/recentservers.xml", ".config/filezilla/sitemanager.xml", ".filezilla/sitemanager.xml"):
+            f = os.path.join(h, n)
+            if not os.path.isfile(f):
+                continue
+            try:
+                root = ET.parse(f).getroot()
+            except ET.ParseError:
+                continue
+            for srv in root.iter("Server"):
+                pw = srv.find("Pass"); pv = (pw.text or "") if pw is not None else ""
+                if pw is not None and (pw.get("encoding") or "").lower() == "base64":
+                    try:
+                        pv = base64.b64decode(pv).decode("utf-8", "replace")
+                    except (ValueError, binascii.Error):
+                        pass
+                rows.append((n, (srv.findtext("Host") or ""), (srv.findtext("User") or ""), pv))
+    if not rows:
+        return [], f"no FileZilla saved servers in {homes[:4]}"
+    if re.search(r"\blast\b|\brecent|\blatest\b", q, re.I):
+        rows = [r for r in rows if "recentservers" in r[0]][:1] or rows[:1]
+    col = 1 if re.search(r"\b(which|what) (host|server|address)\b", q, re.I) else 2 if re.search(r"\b(which|what) (user|account|login)\b", q, re.I) else 3
+    return sorted({r[col] for r in rows if r[col]}), f"FileZilla servers: {[(r[1], r[2]) for r in rows][:3]}"
+
+
+def s_hidden_copy_owner(q):
+    """A file hidden in a dot-folder under the folder the question names: the account that owns it (the file whose
+    name best matches the question's words)."""
+    dirs = folders_in(q)
+    if not dirs:
+        return [], "no folder named in the question"
+    cands = [f for f in files_under(dirs) if any(part.startswith(".") for part in os.path.relpath(f, next(d for d in dirs if f.startswith(d))).split(os.sep)[:-1])]
+    if not cands:
+        return [], f"no file in a dot-folder under {dirs}"
+    qw = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", q)]
+    toks = {w for w in qw if len(w) >= 4} | {a + b for a, b in zip(qw, qw[1:]) if b.isdigit() or len(a + b) >= 5}
+    def score(f):
+        n = re.sub(r"[^a-z0-9]", "", os.path.basename(f).lower())
+        return sum(1 for t in toks if t in n)
+    best = max(score(f) for f in cands)
+    pick = [f for f in cands if score(f) == best]
+    return sorted({pwd.getpwuid(os.stat(f).st_uid).pw_name for f in pick}), f"hidden files: {pick[:4]}"
+
+
+def chromium_bookmark_files(homes):
+    out = []
+    for h in homes:
+        for pat in (".config/chromium/*/Bookmarks", ".config/google-chrome/*/Bookmarks", ".config/BraveSoftware/Brave-Browser/*/Bookmarks",
+                    ".config/microsoft-edge/*/Bookmarks", "snap/chromium/common/chromium/*/Bookmarks", ".config/vivaldi/*/Bookmarks"):
+            out += glob.glob(os.path.join(h, pat))
+    return out
+
+
+def s_chromium_bookmark(q):
+    """Chromium-family Bookmarks (JSON): the site (domain) or URL of the bookmark in the folder the question names
+    (Other bookmarks, the bookmarks bar, mobile, or a folder by name)."""
+    homes = named_homes(q) or home_dirs()
+    found = []
+    for f in chromium_bookmark_files(homes):
+        try:
+            roots = json.load(open(f, errors="replace")).get("roots", {})
+        except (OSError, ValueError):
+            continue
+        want = "other" if re.search(r"other bookmarks", q, re.I) else "bookmark_bar" if re.search(r"bookmarks? bar|toolbar", q, re.I) else \
+            "synced" if re.search(r"mobile|synced", q, re.I) else None
+        def walk(node, path):
+            if node.get("type") == "url":
+                found.append((f, path, node.get("name", ""), node.get("url", "")))
+            for c in node.get("children", []) or []:
+                walk(c, path + [c.get("name", "")])
+        for k, node in roots.items():
+            if isinstance(node, dict) and (want is None or k == want):
+                walk(node, [k])
+    if not found:
+        return [], "no Chromium bookmarks found"
+    m = re.search(r"['\"]([^'\"]+)['\"]\s+folder", q)
+    if m and not re.search(r"other bookmarks|bookmarks? bar", m.group(1), re.I):
+        found = [x for x in found if m.group(1).lower() in [p.lower() for p in x[1]]] or found
+    if re.search(r"\b(site|domain|host)\b|EXAMPLE:\s*[a-z0-9-]+\.[a-z]{2,}\s*\)", q, re.I) and not re.search(r"full (url|address)", q, re.I):
+        vals = {re.sub(r"^www\.", "", urllib.parse.urlsplit(x[3]).hostname or "") for x in found}
+    else:
+        vals = {x[3] for x in found}
+    return sorted(v for v in vals if v), f"bookmarks: {[(x[1][-1] if x[1] else '', x[3]) for x in found][:4]}"
+
+
+DOW = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+
+def dow_names(field):
+    """A crontab day-of-week field ("2", "tue", "1-5", "6,0") as day names."""
+    names = []
+    for part in field.split(","):
+        part = part.lower()
+        if part in ("*", "?"):
+            return ["every day"]
+        rng = part.split("/")[0].split("-")
+        def idx(x):
+            return int(x) % 7 if x.isdigit() else next((i for i, d in enumerate(DOW) if d.lower().startswith(x[:3])), None)
+        a = idx(rng[0]); b = idx(rng[-1])
+        if a is None or b is None:
+            continue
+        names += [DOW[i % 7] for i in range(a, (b if b >= a else b + 7) + 1)]
+    return names
+
+
+def s_cron_encoded_day(q):
+    """A crontab entry whose command is stored encoded (base64 etc.): the day of the week (or hour, minute) it runs."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    files = glob.glob("/var/spool/cron/crontabs/*") + glob.glob("/var/spool/cron/*") + glob.glob("/var/cron/tabs/*") + \
+        ["/etc/crontab"] + glob.glob("/etc/cron.d/*")
+    if users:
+        files = [f for f in files if os.path.basename(f) in users] or files
+    hits = []
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        system = f == "/etc/crontab" or f.startswith("/etc/cron.d/")
+        for l in read_maybe_gz(f).splitlines():
+            w = l.split()
+            if len(w) < 6 or w[0].startswith("#") or "=" in w[0]:
+                continue
+            cmd = " ".join(w[6:] if system else w[5:])
+            enc = re.search(r"base64\s+(-d|--decode)|openssl\s+(base64|enc)|xxd\s+-r|\brev\b|tr\s+['\"]?A-Za-z", cmd) or \
+                any(decode_candidates(tok) for tok in re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", cmd))
+            if enc:
+                hits.append((f, w[:5]))
+    if not hits:
+        return [], "no crontab line with an encoded command"
+    if re.search(r"\bhour\b|what time", q, re.I):
+        return sorted({h[1][1] for h in hits}), f"encoded cron lines: {hits[:3]}"
+    vals = sorted({d for h in hits for d in dow_names(h[1][4])})
+    return vals, f"encoded cron lines: {hits[:3]}"
+
+
+def s_vpn_endpoint(q):
+    """VPN connections (NetworkManager keyfiles, WireGuard, OpenVPN): the address (or host) one connects to; the
+    connection no package installed and not named in the README first."""
+    rows = []
+    for f in glob.glob("/etc/NetworkManager/system-connections/*") + glob.glob("/etc/wireguard/*.conf") + \
+             glob.glob("/etc/openvpn/*.conf") + glob.glob("/etc/openvpn/*/*.conf") + glob.glob("/etc/openvpn/*.ovpn") + \
+             glob.glob("/usr/local/etc/wireguard/*.conf") + glob.glob("/usr/local/etc/openvpn/*.conf"):
+        t = read_maybe_gz(f)
+        if not re.search(r"wireguard|vpn|\[Peer\]|^\s*remote\s", t, re.I | re.M) and "openvpn" not in f:
+            continue
+        for m in re.finditer(r"^\s*(?:endpoint|Endpoint)\s*=\s*\[?([^\]\s:]+)\]?(?::(\d+))?|^\s*remote\s+(\S+)(?:\s+(\d+))?|^\s*gateway\s*=\s*(\S+)", t, re.M):
+            host = m.group(1) or m.group(3) or m.group(5)
+            port = m.group(2) or m.group(4) or ""
+            rows.append((f, host, port))
+    if not rows:
+        return [], "no VPN connection files with an endpoint"
+    outside = [r for r in rows if not PRIVATE.match(r[1])] or rows
+    want_port = re.search(r"\bport\b", q, re.I) and not re.search(r"\b(address|IP|host)\b", q)
+    return sorted({r[2] if want_port else r[1] for r in outside}), f"VPN endpoints: {rows[:4]}"
+
+
+def smb_conf_sections():
+    """{share name (lower): {key: value}} of smb.conf and the files it includes."""
+    secs, cur = {}, None
+    files = ["/etc/samba/smb.conf", "/usr/local/etc/smb4.conf", "/usr/local/etc/smb.conf"]
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            l = l.strip()
+            if not l or l[0] in "#;":
+                continue
+            m = re.match(r"\[([^\]]+)\]", l)
+            if m:
+                cur = m.group(1).strip().lower(); secs.setdefault(cur, {}); continue
+            if "=" in l and cur:
+                k, v = l.split("=", 1)
+                secs[cur][re.sub(r"\s+", " ", k.strip().lower())] = v.strip()
+                if k.strip().lower() == "include" and os.path.isfile(v.strip()):
+                    files.append(v.strip())
+    return secs
+
+
+def s_samba_admin(q):
+    """smb.conf "admin users" (they act as root on the share): the group (@group, +group) or users it names, for the
+    share the question names."""
+    secs = smb_conf_sections()
+    share = None
+    for name in secs:
+        if re.search(r"\b" + re.escape(name) + r"\b", q, re.I) and name not in ("global",):
+            share = name
+    rows = [(n, v.get("admin users", "")) for n, v in secs.items() if v.get("admin users") and (share is None or n == share)]
+    if not rows:
+        return [], f"no admin users line ({'share ' + share if share else 'any share'})"
+    vals = []
+    for n, v in rows:
+        for tok in re.split(r"[\s,]+", v):
+            if not tok:
+                continue
+            g = re.match(r"[@+&]+(.+)", tok)
+            if re.search(r"\bgroup\b", q, re.I):
+                if g:
+                    vals.append(g.group(1))
+            else:
+                vals.append(g.group(1) if g else tok)
+    return sorted(set(vals)), f"admin users: {rows[:3]}"
+
+
 KINDS = [
+    (r"\bfilezilla\b", s_filezilla),
+    (r"\bconversion rules?\b|\bcups\b.{0,60}\b(\.?convs|conversion)\b", s_cups_convs_filter),
+    (r"\bcups\b.{0,40}\berror[_ ]?log\b|\berror[_ ]?log\b.{0,120}\bqueue\b", s_cups_error_host),
+    (r"\b(dot-?folder|hidden (folder|directory))\b.{0,200}\bown(s|er|ed)?\b", s_hidden_copy_owner),
+    (r"\b(captur\w*|tcpdump|packet|sniff\w*)\b.{0,200}\b(address|IP|host)\b", s_capture_outside),
+    (r"\b(firewall|ufw|iptables|pf)\b.{0,30}\blog\b.{0,200}\b(address|IP)\b|\bturned away\b|\b(blocked|dropped|refused) again\b", s_fw_log_blocked),
+    (r"\bbookmark", s_chromium_bookmark),
+    (r"\bcron\w*\b.{0,160}\b(base64|encoded|obfuscat\w*)\b.{0,160}\b(day|weekday|hour|when)\b|\bday of the week\b.{0,120}\bcron", s_cron_encoded_day),
+    (r"\bvpn\b|\bwireguard\b|\bopenvpn\b", s_vpn_endpoint),
+    (r"\badmin users?\b|\bsamba\b.{0,120}\b(group|members|users?|accounts?)\b.{0,60}\bas root\b", s_samba_admin),
     (r"\bhistory\b.{0,240}\bat\s+\d{1,2}:\d{2}|\bat\s+\d{1,2}:\d{2}\b.{0,160}\bhistory\b", s_history_at_time),
     (r"(file-?transfer|xferlog|tftp|ftp)\b.{0,60}\blog\b.{0,200}\b(how many|which files?|download|upload)|\blog\b.{0,80}\b(tftp|ftp)\b.{0,120}\b(how many|download)", s_xfer_count),
     (r"\b(phone|handset|device)\b.{0,80}\bconfig\w*\b.{0,120}\b(call server|sip|proxy|registrar|server)\b", s_phone_server),
