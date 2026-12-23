@@ -118,6 +118,12 @@ con.execute("insert into moz_historyvisits values(1, 1, ?)", (T0 * 1000000,))
 con.execute("insert into moz_historyvisits values(2, 2, ?)", ((T0 + 99) * 1000000,))
 con.commit()
 con.close()
+w(f"{h}/.bashrc", "# skeleton copy\n", mtime=T0 - 86400)
+w(f"{h}/.config/relay-cli/settings.ini", "[upload]\nproxy = http://hop.quokka.test:3128\n", mtime=T0 + 500)
+for n in range(8):
+    w(f"{h}/.cache/thumbs/t{n}.dat", "cache\n", mtime=T0 + 900 + n)
+w(f"{h}/.local/state/wireplumber/restore-stream", "volume\n", mtime=T0 + 950)
+w(f"{h}/.config/old-tool/old.ini", "[upload]\nproxy = http://old.lantern.test\n", mtime=T0 - 86400 * 2)
 out = show("Which file did tobiah's quokka-sync copy leave on the remote side?")
 check("zsh history, time converted", "[2026-01-01 00:01:00 UTC, 4 s] scp ledger.ods" in out, out)
 check("tcsh history #+EPOCH converted", "# 2026-01-01 01:00:00 UTC" in out and "setenv LANTERN on" in out, out)
@@ -129,6 +135,13 @@ check("autostart entry, comments left out", "autostart entry of tobiah" in out a
       and "# made up" not in out, out)
 check("start-up file: only lines not in the skeleton", "| /home/tobiah/.lamp/flicker.sh &" in out and "| umask 022" not in out, out)
 check("newest files in the home", "newest files in the home of tobiah" in out, out)
+check("a home file changed after the account was made is printed", "changed after the account was made" in out
+      and "| proxy = http://hop.quokka.test:3128" in out, out)
+check("cache and session files do not take the places", f"changed after the account was made ({h}/.cache" not in out
+      and "restore-stream)" not in out, out)
+check("a home file older than the account's skeleton files is only listed", "| proxy = http://old.lantern.test" not in out, out)
+check("a history printed by its own block is not printed again here",
+      f"changed after the account was made ({h}/.zsh_history)" not in out and f"changed after the account was made ({h}/.profile)" not in out, out)
 check("browser history, newest first", out.find("paste.quokka.test/r/9") != -1 and
       out.find("paste.quokka.test/r/9") < out.find("old.lantern.test") and "2026-01-01 00:01:39 UTC" in out, out)
 check("dot-folder of a named program", "program folder of tobiah" in out and "endpoint = sync.quokka.test" in out, out)

@@ -4639,6 +4639,47 @@ def ev_recent(home, n=25, seconds=5):
     return [f"{ev_when(t)}  {s:>9}  {p}" for t, s, p in files[:n]]
 
 
+def ev_changed_home_files(home, n=6, limit=64 * 1024):
+    """The newest small files of a home that changed after the account was made (its skeleton files' time), for their
+    contents: a planted settings file (.curlrc, an online-accounts file) is in the listing but needs to be read.
+    Files another block of the account already prints (histories, start-up files, mail, browser databases) are left out."""
+    covered = set(HIST_NAMES) | {".tcsh_history", ".csh_history"} | set(EV_PROG_HIST) | set(EV_START_FILES)
+    # The oldest skeleton copy dates the account: a start-up file an image edited later must not move that date.
+    ts = []
+    for f in (".bashrc", ".profile", ".bash_logout", ".cshrc", ".shrc"):
+        try:
+            ts.append(os.lstat(os.path.join(home, f)).st_mtime)
+        except OSError:
+            pass
+    base = min(ts) if ts else 0
+    out = []
+    for dp, dns, fns in ev_walk(home, 5, max_depth=8):
+        dns[:] = [x for x in dns if x != ".git" and not (dp == home and x in ("Maildir", "Mail"))]
+        for f in fns:
+            p = os.path.join(dp, f)
+            rel = os.path.relpath(p, home)
+            if f.startswith("Forensics Question") or rel in covered or f.endswith((".sqlite", ".sqlite-wal", ".db")):
+                continue
+            if "/autostart/" in p or "/systemd/user/" in p:
+                continue
+            # The desktop session's own runtime and cache files, and the practice desktop's README and score files.
+            if re.search(r"(^|/)(\.cache|\.local/state|\.config/(ibus|pulse|dconf)|\.gnupg)/", rel) or \
+               f in (".xsession-errors", ".xsession-errors.old", "recently-used.xbel", ".Xauthority", ".ICEauthority",
+                     ".sudo_as_admin_successful") or re.match(r"Desktop/(README|ScoreReport)", rel):
+                continue
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not os.path.isfile(p) or os.path.islink(p) or st.st_size > limit or st.st_size == 0:
+                continue
+            if base and st.st_mtime <= base + 60:
+                continue
+            out.append((st.st_mtime, p))
+    out.sort(reverse=True)
+    return [p for _, p in out[:n]]
+
+
 def ev_browser_rows(db, n=30):
     import sqlite3, tempfile
     if db.endswith("places.sqlite"):
@@ -4711,6 +4752,9 @@ def ev_account(pw, progs, qwords):
     items.append((f"git repositories of {u}", h, lambda: [b for r in ev_git_repos(h) for b in ev_git(r)]))
     items.append((f"newest files in the home of {u}", h, lambda: [ev_block(f"newest files in the home of {u}", h, ev_recent(h),
                                                                            see=f"sudo find {ev_q(h)} -type f -mmin -1440 -ls")]))
+    for p in ev_changed_home_files(h):
+        items.append((f"file in the home of {u}, changed after the account was made", p,
+                      lambda p=p: ev_file(f"file in the home of {u}, changed after the account was made", p)))
     for db in browser_dbs(h):
         items.append((f"browser history of {u}", db, lambda db=db: [ev_block(f"browser history of {u}, newest first", db, ev_browser_rows(db),
                                                                              [ev_meta(db)], see=f"sudo sqlite3 -readonly {ev_q(db)} .tables")]))
