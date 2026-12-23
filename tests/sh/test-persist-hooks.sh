@@ -30,6 +30,8 @@ printf '# Defaults for qasvc\nQASVC_OPTS="-v"\n/usr/local/lib/.qa-radio >/dev/nu
 printf '#!/bin/sh\n' >/usr/local/lib/.qa-radio; chmod 755 /usr/local/lib/.qa-radio
 printf 'QAPLAIN_OPTS="--port 1234"\nQAPLAIN_DIR=/var/lib/qaplain\n' >/etc/default/qaplain
 printf '%s\n' 'QAGRUB_DISTRIBUTOR=`( . /etc/os-release; echo ${NAME:-Debian} ) 2>/dev/null || echo Debian`' >/etc/default/qagrub
+mkdir -p /etc/security; [[ -f /etc/security/pam_env.conf ]] || printf '# stock comments\n' >/etc/security/pam_env.conf
+printf 'LD_LIBRARY_PATH DEFAULT=/srv/qa/.lib\nQAEDITOR DEFAULT=nano\n' >>/etc/security/pam_env.conf
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nUPGRADE_MODE="none"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -40,6 +42,8 @@ eq "/etc/default: a value filled by a program is commented" 1 "$(grep -c '^# dis
 eq "/etc/default: plain settings kept" 1 "$(grep -c '^QASVC_OPTS="-v"$' /etc/default/qasvc)"
 eq "/etc/default: a stock-style line reading a packaged file is kept" 1 "$(grep -c '^QAGRUB_DISTRIBUTOR=' /etc/default/qagrub)"
 eq "/etc/default: a file of plain settings is left alone" 2 "$(grep -c '^QAPLAIN' /etc/default/qaplain)"
+eq "pam_env.conf: loader variable commented" 1 "$(grep -c '^# disabled by cp scripts (loader variable for every login): LD_LIBRARY_PATH DEFAULT=/srv/qa/.lib' /etc/security/pam_env.conf)"
+eq "pam_env.conf: other variables kept" 1 "$(grep -c '^QAEDITOR DEFAULT=nano$' /etc/security/pam_env.conf)"
 eq "PROMPT_COMMAND commented in /etc/environment.d" 1 "$(grep -c '^# disabled by cp scripts: PROMPT_COMMAND=' /etc/environment.d/60-qa.conf)"
 eq "other environment.d lines kept" 1 "$(grep -c '^LANG=C.UTF-8$' /etc/environment.d/60-qa.conf)"
 eq "PROMPT_COMMAND commented in a user's environment.d" 1 "$(grep -c '^# disabled by cp scripts: PROMPT_COMMAND=' /home/qagit/.config/environment.d/10-qa.conf)"

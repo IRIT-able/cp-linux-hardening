@@ -7,6 +7,8 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 command -v dconf >/dev/null || { echo "dconf not installed - skipped"; exit 0; }
 LOG=$(mktemp); MEDIA_AUTORUN_FIX=yes
+# Other tests in the same container may have locked these keys already: start from no lock file.
+rm -f /etc/dconf/db/local.d/00-cp-media /etc/dconf/db/local.d/locks/00-cp-media
 report() { echo "REPORT $*" >>"$LOG"; }; info() { :; }; ok() { echo "OK $*" >>"$LOG"; }
 fix() { local m=$1; shift; echo "FIX $m" >>"$LOG"; "$@"; }; section() { :; }; backup_file() { :; }
 blk() { sed -n '/^section "Removable media never runs programs/,/^CP_CAT="BROWSER"/p' "$REPO/110-apps-desktop.sh" | sed '$d'; }
@@ -18,5 +20,11 @@ eq "automount-open false for Cinnamon" 1 "$(awk '/^\[org\/cinnamon\/desktop\/med
 eq "the compiled database has the value" false "$(DCONF_PROFILE=/etc/dconf/profile/user dconf read /org/gnome/desktop/media-handling/automount-open 2>/dev/null)"
 : >"$LOG"; eval "$(blk)"
 eq "second run only reports ok" "0 1" "$(grep -c '^FIX' "$LOG") $(grep -c '^OK' "$LOG")"
+# MEDIA_AUTOMOUNT="no": drives are not mounted by themselves either (automount=false, locked).
+MEDIA_AUTOMOUNT=no; : >"$LOG"; eval "$(blk)"
+eq "MEDIA_AUTOMOUNT=no is a change" 1 "$(grep -c '^FIX' "$LOG")"
+eq "six keys locked" 6 "$(wc -l </etc/dconf/db/local.d/locks/00-cp-media)"
+eq "automount false in the compiled database" false "$(DCONF_PROFILE=/etc/dconf/profile/user dconf read /org/gnome/desktop/media-handling/automount 2>/dev/null)"
+unset MEDIA_AUTOMOUNT
 rm -f "$LOG"
 echo "media-autorun: $pass passed, $fail failed"; (( fail == 0 ))

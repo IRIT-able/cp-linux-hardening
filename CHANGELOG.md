@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Kernel: IPv6 privacy addresses (use_tempaddr 2) and an ICMP error rate limit below 100 back to the default 1000.
+- Persistence: an LD_PRELOAD, LD_LIBRARY_PATH or LD_AUDIT line in PAM's environment files (pam_env.conf, /etc/environment, ~/.pam_environment) is commented out.
+- Desktop: new options DESKTOP_RECENT_MAX_AGE (recently used files forgotten after N days) and MEDIA_AUTOMOUNT ("no": USB drives are not mounted by themselves), locked in the system dconf database.
 - Kernel: vm.mmap_rnd_bits and vm.mmap_rnd_compat_bits lowered below the stock strength go back to the x86_64 maximum. New option SYSCTL_TCP_TIMESTAMPS ("0" when the README says not to reveal the uptime).
 - SSH: CBC, RC4 and 3DES ciphers, MD5 and truncated MACs and SHA-1 key exchanges are taken out of the lists in effect (the rest keep their order). In the client settings a Match exec block that runs a program from no package is commented out with its block.
 - Murmur (mumble-server): no ping answers, users at most MURMUR_USERS (default 100), message burst and limit at Murmur's defaults, the control interface (Ice) on loopback with a write secret, not on the public server list (MURMUR_REGISTER), the ban on repeated failed connections back on, and the settings file root:mumble-server 640; restarted and put back if Murmur does not start (MURMUR_FIX).

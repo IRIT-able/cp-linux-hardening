@@ -431,6 +431,19 @@ for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /r
          /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do
   [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
 done
+# PAM's environment files (pam_env: /etc/security/pam_env.conf, /etc/environment, ~/.pam_environment) set variables
+# for every login, before any shell runs. A stock system sets no loader variable there, so an LD_PRELOAD or
+# LD_LIBRARY_PATH line makes every program of every login load libraries from that place first: commented out
+# whatever it points at (HOOK_FIX). pam_env.conf writes them as "LD_PRELOAD DEFAULT=..." or "LD_PRELOAD=...".
+ldenv_comment() { safe_sed "$1" true 's/^([[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)([[:space:]=]).*)$/# disabled by cp scripts (loader variable for every login): \1/'; }
+for f in /etc/security/pam_env.conf /etc/environment /home/*/.pam_environment /root/.pam_environment; do
+  [[ -f $f ]] || continue
+  l=$(grep -E '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)([[:space:]=])' "$f" | head -3 | tr '\n' ' ')
+  [[ -n $l ]] || continue
+  report "$f sets a loader variable for every login: $l"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  forensics_gate "edit $f" && fix "$f: loader variable commented out" ldenv_comment "$f" && HOOKS_CHANGED=1
+done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
 # desktop login, a quiet way to persist (MITRE ATT&CK T1546.004), so it is commented out, or the file removed when that

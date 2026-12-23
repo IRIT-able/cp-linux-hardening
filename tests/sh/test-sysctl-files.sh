@@ -9,7 +9,7 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 mkdir -p /usr/lib/sysctl.d /etc/sysctl.d
 printf 'net.ipv4.conf.all.secure_redirects = 1\n# note\n' >/usr/lib/sysctl.d/41-qa-early.conf
 printf 'net.ipv4.tcp_syncookies = 0\n' >/etc/sysctl.d/30-qa.conf
-printf 'vm.mmap_min_addr = 4096\nvm.mmap_rnd_bits = 18\nvm.mmap_rnd_compat_bits = 8\n' >>/etc/sysctl.conf
+printf 'vm.mmap_min_addr = 4096\nvm.mmap_rnd_bits = 18\nvm.mmap_rnd_compat_bits = 8\nnet.ipv4.icmp_ratelimit = 0\nnet.ipv6.conf.all.use_tempaddr = 0\n' >>/etc/sysctl.conf
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'SYSCTL_TCP_TIMESTAMPS="0"\n' >>"$W/config.conf"
 # A rootless container cannot read the mmap randomisation keys: a stub answers for them with the x86_64 values a
@@ -31,6 +31,10 @@ if [[ $(uname -m) == x86_64 ]]; then
   eq "a lowered mmap_rnd_bits goes to the maximum" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_bits[[:space:]]*=[[:space:]]*32' /etc/sysctl.conf)"
   eq "the lowered line is gone" 0 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_bits[[:space:]]*=[[:space:]]*18' /etc/sysctl.conf)"
   eq "a lowered mmap_rnd_compat_bits goes to 16" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_compat_bits[[:space:]]*=[[:space:]]*16' /etc/sysctl.conf)"
+fi
+eq "a lowered icmp_ratelimit goes back to 1000" 1 "$(grep -Ec '^[[:space:]]*net\.ipv4\.icmp_ratelimit[[:space:]]*=[[:space:]]*1000' /etc/sysctl.conf)"
+if sysctl -n net.ipv6.conf.all.use_tempaddr >/dev/null 2>&1; then
+  eq "IPv6 privacy addresses" 1 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.all\.use_tempaddr[[:space:]]*=[[:space:]]*2' /etc/sysctl.conf)"
 fi
 eq "SYSCTL_TCP_TIMESTAMPS=0 written" 1 "$(grep -Ec '^[[:space:]]*net\.ipv4\.tcp_timestamps[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 eq "sysrq written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"

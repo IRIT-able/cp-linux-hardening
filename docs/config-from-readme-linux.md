@@ -113,6 +113,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SAMBA_HOSTS_ALLOW` | `""` | README says Samba only answers some networks: their "hosts allow" value, e.g. `"10.20.0.0/24"` |
 | `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
+| `DESKTOP_RECENT_MAX_AGE` | `""` | README says recently used files are forgotten after N days, e.g. `"30"` |
+| `MEDIA_AUTOMOUNT` | `""` | README says USB drives must not be mounted by themselves (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |

@@ -108,6 +108,17 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     want net.ipv4.conf.all.$k 0 "$N" explicit
     want net.ipv4.conf.default.$k 0 "$N" explicit
   done
+  # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
+  # address in a stable IPv6 address does not follow the machine around (a practice image planted 0).
+  want net.ipv6.conf.all.use_tempaddr 2 "$N (IPv6 privacy addresses)" explicit
+  want net.ipv6.conf.default.use_tempaddr 2 "$N (IPv6 privacy addresses, new interfaces)" explicit
+  # The ICMP error rate limit (ms between replies; kernel default 1000). Below 100 the host can be used to flood with
+  # ICMP errors: back to the default.
+  irl=$(sysctl -n net.ipv4.icmp_ratelimit 2>/dev/null)
+  if [[ $irl =~ ^[0-9]+$ ]] && (( irl >= 100 )) &&
+     ! grep -Eq '^[[:space:]]*net[./]ipv4[./]icmp_ratelimit[[:space:]]*=[[:space:]]*[0-9]{1,2}[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+    ok "net.ipv4.icmp_ratelimit = $irl"
+  elif [[ -n $irl ]]; then want net.ipv4.icmp_ratelimit 1000 "$N (ICMP error rate limit, kernel default)" explicit; fi
   want vm.mmap_min_addr 65536 "$K (KSPP: no mapping page zero, so a kernel NULL dereference cannot run user code)" explicit
   want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
   want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit

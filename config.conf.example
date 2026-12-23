@@ -211,6 +211,8 @@ TFTP_UPLOADS="no"                # "yes" only when the README lets devices uploa
 UPGRADE_MODE="targeted"
 UPGRADE_PACKAGES=()              # README: "make sure X is up to date" -> its package here (kernel: linux-generic)
 DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
+DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recently used files are forgotten after that long (locked)
+MEDIA_AUTOMOUNT=""               # "no" when the README says USB drives must not be mounted by themselves (automount=false, locked)
 # LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
 LIBREOFFICE_FIX="yes"
 

@@ -184,6 +184,19 @@ section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
 # DESKTOP_RECENT_FILES="no" (the README says the PC must not keep a list of recently used files): remember-recent-files
 # false, locked in the system dconf database like the screen lock, so a user's own value cannot turn it back on.
 RF_KEYS=(/org/gnome/desktop/privacy/remember-recent-files /org/cinnamon/desktop/privacy/remember-recent-files)
+# DESKTOP_RECENT_MAX_AGE="30" (the README lets the list stay but says to forget files after N days):
+# recent-files-max-age=N, locked the same way. -1 (the default) keeps them for ever.
+RA_KEYS=(/org/gnome/desktop/privacy/recent-files-max-age /org/cinnamon/desktop/privacy/recent-files-max-age)
+recent_age_set() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" '' \
+    '[org/cinnamon/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" >/etc/dconf/db/local.d/00-cp-recent-age
+  printf '%s\n' "${RA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-age
+  dconf update
+}
 recent_files_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -199,6 +212,13 @@ elif ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/
 elif [[ -f /etc/dconf/db/local.d/locks/00-cp-recent-files ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
      cmp -s <(printf '%s\n' "${RF_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-files; then ok "recently used files list is off and locked for every user (system dconf)"
 else fix "recently used files list off for every user: remember-recent-files=false, locked in a system dconf db (dconf update)" recent_files_off; fi
+if [[ -n ${DESKTOP_RECENT_MAX_AGE:-} ]]; then
+  if ! [[ $DESKTOP_RECENT_MAX_AGE =~ ^[0-9]+$ ]]; then report "DESKTOP_RECENT_MAX_AGE '$DESKTOP_RECENT_MAX_AGE' is not a number of days - left"
+  elif ! command -v dconf >/dev/null; then info "dconf is not installed - recent-files-max-age skipped"
+  elif grep -qx "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" /etc/dconf/db/local.d/00-cp-recent-age 2>/dev/null &&
+       cmp -s <(printf '%s\n' "${RA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-age; then ok "recently used files are forgotten after $DESKTOP_RECENT_MAX_AGE days (locked)"
+  else fix "recently used files forgotten after $DESKTOP_RECENT_MAX_AGE days for every user: recent-files-max-age, locked in a system dconf db" recent_age_set; fi
+fi
 
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
@@ -207,13 +227,18 @@ section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # mounts; CIS 1.8.x for GNOME).
 MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/gnome/desktop/media-handling/automount-open
          /org/cinnamon/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/automount-open)
+# MEDIA_AUTOMOUNT="no" (the README says USB drives must not be mounted by themselves): automount=false as well.
+MA_EXTRA=""; ma=${MEDIA_AUTOMOUNT:-}
+if [[ ${ma,,} == no ]]; then
+  MA_KEYS+=(/org/gnome/desktop/media-handling/automount /org/cinnamon/desktop/media-handling/automount); MA_EXTRA="automount=false"
+fi
 media_autorun_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' '' \
-    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' >/etc/dconf/db/local.d/00-cp-media
+  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} '' \
+    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} >/etc/dconf/db/local.d/00-cp-media
   printf '%s\n' "${MA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-media
   dconf update
 }
@@ -221,7 +246,7 @@ if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Ci
 elif [[ -f /etc/dconf/db/local.d/locks/00-cp-media ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
      cmp -s <(printf '%s\n' "${MA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-media; then ok "removable media autorun is off and locked for every user"
 elif [[ ${MEDIA_AUTORUN_FIX,,} == no ]]; then report "removable media autorun not switched off (MEDIA_AUTORUN_FIX=no)"
-else fix "removable media never autoruns or opens by itself for any user: autorun-never=true, automount-open=false, locked in a system dconf db (dconf update)" media_autorun_off; fi
+else fix "removable media never autoruns or opens by itself for any user: autorun-never=true, automount-open=false${MA_EXTRA:+, $MA_EXTRA}, locked in a system dconf db (dconf update)" media_autorun_off; fi
 
 CP_CAT="BROWSER"
 section "Firefox / Thunderbird autoconfig prefs that turn security off"
