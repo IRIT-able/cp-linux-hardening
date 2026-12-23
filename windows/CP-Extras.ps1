@@ -50,9 +50,20 @@ function Get-ExtraWinlogon {
     $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
     if ("$($w.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { "Userinit = $($w.Userinit)   (should be C:\Windows\system32\userinit.exe,)" }
     if ("$($w.Shell)".Trim() -notmatch '^explorer\.exe$') { "Shell = $($w.Shell)   (should be explorer.exe)" }
+    foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($w.$n) { "$n = $($w.$n)   (a normal Windows install does not set it)" } }
     foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
         $s = (Get-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -ErrorAction SilentlyContinue).Shell
         if ($s) { "per-user Shell for $($u.PSChildName) = $s   (should not be set)" }
+    }
+}
+# .NET profiler environment variables, machine-wide and per user. Windows sets none.
+function Get-ExtraProfilerEnv {
+    $keys = @(@{ Where = 'machine'; Key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' }) +
+        @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { @{ Where = "user $($_.PSChildName)"; Key = "$($_.PSPath)\Environment" } })
+    foreach ($k in $keys) {
+        $e = Get-ItemProperty $k.Key -ErrorAction SilentlyContinue
+        foreach ($n in 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'COR_PROFILER_PATH_32', 'COR_PROFILER_PATH_64', 'CORECLR_ENABLE_PROFILING', 'CORECLR_PROFILER', 'CORECLR_PROFILER_PATH', 'CORECLR_PROFILER_PATH_32', 'CORECLR_PROFILER_PATH_64') {
+            if ($e.$n) { [pscustomobject]@{ Where = $k.Where; Key = $k.Key; Name = $n; Value = "$($e.$n)" } } }
     }
 }
 # Image File Execution Options entries whose GlobalFlag has 0x200 (FLG_MONITOR_SILENT_PROCESS_EXIT) set.
@@ -104,14 +115,20 @@ $Extras = [ordered]@{
         Fix    = { Get-LocalUser | Where-Object { $_.Enabled -and -not $_.PasswordRequired -and -not ($Cfg.KeepGuest -and $_.SID.Value -match '-501$') } | ForEach-Object { net user $_.Name /passwordreq:yes | Out-Null; Ok "$($_.Name): password now required" } }
     }
     Winlogon = @{
-        Label  = 'Winlogon Userinit / Shell hijack'
+        Label  = 'Winlogon Userinit / Shell / Taskman / AppSetup / GinaDLL hijack'
         Detect = { Get-ExtraWinlogon }
         Fix    = {
             $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
             Set-ItemProperty $k Userinit 'C:\Windows\system32\userinit.exe,'; Set-ItemProperty $k Shell 'explorer.exe'; Ok 'Winlogon Userinit / Shell set to the Windows defaults'
+            foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).$n) { Remove-ItemProperty $k -Name $n -Force; Ok "Winlogon $n removed (Windows does not set it)" } }
             foreach ($u in Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' }) {
                 Remove-ItemProperty "$($u.PSPath)\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name Shell -ErrorAction SilentlyContinue
             } }
+    }
+    ProfilerEnv = @{
+        Label  = 'A .NET profiler set through environment variables (COR_PROFILER / CORECLR_PROFILER): its DLL is loaded into every .NET program, PowerShell included'
+        Detect = { Get-ExtraProfilerEnv | ForEach-Object { "$($_.Where): $($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($x in Get-ExtraProfilerEnv) { Remove-ItemProperty $x.Key -Name $x.Name -Force -ErrorAction SilentlyContinue; Ok "Removed $($x.Name) from $($x.Where) environment ($($x.Value))" } }
     }
     AppInit = @{
         Label  = 'AppInit_DLLs (a DLL loaded into every GUI program), or AppInit DLL loading switched on'

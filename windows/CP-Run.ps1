@@ -224,5 +224,7 @@ if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README a
 Save-ErrorReport 'Main run'
 Info "Error report: $ErrorReport  <- READ THIS. Every [!] line is something a person has to decide."
 Info 'Still running in other windows: app updates, Windows features, Defender scan.'
-Info 'Click through any uninstaller windows. Removed files are in C:\cp-quarantine. Reboot, wait two minutes, read the scoring report.'
+Info 'Click through any uninstaller windows. Removed files are in C:\cp-quarantine.'
+Info 'Wait until the other windows have finished before you restart. Windows may now install updates: a restart can then show'
+Info '"Working on updates" for a long time (30 minutes or more). Do not power the PC off while it does. Then read the scoring report.'
 Read-Host "`n  Press Enter to close" | Out-Null

@@ -244,6 +244,16 @@ function Set-DcUserRights {
     Remove-Item $t, $db -ErrorAction SilentlyContinue
     gpupdate /target:computer /force | Out-Null
     $after = Get-EffectiveRights; $left = @($want.Keys | Where-Object { (ConvertTo-RightList $after[$_]) -ne (ConvertTo-RightList $want[$_]) })
+    # Something can write the policy file again while the run works (a practice DC put a removed account back within a minute):
+    # read the file, write the rights that are still wrong once more, bump the version and refresh, up to two more times.
+    for ($try = 1; $left -and $try -le 2; $try++) {
+        $gp = Get-GpoFolder $DcPolicyGuid; $inf = Join-Path $gp 'MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf'
+        foreach ($k in $left) { $l = @(Get-Content -LiteralPath $inf -ErrorAction SilentlyContinue | Where-Object { $_ -match "^\s*$k\s*=" }) -join ' | '; Say "  [again $try] $k in the policy file: $l; in effect: $($after[$k])" DarkGray }
+        $fix = [ordered]@{}; foreach ($k in $left) { $fix[$k] = $want[$k] }
+        if (-not (Set-GpoSecSection $DcPolicyGuid 'Privilege Rights' $fix)) { break }
+        [void](Step-GpoVersion $DcPolicyGuid); Start-Sleep 5; gpupdate /target:computer /force | Out-Null
+        $after = Get-EffectiveRights; $left = @($want.Keys | Where-Object { (ConvertTo-RightList $after[$_]) -ne (ConvertTo-RightList $want[$_]) })
+    }
     if ($left) { foreach ($k in $left) { Warn "User right $k is still '$($after[$k])' - set it in gpmc.msc > Default Domain Controllers Policy" } }
     else { Ok "User rights: all $($want.Count) set in the Default Domain Controllers Policy$(if ($v) { " (version $v)" })" }
 }

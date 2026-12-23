@@ -709,6 +709,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # unsolicited Remote Assistance offers; Data Execution Prevention off for File Explorer
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fAllowUnsolicited$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoDataExecutionPrevention$', 'ne', 0, 0),
+        # computers may sign in to file shares as a guest (no password, no signing)
+        @('\\Policies\\Microsoft\\Windows\\LanmanWorkstation$', '^AllowInsecureGuestAuth$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^EnableLUA$', 'eq', 0, 1),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),
@@ -2200,7 +2202,18 @@ $CredLineRe = '^(?:\[\+\]\s*)?(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+'
 function Test-CredentialLines([string[]]$Lines, [string[]]$Accounts) {
     foreach ($l in $Lines) { if ("$l".Trim() -match $CredLineRe -and $Matches[1].ToLower() -in $Accounts) { return "$l".Trim() } }
 }
+# Password-hash dump lines (pwdump / secretsdump / hashdump: user:RID:LM hash:NT hash:::). No business file has them,
+# so these are looked for in the user folders too, where the account-name rule below would match ordinary text.
+$HashDumpRe = '^(?:[\w.-]+\\)?[\w.$-]+:\d+:[0-9a-fA-F]{32}:[^:\s]*:::'
+function Get-HashDumps {
+    Get-ChildItem -LiteralPath 'C:\Users' -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Length -gt 0 -and $_.Length -lt 5MB -and $_.Extension.TrimStart('.').ToLower() -in ($TextExt + 'dat', 'out', 'hash', 'hashes', 'ntds', 'pot', '') -and
+                       $_.FullName -notmatch '\\AppData\\Local\\(Microsoft|Packages|Temp\\.*\.etl)|cp-quarantine|cp-log-' } |
+        ForEach-Object { $l = @(Get-Content -LiteralPath $_.FullName -TotalCount 50 -ErrorAction SilentlyContinue) | Where-Object { $_ -match $HashDumpRe } | Select-Object -First 1
+                         if ($l) { [pscustomobject]@{ File = $_; Line = "$l" } } }
+}
 function Get-CredentialDumps {
+    Get-HashDumps
     $acc = Get-AccountNames; if (-not $acc) { return }
     $files = @($CredDumpRoots | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File -Force -ErrorAction SilentlyContinue }) +
              @($CredDumpTop | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Force -ErrorAction SilentlyContinue })
@@ -2410,6 +2423,9 @@ function Set-WindowsUpdatePolicy($Mode = 4) {
     $auKey = 'SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'; $au = "HKLM:\$auKey"
     $want = [ordered]@{ NoAutoUpdate = 0; AUOptions = [int]$Mode }
     if ($Mode -eq 4) { $want.ScheduledInstallDay = 0; $want.ScheduledInstallTime = 3 }
+    # Updates that install themselves must not restart the PC while someone is signed in: other windows (features, app updates,
+    # Defender scan) may still be working, and a restart that installs updates can take a long time.
+    if ($Mode -ge 3) { $want.NoAutoRebootWithLoggedOnUsers = 1 }
     foreach ($n in $want.Keys) { Set-Reg $au $n $want[$n] "Windows Update policy: $n = $($want[$n])"; Set-PolDword $auKey $n $want[$n] }
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name DisableWindowsUpdateAccess, DoNotConnectToWindowsUpdateInternetLocations, SetDisableUXWUAccess -ErrorAction SilentlyContinue
     foreach ($s in 'wuauserv', 'UsoSvc', 'BITS') {

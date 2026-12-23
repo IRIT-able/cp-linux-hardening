@@ -419,6 +419,7 @@ foreach ($f in $files) {
     $n = $f.Name
     if ($n -match $media -and $f.FullName -notmatch '\\(AccountPictures|Account Pictures|Themes|Wallpaper|Sample|Assets|Icons|images|img|static|wwwroot|inetpub)\\' -and $f.Length -gt 20kb) { F "MEDIA $($f.FullName) ($([int]($f.Length/1kb)) KB)" }
     elseif ($n -match $tools) { F "TOOL/LOOT $($f.FullName)" }
+    elseif ($f.Length -lt 5mb -and $f.Extension -match '^\.(txt|log|csv|out|hash|hashes|ntds|pot|dat)?$' -and (Get-Content -LiteralPath $f.FullName -TotalCount 50 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(?:[\w.-]+\\)?[\w.$-]+:\d+:[0-9a-fA-F]{32}:[^:\s]*:::' } | Select-Object -First 1)) { F "Password-hash dump (user:RID:LM:NT:::) $($f.FullName)" }
     elseif ($n -match $code -and $f.FullName -match '\\Users\\[^\\]+\\(Desktop|Downloads|Documents|Music|Videos|Pictures|Favorites|Links|Contacts|Saved Games|Searches)\\|\\Users\\Public\\|\\ProgramData\\[^\\]+\.|\\Temp\\|^C:\\(tmp|Temp)\\|\\ProgramData\\(tmp|temp)\\' -and $n -notmatch '^(desktop\.ini|.*\.url)$' -and $f.FullName -notmatch '\\(Microsoft Edge|Google Chrome|Firefox|VLC media player|CyberPatriot.*|Bluefire.*)\.lnk$') { F "Program/script in user or temp folder: $($f.FullName)" }
     elseif ($n -match 'pass|pwd|cred|secret|login|account|key|token|hash|dump|loot|valid|found|shadow|confidential|ssn|social|payroll|salary|credit|card|bank|customer|client|patient|employee|hr[-_ ]|\.kdbx$|\.ovpn$|id_rsa|\.pem$|\.ppk$|\.pfx$|\.p12$' -and $n -match '\.(txt|csv|xls|xlsx|doc|docx|rtf|json|xml|ini|conf|cfg|log|kdbx|ovpn|pem|ppk|pfx|p12|key|bak|db|sql|zip|7z|rar)$|^id_rsa') { F "Sensitive-looking file: $($f.FullName)" }
 }
@@ -555,6 +556,11 @@ if (Test-Path -LiteralPath $dhive) {
         } finally { $r = $null; $p = $null; $pp = $null; [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $mnt 2>&1 | Out-Null; Remove-Item -LiteralPath $tmpHive, "$tmpHive.LOG1", "$tmpHive.LOG2" -Force }
     } else { W '  (could not load the copy of the Default profile hive)'; if ($script:cur) { $script:cur.Errors++; $script:cur.Note = 'Default profile hive copy did not load' } }
 }
+W '  --- Winlogon values and .NET profiler environment variables'
+$wl0 = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($wl0.$n) { F "Winlogon $n = $($wl0.$n) (a normal Windows install does not set it)" } }
+$pe = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
+foreach ($n in 'COR_ENABLE_PROFILING', 'COR_PROFILER', 'COR_PROFILER_PATH', 'CORECLR_ENABLE_PROFILING', 'CORECLR_PROFILER', 'CORECLR_PROFILER_PATH') { if ($pe.$n) { F "Machine environment $n = $($pe.$n) (a .NET profiler loaded into every .NET program)" } }
 W '  --- Remote-control servers and browsers: password prompts and saved passwords'
 $tv = Get-ItemProperty 'HKLM:\SOFTWARE\TightVNC\Server'
 if ($tv) {
