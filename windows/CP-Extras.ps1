@@ -26,6 +26,9 @@ function Get-ExtraOwnLogonScripts {
         elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
     }
 }
+# A service's recovery command. Windows itself sets only 'customScript.cmd' (MSiSCSI) and 'not used'; anything else
+# (a .cmd under ProgramData, a PowerShell line) is someone's program run as SYSTEM whenever the service fails.
+function Test-ExtraOddFailureCommand([string]$Command) { $Command -and $Command.Trim() -notmatch '(?i)^(customScript\.cmd|not used)$' }
 # Text in an AD attribute that may hold a password: reported (Detect). Wide on purpose; it also matches room numbers and "temp".
 $AdPwRx = '(?i)pass|pwd|secret|temp|\d{4,}|\b\S*\d{2,}\S*[!#$%&*@]\S*\b|\b\S*[!#$%&*@]\S*\d{2,}\S*\b'
 # Cleared automatically only when the text names a password with a value after it ("pwd: x", "password is x",
@@ -494,10 +497,10 @@ $Extras = [ordered]@{
         Label  = 'A service runs a command when it fails'
         Detect = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
                 $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
-                if ($c -match '(?i)powershell|cmd\.exe|encodedcommand') { "$($_.PSChildName): $c" } } }
+                if (Test-ExtraOddFailureCommand $c) { "$($_.PSChildName): $c" } } }
         Fix    = { Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
                 $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
-                if ($c -match '(?i)powershell|cmd\.exe|encodedcommand') { Remove-ItemProperty $_.PSPath -Name FailureCommand -Force; Ok "Removed the failure command of service $($_.PSChildName)" } } }
+                if (Test-ExtraOddFailureCommand $c) { Remove-ItemProperty $_.PSPath -Name FailureCommand -Force; Ok "Removed the failure command of service $($_.PSChildName)" } } }
     }
     PrintMonitor = @{
         Label  = 'A print monitor whose driver is not a Windows print monitor'
