@@ -269,6 +269,9 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   # PasswordManagerEnabled false: saved site passwords sit in each profile, readable by anyone who gets the account
   # (scored on a practice image). FIREFOX_PASSWORD_MANAGER="yes" when the README says users keep saved passwords.
   [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false}'
+  # HttpsOnlyMode "enabled": pages load over HTTPS when the site has it (a user may still allow one HTTP site).
+  # FIREFOX_HTTPS_ONLY="no" for a README whose own web pages are plain HTTP.
+  [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || WANT_POL=${WANT_POL%\}}', "HttpsOnlyMode": "enabled"}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -292,7 +295,8 @@ PY
   if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
      grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
-     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; }; then
+     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; } &&
+     { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; }; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
@@ -687,7 +691,8 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   # "restrict anonymous = 2" in [global]; "server signing" as SAMBA_SIGNING says (the README's value, "" leaves it).
   # Always: "null passwords = no", "allow insecure wide links = no", "admin users" lines in shares commented out
   # (SAMBA_ADMIN_USERS_KEEP=yes keeps them). From the README: SAMBA_ENCRYPT ("smb encrypt", e.g. required),
-  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users).
+  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users),
+  # SAMBA_HOSTS_ALLOW ("hosts allow" in [global]: the only networks smbd answers).
   smb_bad_progs() { # programs named on smbd exec lines that no package installed, one per line
     awk 'BEGIN{IGNORECASE=1} /^[ \t]*[#;]/ {next}
          { k = tolower($0); sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k) }
@@ -704,13 +709,14 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   smb_fix_stream() { # file "guest shares" -> stdout
     local bad dc=0; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "; smb_is_dc "$1" && dc=1
     awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" -v encrypt="${SAMBA_ENCRYPT:-}" \
-        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" '
+        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" -v hallow="${SAMBA_HOSTS_ALLOW:-}" '
       BEGIN { nv = split(vusers, va, "\n"); for (i = 1; i <= nv; i++) { j = index(va[i], "="); if (j) vu[tolower(substr(va[i], 1, j - 1))] = substr(va[i], j + 1) } }
       function low(x) { return tolower(x) }
       function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra && !dc) print "   restrict anonymous = 2"
                                                                if (signing != "" && !seen_sg) print "   server signing = " signing
                                                                if (encrypt != "" && !seen_en) print "   smb encrypt = " encrypt
                                                                if (!seen_np) print "   null passwords = no"
+                                                               if (hallow != "" && !seen_ha) print "   hosts allow = " hallow
                                                                if (low(ushares) == "no" && !seen_us) print "   usershare max shares = 0"
                                                                done_g = 1 } }
       function sec_end() { global_end(); if (s != "" && s != "global" && (s in vu) && !seen_vu) print "   valid users = " vu[s]; seen_vu = 0 }
@@ -722,6 +728,10 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         gsub(/[ \t]+/, " ", k)
         if (k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/) {
           p = v; if (match(p, /\/[^ \t;"\047%]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { print "# disabled by cp scripts (program from no package): " $0; next } }
+        # "magic script" runs any file a client uploads under that name, as that user: never wanted on a file share.
+        if (k == "magic script" && v != "") { print "# disabled by cp scripts (runs files uploaded to the share): " $0; next }
+        # The guest account is whom anonymous users become; root (or uid 0) makes every guest root.
+        if (s == "global" && k == "guest account" && (low(v) == "root" || v == "0")) { print ind "guest account = nobody"; next }
         if (k == "wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "wide links = no"; next }
         if (k == "allow insecure wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "allow insecure wide links = no"; next }
         if (s == "global" && k == "null passwords") { seen_np = 1; if (low(v) ~ /^(yes|true|1)$/) { print ind "null passwords = no"; next } }
@@ -732,6 +742,7 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
         if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
         if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && !dc && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
+        if (s == "global" && (k == "hosts allow" || k == "allow hosts")) { seen_ha = 1; if (hallow != "" && v != hallow) { print ind "hosts allow = " hallow; next } }
         if (s == "global" && k == "server signing") { seen_sg = 1; if (signing != "" && low(v) != low(signing)) { print ind "server signing = " signing; next } }
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).

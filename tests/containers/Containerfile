@@ -1,4 +1,4 @@
 # The throwaway container tests/run-tests.sh runs in: a plain Debian or Ubuntu with the tools the scripts expect.
 ARG BASE=docker.io/library/debian:12
 FROM $BASE
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils cron acl e2fsprogs libcap2-bin kmod bzip2 xz-utils zstd vsftpd rsync dconf-cli chrony xrdp rsyslog logrotate tinyproxy apt-cacher-ng openssh-server >/dev/null
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils cron acl e2fsprogs libcap2-bin kmod bzip2 xz-utils zstd vsftpd rsync dconf-cli chrony xrdp rsyslog logrotate tinyproxy apt-cacher-ng minidlna openssh-server >/dev/null

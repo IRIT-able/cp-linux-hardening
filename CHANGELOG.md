@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- MiniDLNA (MINIDLNA_FIX, default yes): wide_links=no, user=minidlna instead of root, and with MINIDLNA_MEDIA_DIRS only the README's media folders; restarted, and the old file put back if the service does not come back. minidlna.conf loses others-write.
+- Samba: "magic script" lines are commented out (smbd runs any uploaded file of that name), a [global] guest account of root goes back to nobody, and SAMBA_HOSTS_ALLOW sets "hosts allow" in [global] from the README. testparm still checks the result.
+- Firefox: the policy file also sets HttpsOnlyMode "enabled" (pages load over HTTPS when the site offers it); FIREFOX_HTTPS_ONLY="no" leaves it out.
 - Audit mode: reading a user's dconf settings (screen lock, idle time) no longer leaves a ~/.cache/dconf folder in that home; recon.sh --deep and 110-apps-desktop.sh --audit change nothing again.
 - Forensics: five more kinds of question (when a fish-history command ran, a file taken through apt-cacher-ng's published folder, the apt-cacher-ng upstream that is not an official mirror, the account whose own crontab relaunches a listener, the extra folder in ld.so.conf), and the apt history solver finds an install with signature checks switched off on the command line.
 - APT (PERSIST_FIX): apt.conf settings that turn signature checks off for every source (APT::Get::AllowUnauthenticated, Acquire::AllowInsecureRepositories, AllowDowngradeToInsecureRepositories, AllowWeakRepositories set to true) are commented out.

@@ -141,6 +141,34 @@ if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
   m=$(stat -c %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
 fi
 
+section "MiniDLNA settings (MINIDLNA_FIX)"
+# minidlna_stream in lib/common.sh has the rules: no wide_links, never root, only the README's media folders
+# (MINIDLNA_MEDIA_DIRS). The service is restarted; if it does not come back, the old file is put back.
+mdf=/etc/minidlna.conf
+if [[ -f $mdf ]]; then
+  [[ ${#MINIDLNA_MEDIA_DIRS[@]} -eq 0 ]] && grep -Eq '^[[:space:]]*media_dir[[:space:]]*=' "$mdf" &&
+    info "MINIDLNA_MEDIA_DIRS is not set - if the README names the folders MiniDLNA may serve, set it: $(grep -E '^[[:space:]]*media_dir' "$mdf" | tr '\n' ' ')"
+  if cmp -s <(minidlna_stream "$mdf") "$mdf"; then ok "minidlna: no wide_links, not root, media folders as the README says"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$mdf") <(minidlna_stream "$mdf" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "minidlna: ${l#< }"; done
+    md_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$mdf" "$b"
+      edit_file_with "$mdf" minidlna_stream "$mdf" || { rm -f "$b"; return 1; }
+      systemctl try-restart minidlna 2>/dev/null || true; sleep 2
+      if systemctl is-enabled minidlna >/dev/null 2>&1 && ! systemctl is-active --quiet minidlna; then
+        cp -a "$b" "$mdf"; rm -f "$b"; systemctl restart minidlna 2>/dev/null
+        echo "minidlna did not start with the new settings - old file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${MINIDLNA_FIX:-yes} == [Nn][Oo] ]]; then report "minidlna settings left (MINIDLNA_FIX=no)"
+    elif forensics_gate "edit $mdf"; then fix "minidlna settings in $mdf (restarted; put back if it does not start)" md_fix; fi
+  fi
+  m=$(stat -c %a "$mdf"); (( 8#$m & 8#022 )) && fix "chmod go-w $mdf (was $m)" chmod go-w "$mdf"
+  [[ -f /etc/default/minidlna ]] && grep -Eq '^[[:space:]]*USER="?root"?[[:space:]]*$' /etc/default/minidlna &&
+    fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
+fi
+
 section "apt-cacher-ng settings (ACNG_FIX)"
 # acng_stream / acng_backends_stream in lib/common.sh have the rules (no tunnels, only its own documentation published,
 # only Debian mirrors upstream). security.conf holds the admin password, so only apt-cacher-ng and root may read it.

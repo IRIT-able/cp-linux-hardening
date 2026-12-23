@@ -97,6 +97,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_KEYS_FIX` / `SSH_KEYS_KEEP` | `"yes"` / `()` | README says named users log in with SSH keys: list them in `SSH_KEYS_KEEP` |
 | `UFW_PRUNE` | `"yes"` | README needs open ports that are not in `UFW_ALLOW` |
 | `SCREEN_LOCK_FIX`, `FIREFOX_POLICY`, `NGINX_HARDEN` | `"yes"` | README says the desktop lock settings, Firefox policy or nginx config must stay as they are |
+| `FIREFOX_HTTPS_ONLY` | `"yes"` | Firefox policy HttpsOnlyMode "enabled"; README's own web pages are plain HTTP: `"no"` |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `ADMIN_ONLY_GROUPS` | `(adm lpadmin)` | README gives a non-admin one of these groups |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE` | `"yes"` | - |
@@ -108,6 +109,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SAMBA_ENCRYPT` / `SAMBA_SIGNING` | `""` | README gives "smb encrypt" (e.g. `"required"`) / "server signing" (e.g. `"mandatory"`) |
 | `SAMBA_USERSHARES` | `""` | README says users may not create shares of their own (`"no"`) |
 | `SAMBA_VALID_USERS` | `()` | README names who may use a share: `("share=@group")` |
+| `SAMBA_HOSTS_ALLOW` | `""` | README says Samba only answers some networks: their "hosts allow" value, e.g. `"10.20.0.0/24"` |
 | `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
@@ -146,6 +148,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ACNG_FIX` | `"yes"` | apt-cacher-ng: PassThroughPattern lines off, LocalDirs keeps only its own documentation, Remap-debrep and backends_debian keep only debian.org mirrors, security.conf 600; restarted, and put back if it does not start |
 | `ACNG_PASSTHROUGH_KEEP` | `"no"` | README lets apt-cacher-ng tunnel connections to other hosts: `"yes"` |
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
+| `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
+| `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
 | `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
 | `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
 | `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |
