@@ -1213,6 +1213,161 @@ def s_device_perm(q):
     return clean, f"device permissions opened: {sorted(set(devs))[:6]}"
 
 
+def s_prosody_store_link(q):
+    """A link in a message Prosody keeps in its data store (offline messages, archives): /var/lib/prosody/<host with
+    dots as %2e>/offline/*.list|*.dat. The host of the link, or the whole URL when asked."""
+    files = []
+    for d in ["/var/lib/prosody", "/var/db/prosody", "/usr/local/var/lib/prosody"]:
+        files += [f for f in glob.glob(d + "/**/*", recursive=True) if os.path.isfile(f)]
+    if re.search(r"\boffline\b|undelivered|while .{0,20}away|was offline", q, re.I):
+        files = [f for f in files if "/offline/" in f] or files
+    urls = []
+    for f in files:
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        t = t.replace("&amp;", "&")
+        urls += re.findall(r"https?://[^\s\"'<>\\\]]+", t)
+    if not urls:
+        return [], f"no link in {len(files)} Prosody store file(s)"
+    if re.search(r"\b(URL|full address|link itself)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted(set(urls)), f"links in Prosody's store: {urls[:4]}"
+    hosts = sorted({urllib.parse.urlparse(u).hostname for u in urls if urllib.parse.urlparse(u).hostname})
+    return hosts, f"links in Prosody's store: {urls[:4]}"
+
+
+def xmpp_accounts(homes):
+    """(jid, server, file) for chat accounts in XMPP clients: Pidgin accounts.xml, Gajim, Psi+, Dino, Profanity."""
+    out = []
+    for h in homes:
+        f = h + "/.purple/accounts.xml"
+        if os.path.isfile(f):
+            t = open(f, errors="replace").read()
+            for acc in re.findall(r"<account>(.*?)</account>", t, re.S):
+                if "prpl-jabber" not in acc and "xmpp" not in acc.lower():
+                    continue
+                m = re.search(r"<name>([^<]+)</name>", acc)
+                cs = re.search(r"<setting name=['\"]connect_server['\"][^>]*>([^<]+)<", acc)
+                if m:
+                    jid = m.group(1).split("/")[0]
+                    out.append((jid, (cs.group(1) if cs else jid.split("@")[-1]).strip(), f))
+        for f in glob.glob(h + "/.config/gajim/*.ini") + glob.glob(h + "/.config/gajim/config") + glob.glob(h + "/.local/share/gajim/*.ini") + \
+                 glob.glob(h + "/.local/share/profanity/accounts") + glob.glob(h + "/.config/psi*/profiles/*/accounts.xml"):
+            t = open(f, errors="replace").read()
+            for m in re.finditer(r"\b(?:jid|name)\s*[=>]\s*([\w.+-]+@[\w.-]+\.[a-z]{2,})", t, re.I):
+                out.append((m.group(1), m.group(1).split("@")[1], f))
+            for m in re.finditer(r"\b(?:hostname|server|custom_host|host)\s*[=>]\s*([\w.-]+\.[a-z]{2,})", t, re.I):
+                out.append(("", m.group(1), f))
+    return out
+
+
+def s_xmpp_account_server(q):
+    """The server of a chat (XMPP) account in the named account's client; "outside"/"second" -> not the usual domain."""
+    homes = named_homes(q) or home_dirs()
+    accs = xmpp_accounts(homes)
+    if not accs:
+        return [], "no XMPP account in a chat client's settings"
+    servers = sorted({sv.lower() for _, sv, _ in accs})
+    if len(servers) > 1 and re.search(r"\b(second|another|other|outside|external|not the)\b", q, re.I):
+        reg = lambda x: ".".join(x.split(".")[-2:])
+        local = collections.Counter(reg(sv) for sv in servers)
+        for f in glob.glob("/etc/prosody/conf.d/*.lua") + glob.glob("/etc/prosody/prosody.cfg.lua") + glob.glob("/etc/ejabberd/*.yml"):
+            for vh in re.findall(r"VirtualHost\s+[\"']([^\"']+)[\"']", open(f, errors="replace").read()):
+                local[reg(vh.lower())] += 10
+        top = local.most_common(1)[0][0]
+        servers = [sv for sv in servers if reg(sv) != top] or servers
+    return servers, f"XMPP accounts: {[(j, sv) for j, sv, _ in accs][:6]}"
+
+
+def s_nm_pac_host(q):
+    """The host serving the proxy auto-config script (pac-url) of a saved NetworkManager connection (Wi-Fi first)."""
+    hits = []
+    for f in glob.glob("/etc/NetworkManager/system-connections/*") + glob.glob("/run/NetworkManager/system-connections/*"):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        m = re.search(r"^\s*pac-url\s*=\s*(\S+)", t, re.M)
+        if m:
+            hits.append((bool(re.search(r"^\s*type\s*=\s*(wifi|802-11-wireless)", t, re.M)), m.group(1), f))
+    if re.search(r"\bwi-?fi|wireless\b", q, re.I):
+        hits = [h for h in hits if h[0]] or hits
+    if not hits:
+        return [], "no saved connection with a pac-url"
+    if re.search(r"\b(URL|address of the script)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted({u for _, u, _ in hits}), f"pac-url: {[u for _, u, _ in hits]}"
+    return sorted({urllib.parse.urlparse(u).hostname or u for _, u, _ in hits}), f"pac-url: {[u for _, u, _ in hits]}"
+
+
+def s_bookmark_remote(q):
+    """A file manager sidebar bookmark to another machine (~/.config/gtk-3.0/bookmarks, ~/.gtk-bookmarks):
+    the account it logs in with, its host, or the whole location, as the question asks."""
+    homes = named_homes(q) or home_dirs()
+    locs = []
+    for h in homes:
+        for f in [h + "/.config/gtk-3.0/bookmarks", h + "/.gtk-bookmarks", h + "/.config/gtk-4.0/bookmarks", h + "/.local/share/user-places.xbel"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                locs += re.findall(r"\b((?:sftp|ssh|smb|ftp|ftps|dav|davs|nfs|afp)://[^\s\"<>]+)", t)
+    if not locs:
+        return [], "no bookmark to another machine"
+    parsed = [urllib.parse.urlparse(u) for u in locs]
+    if re.search(r"\b(account|user ?name|log(s)? in (with|as))\b", q, re.I):
+        return sorted({unquote(p.username) for p in parsed if p.username}), f"remote bookmarks: {locs[:4]}"
+    if re.search(r"\b(host|machine|server)\b", q, re.I) and not re.search(r"\bfolder|path\b", q, re.I):
+        return sorted({p.hostname for p in parsed if p.hostname}), f"remote bookmarks: {locs[:4]}"
+    return sorted(set(locs)), f"remote bookmarks: {locs[:4]}"
+
+
+def s_flatpak_remote_url(q):
+    """A Flatpak source besides Flathub: .flatpakrepo files (Url=) in /etc/flatpak/remotes.d, users' downloads and
+    homes, and remotes in /var/lib/flatpak/repo/config and ~/.local/share/flatpak/repo/config."""
+    urls = []
+    files = glob.glob("/etc/flatpak/remotes.d/*") + glob.glob("/usr/share/flatpak/remotes.d/*")
+    for h in home_dirs():
+        files += glob.glob(h + "/**/*.flatpakrepo", recursive=True)[:50]
+    files += glob.glob("/opt/**/*.flatpakrepo", recursive=True)[:20] + glob.glob("/srv/**/*.flatpakrepo", recursive=True)[:20]
+    for f in files:
+        try:
+            urls += re.findall(r"^\s*Url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+        except OSError:
+            pass
+    for f in ["/var/lib/flatpak/repo/config"] + [h + "/.local/share/flatpak/repo/config" for h in home_dirs()]:
+        if os.path.isfile(f):
+            urls += re.findall(r"^\s*url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+    urls = [u for u in urls if "flathub.org" not in u and "dl.flathub" not in u]
+    if re.search(r"\.flatpakrepo\b", q):
+        fr = []
+        for f in files:
+            if f.endswith(".flatpakrepo") or "/remotes.d/" in f:
+                try:
+                    fr += re.findall(r"^\s*Url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+                except OSError:
+                    pass
+        urls = [u for u in fr if "flathub" not in u] or urls
+    return sorted(set(urls)), f"non-Flathub Flatpak sources: {sorted(set(urls))[:4]}"
+
+
+def s_screensaver_nopass(q):
+    """The account a screensaver's PAM file lets unlock without a password: pam_succeed_if user = X (or user in A:B),
+    pam_listfile allow, or pam_permit for one user, in /etc/pam.d/*screensaver* / *lock*."""
+    names = []
+    for f in glob.glob("/etc/pam.d/*screensaver*") + glob.glob("/etc/pam.d/*lock*") + glob.glob("/etc/pam.d/*-unlock*"):
+        for l in open(f, errors="replace").read().splitlines():
+            if l.lstrip().startswith("#") or not re.match(r"\s*auth\b", l):
+                continue
+            if re.search(r"\bsufficient\b|\[success=done[^\]]*\]", l) and "pam_succeed_if" in l:
+                m = re.search(r"\buser\s+(?:=|eq)\s+(\S+)", l) or re.search(r"\buser\s+in\s+(\S+)", l)
+                if m:
+                    names += m.group(1).split(":")
+            if "pam_listfile" in l and "sense=allow" in l and re.search(r"\bsufficient\b", l):
+                m = re.search(r"\bfile=(\S+)", l)
+                if m and os.path.isfile(m.group(1)):
+                    names += [x.strip() for x in open(m.group(1), errors="replace").read().split() if x.strip()]
+    return sorted(set(names)), f"screensaver PAM lets in without a password: {sorted(set(names))}" if names else "no screensaver PAM rule lets an account in without a password"
+
+
 def minidlna_conf_lines():
     """Active lines of minidlna.conf (Debian /etc/minidlna.conf, FreeBSD /usr/local/etc/minidlna.conf)."""
     out = []
@@ -5444,6 +5599,12 @@ KINDS = [
     (r"\bcalendar\b.{0,240}\b(e-?mail|address|invited|invites|attendee|organi[sz]er)\b|\.ics\b.{0,200}\b(e-?mail|address)", s_ics_attendee),
     (r"\balternatives\b", s_alternatives_target),
     (r"\bsieve\b", s_sieve_redirect),
+    (r"\bprosody\b.{0,240}\b(message|link)\b", s_prosody_store_link),
+    (r"\b(chat|xmpp|jabber|pidgin|gajim)\b.{0,200}\b(account|signs? in|logs? in)\b.{0,200}\b(server|domain|host)\b", s_xmpp_account_server),
+    (r"\b(proxy auto-?config|automatic proxy|pac(-| )?(url|file|script)|wpad)\b", s_nm_pac_host),
+    (r"\b(sidebar|bookmark|places)\b.{0,200}\b(another machine|other machine|remote|network folder|server)\b", s_bookmark_remote),
+    (r"\bflatpak\b.{0,200}\b(source|remote|repo(sitory)?|\.flatpakrepo)\b", s_flatpak_remote_url),
+    (r"\b(screensaver|screen ?lock(er|ing)?|lock screen)\b.{0,200}\b(without (typing |entering |a )?(a )?password|no password)", s_screensaver_nopass),
     (r"\bpw\b.{0,80}\blog\b|/var/log/userlog|\buserlog\b", s_pw_userlog),
     (r"\b(mail|imap|dovecot|pop3?) log\b.{0,200}\bpassword\b|\blog\b.{0,160}\brecorded a password\b|\bpassword\b.{0,80}\b(written|recorded|logged) (in|into) (the|a) (mail )?log", s_log_password_account),
     (r"\bdovecot\b.{0,200}\b(pulls in|includes?|reads|loads)\b.{0,120}\b(settings|config(uration)?) file", s_dovecot_include),

@@ -1786,5 +1786,55 @@ eq("device opened to every user by devfs.conf", ("s_device_perm", ["bpf"]), solv
 restore()
 fa.named_homes, fa.home_dirs = real_named, real_homes
 
+# --- Prosody's store, XMPP client accounts, a PAC host, sidebar bookmarks, Flatpak sources, screensaver PAM
+real_named, real_homes = fa.named_homes, fa.home_dirs
+os.makedirs(d + "/pros/ferry%2eqa%2elan/offline")
+open(d + "/pros/ferry%2eqa%2elan/offline/ines.list", "w").write(
+    'return {{"key"="value", attr={["from"]="desk@ferry.qa.lan"}, [1]={name="body"; "Pick-up moved: https://pickup-notes.saltrow-cabs.example/j?id=7"}}};\n')
+redirect("/var/lib/prosody", d + "/pros")
+eq("link in Prosody's offline store", ("s_prosody_store_link", ["pickup-notes.saltrow-cabs.example"]), solve(
+    "Prosody still holds a message it could not deliver to a user who was away. Folder names encode dots. To which web "
+    "host does its link lead? ( EXAMPLE: www.example.org )"))
+restore()
+os.makedirs(d + "/hm4/arlo/.purple")
+open(d + "/hm4/arlo/.purple/accounts.xml", "w").write(
+    "<?xml version='1.0'?><account><account><protocol>prpl-jabber</protocol><name>arlo@chat.ferry.qa.lan/desk</name></account>"
+    "<account><protocol>prpl-jabber</protocol><name>arlo.k@talk.brineworks-im.example/phone</name></account></account>")
+fa.named_homes = lambda q: [d + "/hm4/arlo"] if "arlo" in q else []
+eq("second XMPP account's server", ("s_xmpp_account_server", ["talk.brineworks-im.example"]), solve(
+    "arlo's chat client logs in to another Jabber account on a server that does not belong to the firm. Which server? "
+    "( EXAMPLE: xmpp.example.net )"))
+fa.named_homes = real_named
+os.makedirs(d + "/nm2")
+open(d + "/nm2/Harbour-Guest.nmconnection", "w").write("[connection]\nid=Harbour-Guest\ntype=wifi\n[proxy]\nmethod=1\npac-url=http://autoconf.netherby-proxy.example/proxy.pac\n")
+open(d + "/nm2/Wired.nmconnection", "w").write("[connection]\nid=Wired\ntype=ethernet\n")
+redirect("/etc/NetworkManager/system-connections", d + "/nm2")
+eq("PAC host of a saved Wi-Fi connection", ("s_nm_pac_host", ["autoconf.netherby-proxy.example"]), solve(
+    "A stored wireless network on this computer sends browsing through a proxy auto-config file. What host provides it? "
+    "( EXAMPLE: proxy.example.org )"))
+restore()
+os.makedirs(d + "/hm4/briony/.config/gtk-3.0")
+open(d + "/hm4/briony/.config/gtk-3.0/bookmarks", "w").write("file:///home/briony/Documents\nsftp://svc_copy@10.31.4.9/srv/share Share\n")
+fa.named_homes = lambda q: [d + "/hm4/briony"] if "briony" in q else []
+eq("sidebar bookmark login name", ("s_bookmark_remote", ["svc_copy"]), solve(
+    "In briony's file manager the sidebar has a bookmark for a folder on a remote server. With which user name does it "
+    "connect? ( EXAMPLE: someone )"))
+fa.named_homes = real_named
+os.makedirs(d + "/fp2")
+open(d + "/fp2/extra.flatpakrepo", "w").write("[Flatpak Repo]\nTitle=Extras\nUrl=https://apps.quayside-mirror.example/flatpak/\nGPGKey=\n")
+open(d + "/fp2/flathub.flatpakrepo", "w").write("[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\n")
+redirect("/etc/flatpak/remotes.d", d + "/fp2")
+fa.home_dirs = lambda: []
+eq("non-Flathub Flatpak source", ("s_flatpak_remote_url", ["https://apps.quayside-mirror.example/flatpak/"]), solve(
+    "Apart from Flathub, a .flatpakrepo file gives Flatpak another place to get applications. What is its URL? "
+    "( EXAMPLE: https://flatpak.example.org/repo/ )"))
+restore(); fa.home_dirs = real_homes
+os.makedirs(d + "/pam2")
+open(d + "/pam2/mate-screensaver", "w").write("auth [success=done default=ignore] pam_succeed_if.so user = locum2 quiet\n@include common-auth\n")
+redirect("/etc/pam.d", d + "/pam2")
+eq("account that unlocks the screensaver without a password", ("s_screensaver_nopass", ["locum2"]), solve(
+    "The MATE screen locker has a PAM line that lets a single user through without a password. Name that user. ( EXAMPLE: someone )"))
+restore()
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
