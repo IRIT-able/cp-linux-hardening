@@ -694,5 +694,47 @@ eq("mqtt bridge address", ("s_mqtt_bridge_address", ["203.0.113.58"]), solve(
     "Mosquitto has a bridge set up to a remote host. What is the host's IP? ( EXAMPLE: 198.51.100.9 )"))
 restore()
 
+
+# --- a tr(1) ROT13 command in a history, and the option the question asks for (an SNMP community)
+import codecs
+real_h = fa.history_lines
+enc = codecs.encode("snmpwalk -v2c -c lanternfish 10.9.8.7 system", "rot13")
+fa.history_lines = lambda: [("/home/bevan/.bash_history", "ls /etc/snmp"),
+                            ("/home/bevan/.bash_history", f"echo '{enc}' | tr 'A-Za-z' 'N-ZA-Mn-za-m' | bash")]
+eq("tr rot13 community", ("s_history_decode", ["lanternfish"]), solve(
+    "A line in bevan's bash history pipes rot13 text through tr and runs it. What community did the walk use?"))
+fa.history_lines = real_h
+
+# --- a URL in a tagged log message, when the question asks for the host
+real_all, real_j = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: "Mar  2 21:04:10 deck lightboard[311]: cue feed moved to rtsp://cues.shadow-rig.example:554/main\n"
+fa.journal = lambda args="": ""
+eq("tag message host", ("s_syslog_tag", ["cues.shadow-rig.example"]), solve(
+    "Messages tagged lightboard mention the cue feed being moved. Which host did it move to? ( EXAMPLE: example.org )"))
+
+# --- an outside address in one program's system-log lines (local network: the /24 of most peers)
+fa.all_logs = lambda names, rotated_only=False: (
+    "Mar  3 06:00:01 deck gaugemon[77]: poll from 10.4.4.20 ok\n"
+    "Mar  3 06:00:05 deck gaugemon[77]: poll from 10.4.4.21 ok\n"
+    "Mar  3 23:10:44 deck gaugemon[77]: poll from 203.0.113.99 ok\n"
+    "Mar  3 23:10:45 deck gaugemon[77]: write from 203.0.113.99 refused\n"
+    "Mar  3 23:11:00 deck sshd[90]: Accepted password for x from 198.51.100.5 port 2\n")
+eq("program log outside address", ("s_program_log_outside_ip", ["203.0.113.99"]), solve(
+    "In the rotated syslog, gaugemon answers polls from a machine outside the plant network. Give its IP."))
+fa.all_logs, fa.journal = real_all, real_j
+
+# --- browser titles kept only in the write-ahead log
+os.makedirs(d + "/home/nessa/.mozilla/firefox/q1.default")
+dbp = d + "/home/nessa/.mozilla/firefox/q1.default/places.sqlite"
+con = sqlite3.connect(dbp); con.execute("pragma journal_mode=wal"); con.execute("pragma wal_autocheckpoint=0")
+con.execute("create table moz_places (id integer primary key, url text, title text)")
+con.executemany("insert into moz_places (url, title) values (?, ?)", [("https://ferry-times.example/", "Ferry sailings"),
+                ("https://drop.quietbin.example/x9", "Lighthouse keepers rota and mobile numbers")])
+con.commit()
+fa.home_dirs = lambda: [d + "/home/nessa"]
+eq("browser site from WAL titles", ("s_browser_site", ["drop.quietbin.example"]), solve(
+    "nessa's Firefox history: on which site did the keepers' mobile numbers end up? ( EXAMPLE: example.com )"))
+con.close(); fa.home_dirs = real_homes
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

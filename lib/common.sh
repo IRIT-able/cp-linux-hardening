@@ -42,7 +42,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -134,6 +134,25 @@ authorize_new_users() {
     if [[ ${e#*:} == admin ]]; then in_list "$u" "${AUTHORIZED_ADMINS[@]}" || AUTHORIZED_ADMINS+=("$u")
     elif ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; then AUTHORIZED_USERS+=("$u"); fi
   done
+}
+
+# edit_file_with FILE FUNCTION ARGS...: FUNCTION prints the new content of FILE; written in place (backed up first).
+edit_file_with() {
+  local f=$1 t rc; shift; t=$(mktemp) || return 1
+  "$@" >"$t" || { rm -f "$t"; return 1; }
+  backup_file "$f"; cat "$t" >"$f"; rc=$?; rm -f "$t"; return $rc
+}
+# snmpd.conf: read-write access lines (rwcommunity, rwcommunity6, rwuser) as read-only ones, the rest unchanged.
+snmp_rw_to_ro_stream() { sed -E 's/^([[:space:]]*)rw(community6?|user)([[:space:]])/\1ro\2\3/' "$1"; }
+# snmpd.conf lines that make snmpd run a program (extend, extendfix, exec, sh, pass, pass_persist): "lineno<TAB>path".
+snmp_prog_lines() {
+  awk '/^[[:space:]]*#/ {next}
+       $1 ~ /^(extend|extendfix|exec|sh|pass|pass_persist)$/ { for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } }' "$1"
+}
+# FILE LINENO... -> FILE with those lines commented out.
+lines_comment_stream() {
+  local f=$1; shift
+  awk -v L=" $* " 'index(L, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$f"
 }
 
 load_config() {

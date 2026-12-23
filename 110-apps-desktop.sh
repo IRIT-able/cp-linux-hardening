@@ -126,9 +126,11 @@ fi
 section "Screen lock (GNOME and Cinnamon)"
 # A system dconf database with locked keys: the lock wins over each user's own value (a planted lock-enabled=false
 # in a user's database was scored), and dconf/gsettings read as that user then return true. No session bus needed.
-# Option SCREEN_LOCK_FIX.
+# disable-lock-screen=false too: a planted lockdown key otherwise lets anyone switch the lock off (scored on a
+# practice image). Option SCREEN_LOCK_FIX.
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
-         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay)
+         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay
+         /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -136,7 +138,9 @@ screen_lock() {
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
-    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' >/etc/dconf/db/local.d/00-cp-screenlock
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
+    '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
   dconf update
 }
@@ -533,6 +537,53 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
     else fix "samba: $ch line(s): SMB1 off, guest access off except ${SAMBA_GUEST_SHARES[*]:-none}, masks without others-write; testparm-checked" smb_fix; fi
   fi
   (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
+fi
+
+section "SNMP agent (snmpd)"
+# A monitor that only reads values needs no write access, and snmpd must not run programs for whoever queries it
+# (extend/exec/pass lines run as the snmpd user, a planted program as root on older setups). Read-write community
+# and user lines become read-only (the monitor may poll with that same community); extend/exec/pass lines that run a
+# program from no package are commented out; the files get mode 600 (they hold the community strings). snmpd is
+# restarted and must come back, or the old files are put back. Options SNMP_HARDEN, SNMP_WRITE="yes" (README: an
+# SNMP manager must change settings: rw lines stay).
+SNF=(); for f in /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.d/*.conf; do [[ -f $f ]] && SNF+=("$f"); done
+if (( ${#SNF[@]} == 0 )); then info "no snmpd.conf - skipped"
+else
+  sn_todo=()
+  for f in "${SNF[@]}"; do
+    is_protected_path "$f" && continue
+    [[ ${SNMP_WRITE,,} != yes ]] && grep -Eq '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" &&
+      { sn_todo+=("rw:$f"); report "$f gives write access: $(grep -E '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" | awk '{print $1, $3, $4}' | paste -sd';')"; }
+    nl=()
+    while IFS=$'\t' read -r n prog; do
+      is_pkg_file "$prog" && continue
+      is_protected_path "$prog" && continue
+      nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
+    done < <(snmp_prog_lines "$f")
+    (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
+    m=$(stat -c %a "$f"); (( 8#$m & 8#077 )) && sn_todo+=("mode:$f")
+  done
+  snmp_apply() {
+    local t k f rest
+    for t in "${sn_todo[@]}"; do
+      k=${t%%:*}; rest=${t#*:}; f=${rest%%:*}
+      backup_file "$f"
+      case $k in
+        rw) edit_file_with "$f" snmp_rw_to_ro_stream "$f" || return 1 ;;
+        prog) # shellcheck disable=SC2086
+              edit_file_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
+        mode) chmod 600 "$f" || return 1 ;;
+      esac
+    done
+    systemctl restart snmpd 2>/dev/null; sleep 1
+    if ! systemctl is-active --quiet snmpd; then
+      for t in "${sn_todo[@]}"; do rest=${t#*:}; f=${rest%%:*}; [[ -f $CP_BACKUP$f ]] && cp -a "$CP_BACKUP$f" "$f"; done
+      systemctl restart snmpd 2>/dev/null; echo "snmpd did not come back; the old files were put back"; return 1
+    fi
+  }
+  if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
+  elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
+  else fix "snmpd: write access read-only, programs from no package off, files mode 600 (restart; rolled back if snmpd does not come back)" snmp_apply; fi
 fi
 
 section "Application settings files the README names (APP_CONF_FILES)"
