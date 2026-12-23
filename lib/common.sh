@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; RADICALE_RIGHTS="owner_only"; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -551,6 +551,86 @@ radicale_stream() {
     s == "headers" && kl ~ /^access-control-allow-/ { print "# disabled by cp scripts (other sites may read the calendars): " $0; next }
     { print }
     END { sec_end() }' "$1"
+}
+
+# Dovecot hardening, shared by Linux (/etc/dovecot) and FreeBSD (/usr/local/etc/dovecot).
+# dovecot_harden DIR RESTART-CMD ACTIVE-CMD. With doveconf -h as the judge:
+#   no password over an unencrypted connection (disable_plaintext_auth = yes; 2.4: auth_allow_cleartext = no),
+#   ssl = required, no passwords in the logs (auth_verbose_passwords / auth_debug_passwords = no), no network trusted
+#   to skip those rules (login_trusted_networks empty), no anonymous mechanism, first_valid_uid at least 1000 (system
+#   accounts cannot read mail), and protocols as the README says (DOVECOT_PROTOCOLS, e.g. "imap"; "" leaves it).
+# A setting is changed where it is set (every file under DIR), else added to conf.d/99-cp-hardening.conf (or the
+# main file when there is no conf.d); doveconf must show the new values and the service must restart, or DIR is
+# restored. Also: !include / !include_try lines that read a hidden file or one outside DIR are commented out, and
+# the TLS private key (ssl_key = <file) is made root's, mode 600.
+dovecot_harden() {
+  local dir=$1 restart=$2 active=$3 dv_ver dv_plain dv_plain_want kv k want cur todo=() f inc
+  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
+  dv_plain=disable_plaintext_auth; dv_plain_want=yes
+  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
+  local mech; mech=$(doveconf -h auth_mechanisms 2>/dev/null)
+  local mech_want; mech_want=$(tr ' ' '\n' <<<"$mech" | grep -viE '^(anonymous)?$' | paste -sd' ' -); [[ -n $mech_want ]] || mech_want=plain
+  local uid; uid=$(doveconf -h first_valid_uid 2>/dev/null)
+  local list=("$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no" "login_trusted_networks=")
+  [[ " ${mech,,} " == *" anonymous "* ]] && list+=("auth_mechanisms=$mech_want")
+  [[ $uid =~ ^[0-9]+$ ]] && (( uid < 1000 )) && list+=("first_valid_uid=1000")
+  [[ -n ${DOVECOT_PROTOCOLS:-} ]] && list+=("protocols=$DOVECOT_PROTOCOLS")
+  for kv in "${list[@]}"; do
+    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+    case $k in
+      auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;;
+      ssl) [[ $cur == required ]] && continue ;;
+      *) [[ $cur == "$want" ]] && continue ;;
+    esac
+    report "dovecot $k = ${cur:-unset} (want ${want:-empty})"; todo+=("$kv")
+  done
+  # !include lines that read a file outside the config folder, or a hidden one, are not Dovecot's own layout.
+  local incs=()
+  while IFS= read -r f; do
+    while IFS= read -r inc; do
+      local tgt=${inc#*!include}; tgt=${tgt#_try}; tgt=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/' <<<"$tgt")
+      [[ $tgt == /* ]] || tgt=$(dirname "$f")/$tgt
+      case $tgt in "$dir"/*|/usr/share/dovecot/*|/usr/local/share/dovecot/*) [[ $(basename "$tgt") == .* || $tgt == */.*/* ]] || continue ;; esac
+      incs+=("$f"); report "dovecot: $f reads another settings file: ${inc#*:}"
+    done < <(grep -nE '^[[:space:]]*!include(_try)?[[:space:]]' "$f")
+  done < <(find "$dir" -type f \( -name '*.conf' -o -name '*.conf.ext' -o -name '*.ext' \) 2>/dev/null)
+  if (( ${#todo[@]} == 0 && ${#incs[@]} == 0 )); then ok "dovecot: TLS required, no plaintext or logged passwords, no trusted networks, no anonymous logins, no stray includes"
+  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
+    dv_apply() {
+      local bak kv k v f hit extra; bak=$(mktemp -d) || return 1
+      extra=$dir/conf.d/99-cp-hardening.conf; [[ -d $dir/conf.d ]] || extra=$dir/dovecot.conf
+      tar -C / -cf "$bak/dv.tar" "${dir#/}" 2>/dev/null
+      for f in "${incs[@]}"; do
+        backup_file "$f"
+        awk -v d="$dir" '/^[ \t]*!include(_try)?[ \t]/ { t = $0; sub(/^[ \t]*!include(_try)?[ \t]+/, "", t); gsub(/"/, "", t)
+               if (t !~ /^\//) { n = FILENAME; sub(/\/[^\/]*$/, "", n); t = n "/" t }
+               if ((index(t, d "/") != 1 && t !~ /^\/usr(\/local)?\/share\/dovecot\//) || t ~ /\/\.[^\/]+$/ || t ~ /\/\.[^\/]+\//) { print "# disabled by cp scripts (reads a stray settings file): " $0; next } }
+             { print }' "$f" >"$bak/inc" && cat "$bak/inc" >"$f"
+      done
+      for kv in "${todo[@]}"; do
+        k=${kv%%=*}; v=${kv#*=}; hit=0
+        while read -r f; do backup_file "$f"; sed -Ei "s|^([[:space:]]*)${k}[[:space:]]*=.*|\1${k} = ${v}|" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" "$dir" 2>/dev/null)
+        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
+      done
+      for kv in "${todo[@]}"; do
+        k=${kv%%=*}; v=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+        [[ $cur == "$v" || ( $k == ssl && $cur == required ) ]] || { echo "doveconf shows $k = $cur, not $v; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+      done
+      doveconf -n >/dev/null 2>&1 || { echo "doveconf -n rejects the edited settings; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+      eval "$restart" >/dev/null 2>&1; sleep 1
+      if ! eval "$active" >/dev/null 2>&1; then echo "dovecot did not start; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
+      rm -rf "$bak"
+    }
+    fix "dovecot: ${todo[*]}${incs:+ and stray includes} (doveconf checked, restart, rollback on failure)" dv_apply
+  fi
+  local key; key=$(doveconf -h ssl_key 2>/dev/null); key=${key#<}
+  [[ -L $key ]] && key=$(readlink -f "$key" 2>/dev/null || realpath "$key" 2>/dev/null)
+  if [[ -f $key ]]; then
+    local m; m=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null)
+    dv_key_mode() { chown root "$1" && chmod 600 "$1"; }
+    [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#077 )) && fix "chmod 600 $key, owner root (Dovecot's TLS private key was mode $m)" dv_key_mode "$key"
+  fi
+  return 0
 }
 
 # minidlna.conf, to stdout: wide_links=yes -> no (it follows links out of the media folders); user=root (or a

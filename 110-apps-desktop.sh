@@ -622,39 +622,9 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
     done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
   fi
 fi
-# Dovecot (DOVECOT_HARDEN): no password over an unencrypted connection, TLS required, no passwords in the logs.
-# The setting is changed where it is set (every file under /etc/dovecot), else in conf.d/99-cp-hardening.conf;
-# doveconf -n must show the new values, and dovecot must restart, or /etc/dovecot is restored.
+# Dovecot (DOVECOT_HARDEN): dovecot_harden in lib/common.sh has the rules (shared with FreeBSD).
 if command -v doveconf >/dev/null && [[ -d /etc/dovecot ]]; then
-  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
-  dv_plain=disable_plaintext_auth; dv_plain_want=yes
-  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
-  dv_todo=()
-  for kv in "$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no"; do
-    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
-    case $k in auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;; *) [[ $cur == "$want" ]] && continue ;; esac
-    report "dovecot $k = ${cur:-unset} (want $want)"; dv_todo+=("$kv")
-  done
-  if (( ${#dv_todo[@]} == 0 )); then ok "dovecot: no plaintext passwords, TLS required, no passwords in logs"
-  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
-    dv_apply() {
-      local bak kv k v f hit extra=/etc/dovecot/conf.d/99-cp-hardening.conf; bak=$(mktemp -d) || return 1
-      tar -C / -cf "$bak/dv.tar" etc/dovecot 2>/dev/null
-      for kv in "$@"; do
-        k=${kv%%=*}; v=${kv#*=}; hit=0
-        while read -r f; do backup_file "$f"; sed -Ei "s/^([[:space:]]*)${k}[[:space:]]*=.*/\1${k} = ${v}/" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" /etc/dovecot 2>/dev/null)
-        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
-      done
-      for kv in "$@"; do
-        k=${kv%%=*}; v=${kv#*=}
-        [[ $(doveconf -h "$k" 2>/dev/null) == "$v" ]] || { echo "doveconf shows $k = $(doveconf -h "$k" 2>/dev/null), not $v; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
-      done
-      systemctl restart dovecot; sleep 1
-      if ! systemctl is-active --quiet dovecot; then echo "dovecot did not start; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; systemctl restart dovecot; rm -rf "$bak"; return 1; fi
-      rm -rf "$bak"
-    }
-    fix "dovecot: ${dv_todo[*]} (doveconf checked, restart, rollback on failure)" dv_apply "${dv_todo[@]}"
-  fi
+  dovecot_harden /etc/dovecot "systemctl restart dovecot" "systemctl is-active --quiet dovecot"
 fi
 if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   show nginx /etc/nginx/nginx.conf server_tokens "off;"

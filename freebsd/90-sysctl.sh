@@ -52,6 +52,8 @@ else
   want net.inet.ip.accept_sourceroute 0 "$S"
   want net.inet.tcp.drop_synfin 1 "$S"
   want net.inet.tcp.syncookies 1 "FreeBSD default"
+  want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
+  want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
   if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
     skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
   else
@@ -97,7 +99,7 @@ bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=
 # A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
 for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
           security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 \
-          kern.elf64.nxstack=1 kern.elf32.nxstack=1; do
+          kern.elf64.nxstack=1 kern.elf32.nxstack=1 kern.elf64.aslr.stack=1 kern.elf32.aslr.stack=1; do
   k=${kv%%=*}; v=${kv#*=}
   cur=$(loader_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
 done
@@ -119,6 +121,8 @@ rwant clear_tmp_enable YES "bsdinstall hardening menu (clean /tmp at boot)"
 rwant icmp_drop_redirect YES "rc.conf(5)"
 rwant icmp_log_redirect YES "rc.conf(5)"
 rwant dumpdev NO "bsdinstall hardening menu (no crash dumps: they hold passwords and keys)"
+# The security audit daemon (audit(4)) records logins, privilege use and file access; GENERIC kernels have it.
+[[ ${AUDITD_ENABLE:-yes} == [Nn][Oo] ]] || rwant auditd_enable YES "audit(4): security event log"
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"

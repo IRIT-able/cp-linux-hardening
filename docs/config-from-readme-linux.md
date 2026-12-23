@@ -154,6 +154,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `RADICALE_RIGHTS` | `"owner_only"` | README names the rights type: `owner_only`, `owner_write` or `from_file` |
 | `SSH_CLIENT_FIX` | `"yes"` | ssh client configs: LocalCommand off, ProxyCommand from no package commented out |
 | `APT_PIN_FIX`, `APT_PIN_KEEP` | `"yes"`, `()` | APT pins that block updates are commented out; README keeps a pin for some packages: list them |
+| `DOVECOT_PROTOCOLS` | `""` | README says Dovecot serves only some protocols: e.g. `"imap"` (no POP3). Dovecot hardening itself is `DOVECOT_HARDEN` |
 | `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
 | `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
 | `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |

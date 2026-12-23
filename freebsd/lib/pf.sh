@@ -11,7 +11,7 @@ svc_ports() {
     samba_server) echo 139/tcp; echo 445/tcp; echo 137/udp; echo 138/udp ;;
     named|unbound|local_unbound|dnsmasq) echo 53/tcp; echo 53/udp ;;
     postfix|sendmail|exim) echo 25/tcp; echo 587/tcp ;;
-    dovecot) echo 110/tcp; echo 143/tcp; echo 993/tcp; echo 995/tcp ;;
+    dovecot) echo 993/tcp ;;   # IMAPS only, as on Linux: plain IMAP 143 and POP3 110/995 open only when FW_ALLOW lists them
     cupsd) echo 631/tcp ;;
     mysql-server) echo 3306/tcp ;;
     postgresql) echo 5432/tcp ;;

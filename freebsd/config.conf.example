@@ -152,6 +152,11 @@ PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, displa
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+DOVECOT_HARDEN="yes"             # dovecot: TLS required, no plaintext/logged passwords, no trusted networks, no anonymous, first_valid_uid 1000, no stray includes, key 600
+DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off); "" leaves them
+DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
+AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
+LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to this when higher
 RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
 RSYNC_HOSTS_ALLOW=""             # the README's network for "hosts allow" in every module, e.g. "10.0.0.0/24"

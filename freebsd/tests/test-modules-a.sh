@@ -83,6 +83,7 @@ printf 'pass all\n' >"$T/pf4.conf"; eq "pf_inbound pass all" ANY "$(pf_inbound "
 eq "port_number name" 23 "$(port_number telnet)"; eq "port_number num" 4444 "$(port_number 4444)"
 SSH_PORTS="22 2222"; eq "svc_ports ssh" $'22/tcp\n2222/tcp' "$(svc_ports ssh)"; unset SSH_PORTS
 eq "svc_ports samba" $'139/tcp\n445/tcp\n137/udp\n138/udp' "$(svc_ports samba)"
+eq "svc_ports dovecot: IMAPS only" "993/tcp" "$(svc_ports dovecot)"
 
 # ---------- doas editor (function body taken from 10-users.sh) ----------
 eval "$(sed -n '/^doas_edit_stream() {/,/^}/p' "$HERE/../10-users.sh")"
@@ -114,6 +115,26 @@ printf '%s\n' '# |exec /usr/bin/logger comment' $'*.err;kern.warning\t/dev/conso
 eq "syslog pipes found" $'3\t/usr/local/libexec/relay\n4\t/usr/bin/x' "$(syslog_pipes "$T/syslog")"
 eq "syslog pipe commented" $'# disabled by cp scripts (pipe to an unknown program): *.*\t\t\t|exec /usr/local/libexec/relay -q' "$(syslog_pipe_comment "$T/syslog" 3 | sed -n 3p)"
 eq "other lines kept" $'auth.info\t| /usr/bin/x' "$(syslog_pipe_comment "$T/syslog" 3 | sed -n 4p)"
+
+# ---------- devfs lines that open root-only devices (80-permissions.sh DEVFS_RE) ----------
+eval "$(grep -E "^DEVFS_RE=" "$HERE/../80-permissions.sh")"
+for l in 'perm bpf* 0666' $'perm\tbpf0\t0644' "add path 'bpf*' mode 0666" 'perm mem 0644'; do
+  grep -qE "$DEVFS_RE" <<<"$l"; eq "devfs opens: $l" 0 $?
+done
+for l in 'perm bpf 0600' 'own bpf root:network' 'perm mem 0640' "add path 'bpf*' mode 0600 group network" 'perm ttyv0 0666' '# perm bpf 0666'; do
+  [[ $l == \#* ]] && continue
+  grep -qE "$DEVFS_RE" <<<"$l"; eq "devfs leaves: $l" 1 $?
+done
+
+# ---------- pam_permit_off (20-passwords-pam.sh) ----------
+eval "$(awk '/^pam_permit_off\(\) \{/ {on=1} on {print} on && /^}$/ {exit}' "$HERE/../20-passwords-pam.sh")"
+printf 'auth\t\tsufficient\tpam_permit.so\naccount\t\trequired\tpam_unix.so\n' >"$T/pp1"
+pam_permit_off "$T/pp1"; eq "pam_permit_off: only auth line -> written" 0 $?
+eq "pam_permit_off: pam_permit commented" 1 "$(grep -c '^# disabled by cp scripts: auth' "$T/pp1")"
+eq "pam_permit_off: pam_unix password check in its place" 1 "$(grep -cE '^auth[[:space:]]+required[[:space:]]+pam_unix\.so' "$T/pp1")"
+printf 'auth\t\tsufficient\tpam_permit.so\nauth\t\tinclude\t\tsystem\n' >"$T/pp2"
+pam_permit_off "$T/pp2"
+eq "pam_permit_off: another auth line -> nothing added" 0 "$(grep -c 'pam_unix' "$T/pp2")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

@@ -466,6 +466,14 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
 fi
 
+section "Dovecot (DOVECOT_HARDEN)"
+# The same rules as on Linux (dovecot_harden in lib/common.sh): TLS required, no password over an unencrypted
+# connection or in the logs, no trusted networks, no anonymous logins, first_valid_uid 1000, DOVECOT_PROTOCOLS, no
+# stray !include, the TLS key root's 600. doveconf checks the result; dovecot restarted, rolled back if it fails.
+if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot dovecot; then
+  dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
+fi
+
 section "rsync daemon (RSYNC_HARDEN)"
 # The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
 # pre/post-xfer exec of a program from no package off, no module as root, use chroot / strict modes / transfer logging

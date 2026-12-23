@@ -146,5 +146,22 @@ if command -v openssl >/dev/null; then
 fi
 pw_matches ottilie ""; eq "pw_matches empty hash" 1 $?
 
+# ---------- backup_file clears immutable flags before an edit ----------
+( CP_MODE=apply; is_apply() { true; }; CHFLAGS_FIX=yes
+  CP_BACKUP=$T/bk; mkdir -p "$CP_BACKUP"; printf 'auth sufficient pam_permit.so\n' >"$T/pamf"
+  file_flags() { echo "schg,uarch"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf"; cat "$T/chflags.called" 2>/dev/null ) >/dev/null
+eq "backup_file clears schg before an edit" "noschg,nosappnd,nouchg,nouappnd $T/pamf" "$(cat "$T/chflags.called" 2>/dev/null)"
+eq "backup_file still copies the file" "auth sufficient pam_permit.so" "$(cat "$T/bk$T/pamf" 2>/dev/null)"
+rm -f "$T/chflags.called"
+( is_apply() { true; }; CHFLAGS_FIX=no; CP_BACKUP=$T/bk2; mkdir -p "$CP_BACKUP"
+  file_flags() { echo "schg"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf" ) >/dev/null
+eq "CHFLAGS_FIX=no keeps the flags" "" "$(cat "$T/chflags.called" 2>/dev/null)"
+( is_apply() { true; }; CP_BACKUP=$T/bk3; mkdir -p "$CP_BACKUP"
+  file_flags() { echo "-"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf" ) >/dev/null
+eq "no flags: chflags not run" "" "$(cat "$T/chflags.called" 2>/dev/null)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

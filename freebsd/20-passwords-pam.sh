@@ -28,6 +28,11 @@ else
   if [[ -n $d ]] && (( d >= 1 && d <= PASS_MAX_DAYS )); then ok "passwordtime=$cur"
   elif on LOGIN_CONF_FIX; then fix "login.conf: passwordtime=${PASS_MAX_DAYS}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default passwordtime "${PASS_MAX_DAYS}d"
   else report "login.conf passwordtime is ${cur:-unset}"; fi
+  # login-retries: failed tries before login(1) disconnects (login.conf(5); unset means 10). A raised value is lowered.
+  cur=$(logincap_get "$LC" default login-retries); lr=${LOGIN_RETRIES:-10}
+  if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lr )); }; then ok "login-retries=${cur:-unset (10)}"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: login-retries=$lr (was $cur) and cap_mkdb" logincap_set "$LC" default login-retries "$lr"
+  else report "login.conf login-retries is $cur"; fi
   # Other classes can override the default with a weaker hash format.
   while read -r c; do
     [[ $c == default ]] && continue
@@ -121,10 +126,12 @@ for f in /etc/pam.d/*; do
 done
 (( n )) || ok "no pam_unix.so line has nullok"
 pam_permit_off() { # file: comment out "auth sufficient pam_permit.so" lines
+  # When that was the file's only auth line, the stock password check of /etc/pam.d/system takes its place (pam_unix),
+  # so the service asks for the account's real password instead of failing every login.
   local f=$1 t; t=$(mktemp) || return 1
-  awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
-    grep -qE '^[[:space:]]*auth' "$t" && { backup_file "$f"; cat "$t" >"$f"; }
-  local rc=$?; rm -f "$t"; return $rc
+  awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" || { rm -f "$t"; return 1; }
+  grep -qE '^[[:space:]]*auth' "$t" || printf 'auth\t\trequired\tpam_unix.so\t\tno_warn try_first_pass\n' >>"$t"
+  backup_file "$f"; cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
 }
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue

@@ -616,3 +616,19 @@ doas_check() {
   [[ -z $d ]] && { echo "doas is not installed - doas.conf edited without doas -C"; return 0; }
   "$d" -C "$1"
 }
+
+# ---------- immutable files ----------
+# A file with an immutable or append-only flag (chflags schg/uchg/sappnd/uappnd) cannot be edited, so every fix to it
+# fails until 80-permissions.sh clears the flags, which runs after most other modules. backup_file runs before every
+# edit: it clears those flags first (CHFLAGS_FIX="no" keeps them; logs keep append-only, as 80-permissions.sh does).
+eval "$(declare -f backup_file | sed '1s/^backup_file/_cp_backup_file_portable/')"
+backup_file() {
+  local f=$1 fl
+  if is_apply && [[ $f == /* && -e $f && $f != /var/log/* && ${CHFLAGS_FIX:-yes} != [Nn][Oo] ]]; then
+    fl=$(file_flags "$f")
+    if [[ $fl =~ (^|,)(schg|schange|simmutable|uchg|uchange|uimmutable|sappnd|sappend|uappnd|uappend)(,|$) ]]; then
+      chflags noschg,nosappnd,nouchg,nouappnd "$f" 2>/dev/null && info "cleared flags $fl on $f so it can be edited"
+    fi
+  fi
+  _cp_backup_file_portable "$f"
+}
