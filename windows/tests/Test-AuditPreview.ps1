@@ -272,6 +272,23 @@ if (@(Get-BadPolEntries @('Update') $pol).Count) { throw 'policy file: NoAutoUpd
 $sec = @(Get-BadPolEntries 'Security' $pol)
 if (($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',' -ne 'AlwaysInstallElevated=0,AllowBasic=0,SaveZoneInformation=2') { throw "policy file: security entries wrong: $(($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',')" }
 if (@(Get-BadPolEntries 'Defender', 'Update' $pol).Count) { throw 'policy file: security entries reported under Defender/Update' }
+# Point and Print without warning/elevation, CredSSP default credentials and process command lines off are weakened too;
+# their safe values (and an already-safe Point and Print entry) are not reported.
+[IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + (New-PolEntry 'Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint' 'NoWarningNoElevationOnInstall' 4 $one) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows NT\Printers\PointAndPrint' 'RestrictDriverInstallationToAdministrators' 4 $one) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\CredentialsDelegation' 'AllowDefaultCredentials' 4 $one) +
+    (New-PolEntry 'Software\Microsoft\Windows\CurrentVersion\Policies\System\Audit' 'ProcessCreationIncludeCmdLine_Enabled' 4 $zero) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\CredentialsDelegation' 'AllowProtectedCreds' 4 $one)))
+$sec = @(Get-BadPolEntries 'Security' $pol)
+if (($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',' -ne 'NoWarningNoElevationOnInstall=0,AllowDefaultCredentials=0,ProcessCreationIncludeCmdLine_Enabled=1') { throw "policy file: print/CredSSP/cmdline entries wrong: $(($sec | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ',')" }
+# A string entry: programs as low-risk file types (user policy) is weakened; a harmless list (.txt) is not. Heap termination off is weakened.
+$u16 = [Text.Encoding]::Unicode
+[IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + (New-PolEntry 'Software\Microsoft\Windows\CurrentVersion\Policies\Associations' 'LowRiskFileTypes' 1 $u16.GetBytes(".exe;.ps1`0")) +
+    (New-PolEntry 'Software\Microsoft\Windows\CurrentVersion\Policies\Associations' 'ModRiskFileTypes' 1 $u16.GetBytes(".txt`0")) +
+    (New-PolEntry 'Software\Policies\Microsoft\Windows\Explorer' 'NoHeapTerminationOnCorruption' 4 $one)))
+$sec = @(Get-BadPolEntries 'Security' $pol)
+if (($sec | ForEach-Object { $_.Name }) -join ',' -ne 'LowRiskFileTypes,NoHeapTerminationOnCorruption') { throw "policy file: low-risk types / heap entries wrong: $(($sec | ForEach-Object { $_.Name }) -join ',')" }
+if ($null -ne $sec[0].Safe) { throw 'policy file: LowRiskFileTypes got a safe value (absent is the default)' }
 Remove-Item $polDir -Recurse -Force
 "policy file: Defender-off and updates-off entries removed, the rest byte-identical, original kept; weakened security settings found"
 

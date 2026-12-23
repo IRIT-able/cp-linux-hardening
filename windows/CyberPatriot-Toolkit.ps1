@@ -425,6 +425,17 @@ function Set-SecurityOptions {
         @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'RequireSignedAppInit_DLLs', 1, 'Only signed AppInit DLLs may load'),
         @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'LoadAppInit_DLLs', 0, 'AppInit DLL loading off (the Windows default)'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell\ScriptBlockLogging', 'EnableScriptBlockLogging', 1, 'PowerShell script block logging on'),
+        @("$sys\Audit", 'ProcessCreationIncludeCmdLine_Enabled', 1, 'Process creation events include the command line'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel', 'DisableExceptionChainValidation', 0, 'SEHOP (exception chain validation) on'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Control\Print', 'RpcAuthnLevelPrivacyEnabled', 1, 'Print spooler requires RPC packet privacy'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'NoWarningNoElevationOnInstall', 0, 'Point and Print: warn and elevate when installing drivers'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'UpdatePromptSettings', 0, 'Point and Print: warn and elevate when updating drivers'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowDefaultCredentials', 0, 'CredSSP: do not hand default credentials to remote servers'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'NoHeapTerminationOnCorruption', 0, 'File Explorer ends on heap corruption (policy)'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters', 'DisableIPSourceRouting', 2, 'IPv4 source routing off'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters', 'DisableIPSourceRouting', 2, 'IPv6 source routing off'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters', 'EnableICMPRedirect', 0, 'ICMP redirects ignored'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\NetBT\Parameters', 'NoNameReleaseOnDemand', 1, 'NetBIOS name release protection'),
         # WinRM (policy): no Basic auth, no unencrypted traffic, no stored RunAs credentials. Kerberos/Negotiate keep working,
         # so this is safe when the README needs WinRM.
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\WinRM\Service', 'AllowBasic', 0, 'WinRM service: Basic authentication off'),
@@ -530,6 +541,10 @@ function Set-SecurityOptions {
         Remove-ItemProperty $wl -Name DefaultPassword; Ok 'Removed plaintext autologon password (Winlogon\DefaultPassword)'
     }
     Set-SmbServerConfiguration -EnableSMB1Protocol $false -Force -ErrorAction SilentlyContinue
+    # IP forwarding between adapters: off, unless the README needs this machine to route (Routing and Remote Access).
+    if (-not (@($Cfg.CriticalServices) -match '(?i)^(RemoteAccess|RRAS|routing)')) {
+        Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' IPEnableRouter 0 'IP forwarding between network adapters off'
+    }
 
     # Screen saver: 10 min + password on resume, for every loaded user profile.
     Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object {
@@ -692,12 +707,25 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),
         @('\\Policies\\Microsoft\\Windows\\System$', '^EnableSmartScreen$', 'eq', 0, 1),
-        @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1))
+        @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1),
+        # Point and Print without a warning or elevation (PrintNightmare), and drivers any user may install
+        @('\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint$', '^(NoWarningNoElevationOnInstall|UpdatePromptSettings)$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows NT\\Printers\\PointAndPrint$', '^RestrictDriverInstallationToAdministrators$', 'eq', 0, 1),
+        # CredSSP: hand the signed-in user's credentials to remote servers without asking
+        @('\\Policies\\Microsoft\\Windows\\CredentialsDelegation$', '^(AllowDefaultCredentials|AllowDefCredentialsWhenNTLMOnly)$', 'ne', 0, 0),
+        # process creation events without their command line
+        @('\\Windows\\CurrentVersion\\Policies\\System\\Audit$', '^ProcessCreationIncludeCmdLine_Enabled$', 'eq', 0, 1),
+        # File Explorer keeps running after heap corruption (an exploit can retry)
+        @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoHeapTerminationOnCorruption$', 'ne', 0, 0))
     foreach ($e in (Read-PolFile $Path)) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
         if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or ($e.Key -match '(?i)\\Exclusions(\\|$)' -and $e.Name -notmatch 'CyberPatriot|CCSClient|Bluefire'))) { $e }   # never the scoring engine's exclusion
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations)$' -and $dw -ne 0) { $e }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Associations$' -and $e.Name -match '(?i)^LowRiskFileTypes$' -and
+                [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)\.(exe|bat|cmd|com|ps1|vbs|js|scr|msi|hta)\b') {
+            $e   # programs and scripts treated as low-risk downloads: no warning before they run (no safe value: absent is the default)
+        }
         elseif ('Security' -in $Area -and $null -ne $dw) {
             foreach ($r in $security) {
                 if ($e.Key -match "(?i)$($r[0])" -and $e.Name -match "(?i)$($r[1])" -and (($r[2] -eq 'ne' -and $dw -ne $r[3]) -or ($r[2] -eq 'eq' -and $dw -eq $r[3]))) {
@@ -737,6 +765,11 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
         foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type DWord -ErrorAction SilentlyContinue } }
     }
+    # ...and an entry with no safe value (absent is the Windows default): remove what the policy had applied.
+    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$' })) {
+        $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
+        foreach ($r in $roots) { Remove-ItemProperty "$r\$($e.Key)" -Name $e.Name -ErrorAction SilentlyContinue }
+    }
     $true
 }
 
@@ -768,6 +801,17 @@ function Set-RemoteAccess($Rdp) {
                 $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = 'TermService' })
             }
         }
+    }
+    Set-Reg $ts AllowRemoteRPC 0 'Remote Desktop sessions cannot be controlled over remote RPC'
+    # Every RDP session starts what rdpwd StartupPrograms lists; Windows lists only the clipboard helper (rdpclip).
+    $wds = "$ts\Wds\rdpwd"
+    $sp = "$((Get-ItemProperty $wds -ErrorAction SilentlyContinue).StartupPrograms)"
+    if ($sp -and $sp -notmatch '(?i)^\s*rdpclip\s*$') {
+        foreach ($x in @($sp -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '(?i)^rdpclip(\.exe)?$' })) {
+            $f = [Environment]::ExpandEnvironmentVariables($x.Trim('"'))
+            if ($f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f }
+        }
+        Set-Reg $wds StartupPrograms 'rdpclip' "RDP sessions start only the clipboard helper again (was: $sp)" 'String'
     }
     Set-Reg $tsp fEncryptRPCTraffic 1 'RDP policy: require secure RPC communication'
     Set-Reg $tsp SecurityLayer 2 'RDP policy: security layer SSL'
