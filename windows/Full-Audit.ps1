@@ -25,7 +25,7 @@ function Chk($path, $name, $want, $label) {
     $ok = if ($want -is [scriptblock]) { & $want $v } else { "$v" -eq "$want" }
     if ($ok) { W "  ok  $label ($name = $v)" } else { F "$label : $path\$name = '$v' (want $(if ($want -is [scriptblock]) { $want } else { $want }))" }
 }
-function Sig($p) { if ($p -and (Test-Path -LiteralPath $p)) { $s = Get-AuthenticodeSignature -LiteralPath $p; "$($s.Status)|$($s.SignerCertificate.Subject -replace '^CN=([^,]+).*','$1')" } else { 'missing' } }
+function Sig($p) { if ($p -and (Test-Path -LiteralPath $p)) { $s = try { Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop } catch { return 'unreadable' }; "$($s.Status)|$($s.SignerCertificate.Subject -replace '^CN=([^,]+).*','$1')" } else { 'missing' } }
 function ExePath($cmd) { if ("$cmd" -match '^\s*"([^"]+)"') { $matches[1] } elseif ("$cmd" -match '^\s*(\S+?\.(exe|dll|cmd|bat|ps1|vbs|js))') { $matches[1] } else { ("$cmd" -split '\s')[0] } }
 "Full audit $(Get-Date)  $($OS.Caption) $($OS.Version)  $env:COMPUTERNAME  user $env:USERNAME  DC=$IsDC" | Out-File $out -Encoding utf8
 
