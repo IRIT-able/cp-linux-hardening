@@ -86,6 +86,15 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
     W "  Domain password policy: min $($pol.MinPasswordLength) complex $($pol.ComplexityEnabled) history $($pol.PasswordHistoryCount) max $($pol.MaxPasswordAge) min-age $($pol.MinPasswordAge) lockout $($pol.LockoutThreshold)/$($pol.LockoutDuration)/$($pol.LockoutObservationWindow) reversible $($pol.ReversibleEncryptionEnabled)"
     if ($pol.MinPasswordLength -lt 10 -or -not $pol.ComplexityEnabled -or $pol.ReversibleEncryptionEnabled -or $pol.LockoutThreshold -eq 0 -or $pol.PasswordHistoryCount -lt 5) { F 'Weak domain password/lockout policy' }
     Get-ADFineGrainedPasswordPolicy -Filter * | ForEach-Object { F "Fine-grained policy $($_.Name): min $($_.MinPasswordLength) complex $($_.ComplexityEnabled) applies to $($_.AppliesTo -join '; ')" }
+    # Windows' own grants: Print Operators create and delete printer objects, Account Operators create and delete users,
+    # groups, computers and inetOrgPerson objects (who is IN Account Operators is the README question, listed elsewhere).
+    $AdClassNames = @{ 'bf967aa8-0de6-11d0-a285-00aa003049e2' = 'printQueue'; 'bf967aba-0de6-11d0-a285-00aa003049e2' = 'user'
+                       'bf967a9c-0de6-11d0-a285-00aa003049e2' = 'group'; 'bf967a86-0de6-11d0-a285-00aa003049e2' = 'computer'; '4828cc14-1437-45bc-9b07-ad6f015e5f28' = 'inetOrgPerson' }
+    function Test-StockAdAce([string]$Who, [string]$Rights, [string]$ObjectType) {
+        if ($Rights -notmatch '^(CreateChild, DeleteChild|CreateChild|DeleteChild)$') { return $false }
+        $c = $AdClassNames[$ObjectType]
+        ($Who -match '\\Print Operators$' -and $c -eq 'printQueue') -or ($Who -match '\\Account Operators$' -and $c -in 'user', 'group', 'computer', 'inetOrgPerson')
+    }
     # Who can DCSync / control the domain object and AdminSDHolder
     Import-Module ActiveDirectory
     $okRe = 'Domain Admins|Enterprise Admins|Administrators|Domain Controllers|ENTERPRISE DOMAIN CONTROLLERS|SYSTEM|Enterprise Read-only Domain Controllers|Read-only Domain Controllers|Key Admins|Enterprise Key Admins|Cert Publishers|Exchange|Account Operators|Pre-Windows 2000|Authenticated Users|Everyone|ENTERPRISE DOMAIN|Terminal Server License|Windows Authorization|RAS and IAS|CREATOR OWNER|SELF|Principal Self|BUILTIN\\Administrators|Incoming Forest|Cloneable'
@@ -96,7 +105,8 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
             $who = "$($a.IdentityReference)"; if ($who -match $okRe) { continue }
             $r = "$($a.ActiveDirectoryRights)"; $ot = "$($a.ObjectType)"
             if ($repl.ContainsKey($ot)) { F "$obj : $who has $($repl[$ot]) (DCSync)"; continue }
-            if ($r -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|WriteProperty|ExtendedRight|CreateChild') { F "$obj : $who has $r $(if ($ot -ne '00000000-0000-0000-0000-000000000000') { $ot })" }
+            if (Test-StockAdAce $who $r $ot) { continue }
+            if ($r -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|WriteProperty|ExtendedRight|CreateChild') { F "$obj : $who has $r $(if ($ot -ne '00000000-0000-0000-0000-000000000000') { if ($AdClassNames[$ot]) { "$($AdClassNames[$ot]) objects ($ot)" } else { $ot } })" }
         }
     }
     Sec 'GROUP POLICY'

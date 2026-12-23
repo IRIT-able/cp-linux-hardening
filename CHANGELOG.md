@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: Full-Audit no longer flags Windows' own grants on CN=Users (Print Operators create and delete printer objects, Account Operators users, groups, computers and inetOrgPerson objects), and names the object class of a flagged grant. New offline test windows/tests/Test-AuditAdAces.ps1.
+
 - Windows: a Registry.pol policy that lets an administrator take over or watch a Remote Desktop session without asking (Terminal Services Shadow 2 or 4) is set back to asking first (1 or 3). New offline test windows/tests/Test-PolRules.ps1.
 
 - Windows: four weak spots the test suite marked KNOWN are fixed and their tests pass normally. The prohibited-software pattern matches whole words (Hydraulic, Steamship, Concatenate and Burpee are left; hydra, steam, netcat, Burp Suite still found). The built-in Administrator stays enabled when the README lists it. RequiredApps and RemoveSoftware are plain text, not wildcards. A Windows 8.3 short path (RUNNER~1) is no longer read as ~user/path.
