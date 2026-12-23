@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows DC: a built-in group in the config's Groups (Remote Management Users, Backup Operators...) and Group Policy Creator Owners is the README's exact list on a domain controller too, so other members are removed (before, the DC only added members). New offline test windows/tests/Test-DcReadmeGroups.ps1.
+
 - Windows DC: domain users' roaming profile and home folder paths are in the forensics report; Full-Audit flags one on another computer (an IP address or a server outside the domain), and the new AdProfilePath fix clears it, logging the old value. New offline test windows/tests/Test-ForeignUncPath.ps1.
 
 - Windows: the forensics report prints the script a scheduled task or Run key starts from outside Windows (up to 40 lines of a file up to 16 KB) and decodes an -EncodedCommand. New offline test windows/tests/Test-StartedScripts.ps1.

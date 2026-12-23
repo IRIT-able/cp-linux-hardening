@@ -2040,6 +2040,9 @@ function Test-CpConfig {
 # ==============================================================================
 # 21. Groups the README asks for
 # ==============================================================================
+# Built-in groups whose members the README names exactly (never Administrators, Users or Guests), and on a DC the domain's
+# Group Policy Creator Owners (RID 520).
+function Test-ReadmeExactGroup([string]$Sid) { $Sid -match '^S-1-5-32-(555|551|580|562|573|578|556|547|548|549|550)$' -or $Sid -match '^S-1-5-21-[\d-]+-520$' }
 function Set-ReadmeGroups {
     if ($IsDC) {
         # Domain controller: README groups are domain security groups (global, as dsa.msc creates them)
@@ -2055,6 +2058,14 @@ function Set-ReadmeGroups {
                 if ($m -in $have) { Say "  [=] $m already in $g" DarkGreen; continue }
                 try { Add-ADGroupMember $ad -Members $m -ErrorAction Stop; Ok "Added $m to domain group $g" } catch { Warn "Could not add $m to $g (does the account exist?): $($_.Exception.Message)" }
             }
+            # As on a member server: a built-in group (Remote Management Users, Backup Operators...) or Group Policy Creator Owners
+            # in the config is the README's exact list, so anyone else leaves it.
+            if (Test-ReadmeExactGroup "$($ad.SID)") {
+                foreach ($x in @($have | Where-Object { $_ -and $_ -notin @($Cfg.Groups[$g]) })) {
+                    try { Remove-ADGroupMember $ad -Members $x -Confirm:$false -ErrorAction Stop; Ok "Removed $x from $g (the README lists who may be in it)" }
+                    catch { Warn "Could not remove $x from $g : $($_.Exception.Message)" }
+                }
+            }
         }
         return
     }
@@ -2065,7 +2076,7 @@ function Set-ReadmeGroups {
         $lg = Get-LocalGroup -Name $g -ErrorAction SilentlyContinue
         # (Remote Desktop Users, Backup Operators, Remote Management Users, DCOM Users, Event Log Readers, Hyper-V Admins,
         #  Network Configuration Operators, Power Users, Account/Server/Print Operators; never Administrators, Users or Guests)
-        if ($lg -and "$($lg.SID)" -match '^S-1-5-32-(555|551|580|562|573|578|556|547|548|549|550)$') {
+        if ($lg -and (Test-ReadmeExactGroup "$($lg.SID)")) {
             foreach ($x in @($have | Where-Object { $_ -notin @($Cfg.Groups[$g]) })) {
                 net localgroup "$g" "$x" /delete 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "Removed $x from $g (the README lists who may be in it)" } else { Warn "Could not remove $x from $g" }
