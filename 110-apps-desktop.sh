@@ -32,6 +32,26 @@ for G in /etc/gdm3/custom.conf /etc/gdm3/daemon.conf; do   # Ubuntu uses custom.
     else report "GDM auto-login is on for '$al' in $G. CyberPatriot images log you in automatically on purpose - do not change this unless the README says so"; fi
   else ok "GDM auto-login is off in $G"; fi
 done
+# Text consoles: a getty unit or drop-in whose ExecStart passes --autologin USER (or -a USER) to agetty logs USER in
+# with no password on that console. Root, or any account but the README's own, loses the option (the console still
+# starts as before); systemd reads the change at the next daemon-reload, no running console is restarted.
+getty_al_files() {
+  local f
+  for f in /etc/systemd/system/*getty*.service /etc/systemd/system/*getty*.service.d/*.conf /run/systemd/system/*getty*.service.d/*.conf; do
+    [[ -f $f ]] && grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=.*[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+' "$f" && echo "$f"
+  done
+}
+getty_al_user() { grep -Eo '[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+' "$1" | head -1 | sed -E 's/^[[:space:]]*(--autologin|-a)([[:space:]]+|=)//'; }
+getty_al_fix() { # file
+  safe_sed "$1" true '/^[[:space:]]*ExecStart[[:space:]]*=/s/[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+//g' && systemctl daemon-reload 2>/dev/null; return 0
+}
+while IFS= read -r f; do
+  [[ -n $f ]] || continue
+  al=$(getty_al_user "$f")
+  if [[ $al == root ]] || autologin_other "$al"; then
+    fix "$f: console auto-login for '$al' removed (agetty --autologin; only the README's own account may log in on its own; AUTOLOGIN_OTHERS_FIX)" getty_al_fix "$f"
+  else report "console auto-login for '$al' in $f (the README's own account: left alone unless the README says otherwise)"; fi
+done < <(getty_al_files)
 # GDM (Debian keeps it in daemon.conf, Ubuntu in custom.conf): no root at the greeter, no XDMCP. The pam_succeed_if
 # line in every gdm-* PAM file refuses root even if a greeter setting is missed. All three scored on a State-round
 # Debian image. Only applied while GDM is the display manager.
