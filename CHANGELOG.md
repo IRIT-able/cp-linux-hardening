@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: LightDM auto-login for another account commented out (AUTOLOGIN_OTHERS_FIX); Firefox policy saves no passwords (FIREFOX_PASSWORD_MANAGER).
 - Forensics: the asked-for part of a decoded history command (topic, port, address, user, file); a Mosquitto log client ID (anonymous, outside); a Mosquitto bridge address.
 - Linux: auto-login for an account other than CURRENT_USER is switched off (AUTOLOGIN_OTHERS_FIX); removable media autorun off and locked (MEDIA_AUTORUN_FIX); Firefox policy PasswordManagerEnabled false (FIREFOX_PASSWORD_MANAGER); dpkg.cfg pre/post-invoke hooks that run a program from no package (HOOK_FIX).
 - FreeBSD: rc.resume/rc.suspend and /usr/share/skel dot files that start a program from no package, mailer.conf entries that hand mail to one (HOOK_FIX); skel and /usr/home in the chflags scan; dumpdev=NO; redis_user read and fixed in rc.conf.d. AllowAgentForwarding no with SSH_FORWARDING=no (Linux and FreeBSD). Forensics: an outside client in a named service log, the key a redis-cli history stored a planted SSH key under.
