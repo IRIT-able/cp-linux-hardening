@@ -40,6 +40,20 @@ want() { # Key value source
   fix "$k $v in $CFG (file: ${fv:-not set}, in effect: ${ev:-unknown}) [$src]" apply_setting "$k" "$v" && is_apply && RELOAD=1
 }
 
+# want_at_most Key max source: set Key to max only when the value in effect is unset, 0 (no limit) or larger, so a
+# stricter value the README or the image already has is kept (LoginGraceTime 30 stays; CIS asks for 60 or less).
+want_at_most() {
+  local k=$1 m=$2 src=$3 ev; ev=$(effective "$k")
+  if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
+  want "$k" "$m" "$src"
+}
+# LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
+want_loglevel() {
+  local ev; ev=$(effective loglevel)
+  # sshd -T prints QUIET as SILENT.
+  case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
+}
+
 section "Settings"
 # SSH_ROOT_LOGIN: "no" (default), or "prohibit-password" when the README says a device/service signs in as root with
 # a key (a blind practice image had a dome controller doing that; "no" would have locked it out).
@@ -53,8 +67,12 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
-  want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
-  want X11Forwarding no "CIS; scored on a practice image (README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+  want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
+  want X11Forwarding no "CIS (a README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+  want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
+  want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
+  want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
@@ -65,6 +83,7 @@ if [[ ${SSH_FORWARDING,,} != yes ]]; then
   want PermitTunnel no "tun devices over SSH: a VPN into the network"
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
+  want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+, sshd_config(5))"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.

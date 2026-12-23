@@ -119,5 +119,19 @@ eq "nginx line placed" "    server_tokens off;" "$(sed -n 3p "$T/n1")"
 sed 's/listen 80;/listen 80; server_tokens on;/' "$T/nginx.conf" >"$T/n2"
 eq "nginx inline replaced" "        listen 80; server_tokens off;" "$(nginx_tokens_stream "$T/n2" | grep server_tokens)"
 
+
+# ---------- start-up file lines that run a program from no package ----------
+mkdir -p "$T/lx"; : >"$T/lx/helper"; chmod 755 "$T/lx/helper"; : >"$T/lx/data"; chmod 644 "$T/lx/data"
+is_pkg_file() { [[ $1 != "$T/lx/"* ]]; }
+is_protected_path() { return 1; }
+unflag() { :; }; backup_file() { :; }
+eq "rc line runs unowned exec" "$T/lx/helper" "$(rc_unowned_exec "( $T/lx/helper >& /dev/null & )")"
+eq "rc line reading a plain file is kept" "" "$(rc_unowned_exec "source $T/lx/data")"
+eq "rc line with packaged program is kept" "" "$(rc_unowned_exec 'set path = (/sbin /bin /usr/sbin /usr/bin)')"
+printf '%s\n' '# csh.cshrc' 'alias h history 25' "( $T/lx/helper >& /dev/null & )" 'set prompt = "%n@%m:%~ %# "' >"$T/cshrc"
+rc_comment_exec "$T/cshrc"
+eq "rc line commented, rest kept" "# disabled by cp scripts: ( $T/lx/helper >& /dev/null & )" "$(sed -n 3p "$T/cshrc")"
+eq "rc other lines untouched" 'alias h history 25|set prompt = "%n@%m:%~ %# "' "$(sed -n '2p;4p' "$T/cshrc" | paste -sd'|' -)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

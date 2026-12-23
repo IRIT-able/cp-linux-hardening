@@ -113,6 +113,41 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "dnsmasq settings (DNSMASQ_FIX)"
+dm_files=(); for f in /etc/dnsmasq.conf /etc/dnsmasq.d/*; do [[ -f $f && $f != *.dpkg-* && $f != *~ ]] && dm_files+=("$f"); done
+if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
+  own=$(hostname -I 2>/dev/null); dm_changed=()
+  for f in "${dm_files[@]}"; do
+    bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+    if [[ -n $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f") ]]; then
+      dm_changed+=("$f"); report "$f: $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f" | grep -c '^>') setting(s) to change (root user, log outside /var/log, unknown script, outside answer, TFTP root, upstream)"
+    fi
+    grep -qE '^[[:space:]]*tftp-root[[:space:]]*=[[:space:]]*/([[:space:]]*|,.*)$' "$f" && [[ -z ${DNSMASQ_TFTP_ROOT:-} ]] &&
+      report "$f serves TFTP from / (the whole disk) - set DNSMASQ_TFTP_ROOT to the README's folder"
+  done
+  dm_fix() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${dm_changed[@]}"; do cp -a "$f" "$bak/$(basename "$f")"; done
+    for f in "${dm_changed[@]}"; do
+      bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+      edit_file_with "$f" dnsmasq_stream "$f" "$bad" "$own" || return 1
+    done
+    if ! dnsmasq --test >/dev/null 2>&1; then
+      for f in "${dm_changed[@]}"; do cp -a "$bak/$(basename "$f")" "$f"; done; rm -rf "$bak"; echo "dnsmasq --test failed after the edit - files restored"; return 1
+    fi
+    rm -rf "$bak"; systemctl try-restart dnsmasq 2>/dev/null || true
+  }
+  if (( ${#dm_changed[@]} )); then
+    if [[ ${DNSMASQ_FIX:-yes} == [Nn][Oo] ]]; then report "dnsmasq settings left (DNSMASQ_FIX=no)"
+    elif forensics_gate "edit dnsmasq settings"; then fix "fix dnsmasq settings in ${dm_changed[*]} (dnsmasq --test checked)" dm_fix; fi
+  else ok "dnsmasq: no root user, outside log, unknown script or outside answer"; fi
+  for f in "${dm_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  tr=$(awk -F= '/^[ \t]*tftp-root[ \t]*=/ {v=$2; sub(/,.*/,"",v); gsub(/[ \t]/,"",v)} END {print v}' "${dm_files[@]}")
+  if [[ -n $tr && $tr != / && -d $tr ]] && (( 8#$(stat -c %a "$tr") & 8#022 )); then
+    fix "chmod go-w $tr (dnsmasq's TFTP folder, was $(stat -c %a "$tr"))" chmod go-w "$tr"
+  fi
+fi
+
 # CUPS printer sharing (Browsing in cupsd.conf). READMEs go both ways: one needs printers shared with another PC,
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "CUPS printer sharing"
@@ -139,6 +174,76 @@ if [[ -f $CUPSD ]]; then
       else fix "set Browsing ${want^} in $CUPSD (was ${cur:-unset})" cups_browsing_set "$want"; fi ;;
     *) info "CUPS Browsing is ${cur:-unset}; set CUPS_BROWSING to \"no\" or \"yes\" if the README says whether printers are shared" ;;
   esac
+fi
+
+section "CUPS settings (CUPS_HARDEN, CUPS_WEB_INTERFACE, CUPS_BACKEND_FIX)"
+# cupsd.conf(5) and the CIS CUPS items: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, WebInterface No,
+# SystemGroup only lpadmin, FileDevice No, cups-browsed without the old CUPS protocol, no backend from no package.
+cups_set() { # FILE KEY VALUE
+  edit_file_with "$1" cups_kv_stream "$1" "$2" "$3"
+}
+cups_restart_check() { # restart cups; roll every CUPS file back if it does not come back
+  systemctl try-restart cups.service 2>/dev/null
+  sleep 2
+  systemctl is-active -q cups.service 2>/dev/null && return 0
+  local f; for f in /etc/cups/cupsd.conf /etc/cups/cups-files.conf; do [[ -f $CP_BACKUP$f ]] && cat "$CP_BACKUP$f" >"$f"; done
+  systemctl restart cups.service 2>/dev/null
+  echo "cups did not come back after the edits; the CUPS files were rolled back"; return 1
+}
+if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
+  cups_changed=0
+  for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "$CUPSD AccessLogLevel" \
+            "/etc/cups/cups-files.conf FileDevice" "/etc/cups/cups-files.conf SystemGroup" "/etc/cups/cups-files.conf Sandboxing" \
+            "/etc/cups/cups-files.conf LogFilePerm" "/etc/cups/cups-files.conf ConfigFilePerm"; do
+    f=${kv% *}; k=${kv##* }; [[ -f $f ]] || continue
+    cur=$(cups_kv_get "$f" "$k"); want=$(cups_want "$k" "$cur")
+    if [[ -z $want ]]; then ok "CUPS $k is ${cur:-unset (default)} in $f"
+    else fix "CUPS: $k ${cur:-unset} -> $want in $f" cups_set "$f" "$k" "$want" && cups_changed=1; fi
+  done
+  case ${CUPS_WEB_INTERFACE,,} in
+    no|yes) want=$([[ ${CUPS_WEB_INTERFACE,,} == no ]] && echo No || echo Yes); cur=$(cups_kv_get "$CUPSD" WebInterface)
+            if [[ ${cur,,} == "${want,,}" ]]; then ok "CUPS WebInterface is $cur (README: ${CUPS_WEB_INTERFACE,,})"
+            else fix "CUPS: WebInterface ${cur:-unset} -> $want (README)" cups_set "$CUPSD" WebInterface "$want" && cups_changed=1; fi ;;
+    *) info "CUPS WebInterface is $(cups_kv_get "$CUPSD" WebInterface | sed 's/^$/unset/'); set CUPS_WEB_INTERFACE to \"no\" when the README says the web pages must be off" ;;
+  esac
+  # ServerAlias * lets any host name reach cupsd (no Host check); CUPS_SERVER_ALIAS="no" (README: answer only to its
+  # own name) removes every ServerAlias line. PreserveJobFiles from the README (CUPS_PRESERVE_JOB_FILES, e.g. No).
+  if [[ -n $(diff <(cups_alias_stream "$CUPSD" "${CUPS_SERVER_ALIAS:-}") "$CUPSD") ]]; then
+    fix "CUPS: comment out ServerAlias $([[ ${CUPS_SERVER_ALIAS,,} == no ]] && echo lines || echo '*') in $CUPSD" edit_file_with "$CUPSD" cups_alias_stream "$CUPSD" "${CUPS_SERVER_ALIAS:-}" && cups_changed=1
+  else ok "CUPS: no ServerAlias * line"; fi
+  if [[ -n ${CUPS_PRESERVE_JOB_FILES:-} ]]; then
+    cur=$(cups_kv_get "$CUPSD" PreserveJobFiles)
+    if [[ ${cur,,} == "${CUPS_PRESERVE_JOB_FILES,,}" ]]; then ok "CUPS PreserveJobFiles is $cur (README)"
+    else fix "CUPS: PreserveJobFiles ${cur:-unset} -> $CUPS_PRESERVE_JOB_FILES (README)" cups_set "$CUPSD" PreserveJobFiles "$CUPS_PRESERVE_JOB_FILES" && cups_changed=1; fi
+  fi
+  # Conversion rules (*.convs) whose filter no package installed: CUPS runs that filter on every matching job.
+  for cv in /etc/cups/*.convs /usr/share/cups/mime/*.convs; do
+    [[ -f $cv ]] || continue
+    while IFS= read -r l; do
+      report "CUPS conversion rule with a filter from no package in $cv: $l"
+      if [[ ${CUPS_BACKEND_FIX,,} != no ]] && forensics_gate "edit $cv"; then
+        fix "CUPS: comment out in $cv: $l" edit_file_with "$cv" awk -v l="$l" '{ x = $0; gsub(/[ \t]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x) } x == l { print "# disabled by cp scripts (filter from no package): " $0; next } { print }' "$cv" && cups_changed=1
+      fi
+    done < <(cups_convs_bad "$cv")
+  done
+  if (( cups_changed )) && is_apply; then fix "restart CUPS and check it comes back" cups_restart_check; fi
+  CB=/etc/cups/cups-browsed.conf
+  if [[ -f $CB ]]; then
+    cur=$(cups_kv_get "$CB" BrowseRemoteProtocols); want=$(cups_want BrowseRemoteProtocols "$cur")
+    if [[ -z $want ]]; then ok "cups-browsed BrowseRemoteProtocols is ${cur:-unset}"
+    else fix "cups-browsed: BrowseRemoteProtocols $cur -> $want (no old CUPS protocol)" cups_set "$CB" BrowseRemoteProtocols "$want" &&
+         { ! is_apply || systemctl try-restart cups-browsed.service 2>/dev/null || true; }; fi
+  fi
+  # Backends no package installed. They run as root when not world-readable, for every printer list and job.
+  for b in /usr/lib/cups/backend/*; do
+    [[ -f $b && ! -L $b ]] || continue
+    cups_backend_stock "$b" && continue
+    users=$(grep -l "^[[:space:]]*DeviceURI[[:space:]]\+$(basename "$b"):" /etc/cups/printers.conf 2>/dev/null)
+    report "CUPS backend from no package: $b (mode $(stat -c %a "$b"))${users:+; printers.conf has a printer using it}"
+    if [[ ${CUPS_BACKEND_FIX,,} != no ]] && forensics_gate "remove CUPS backend $b"; then
+      fix "CUPS: move backend $b (from no package) to the backup folder" bash -c 'mkdir -p "$1$(dirname "$2")" && mv "$2" "$1$2"' _ "$CP_BACKUP" "$b"
+    fi
+  done
 fi
 
 section "Everything listening on the network (read this list)"

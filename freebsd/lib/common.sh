@@ -31,6 +31,7 @@ SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
 # 50 services
 REQUIRED_SERVICES_START="yes"; SYSLOGD_NO_NETWORK="yes"; SENDMAIL_DISABLE="yes"; INETD_DISABLE="yes"
+INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"; INETD_FLAGS=()
 # 60 software
 PURGE_GAMES_SECTION="yes"; PKG_REMOVE_PROHIBITED="yes"
 # 70 media
@@ -46,7 +47,7 @@ KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtra
 DM_HARDEN="yes"; APACHE_HARDEN="yes"; NGINX_HARDEN="yes"; PHP_HARDEN="yes"; VSFTPD_HARDEN="yes"; SAMBA_HARDEN="yes"
 MYSQL_HARDEN="yes"; CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; FIREFOX_POLICY="yes"
 # 120 updates
-PERIODIC_FIX="yes"; FREEBSD_UPDATE="yes"; PKG_UPGRADE="yes"; PKG_AUDIT="yes"
+ACCOUNTING="yes"; PERIODIC_FIX="yes"; FREEBSD_UPDATE="yes"; PKG_UPGRADE="yes"; PKG_AUDIT="yes"
 
 MASTER_PASSWD="${MASTER_PASSWD:-/etc/master.passwd}"   # overridable for the offline tests
 UID_MIN=1000
@@ -148,6 +149,7 @@ svc_key() { # normalise a service name to its FreeBSD rc.d script name
     cups|cupsd) echo cupsd ;;
     postgres|postgresql) echo postgresql ;;
     telnet|telnetd) echo telnetd ;;
+    rwho|rwhod) echo rwho ;;
     *) echo "$s" ;;
   esac
 }

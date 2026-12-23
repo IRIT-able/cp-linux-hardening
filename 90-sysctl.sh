@@ -11,11 +11,14 @@ NEED_LOAD=0
 # Files that systemd-sysctl applies AFTER /etc/sysctl.conf (99-sysctl.conf): any *.conf in /etc, /run, /usr/lib,
 # /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
 # planted zz-*.conf). Lines in such files from no package are commented out (backup first).
-late_files() { # key -> files (name sorts after 99-sysctl.conf) that set it
+# A file from no package that sets the key to another value counts too, whatever its name: sysctl.conf wins at boot,
+# but the wrong line stays where anyone who reads that file finds it, and a later package update or a sysctl --system
+# run with another order can bring it back (sysctl.d(5)).
+late_files() { # key -> files that set it: any whose name sorts after 99-sysctl.conf, and any from no package
   local k=$1 f
   for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
     [[ -f $f && ! -L $f ]] || continue
-    [[ $(basename "$f") > 99-sysctl.conf ]] || continue
+    [[ $(basename "$f") > 99-sysctl.conf ]] || ! is_pkg_file "$f" || continue
     grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" && echo "$f"
   done | sort -u
 }
@@ -25,8 +28,10 @@ late_fix() { # key value
     [[ $(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" | tail -1 | cut -d= -f2 | tr -d '[:space:]') == "$v" ]] && continue
     if is_pkg_file "$f"; then report "$f (package $(pkg_owner "$f")) sets $k after sysctl.conf - check it by hand"; continue; fi
     backup_file "$f"; t=$(mktemp) || return 1
-    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
-    echo "commented out $k in $f (it was applied after sysctl.conf)"
+    # The old line is kept as a comment and the right value follows it, so the file itself says the right thing to
+    # anyone who reads it, not only the running kernel (and a reordered sysctl --system still gives the right value).
+    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    echo "set $k = $v in $f (old line commented; the file was applied after sysctl.conf or is from no package)"
   done < <(late_files "$k")
 }
 want() { # key value source [explicit]
@@ -41,7 +46,7 @@ want() { # key value source [explicit]
     lv=$(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$lf" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
     [[ -n $lf && $lv != "$v" ]] && late+="$lf=$lv "
   done < <(late_files "$k")
-  [[ -n $late ]] && { fix "$k: comment out the later file(s) that override sysctl.conf at boot: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
+  [[ -n $late ]] && { fix "$k: set $v in file(s) from no package or applied after sysctl.conf: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
   if [[ $cur == "$v" && ( $fv == "$v" || ( -z $fv && -z $explicit ) ) ]]; then ok "$k = $v"; return; fi
   fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" kv_eq_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
   local other
@@ -57,8 +62,10 @@ want() { # key value source [explicit]
 section "Settings scored in the answer keys"
 want net.ipv4.tcp_syncookies 1 "answer keys" explicit
 want kernel.randomize_va_space 2 "answer key" explicit
-want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS; scored on a practice image (bogus ICMP error replies ignored)" explicit
+want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS (bogus ICMP error replies ignored)" explicit
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
+# SYSCTL_SYSRQ: the magic SysRq key ("0" = off: a console user cannot kill processes or reboot; "" leaves it; a README may name a mask).
+[[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else
@@ -89,6 +96,24 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
   want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
+  want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
+  want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit
+  want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
+  # core_pattern "|program": the kernel runs that program as root for every crash. One from no package (apport and
+  # systemd-coredump are packaged) goes back to the kernel default "core".
+  cpat=$(sysctl -n kernel.core_pattern 2>/dev/null); cprog=${cpat#|}; cprog=${cprog%% *}
+  if [[ $cpat == '|'* && -n $cprog ]] && ! is_pkg_file "$cprog"; then
+    want kernel.core_pattern core "$K (crash handler $cprog is from no package)" explicit
+  fi
+  # kexec_load_disabled cannot be switched back off until a reboot (KSPP): a desktop or small server loads no new kernel.
+  # Crash dumps (kdump) load their capture kernel with kexec: with kdump-tools or kexec-tools installed and named
+  # in REQUIRED_SERVICES the setting is left alone.
+  kx=""; for p in kdump-tools kexec-tools; do
+    dpkg -s "$p" >/dev/null 2>&1 && { in_list "$p" "${REQUIRED_SERVICES[@]}" || in_list kdump "${REQUIRED_SERVICES[@]}" ||
+                                      in_list kexec "${REQUIRED_SERVICES[@]}"; } && kx=$p
+  done
+  if [[ -n $kx ]]; then info "kernel.kexec_load_disabled left alone: $kx is installed and the README needs it (crash dumps use kexec)"
+  else want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit; fi
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
   if [[ -n $bpf ]]; then

@@ -204,6 +204,20 @@ sudo ./freebsd/run-all.sh --audit
 sudo ./freebsd/run-all.sh --apply 10          # one module at a time; type APPLY; keep a second root shell open
 ```
 
+If a command answers `sudo: command not found` (or `bash: not found`, `python3: not found`), your shell's PATH lacks
+`/usr/local/bin`, where FreeBSD packages put `sudo`, `bash` and `python3`. Type the full path once, or add the folders
+to PATH for this shell:
+
+```sh
+/usr/local/bin/sudo ./freebsd/run-all.sh --audit                 # full path, any shell
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin"               # sh or bash: then sudo works as usual
+set path = ($path /usr/local/sbin /usr/local/bin); rehash        # csh or tcsh
+su -m root -c './freebsd/run-all.sh --audit'                     # no sudo installed: the root password instead
+```
+
+`run-all.sh`, `full-audit.sh` and `forensics-answer.py` start with such a PATH by themselves (they add those folders),
+so only `sudo` itself needs the full path. `freebsd/tests/test-short-path.sh` checks that.
+
 The run order, the forensics gate, `CP_ASSUME_YES`, log and backup folders, and the "by hand" list above apply unchanged. The FreeBSD scripts refuse to run on another OS unless `CP_ALLOW_NON_FREEBSD=1` (used by the tests).
 
 Tests, run from the repository root on any machine with bash (they use sample files only, no FreeBSD tools): `bash freebsd/tests/test-lib.sh`, `test-modules-a.sh`, `test-persist.sh`, `test-updates.sh`, `test-audit.sh`, and `python3 -I freebsd/tests/test-forensics.py` (needs a Unix `grp` / `pwd`, so not Windows).

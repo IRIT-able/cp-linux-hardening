@@ -132,7 +132,6 @@ for f in /var/at/jobs/*; do
 done
 
 # Programs a line runs that no package installed (periodic, cron.d, dhclient hooks, mail aliases).
-progs_in() { grep -oE '(^|[[:space:]"=+(;|-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;|-]//' | sort -u; }
 unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
 
 # ---------- periodic ----------
@@ -246,6 +245,16 @@ for f in "${SHELL_RC[@]}"; do
     if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f starts a listener or reverse shell (lines above) - SHELL_RC_FIX=no"
     elif ! is_apply; then would "remove the listener/reverse-shell line(s) above from $f"
     elif forensics_gate "edit $f"; then fix "remove listener/reverse-shell line(s) from $f" rewrite_stripped "$f"; fi
+  fi
+  # System-wide and root's start-up files: a line that runs an executable from no package (not under /etc or /home)
+  # starts it in every login shell, as root for root's files (MITRE ATT&CK T1546.004). Users' own files are left alone.
+  if [[ $f == /etc/* || $f == /usr/local/etc/* || $f == /usr/share/skel/* || $f == /root/* ]]; then
+    while IFS= read -r l; do
+      p=$(rc_unowned_exec "$l") || continue
+      if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f runs $p (from no package) in every shell: $l"
+      elif ! is_apply; then would "comment out in $f: $l ($p is from no package)"
+      elif forensics_gate "edit $f"; then fix "$f: comment out '$l' ($p is from no package)" rc_comment_exec "$f"; fi
+    done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -nE "$SUS_RE" "$f" | grep -Ev '^[0-9]+:[[:space:]]*#' | grep -Ev "$BACKDOOR_RE")
   while IFS= read -r l; do report "$f: alias replaces a core command: $l"; done < <(

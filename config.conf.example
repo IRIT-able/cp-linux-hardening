@@ -59,6 +59,7 @@ MEDIA_KEEP_PATHS=(/srv /var/www)
 # ---- Firewall ----
 # Ports for REQUIRED_SERVICES are allowed automatically. Add anything else here, in ufw syntax.
 UFW_ALLOW=()                     # e.g. ("8080/tcp")
+UFW_CLOSE=()                     # ports the README says stay closed although a required service uses them, e.g. ("139/tcp")
 
 # ---- Policy values (defaults satisfy every key read so far) ----
 PASS_MINLEN=12
@@ -66,12 +67,15 @@ PASS_MAX_DAYS=90
 PASS_MIN_DAYS=2
 PASS_REMEMBER=5
 PASS_DIFOK=5                     # pwquality difok: characters a new password must change (raised only)
+PASS_MAXREPEAT=3                 # pwquality maxrepeat: no character more than this many times in a row (lowered only)
+LOGIN_RETRIES_MAX=3              # login.defs LOGIN_RETRIES: wrong passwords before login gives up (lowered only)
 LOCKOUT_DENY=5                   # faillock.conf deny (lowered only) with unlock_time 900; set the README's number
 PASS_CLASSES="yes"               # pam_pwquality ucredit/lcredit/dcredit/ocredit=-1 (at least one of each class)
 ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a snapshot first)
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
+SYSCTL_SYSRQ="0"                 # kernel.sysrq: "0" = magic SysRq key off; "" leaves it; a README may give another value
 
 # ---- Sudoers ----
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
@@ -93,16 +97,28 @@ HOME_PERM_FIX="yes"
 # CUPS printer sharing (Browsing): "no" when the README says printers must not be advertised, "yes" when it says
 # printer sharing must stay on, "" to leave it as it is.
 CUPS_BROWSING=""
+# CUPS hardening: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, FileDevice No,
+# AccessLogLevel not none, Sandboxing strict, LogFilePerm/ConfigFilePerm tight, no conversion filter from no package,
+# SystemGroup only lpadmin, cups-browsed without the old "cups" protocol (cups restarted, rolled back if it fails).
+CUPS_HARDEN="yes"
+CUPS_WEB_INTERFACE=""            # "no" when the README says the CUPS web pages must be off, "yes" when they must stay on
+CUPS_SERVER_ALIAS=""             # "no" when the README says CUPS answers only to its own name (every ServerAlias line goes; "ServerAlias *" always goes)
+CUPS_PRESERVE_JOB_FILES=""       # the README's PreserveJobFiles value (e.g. "No": printed jobs' files are not kept); "" leaves it
+CUPS_BACKEND_FIX="yes"           # move CUPS backends that no package installed to the backup folder (after forensics)
 # Planted persistence: listener lines in rc.local and shell rc files, sudo/su aliases and PATH hijacks, profile.d
 # hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package sources, a Firefox
 # policies.json from no package. Each edit is backed up; evidence waits for FORENSICS_DONE.
 PERSIST_FIX="yes"
 # Give system accounts (UID 1-999) that have an interactive shell /usr/sbin/nologin (not root, not README users).
 SYSTEM_SHELL_FIX="yes"
+SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga)  # system accounts that keep their login shell (logins, git over SSH, check_by_ssh)
 # Delete world-readable copies of the shadow file (password hashes) outside /etc (a copy is kept in the backup folder).
 SHADOW_COPY_FIX="yes"
 # Delete ufw ALLOW rules for ports no required service or UFW_ALLOW needs (plain port/name rules only).
 UFW_PRUNE="yes"
+# Data folders under /srv, /opt, /var/www and /home that everyone may write to (and no sticky bit) lose others-write.
+WW_DIR_FIX="yes"
+WW_DIR_KEEP=()                   # folders the README keeps writable for everyone, e.g. ("/srv/dropbox")
 # Firefox system policy /etc/firefox/policies/policies.json: pop-ups blocked, telemetry and studies off.
 FIREFOX_POLICY="yes"
 # Firefox saves no site passwords (policy PasswordManagerEnabled false). "yes" when the README lets users keep them.
@@ -124,8 +140,11 @@ PII_FILES_FIX="yes"
 # sshd: PermitUserEnvironment no, MaxAuthTries 4, HostbasedAuthentication no, IgnoreRhosts yes, and an
 # AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
 SSH_EXTRA="yes"
-SSH_FORWARDING="no"              # "no": AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
+SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
+DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
+DNSMASQ_SERVERS=()               # the README's upstream DNS servers, e.g. ("10.0.0.1"): replace every plain server= line
 HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
 SSH_ROOT_LOGIN="no"
@@ -145,13 +164,24 @@ SSH_KEYS_KEEP=()
 # share loses guest access; SMB1 and world-writable create/directory masks are fixed too (SAMBA_FIX).
 SAMBA_GUEST_SHARES=()
 SAMBA_FIX="yes"
+SAMBA_SIGNING=""                 # the README's "server signing" value (e.g. "mandatory"); "" leaves it
+SAMBA_ENCRYPT=""                 # the README's "smb encrypt" value (e.g. "required"); "" leaves it
+SAMBA_USERSHARES=""              # "no" when the README says users may not create shares (usershare max shares = 0)
+SAMBA_VALID_USERS=()             # e.g. ("crews=@coaches"): the README's valid users line for a share
+SAMBA_ADMIN_USERS_KEEP="no"      # "yes" only when the README keeps an "admin users" line (they act as root on the share)
+RSYNC_HARDEN="yes"               # rsyncd.conf: no system-folder modules, no foreign exec, no root module, chroot/strict modes/logging
+RSYNC_HOSTS_ALLOW=""             # the README's network for every module's "hosts allow", e.g. "10.20.0.0/24"; "" leaves it
+RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+TFTP_HARDEN="yes"                # tftpd-hpa: --secure, no uploads, not as root, folder not writable by others
+TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload files over TFTP
 # Updates: targeted (default) upgrades only security-sensitive programs (browser, mail, ssh, sudo, bash, openssl,
 # polkit, servers) plus REQUIRED_PACKAGES and UPGRADE_PACKAGES - minutes instead of the
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.
 UPGRADE_MODE="targeted"
 UPGRADE_PACKAGES=()              # README: "make sure X is up to date" -> its package here (kernel: linux-generic)
-# LibreOffice macro security raised to High for every user who has it at Low/Medium.
-LIBREOFFICE_FIX="yes"                 # users whose authorized_keys the README says to keep
+DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
+# LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
+LIBREOFFICE_FIX="yes"
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.
@@ -196,7 +226,6 @@ APP_CONF_FILES=()                # settings files the README names for an app, e
 # snmpd: rw communities/users made read-only, extend/exec/pass lines running a program from no package off, files 600.
 SNMP_HARDEN="yes"
 SNMP_WRITE="no"                  # "yes" only when the README says an SNMP manager must change settings (rw lines stay)
-FTP_MODE=""
 FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.

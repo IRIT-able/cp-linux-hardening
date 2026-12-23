@@ -1,4 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# FreeBSD keeps bash, sudo and python3 in /usr/local/bin, which a short PATH (PATH=/usr/bin:/bin) lacks: the next
+# two lines are plain sh, so the script still starts there, and then go on in bash.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH; export PATH
+{ [ -n "${BASH_VERSION:-}" ] && ! shopt -oq posix; } 2>/dev/null || exec bash "$0" "$@"
 # freebsd/run-all.sh - menu and batch runner for the FreeBSD hardening modules.
 #   sudo ./run-all.sh                 interactive menu
 #   sudo ./run-all.sh --audit         audit with every module

@@ -160,6 +160,10 @@ if [[ -f $PWQ ]]; then
   cur=$(pwq_get difok)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_DIFOK )); then ok "$PWQ: difok = $cur"
   else fix "$PWQ: difok = $PASS_DIFOK (was ${cur:-unset}): new passwords differ from the old one in that many characters" pwq_set difok "$PASS_DIFOK"; fi
+  # maxrepeat: no character more than PASS_MAXREPEAT times in a row (CIS: 3); 0 or unset means no limit.
+  cur=$(pwq_get maxrepeat)
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= PASS_MAXREPEAT )); then ok "$PWQ: maxrepeat = $cur"
+  else fix "$PWQ: maxrepeat = $PASS_MAXREPEAT (was ${cur:-unset}): no character repeated more than that many times in a row" pwq_set maxrepeat "$PASS_MAXREPEAT"; fi
   for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
     if [[ $1 == enforce_for_root ]]; then grep -Eq '^[[:space:]]*enforce_for_root' "$PWQ" && { ok "$PWQ: enforce_for_root"; continue; }
@@ -208,6 +212,10 @@ for f in /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh /etc/login.conf; do
   [[ -f $f ]] || continue
   grep -nE '^[[:space:]]*umask[[:space:]]+0*[0-1]?[0-1]$' "$f" | while IFS= read -r l; do report "$f sets a weak umask: $l"; done
 done
+# LOGIN_RETRIES: wrong passwords login(1) allows before it gives up (Debian ships 5).
+cur=$(kv_space_get $LD LOGIN_RETRIES)
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= LOGIN_RETRIES_MAX )); then ok "LOGIN_RETRIES $cur"
+else fix "LOGIN_RETRIES $LOGIN_RETRIES_MAX in $LD (was ${cur:-unset})" kv_space_set $LD LOGIN_RETRIES "$LOGIN_RETRIES_MAX"; fi
 cur=$(kv_space_get $LD ENCRYPT_METHOD)
 case ${cur^^} in SHA512|YESCRYPT) ok "ENCRYPT_METHOD $cur" ;;
   *) fix "ENCRYPT_METHOD SHA512 (was ${cur:-unset}; new passwords are hashed with it)" kv_space_set $LD ENCRYPT_METHOD SHA512 ;; esac

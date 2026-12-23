@@ -11,6 +11,7 @@ export CP_TS="${CP_TS:-$(date +%Y%m%d-%H%M%S)}"
 CP_STATE_DIR="${CP_STATE_DIR:-/root}"   # override only for testing the scripts themselves
 CP_LOG="$CP_STATE_DIR/cp-log-$CP_TS.txt"
 CP_BACKUP="$CP_STATE_DIR/cp-backup/$CP_TS"
+CP_WARN="$CP_STATE_DIR/cp-warn-$CP_TS.txt"   # end_warn lines: run-all.sh prints them at the end of the run
 CP_CONFIG="${CP_CONFIG:-$CP_ROOT/config.conf}"
 CP_CAT="GENERAL"
 MODE="audit"
@@ -32,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=()
+UFW_ALLOW=(); SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -42,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -59,6 +60,8 @@ changed() { N_CHANGED=$((N_CHANGED+1)); _log "CHANGED" "$C_CYN" "$@"; }
 report()  { N_REPORT=$((N_REPORT+1)); _log "REPORT - human decision" "$C_MAG" "$@"; }
 skip()    { _log "SKIPPED" "$C_YEL" "$@"; }
 err()     { N_ERR=$((N_ERR+1)); _log "ERROR" "$C_RED" "$@"; }
+# end_warn MSG: a REPORT that also goes in the end summary (a choice a player must check against the README).
+end_warn() { report "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
 section() { printf '\n%s== %s ==%s\n' "$C_BLD" "$*" "$C_RST"; [[ -w "$CP_LOG" ]] && printf '\n== %s ==\n' "$*" >>"$CP_LOG"; return 0; }
 
 is_apply() { [[ $MODE == apply ]]; }
@@ -153,6 +156,58 @@ snmp_prog_lines() {
 lines_comment_stream() {
   local f=$1; shift
   awk -v L=" $* " 'index(L, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$f"
+}
+
+# CUPS files ("Key value" lines, keys case-insensitive; cupsd.conf, cups-files.conf, cups-browsed.conf).
+# cups_kv_get FILE KEY -> the last active value ("" when unset).
+cups_kv_get() { awk -v k="$2" 'tolower($1)==tolower(k) && $1 !~ /^#/ {$1=""; sub(/^[ \t]+/, ""); v=$0} END{print v}' "$1" 2>/dev/null; }
+# cups_kv_stream FILE KEY VALUE -> FILE with every active KEY line set to "KEY VALUE" (appended when there is none).
+cups_kv_stream() {
+  awk -v k="$2" -v v="$3" 'tolower($1)==tolower(k) && $1 !~ /^#/ { if (!done) print k " " v; done=1; next } { print }
+                          END { if (!done) print k " " v }' "$1"
+}
+# cups_backend_stock FILE: true when a CUPS backend came with the system. Debian ships backends in backend-available/ and
+# its install script hard-links them into backend/ (dpkg does not list them there), so a same-named file with the same
+# content there counts too (otherwise every stock backend looks like one from no package).
+# cups_alias_stream FILE ALL -> FILE with "ServerAlias *" lines commented out (every ServerAlias line when ALL is "no").
+cups_alias_stream() {
+  awk -v all="${2,,}" 'tolower($1)=="serveralias" && $1 !~ /^#/ && ($2 == "*" || all == "no") { print "# disabled by cp scripts: " $0; next } { print }' "$1"
+}
+# cups_convs_bad FILE -> the active lines of a CUPS .convs file whose filter (4th field) is a program from no package.
+cups_convs_bad() {
+  local src dst cost prog rest
+  while read -r src dst cost prog rest; do
+    [[ -z $src || $src == \#* || $prog != /* ]] && continue
+    [[ -e $prog ]] && ! is_pkg_file "$prog" && echo "$src $dst $cost $prog${rest:+ $rest}"
+  done <"$1"
+}
+cups_backend_stock() {
+  local b=$1 a
+  # Any file there, not only the same name: Debian's script also links dnssd in as "mdns".
+  for a in "$(dirname "$(dirname "$b")")"/backend-available/*; do
+    [[ -f $a ]] && { [[ $b -ef $a ]] || cmp -s "$b" "$a"; } && return 0
+  done
+  is_pkg_file "$b"
+}
+# cups_want KEY VALUE -> the value the hardening wants ("" = already fine). Keys: ServerTokens, LogLevel,
+# DefaultEncryption, FileDevice, SystemGroup, BrowseRemoteProtocols, AccessLogLevel (none -> actions), Sandboxing
+# (relaxed -> strict), LogFilePerm (writable by group or others -> 0644), ConfigFilePerm (readable by others -> 0640).
+cups_want() {
+  local k=${1,,} v=${2,,}
+  case $k in
+    servertokens) [[ $v =~ ^(productonly|major|none)$ ]] || echo ProductOnly ;;
+    loglevel) [[ -z $v || $v =~ ^(none|emerg|alert|crit|error)$ ]] && echo warn ;;
+    defaultencryption) [[ $v == never ]] && echo IfRequested ;;
+    filedevice) [[ $v =~ ^(yes|on|true)$ ]] && echo No ;;
+    systemgroup) local g out=""; for g in $2; do [[ $g =~ ^(lpadmin|root|sys|wheel)$ ]] && out+="$g "; done
+                 out=${out% }; [[ -z $out ]] && out=lpadmin; [[ $out != "$2" ]] && echo "$out" ;;
+    browseremoteprotocols) [[ $v == *cups* ]] && { local r=${v//cups/}; r=$(echo $r); echo "${r:-dnssd}"; } ;;
+    accessloglevel) [[ $v == none ]] && echo actions ;;
+    sandboxing) [[ $v == relaxed ]] && echo strict ;;
+    logfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#022 )) && echo 0644 ;;
+    configfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#007 )) && echo 0640 ;;
+  esac
+  return 0
 }
 
 load_config() {
@@ -358,6 +413,35 @@ hosts_bad_lines() {
       if (known && ip !~ /^0\.0\.0\.0$/) print NR "\twell-known site" "\t" $0
       else if (!local) print NR "\tpublic address" "\t" $0 }' "$1" 2>/dev/null
 }
+
+# dnsmasq (50-services.sh). dnsmasq_stream FILE "BADPROGS" "OWN_IPS": the file with user=root back to dnsmasq, a
+# log-facility path outside /var/log back to /var/log/dnsmasq.log, dhcp-script/dhcp-luascript lines that run a program
+# in BADPROGS commented out, address=/name/ip answers to public addresses or for well-known sites commented out (the
+# /etc/hosts rule), tftp-root=/ set to DNSMASQ_TFTP_ROOT when given, and server= lines set to DNSMASQ_SERVERS when given.
+dnsmasq_stream() {
+  awk -v bad=" $2 " -v own=" $3 " -v troot="${DNSMASQ_TFTP_ROOT:-}" -v servers="${DNSMASQ_SERVERS[*]:-}" '
+    function addr_bad(v,   n, a, ip, names, i, known, local) {
+      n = split(v, a, "/"); ip = a[n]; if (ip == "" || ip == "#") return 0
+      names = ""; for (i = 2; i < n; i++) names = names " " tolower(a[i])
+      known = (names ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|cloudflare|github|uscyberpatriot)\.(com|org|net)( |$)/)
+      local = (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ ||
+               ip ~ /^(::1?|fe80:|fc|fd)/ || index(own, " " ip " "))
+      return (known && ip != "0.0.0.0") || !local
+    }
+    BEGIN { ns = split(servers, sv, " ") }
+    /^[ \t]*#/ { print; next }
+    { line = $0; k = line; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = line; if (index(v, "=")) sub(/^[^=]*=[ \t]*/, "", v); else v = ""
+      sub(/[ \t]+$/, "", v) }
+    k == "user" && v == "root" { print "user=dnsmasq"; next }
+    k == "log-facility" && v ~ /^\// && v !~ /^\/var\/log\// { print "log-facility=/var/log/dnsmasq.log"; next }
+    (k == "dhcp-script" || k == "dhcp-luascript") && index(bad, " " v " ") { print "# disabled by cp scripts (runs a program from no package as root): " line; next }
+    k == "address" && addr_bad(v) { print "# disabled by cp scripts (answer to an outside address): " line; next }
+    k == "tftp-root" && troot != "" && (v == "/" || v ~ /^\/,/) { print "tftp-root=" troot; next }
+    k == "server" && ns && v !~ /^\// { if (!sdone) { for (i = 1; i <= ns; i++) print "server=" sv[i]; sdone = 1 } next }
+    { print }' "$1"
+}
+# dnsmasq_progs FILE: the programs its dhcp-script/dhcp-luascript lines run.
+dnsmasq_progs() { awk '/^[ \t]*#/ {next} /^[ \t]*dhcp-(lua)?script[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t].*/, "", v); print v }' "$1"; }
 
 # PostgreSQL (110-apps-desktop.sh). pg_conf_get FILE KEY: the last active value, quotes removed.
 pg_conf_get() { awk -v k="$2" '{l=$0; sub(/#.*/,"",l)} l ~ "^[ \t]*" k "[ \t]*=" {v=l; sub(/^[^=]*=[ \t]*/,"",v); gsub(/^[ \t'"'"']+|[ \t'"'"']+$/,"",v)} END{print v}' "$1" 2>/dev/null; }
