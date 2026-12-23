@@ -367,6 +367,57 @@ if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
   else fix "mysql: $(printf '%s ' "${todo[@]##*/}")then restart (rolled back if it does not come up)" my_apply "${todo[@]}"; fi
 else info "MySQL/MariaDB is not installed or not reviewed"; fi
 
+section "Application settings files the README names (APP_CONF_FILES)"
+# READMEs ask that a web app not run in debug mode, send its cookies over HTTPS only, keep its admin pages local, and
+# keep its settings (secret key) from other users.
+# Each file listed: debug off, secure/HttpOnly cookies, admin allow-lists back to 127.0.0.1, mode no wider than 640.
+# listen/bind/port lines are left alone. Restart the app afterwards if the README says it re-reads its settings.
+for f in "${APP_CONF_FILES[@]}"; do
+  [[ -f $f ]] || { report "APP_CONF_FILES entry $f does not exist"; continue; }
+  d=$(diff <(cat "$f") <(app_conf_fix_stream "$f") | grep '^>' | sed 's/^> //' | tr '\n' ';')
+  m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
+  if [[ -z $d ]] && (( (8#$m & 8#027) == 0 )); then ok "$f: no debug, secure cookies, admin local, mode $m"; continue; fi
+  fix "$f: ${d:+set $d }mode ${m} -> no access for others [README]" app_conf_apply "$f"
+done
+(( ${#APP_CONF_FILES[@]} )) || info "APP_CONF_FILES is empty (list the settings files the README names for an app)"
+
+section "Redis"
+# REDIS_HARDEN: listen on this machine alone, protected mode on, a password of REDIS_PW_MIN or more characters
+# (REDIS_PASSWORD, or a generated one written to the generated-passwords file for the README's program), no DEBUG
+# or MODULE commands, run as the redis account (redis_user), config 640 root:redis. service redis restart and a
+# PING with the password; the old config and rc.conf value come back on failure.
+RC=/usr/local/etc/redis.conf
+if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
+  rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
+  # redis_user can sit in rc.conf or in an rc.conf.d file for the service (which rc.conf does not show)
+  RUF=""; for x in /etc/rc.conf.d/redis /usr/local/etc/rc.conf.d/redis; do [[ -f $x ]] && grep -q '^[[:space:]]*redis_user=' "$x" && RUF=$x; done
+  if [[ -n $RUF ]]; then ru=$(sysrc -f "$RUF" -n redis_user 2>/dev/null); else ru=$(sysrc -n redis_user 2>/dev/null); fi
+  [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (redis_user in ${RUF:-rc.conf})"; rtodo+=($'user\tredis\truns as '"$ru"); }
+  (( 8#$(stat -f %Lp "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -f %Lp "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
+  redis_apply() {
+    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$( [[ -n $RUF ]] && sysrc -f "$RUF" -n redis_user 2>/dev/null || sysrc -n redis_user 2>/dev/null )
+    for l in "$@"; do
+      IFS=$'\t' read -r k v _ <<<"$l"
+      case $k in
+        user) if [[ -n $RUF ]]; then backup_file "$RUF"; sysrc -f "$RUF" redis_user=redis >/dev/null; else sysrc redis_user=redis >/dev/null; fi
+              for x in /var/db/redis /var/log/redis /var/run/redis; do [[ -d $x ]] && chown -R redis:redis "$x"; done ;;
+        perm) : ;;
+        requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
+                     redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; record_password "redis(requirepass)" "$pw" ;;
+        *) redis_conf_set_stream "$RC" "$k" "$v" >"$t" && cat "$t" >"$RC" ;;
+      esac
+    done
+    chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"
+    service redis restart >/dev/null 2>&1; sleep 2
+    pw=${pw:-$(redis_conf_get "$RC" requirepass)}
+    if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
+    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"; [[ -n $oldu ]] && { if [[ -n $RUF ]]; then sysrc -f "$RUF" redis_user="$oldu"; else sysrc redis_user="$oldu"; fi; } >/dev/null
+    service redis restart >/dev/null 2>&1; rm -f "$t" "$t.bak"; return 1
+  }
+  if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
+  elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
+fi
+
 section "Mail and other servers (report only)"
 if [[ -d /etc/mail ]]; then
   [[ -f /etc/mail/mailer.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf | grep -Ev '/usr/libexec/(sendmail/sendmail|dma)|/usr/local/sbin/sendmail' |

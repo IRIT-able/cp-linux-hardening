@@ -54,6 +54,17 @@ else
     if on LOGIN_CONF_FIX; then fix "login.conf class $c: setenv=${nv:-BLOCKSIZE=K} (was $v: loader variables for every login) and cap_mkdb" logincap_set "$LC" "$c" setenv "${nv:-BLOCKSIZE=K}"
     else report "login.conf class $c sets loader variables: setenv=$v"; fi
   done < <(logincap_classes "$LC")
+  # path= is where every login looks for commands first: a temp or other-writable directory there (a planted
+  # /var/tmp/.x/bin before /sbin) runs an attacker's "ls" or "su". Those entries are dropped.
+  while read -r c; do
+    v=$(logincap_get "$LC" "$c" path)
+    [[ -n $v ]] || continue
+    nv=$(login_path_clean "$v")
+    [[ $nv == "$v" ]] && continue
+    [[ -n $nv ]] || nv="/sbin /bin /usr/sbin /usr/bin /usr/local/sbin /usr/local/bin ~/bin"
+    if on LOGIN_CONF_FIX; then fix "login.conf class $c: path=$nv (was $v) and cap_mkdb" logincap_set "$LC" "$c" path "$nv"
+    else report "login.conf class $c searches unsafe directories for commands: path=$v"; fi
+  done < <(logincap_classes "$LC")
   [[ -f /etc/login.conf.db ]] && [[ $(file_mtime "$LC") -gt $(file_mtime /etc/login.conf.db) ]] &&
     fix "rebuild /etc/login.conf.db (login.conf is newer than its database)" cap_mkdb "$LC"
   for f in /home/*/.login_conf /usr/home/*/.login_conf /root/.login_conf; do

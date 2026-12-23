@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Offline: the faillock.conf and pwquality.conf helpers of 20-passwords-pam.sh (flc_get/flc_set, pwq_get/pwq_set),
+# cut out of the module and run on stock-style files.
+# Run: bash tests/sh/test-pam-policy.sh
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+pass=0 fail=0
+eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+backup_file() { :; }
+eval "$(sed -n '/^  flc_get() {/p; /^  flc_set() {/,/fi; }$/p' "$REPO/20-passwords-pam.sh")"
+eval "$(sed -n '/^  pwq_get() {/p; /^  pwq_set() {/,/^  }$/p' "$REPO/20-passwords-pam.sh")"
+FLC=$T/faillock.conf
+printf '# Configuration for locking the user after multiple failed\n# deny = 3\n# unlock_time = 600\n' >"$FLC"
+eq "stock file: no deny" "" "$(flc_get deny)"
+flc_set deny 4; flc_set unlock_time 900
+eq "deny set" "4" "$(flc_get deny)"
+eq "unlock set" "900" "$(flc_get unlock_time)"
+eq "commented line replaced, not appended" "1" "$(grep -c 'deny' "$FLC")"
+flc_set fail_interval 900
+eq "missing key appended" "fail_interval = 900" "$(tail -1 "$FLC")"
+PWQ=$T/pwquality.conf
+printf '# difok = 1\nminlen = 8\n' >"$PWQ"
+pwq_set difok 5
+eq "difok" "5" "$(pwq_get difok)"
+eq "minlen kept" "8" "$(pwq_get minlen)"
+echo "$pass passed, $fail failed"; (( fail == 0 ))

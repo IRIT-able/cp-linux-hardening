@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Offline: sudo_rule_escape, sudo_weak_default, sudo_drop_default_stream (10-users.sh sudoers checks).
+# Run: bash tests/sh/test-sudo-rules.sh
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+export CP_STATE_DIR="$T/st"; . "$REPO/lib/common.sh"; set +eu
+pass=0 fail=0
+eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+eq "pager for everyone" "/usr/bin/less" "$(sudo_rule_escape 'ALL ALL=(root) NOPASSWD: /usr/bin/less /var/log/tides/*')"
+eq "editor for a group, second command" "/usr/bin/vim" "$(sudo_rule_escape '%quayside ALL=(ALL) /usr/bin/systemctl-status, /usr/bin/vim /etc/quay.conf')"
+eq "interpreter with a version" "/usr/bin/python3.11" "$(sudo_rule_escape '%crew ALL=(root) /usr/bin/python3.11 /opt/x.py')"
+eq "safe command for everyone" "" "$(sudo_rule_escape 'ALL ALL=(root) /usr/sbin/service-report')"
+eq "admin group left alone" "" "$(sudo_rule_escape '%sudo ALL=(ALL:ALL) ALL')"
+eq "one user is not this check" "" "$(sudo_rule_escape 'pilot ALL=(root) /usr/bin/less /var/log/syslog')"
+eq "Defaults line is not a rule" "" "$(sudo_rule_escape 'Defaults secure_path=/usr/bin')"
+eq "negative timeout" "timestamp_timeout=-1" "$(sudo_weak_default 'Defaults timestamp_timeout=-1')"
+eq "visiblepw among others" "visiblepw" "$(sudo_weak_default 'Defaults env_reset,visiblepw')"
+eq "positive timeout is fine" "" "$(sudo_weak_default 'Defaults timestamp_timeout=5')"
+printf 'Defaults timestamp_timeout=-1\nDefaults env_reset, timestamp_timeout=-5, mail_badpass\nDefaults:pilot visiblepw\n%%sudo ALL=(ALL:ALL) ALL\n' > "$T/s"
+out=$(sudo_drop_default_stream "$T/s")
+eq "only option: commented" "# disabled by cp scripts: Defaults timestamp_timeout=-1" "$(sed -n 1p <<<"$out")"
+eq "option dropped, rest kept" "Defaults env_reset, mail_badpass" "$(sed -n 2p <<<"$out")"
+eq "per-user Defaults with only visiblepw" "# disabled by cp scripts: Defaults:pilot visiblepw" "$(sed -n 3p <<<"$out")"
+eq "rules untouched" "%sudo ALL=(ALL:ALL) ALL" "$(sed -n 4p <<<"$out")"
+echo "$pass passed, $fail failed"; (( fail == 0 ))

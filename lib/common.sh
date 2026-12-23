@@ -34,7 +34,7 @@ MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
 UFW_ALLOW=()
 FORENSICS_DONE="no"
-PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5
+PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
@@ -227,6 +227,103 @@ svc_key() { # normalise a service name for comparison only
     cups|cupsd) echo cups ;;
     *) echo "$s" ;;
   esac
+}
+
+# App settings files the README names (APP_CONF_FILES, 110-apps-desktop.sh on Linux and FreeBSD).
+# app_conf_fix_stream FILE: key = value / key: value lines with debug on -> off, insecure cookies -> secure/HttpOnly,
+# admin allow-lists open to everyone -> 127.0.0.1. listen/bind/port keys are never touched (READMEs protect them).
+app_conf_fix_stream() {
+  awk '
+    function val(l,   v) { v = l; sub(/^[^=:]*[=:][ \t]*/, "", v); return v }
+    function setv(l, nv,   p) { p = l; match(p, /^[^=:]*[=:][ \t]*/); return substr(p, 1, RLENGTH) nv }
+    /^[ \t]*[#;]/ || !/[=:]/ { print; next }
+    {
+      k = $0; sub(/[ \t]*[=:].*/, "", k); gsub(/^[ \t]+/, "", k); lk = tolower(k); v = val($0); lv = tolower(v)
+      q = ""; if (v ~ /^".*"$/) q = "\""; else if (v ~ /^'"'"'.*'"'"'$/) q = "'"'"'"
+      bare = lv; gsub(/["'"'"' \t]/, "", bare)
+      if (lk ~ /^(listen|bind|port|host|server_port|http_port)/) { print; next }
+      if ((lk ~ /(^|[_.-])debug([_.-]mode)?$/ || lk == "debug" || lk ~ /^(app|flask|django)[_.-]debug$/) && bare ~ /^(true|yes|on|1)$/) { print setv($0, q "false" q); next }
+      if (lk ~ /cookie[_.-]?(secure|httponly)$|^secure[_.-]cookies?$|^(session|csrf)[_.-]cookie[_.-]secure$/ && bare ~ /^(false|no|off|0)$/) { print setv($0, q "true" q); next }
+      if (lk ~ /^admin[_.-]?(allow|allowed|hosts?|from|ips?|networks?|access)$|^allowed[_.-]admin/ && bare ~ /^(0\.0\.0\.0(\/0)?|\*|any|all|::\/0|0\.0\.0\.0\/0,::\/0)$/) { print setv($0, q "127.0.0.1" q); next }
+      print
+    }' "$1"
+}
+app_conf_apply() { # file: rewrite with app_conf_fix_stream, then no access for others and no group write
+  local t; t=$(mktemp) || return 1
+  app_conf_fix_stream "$1" >"$t" && { cmp -s "$t" "$1" || cat "$t" >"$1"; }
+  rm -f "$t"; chmod g-w,o-rwx "$1"
+}
+
+# sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
+# editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule
+# gives to every user (ALL) or to a group other than the admin groups. Nothing for Defaults/aliases/admin groups.
+SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
+sudo_rule_escape() {
+  local l=$1 who cmds c
+  who=${l%%[[:space:]]*}
+  case $who in Defaults*|*_Alias|root|%sudo|%admin|%wheel|'#'*|@*) return 1 ;; esac
+  [[ $who == ALL || $who == %* ]] || return 1
+  [[ $l == *=* ]] || return 1
+  cmds=${l#*=}; [[ $cmds =~ ^[[:space:]]*\( ]] && cmds=${cmds#*)}     # drop the (runas) part
+  cmds=$(sed -E 's/(NOPASSWD|PASSWD|NOEXEC|EXEC|SETENV|NOSETENV|LOG_INPUT|LOG_OUTPUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW):[[:space:]]*//g' <<<"$cmds")
+  while IFS= read -r c; do
+    c=${c#"${c%%[![:space:]]*}"}; c=${c%%[[:space:]]*}
+    [[ $c == /* ]] || continue
+    [[ $(basename "$c") =~ ^($SUDO_ESCAPE_BINS)$ ]] && { echo "$c"; return 0; }
+  done < <(tr ',' '\n' <<<"$cmds")
+  return 1
+}
+# sudo_weak_default LINE: the weakened option in a Defaults line (a negative timestamp_timeout keeps the password
+# for ever; visiblepw shows it), or nothing.
+sudo_weak_default() {
+  [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
+  grep -oE 'timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|(^|[[:space:],])visiblepw' <<<"$1" | head -1 | sed -E 's/^[[:space:],]+//'
+}
+# sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
+# line left with nothing is commented out).
+sudo_drop_default_stream() {
+  awk '
+    /^[ \t]*Defaults/ {
+      l = $0
+      gsub(/,[ \t]*timestamp_timeout[ \t]*=[ \t]*-[0-9]+/, "", l); gsub(/timestamp_timeout[ \t]*=[ \t]*-[0-9]+[ \t]*,?[ \t]*/, "", l)
+      gsub(/,[ \t]*visiblepw/, "", l); gsub(/[ \t]visiblepw[ \t]*,?[ \t]*/, " ", l)
+      if (l != $0) {
+        t = l; sub(/^[ \t]*Defaults[^ \t]*[ \t]*/, "", t)
+        if (t ~ /^[ \t]*$/) { print "# disabled by cp scripts: " $0; next }
+        sub(/[ \t]+$/, "", l); print l; next
+      }
+    }
+    { print }' "$1"
+}
+
+# pth_runs_code FILE: true when a Python .pth file has an "import" line that runs a program or code (every python
+# start executes those lines; stock .pth files only add paths or import a package's own hook).
+pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
+
+# Redis (110-apps-desktop.sh on Linux and FreeBSD). redis_conf_get FILE KEY: the last active value (quotes removed).
+redis_conf_get() { awk -v k="$2" '$0 !~ /^[ \t]*#/ && tolower($1) == k { $1 = ""; sub(/^[ \t]+/, ""); v = $0 } END { gsub(/^"|"$/, "", v); print v }' "$1" 2>/dev/null; }
+# redis_conf_set_stream FILE KEY VALUE: the first active KEY line becomes "KEY VALUE", later ones are dropped; the
+# line is appended when there is none.
+redis_conf_set_stream() {
+  awk -v k="$2" -v v="$3" '
+    $0 !~ /^[ \t]*#/ && tolower($1) == k { if (!done) print k " " v; done = 1; next } { print }
+    END { if (!done) print k " " v }' "$1"
+}
+# redis_todo FILE MINLEN: "key<TAB>value<TAB>why" for each setting the README rules want changed (bind on the
+# loopback, protected-mode yes, a password of MINLEN or more, no DEBUG/MODULE commands). requirepass is left to the
+# caller ("" value = generate one).
+redis_todo() {
+  local f=$1 min=$2 v
+  v=$(redis_conf_get "$f" bind)
+  if [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); then
+    printf 'bind\t127.0.0.1 -::1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
+  fi
+  [[ $(redis_conf_get "$f" protected-mode) == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
+  v=$(redis_conf_get "$f" requirepass); (( ${#v} < min )) && printf 'requirepass\t\tpassword %s\n' "$([[ -z $v ]] && echo unset || echo "shorter than $min")"
+  for k in enable-debug-command enable-module-command; do
+    v=$(redis_conf_get "$f" "$k"); [[ -n $v && $v != no ]] && printf '%s\tno\t%s is %s\n' "$k" "$k" "$v"
+  done
+  return 0
 }
 
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).

@@ -502,6 +502,20 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
 fi
 
+section "Application settings files the README names (APP_CONF_FILES)"
+# READMEs ask that a web app not run in debug mode, send its cookies over HTTPS only, keep its admin pages local, and
+# keep its settings (secret key) from other users.
+# Each file listed: debug off, secure/HttpOnly cookies, admin allow-lists back to 127.0.0.1, mode no wider than 640.
+# listen/bind/port lines are left alone. Restart the app afterwards if the README says it re-reads its settings.
+for f in "${APP_CONF_FILES[@]}"; do
+  [[ -f $f ]] || { report "APP_CONF_FILES entry $f does not exist"; continue; }
+  d=$(diff <(cat "$f") <(app_conf_fix_stream "$f") | grep '^>' | sed 's/^> //' | tr '\n' ';')
+  m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
+  if [[ -z $d ]] && (( (8#$m & 8#027) == 0 )); then ok "$f: no debug, secure cookies, admin local, mode $m"; continue; fi
+  fix "$f: ${d:+set $d }mode ${m} -> no access for others [README]" app_conf_apply "$f"
+done
+(( ${#APP_CONF_FILES[@]} )) || info "APP_CONF_FILES is empty (list the settings files the README names for an app)"
+
 section "LibreOffice macro security (every user)"
 # MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.
 nlo=0
