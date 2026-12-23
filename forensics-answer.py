@@ -1,4 +1,7 @@
-#!/usr/bin/env python3
+#!/bin/sh
+''''export PATH="$PATH:/usr/local/bin:/usr/bin:/bin"; exec python3 -I "$0" "$@" # '''
+# The line above is sh for "./forensics-answer.py" and a plain string for Python: it starts python3 even with a
+# short PATH that lacks /usr/local/bin (FreeBSD). "python3 -I forensics-answer.py" skips it.
 """forensics-answer.py - answer Forensics Questions from evidence on this machine.
 
 Reads every "Forensics Question*.txt" on every Desktop, works out what kind of question it is (a binary's Build ID,

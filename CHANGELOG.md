@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: run-all.sh, full-audit.sh and forensics-answer.py now start with a short PATH (PATH=/usr/bin:/bin, no /usr/local/bin): a first sh line adds the package folders and then starts bash or python3. README: what to type for "sudo: command not found". New test freebsd/tests/test-short-path.sh.
 - SNMP (SNMP_HARDEN, SNMP_WRITE; Linux and FreeBSD net-snmp): rw community/user lines made read-only, extend/exec/pass lines that run a program from no package commented out, files 600; snmpd restarted, rolled back if it does not come back. Firewall: a required snmpd gets 161/udp.
 - Shell start-up files (bashrc, profile, bash_logout, skel, profile.d) that start a program from no package kept in a system folder: those lines are commented out (HOOK_FIX).
 - Screen lock: disable-lock-screen=false locked too (GNOME, Cinnamon).
