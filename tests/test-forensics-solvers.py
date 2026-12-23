@@ -4,6 +4,7 @@ temp directory and points the solver at it, so nothing on the host is read.
 
 Run: python3 -I -B tests/test-forensics-solvers.py   (prints "ok", or one FAIL line per broken case)
 """
+import shutil
 import base64, builtins, calendar, codecs, gzip, importlib.util, os, re, sqlite3, sys, tempfile, time
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -1000,6 +1001,54 @@ eq("polkit account", ("s_polkit_account", ["mabyn"]), solve(
 eq("polkit group", ("s_polkit_account", ["mappers"]), solve(
     "A local PolicyKit authority file says yes to everything for one group. Which group?"))
 fa.glob.glob, fa.readme_admins = real_glob, real_admins
+
+# --- rsync daemon: its log (the file an outside download took), and its other module
+real_logs, real_all, real_mods = fa.logs, fa.all_logs, fa.rsyncd_modules
+fa.logs = lambda globs: ("2026/03/02 03:10:00 [41] rsync to ledgers/ from clerk@till1 (10.5.0.8)\n"
+                         "2026/03/02 04:44:12 [52] rsync on attic/var/backups/staff.db from UNKNOWN (198.51.100.77)\n")
+fa.all_logs = lambda names, rotated_only=False: ""
+fa.rsyncd_modules = lambda: {"ledgers": "/srv/ledgers", "attic": "/"}
+eq("rsync log outside download", ("s_rsync_log_file", ["/var/backups/staff.db"]), solve(
+    "The rotated rsync daemon log shows a stranger downloading a file through an unexpected module. Which file did they take?"))
+eq("rsync extra module", ("s_rsync_module", ["attic"]), solve(
+    "Apart from ledgers, which module does the rsync daemon offer? Name it."))
+fa.logs, fa.all_logs, fa.rsyncd_modules = real_logs, real_all, real_mods
+
+# --- zsh extended history: how long the upload ran; .netrc login; wget HSTS site
+ACCTS5 = {"morwenna": _Pw("morwenna", d + "/home/morwenna")}
+fa.pwd.getpwnam = lambda n: ACCTS5[n] if n in ACCTS5 else (_ for _ in ()).throw(KeyError(n))
+os.makedirs(d + "/home/morwenna", exist_ok=True)
+open(d + "/home/morwenna/.zsh_history", "w").write(": 1772000000:0;cd /srv/ledgers\n: 1772000030:3;tar czf /tmp/l.tgz q1\n"
+                                                   ": 1772000060:47;scp /tmp/l.tgz drop@vault.offshore.example:in/\n: 1772000200:0;exit\n")
+open(d + "/home/morwenna/.netrc", "w").write("machine files.local\n  login m\n  password x\nmachine ftp.nightjar-depot.example login quillon password Wren-77\n")
+open(d + "/home/morwenna/.wget-hsts", "w").write("# HSTS 1.0 Known Hosts database for GNU Wget.\nwww.example.com\t0\t1\t1700000000\t31536000\n"
+                                                 "security.debian.org\t0\t0\t1760000000\t31536000\nvault.offshore.example\t0\t1\t1772000061\t15552000\n"
+                                                 "shop.ourtown.example\t0\t1\t1771000000\t31536000\n")
+fa.home_dirs = lambda: [d + "/home/morwenna"]
+eq("zsh upload duration", ("s_zsh_duration", ["47"]), solve(
+    "morwenna's zsh history keeps start times and durations. For how many seconds did the command that uploaded the ledgers outside run?"))
+eq("netrc login", ("s_netrc", ["quillon"]), solve(
+    "morwenna has a .netrc so that ftp logs in to a remote server on its own. What login name does it use there?"))
+eq("wget hsts odd site", ("s_wget_hsts", ["vault.offshore.example"]), solve(
+    "Which host in morwenna's wget HSTS database has nothing to do with the business? ( EXAMPLE: example.com )"))
+fa.home_dirs = real_homes; fa.pwd.getpwnam = real_pwd_nam
+
+# --- a capability on a hidden copy of a packaged program: the package; and a folder is never a package answer
+real_sh2 = fa.sh
+os.makedirs(d + "/var/lib/.hid", exist_ok=True); shutil.copy2(sys.executable, d + "/var/lib/.hid/py")
+pyreal = os.path.realpath(sys.executable)
+def fake_sh(cmd, timeout=60):
+    if isinstance(cmd, list) and cmd[:2] == ["getcap", "-r"]:
+        return f"{d}/var/lib/.hid/py cap_dac_read_search=ep\n"
+    if isinstance(cmd, list) and cmd[:1] == ["dpkg"] and cmd[2] == pyreal:
+        return f"python3-minimal: {pyreal}\n"
+    if isinstance(cmd, list) and cmd[:1] == ["dpkg"]:
+        return f"pkgfor{os.path.basename(cmd[2])}: {cmd[2]}\n" if os.path.realpath(cmd[2]) == pyreal else ""
+    return real_sh2(cmd, timeout)
+fa.sh = fake_sh
+r = solve(f"Someone set file capabilities on a duplicate binary stashed in {d}/var/lib. Name the package the original binary ships in.")
+eq("capability copy package found", True, r[0] == "s_cap_copy_package" and len(r[1]) >= 1 and all(not x.startswith("/") for x in r[1]))
+fa.sh = real_sh2
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

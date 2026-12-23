@@ -768,6 +768,8 @@ def s_failed_ip(q):
 def s_package(q):
     for t in quoted_tokens(q) + re.findall(r"\b([\w.+\-]{2,})\b", q):
         p = t if t.startswith("/") else which(t)
+        if p and os.path.isdir(p):
+            continue   # a folder ("under /var/lib") belongs to many packages: not an answer
         if p and FREEBSD:
             out = sh(["pkg", "which", "-q", p]).strip().splitlines()
             if out and "not found" not in out[0]:
@@ -2781,7 +2783,190 @@ def s_polkit_account(q):
     return users or sorted({n for f, k, n in grants if k == "user"}), f"grants: {grants[:5]}"
 
 
+HIST_NAMES = (".bash_history", ".sh_history", ".history", ".zsh_history", ".ash_history", ".local/share/fish/fish_history")
+
+
+def history_text(homes=None):
+    out = ""
+    for h in homes or home_dirs():
+        for n in HIST_NAMES:
+            try:
+                out += open(os.path.join(h, n), errors="replace").read() + "\n"
+            except OSError:
+                pass
+    return out
+
+
+RSYNCD_XFER_RE = re.compile(r"\]\s+rsync (on|to) (\S+?) from (?:(\S+)@)?(\S+) \(([0-9a-fA-F.:]+)\)")
+
+
+def rsyncd_modules():
+    mods = {}
+    for f in ("/etc/rsyncd.conf", "/etc/rsync/rsyncd.conf", "/usr/local/etc/rsync/rsyncd.conf", "/usr/local/etc/rsyncd.conf"):
+        try:
+            cur = None
+            for l in open(f, errors="replace"):
+                m = re.match(r"\s*\[([^\]]+)\]", l)
+                if m:
+                    cur = m.group(1).strip(); mods.setdefault(cur, ""); continue
+                m = re.match(r"\s*path\s*=\s*(\S+)", l)
+                if m and cur:
+                    mods[cur] = m.group(1)
+        except OSError:
+            continue
+    return mods
+
+
+def s_rsync_module(q):
+    """A module the rsync daemon offers besides the ones the question names."""
+    mods = rsyncd_modules()
+    if not mods:
+        return [], "no rsyncd.conf modules"
+    named = {w.lower() for w in re.findall(r"[\w.-]+", q)}
+    return sorted(m for m in mods if m.lower() not in named), f"modules: {mods}"
+
+
+def s_rsync_log_file(q):
+    """The rsync daemon's own log ("rsync on MODULE/PATH from USER (IP)" = a download, "rsync to" = an upload): the
+    file (or IP / module) of the transfer the question describes - from outside, through an odd module."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = logs(["/var/log/rsyncd.log.*", "/var/log/rsync*.gz"] if rotated else ["/var/log/rsyncd.log*", "/var/log/rsync*"]) + all_logs(["syslog", "daemon.log", "messages"])
+    rows = [m.groups() for m in RSYNCD_XFER_RE.finditer(text)]
+    if not rows:
+        return [], "no rsync daemon transfer lines"
+    down = bool(re.search(r"\btook\b|download|copied (it )?(off|out|away)|stole|fetched|read", q, re.I))
+    up = bool(re.search(r"upload|pushed|wrote|sent (it )?to|placed", q, re.I))
+    pick = [r for r in rows if (r[0] == "on") == down or not (down or up)]
+    outside = [r for r in pick if not PRIVATE.match(r[4])]
+    pick = outside or pick
+    if re.search(r"\b(IP|address)\b", q):
+        return sorted({r[4] for r in pick}), f"rsync transfers: {pick[:3]}"
+    if re.search(r"\bmodule\b.{0,30}\b(name|called|which)\b|which module", q, re.I) and not re.search(r"\bfile\b", q, re.I):
+        return sorted({r[1].split("/")[0] for r in pick}), f"rsync transfers: {pick[:3]}"
+    mods = rsyncd_modules()
+    vals = set()
+    for r in pick:
+        mod, _, rest = r[1].partition("/")
+        base = mods.get(mod, "/") or "/"
+        vals.add(os.path.normpath(os.path.join(base, rest)) if rest else base)
+    return sorted(vals), f"rsync transfers: {pick[:3]}"
+
+
+def s_zsh_duration(q):
+    """zsh extended history (": START:SECONDS;command"): how long the command the question describes ran, or when
+    it started. The command is picked by the question's words, or as an upload when it says sent / uploaded."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        for n in (".zsh_history", ".histfile", ".zhistory"):
+            try:
+                for l in open(os.path.join(h, n), errors="replace"):
+                    m = re.match(r":\s*(\d+):(\d+);(.*)$", l.rstrip("\n"))
+                    if m:
+                        rows.append((int(m.group(1)), int(m.group(2)), m.group(3)))
+            except OSError:
+                continue
+    if not rows:
+        return [], "no zsh extended history"
+    if re.search(r"sent|upload|away|exfil|copied (it )?(out|off)|pushed|outside", q, re.I):
+        pick = [r for r in rows if re.search(r"curl\b.*\s(-T|--upload-file|-F|--data|-d)\b|\bscp\b|\brsync\b.*:|\bnc\b|\bftp\b|wget\b.*--post|sftp", r[2])]
+    else:
+        words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)} - {"history", "records", "command", "seconds", "long", "finish", "started", "uses", "when"}
+        pick = sorted(rows, key=lambda r: -sum(w in r[2].lower() for w in words))[:1]
+    if not pick:
+        return [], f"{len(rows)} zsh history lines, none matches"
+    if re.search(r"\bwhen\b|what time|date", q, re.I) and not re.search(r"how long|seconds|minutes", q, re.I):
+        return sorted({time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r[0])) for r in pick}), f"zsh: {pick[:2]}"
+    return sorted({str(r[1]) for r in pick}), f"zsh: {pick[:2]}"
+
+
+def s_netrc(q):
+    """A ~/.netrc (ftp/curl auto-login): the login, password or machine the question asks for (outside hosts first)."""
+    homes = named_homes(q) or home_dirs()
+    ents = []
+    for h in homes:
+        try:
+            toks = open(os.path.join(h, ".netrc"), errors="replace").read().split()
+        except OSError:
+            continue
+        cur = None
+        for i, t in enumerate(toks):
+            if t in ("machine", "default"):
+                cur = {"machine": toks[i + 1] if t == "machine" and i + 1 < len(toks) else "default"}; ents.append(cur)
+            elif cur is not None and t in ("login", "password", "account") and i + 1 < len(toks):
+                cur[t] = toks[i + 1]
+    if not ents:
+        return [], "no .netrc"
+    outside = [e for e in ents if not IGNORE_HOSTS.search(e["machine"]) and not PRIVATE.match(e["machine"])] or ents
+    key = "password" if re.search(r"password", q, re.I) and not re.search(r"login name|user ?name|account name", q, re.I) else \
+        "machine" if re.search(r"which (server|host|machine)|what (server|host|machine)", q, re.I) else "login"
+    return sorted({e[key] for e in outside if key in e}), f".netrc entries: {[e.get('machine') for e in ents]}"
+
+
+def s_wget_hsts(q):
+    """GNU Wget's HSTS database (~/.wget-hsts): the site the question asks about - not a distro or common host,
+    one that also shows up in a shell history first, else the newest entry."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        try:
+            for l in open(os.path.join(h, ".wget-hsts"), errors="replace"):
+                if l.startswith("#") or not l.strip():
+                    continue
+                f = l.split()
+                rows.append((f[0], int(f[3]) if len(f) > 3 and f[3].isdigit() else 0))
+        except OSError:
+            continue
+    if not rows:
+        return [], "no .wget-hsts"
+    cand = [r for r in rows if not IGNORE_HOSTS.search(r[0]) and not re.search(r"(debian|ubuntu|mint|freebsd|kernel|gnu|python|github|gitlab)\.(org|com|net)$", r[0])]
+    hist = history_text()
+    seen = [r for r in cand if r[0] in hist]
+    pick = seen or ([max(cand, key=lambda r: r[1])] if cand else [])
+    return sorted({r[0] for r in pick}), f"hsts hosts: {[r[0] for r in rows]}"
+
+
+def s_cap_copy_package(q):
+    """A program with a file capability, from no package, that is a copy of a packaged program: that package."""
+    dirs = folders_in(q) or ["/var/lib", "/opt", "/usr/local", "/srv", "/home", "/tmp", "/var/tmp"]
+    found = []
+    for d in dirs:
+        for l in sh(["getcap", "-r", d], 120).splitlines():
+            m = re.match(r"(\S+)\s+(?:=\s*)?(\S*cap_\S+)", l)
+            if m and os.path.isfile(m.group(1)):
+                found.append(m.group(1))
+    if not found:
+        return [], f"no file with a capability under {dirs}"
+    out = []
+    for f in found:
+        try:
+            h = hashlib.sha256(open(f, "rb").read()).hexdigest(); size = os.path.getsize(f)
+        except OSError:
+            continue
+        for d in ("/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/usr/libexec"):
+            try:
+                names = os.listdir(d)
+            except OSError:
+                continue
+            for n in names:
+                c = os.path.join(d, n)
+                try:
+                    if os.path.isfile(c) and os.path.getsize(c) == size and hashlib.sha256(open(c, "rb").read()).hexdigest() == h:
+                        pkg = sh(["pkg", "which", "-q", c]).strip() if FREEBSD else sh(["dpkg", "-S", c]).split(":")[0].strip()
+                        if pkg:
+                            out.append(re.sub(r"-[^-]+$", "", pkg) if FREEBSD else pkg)
+                except OSError:
+                    continue
+    return sorted(set(out)), f"capability files: {found[:4]}"
+
+
 KINDS = [
+    (r"\bcapabilit(y|ies)\b.{0,200}\b(package|copy of)\b|\bcopy of a program\b.{0,200}\bpackage\b", s_cap_copy_package),
+    (r"\brsync\b.{0,80}\blog\b|\blog\b.{0,80}\brsync\b", s_rsync_log_file),
+    (r"(\brsync\b.{0,60}\bmodules?\b|\bmodules?\b.{0,60}\brsync\b)", s_rsync_module),
+    (r"\bzsh\b.{0,200}\b(how long|seconds|duration|started|took)\b", s_zsh_duration),
+    (r"\.netrc\b|\b(ftp|curl)\b.{0,80}\blog in\b.{0,80}\bwithout\b.{0,30}\bpassword|\bnetrc\b", s_netrc),
+    (r"\bwget\b.{0,120}\b(hsts|secure sites|database)\b|\.wget-hsts", s_wget_hsts),
     (r"\bcommunity\b.{0,120}\b(string|name)\b|\bsnmp\b.{0,160}\bcommunity\b|\bcommunity string", s_snmp_community),
     (r"\bssh\b.{0,60}\b(client|config|settings)\b.{0,200}\b(tunnel|forward|proxy|jump)|\b(reverse tunnel|remoteforward|localforward|dynamicforward)\b", s_ssh_client_tunnel),
     (r"\b(polkit|policykit)\b", s_polkit_account),
