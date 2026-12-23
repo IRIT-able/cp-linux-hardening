@@ -22,6 +22,7 @@ ports_for() { # required service -> ufw rule(s)
     postfix|exim4) echo "25/tcp" ;;
     dovecot) echo "993/tcp" ;;   # IMAPS only: plain IMAP 143 and POP3 110 stay closed unless UFW_ALLOW lists them
     cups) echo "631/tcp" ;;
+    snmpd|snmp) echo "161/udp" ;;   # polled over the network by design; databases and brokers stay in UFW_ALLOW
     *) ;;
   esac
 }

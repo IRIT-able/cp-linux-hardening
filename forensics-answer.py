@@ -1254,6 +1254,17 @@ def s_checksum_mismatch(q):
     return bad, "checksum mismatches " + ", ".join(bad[:6])
 
 
+def host_if_asked(q, v):
+    """A URL answer to a question that asks for a host, domain or site (EXAMPLE: example.com) -> its host name."""
+    if not v or not re.match(r"[a-z][a-z0-9+.-]*://", v, re.I):
+        return v
+    if re.search(r"\b(which|what)\s+(\w+\s+){0,2}(host|hostname|domain|site|server)\b|EXAMPLE:\s*[a-z0-9-]+\.[a-z]{2,}\s*\)", q, re.I) \
+            and not re.search(r"\b(URL|address of the page|full address|link)\b", q, re.I):
+        from urllib.parse import urlparse
+        return urlparse(v).hostname or v
+    return v
+
+
 def s_syslog_tag(q):
     """A system-log message with a given tag (program name): the value the question asks for from it."""
     m = re.search(r"\btag(?:ged)?\s+[\"'(]?([A-Za-z0-9_.-]+)", q, re.I) or re.search(r"\(([A-Za-z0-9_.-]+)\)\s+about", q)
@@ -1267,7 +1278,7 @@ def s_syslog_tag(q):
         return [], f"no log line tagged {tag}"
     if wants_full_text(q):
         return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
-    vals = sorted({x for x in (pick_from_sentence(q, t) for t in msgs) if x})
+    vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
     return vals, f"tagged {tag}: {msgs[:3]}"
 
 
@@ -1450,9 +1461,37 @@ def s_mail_link(q):
     return best, why
 
 
+def tr_expand(spec):
+    """tr(1) set: 'A-Za-z' -> list of characters (ranges and \\-escapes; classes like [:upper:] too)."""
+    spec = spec.replace("[:upper:]", "A-Z").replace("[:lower:]", "a-z").replace("[:digit:]", "0-9")
+    out, i = [], 0
+    while i < len(spec):
+        c = spec[i]
+        if c == "\\" and i + 1 < len(spec):
+            out.append(spec[i + 1]); i += 2; continue
+        if i + 2 < len(spec) and spec[i + 1] == "-":
+            out += [chr(x) for x in range(ord(c), ord(spec[i + 2]) + 1)]; i += 3; continue
+        out.append(c); i += 1
+    return out
+
+
+def tr_decoded(line):
+    """echo 'TEXT' | tr 'SET1' 'SET2' in a history line: TEXT translated as tr would (ROT13, ROT47, any shift)."""
+    m = re.search(r"""echo\s+(?:-[ne]+\s+)?(['"])(.+?)\1\s*\|\s*tr\s+(['"]?)([^\s'"]+)\3\s+(['"]?)([^\s'"]+)\5""", line)
+    if not m:
+        return None
+    a, b = tr_expand(m.group(4)), tr_expand(m.group(6))
+    if not a or not b:
+        return None
+    b = b + [b[-1]] * (len(a) - len(b))
+    table = {ord(x): y for x, y in zip(a, b)}
+    return m.group(2).translate(table)
+
+
 # The part of a decoded command a question asks for: "which topic" -> the -t value, "which port" -> -p, and so on.
 CMD_PARTS = [
     (r"\btopic\b", r"(?:^|\s)(?:-t|--topic)[=\s]+['\"]?([^\s'\"]+)"),
+    (r"\bcommunity\b", r"(?:^|\s)(?:-c|--community)[=\s]+['\"]?([^\s'\"]+)"),
     (r"\bport\b", r"(?:^|\s)(?:-p|--port|-P)[=\s]+(\d{1,5})\b|:(\d{2,5})\b"),
     (r"\b(IP|address)\b", r"\b((?:\d{1,3}\.){3}\d{1,3})\b"),
     (r"\b(user ?name|account|login)\b", r"(?:^|\s)(?:-u|--user(?:name)?|-l)[=\s]+['\"]?([^\s'\"]+)"),
@@ -1481,6 +1520,10 @@ def s_history_decode(q):
     kind = next((k for k in ("hex", "base64", "base32", "binary") if re.search(k if k != "hex" else r"hex", q, re.I)), None)
     found = []
     for p, l in hist:
+        t = tr_decoded(l)
+        if t and t.isprintable():
+            found.append((p, "tr", t.strip()))
+            continue
         if not re.search(r"xxd|base64|base32|b64decode|basenc|openssl\s+(enc|base64)|\bdecode\b|fromhex|unhexlify|printf\s+['\"]?\\x", l, re.I):
             continue
         for tok in re.findall(r"['\"]([^'\"]{4,})['\"]|\b([A-Za-z0-9+/=]{8,})\b", l):
@@ -1756,6 +1799,9 @@ def history_entries(db):
         with tempfile.TemporaryDirectory() as t:
             c = os.path.join(t, "h.sqlite")
             shutil.copy2(db, c)
+            for ext in ("-wal", "-shm"):  # a browser (or a planted copy) can keep recent rows only in the WAL
+                if os.path.exists(db + ext):
+                    shutil.copy2(db + ext, c + ext)
             con = sqlite3.connect(c)
             try:
                 return [(r[0], r[1]) for r in con.execute(sql) if r and r[0]]
@@ -2105,6 +2151,33 @@ def s_mqtt_bridge_address(q):
     return addrs, f"bridge addresses in the Mosquitto config: {addrs}" if addrs else "no bridge (connection/address) in the Mosquitto config"
 
 
+def s_program_log_outside_ip(q):
+    """An address from outside the local network in the system-log lines of a program the question names
+    ("snmpd receiving requests from an address outside the station"). The program is the question word that some
+    log line carries as its tag (prog[pid]:); the local network is the /24 most of that program's peers share."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["syslog", "messages", "daemon.log", "user.log", "auth.log", "security"], rotated_only=rotated)
+    words = {w for w in re.findall(r"[A-Za-z][A-Za-z0-9_.-]{2,}", q)}
+    progs = [w for w in sorted(words) if re.search(r"(?:^|\s)" + re.escape(w) + r"\[\d+\]:", text)]
+    if not progs:
+        return [], "no program of the question tags a system-log line"
+    own = set(re.findall(r"inet6?\s+([0-9a-f.:]+)", sh("ip -o addr 2>/dev/null || ifconfig -a 2>/dev/null")))
+    ips = []
+    for l in text.splitlines():
+        if any(re.search(r"(?:^|\s)" + re.escape(p) + r"\[\d+\]:", l) for p in progs):
+            for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", l):
+                if not ip.startswith(("127.", "0.")) and ip not in own:
+                    ips.append(ip)
+    if not ips:
+        return [], f"no address in the lines of {progs}"
+    nets = {}
+    for ip in dict.fromkeys(ips):  # distinct addresses per /24: one busy outsider does not make a network
+        nets[ip.rsplit(".", 1)[0]] = nets.get(ip.rsplit(".", 1)[0], 0) + 1
+    home = max(nets, key=nets.get) if len(nets) > 1 else None
+    out = list(dict.fromkeys(ip for ip in ips if not home or not ip.startswith(home + ".")))
+    return out, f"{progs}: addresses {list(dict.fromkeys(ips))[:5]}, local net {home}"
+
+
 KINDS = [
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
     (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
@@ -2112,6 +2185,7 @@ KINDS = [
     (r"zone.{0,200}(dns|bind|named|local configuration).{0,200}(\bIP\b|address)|(dns|bind|named).{0,120}zone.{0,200}(\bIP\b|address)", s_dns_zone_ip),
     (r"\bsasl\b|mail log.{0,200}(fail\w*|sign\w*).{0,200}(mailbox|user)", s_sasl_after_fail),
     (r"(mail|messages?) (sent|addressed) to .{0,80}(program|command|script)|alias.{0,120}(program|pipe|command)|(program|pipe).{0,120}alias", s_alias_pipe),
+    (r"(system log|syslog|\bjournal\b).{0,200}(outside|external|foreign|stranger|not (from )?(this|the) (network|station|office|site))", s_program_log_outside_ip),
     (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
     (r"(mosquitto|mqtt).{0,40}log.{0,200}client id|client id.{0,200}(mosquitto|mqtt).{0,40}log", s_mqtt_client_id),
     (r"broker.{0,120}(copies|bridge|forwards|mirrors|sends).{0,200}(IP|address|host)|bridge.{0,120}(IP|address|host)", s_mqtt_bridge_address),
@@ -2133,7 +2207,7 @@ KINDS = [
     (r"(mariadb|mysql|psql|postgres|sqlite|database client).{0,120}history|history.{0,80}(mariadb|mysql|sql\b|statements)", s_db_history),
     (r"how many (failed|unsuccessful|wrong).{0,80}(attempts|tries|logins|guesses)|failed (attempts|logins) \(status", s_fail_count),
     (r"(mail|e-?mail|message|mailbox).{0,160}\blink\b.{0,80}(domain|host|site|point)|\blink\b.{0,60}point(ed)? to", s_mail_link),
-    (r"history.{0,160}(decod|hexadecimal|\bhex\b|base64|base32)", s_history_decode),
+    (r"history.{0,160}(decod|hexadecimal|\bhex\b|base64|base32|rot-?\d+|\btr\b)", s_history_decode),
     (r"fail\w* to log in.{0,200}(which|what) (account|user)|(which|what) (account|user).{0,80}(finally|eventually|then) log|(which|what) (account|user).{0,80}(got|get|logged|signed) in.{0,160}fail", s_fail_then_login),
     (r"drop-?in.{0,200}(program|path|command|start)", s_dropin),
     (r"(cron|timer).{0,160}listen.{0,120}port|listen.{0,80}port.{0,120}(cron|timer)|port.{0,80}listen.{0,120}(cron|timer)", s_sched_listener_port),
