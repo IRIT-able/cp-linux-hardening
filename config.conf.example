@@ -173,8 +173,9 @@ TFTP_UPLOADS="no"                # "yes" only when the README lets devices uploa
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.
 UPGRADE_MODE="targeted"
 UPGRADE_PACKAGES=()              # README: "make sure X is up to date" -> its package here (kernel: linux-generic)
-# LibreOffice macro security raised to High for every user who has it at Low/Medium.
-LIBREOFFICE_FIX="yes"                 # users whose authorized_keys the README says to keep
+DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
+# LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
+LIBREOFFICE_FIX="yes"
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.

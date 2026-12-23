@@ -178,6 +178,26 @@ else
   else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
 
+section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
+# DESKTOP_RECENT_FILES="no" (the README says the PC must not keep a list of recently used files): remember-recent-files
+# false, locked in the system dconf database like the screen lock, so a user's own value cannot turn it back on.
+RF_KEYS=(/org/gnome/desktop/privacy/remember-recent-files /org/cinnamon/desktop/privacy/remember-recent-files)
+recent_files_off() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/privacy]' 'remember-recent-files=false' '' \
+    '[org/cinnamon/desktop/privacy]' 'remember-recent-files=false' >/etc/dconf/db/local.d/00-cp-recent-files
+  printf '%s\n' "${RF_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-files
+  dconf update
+}
+if [[ ${DESKTOP_RECENT_FILES,,} != no ]]; then info "recently used files list left as it is (set DESKTOP_RECENT_FILES=\"no\" when the README says the PC must not keep one)"
+elif ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-recent-files ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
+     cmp -s <(printf '%s\n' "${RF_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-files; then ok "recently used files list is off and locked for every user (system dconf)"
+else fix "recently used files list off for every user: remember-recent-files=false, locked in a system dconf db (dconf update)" recent_files_off; fi
+
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
 # Locked in the system dconf database like the screen lock. Option MEDIA_AUTORUN_FIX.
@@ -1127,7 +1147,7 @@ if command -v pg_lsclusters >/dev/null && is_protected_service postgresql; then
   fi
 fi
 
-section "LibreOffice macro security (every user)"
+section "LibreOffice macro security and links (every user)"
 # MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.
 nlo=0
 for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.config/libreoffice/*/user/registrymodifications.xcu; do
@@ -1138,6 +1158,16 @@ for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.con
   else fix "$x: LibreOffice MacroSecurityLevel 2 (High; was Low/Medium)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="MacroSecurityLevel"[^>]*><value>)[01](</value>)#\12\2#'; fi
 done
 (( nlo )) || ok "no user has LibreOffice macro security below High"
+# HyperlinksWithCtrlClick false: one click on a link in a document opens it (stock: only with Ctrl held down).
+nlk=0
+for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.config/libreoffice/*/user/registrymodifications.xcu; do
+  [[ -f $x ]] || continue
+  grep -qE 'Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick"[^>]*><value>false</value>' "$x" || continue
+  nlk=$((nlk+1))
+  if [[ ${LIBREOFFICE_FIX:-yes} == no ]]; then report "$x: LibreOffice opens links in documents without Ctrl"
+  else fix "$x: LibreOffice HyperlinksWithCtrlClick true (links open only with Ctrl held down)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick"[^>]*><value>)false(</value>)#\1true\2#'; fi
+done
+(( nlk )) || ok "no user has LibreOffice links that open without Ctrl"
 for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf; do
   [[ -f $F ]] || continue
   is_protected_service mysql || continue

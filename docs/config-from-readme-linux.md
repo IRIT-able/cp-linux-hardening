@@ -102,6 +102,12 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
 | `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a game |
 | `CUPS_BROWSING` | `""` | README says CUPS must not advertise printers (`"no"`) or printer sharing must stay on (`"yes"`) |
+| `CUPS_SERVER_ALIAS` / `CUPS_PRESERVE_JOB_FILES` | `""` / `""` | README says CUPS answers only to its own name (`"no"`) / gives PreserveJobFiles (e.g. `"No"`) |
+| `SAMBA_ENCRYPT` / `SAMBA_SIGNING` | `""` | README gives "smb encrypt" (e.g. `"required"`) / "server signing" (e.g. `"mandatory"`) |
+| `SAMBA_USERSHARES` | `""` | README says users may not create shares of their own (`"no"`) |
+| `SAMBA_VALID_USERS` | `()` | README names who may use a share: `("share=@group")` |
+| `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
+| `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 
@@ -148,6 +154,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |
 | `FTP_MODE` / `FTP_ROOT` | `""` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `PERIODIC_FIX`, `FREEBSD_UPDATE`, `PKG_UPGRADE`, `PKG_AUDIT` | `"yes"` | README forbids upgrading (e.g. a pinned application version) |
+| `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
+| `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
 
 ## Output
 
