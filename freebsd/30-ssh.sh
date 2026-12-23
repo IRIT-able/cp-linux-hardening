@@ -75,6 +75,7 @@ if on SSH_EXTRA; then
   want IgnoreRhosts yes "OpenSSH default"
   want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
   want_at_most LoginGraceTime 60 "CIS; scored on a practice image (at most 60)"
+  want_at_most MaxSessions 4 "sessions per connection; CIS says 10, a practice README asked for at most 4"
   want_loglevel "failed logins must stay in the log; scored on a practice image"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
