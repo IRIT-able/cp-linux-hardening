@@ -494,7 +494,11 @@ $Extras = [ordered]@{
             $bad = @(Get-ExtraNetProviders | ForEach-Object Name); if (-not $bad) { return }
             $o = @("$((Get-ItemProperty $k -Name ProviderOrder).ProviderOrder)" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $bad })
             Set-ItemProperty $k -Name ProviderOrder -Value ($o -join ',') -Type String
-            foreach ($n in $bad) { Ok "Removed network provider $n from the provider order (it was handed every sign-in password)" } }
+            foreach ($n in $bad) { Ok "Removed network provider $n from the provider order (it was handed every sign-in password)"
+                $rk = "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider"
+                $dll = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty $rk -Name ProviderPath -ErrorAction SilentlyContinue).ProviderPath)")
+                if (Test-Path -LiteralPath $rk) { Remove-Item -LiteralPath $rk -Recurse -Force; Ok "Removed the NetworkProvider registration of $n" }
+                if ($dll -and (Test-Path -LiteralPath $dll) -and $dll -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $dll } } }
     }
     GpScripts = @{
         Label  = 'Local Group Policy startup, shutdown, logon and logoff scripts (scripts.ini / psscripts.ini; Windows sets none)'
