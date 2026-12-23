@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Audit mode: reading a user's dconf settings (screen lock, idle time) no longer leaves a ~/.cache/dconf folder in that home; recon.sh --deep and 110-apps-desktop.sh --audit change nothing again.
 - Forensics: five more kinds of question (when a fish-history command ran, a file taken through apt-cacher-ng's published folder, the apt-cacher-ng upstream that is not an official mirror, the account whose own crontab relaunches a listener, the extra folder in ld.so.conf), and the apt history solver finds an install with signature checks switched off on the command line.
 - APT (PERSIST_FIX): apt.conf settings that turn signature checks off for every source (APT::Get::AllowUnauthenticated, Acquire::AllowInsecureRepositories, AllowDowngradeToInsecureRepositories, AllowWeakRepositories set to true) are commented out.
 - Lockout: new LOCKOUT_UNLOCK sets faillock's unlock_time (raised only, 0 kept), in faillock.conf and on a pam_faillock.so line, which wins over the file. Fixed: an active faillock.conf line below the stock commented one was left as it was.

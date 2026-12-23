@@ -173,7 +173,7 @@ elif [[ -f /etc/dconf/db/local.d/locks/00-cp-screenlock ]] && grep -qx 'system-d
 else
   for h in /home/*; do
     u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
-    v=$(setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read /org/gnome/desktop/screensaver/lock-enabled 2>/dev/null)
+    v=$(dconf_read_as "$u" "$h" /org/gnome/desktop/screensaver/lock-enabled)
     [[ $v == false ]] && report "$u has turned the screen lock off (lock-enabled=false)"
   done
   if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"

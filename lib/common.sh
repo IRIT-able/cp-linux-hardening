@@ -473,6 +473,19 @@ rsyslog_stream() {
 # 563 (no ConnectPort line lets CONNECT reach any port, mail servers included); with TINYPROXY_ALLOW (the README's
 # networks) the Allow lines become exactly those plus 127.0.0.1 and ::1, else an Allow for the whole internet is
 # commented out.
+# dconf_read_as USER HOME KEY: the user's own value of a dconf key, read without writing anything into that home.
+# The dconf client keeps a cache in $XDG_RUNTIME_DIR/dconf, or in ~/.cache/dconf when there is none; a temporary
+# runtime folder owned by the user takes that, so an audit leaves the home as it was.
+dconf_read_as() {
+  local u=$1 h=$2 k=$3 t v
+  t=$(mktemp -d) || return 1
+  chown "$u" "$t" 2>/dev/null; chmod 700 "$t"
+  v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" \
+        XDG_RUNTIME_DIR="$t" XDG_CACHE_HOME="$t" dconf read "$k" 2>/dev/null)
+  rm -rf -- "$t"
+  printf '%s' "$v"
+}
+
 # apt-cacher-ng (acng.conf and the other *.conf it reads), to stdout:
 #  - PassThroughPattern lines are commented out: they let clients tunnel CONNECT to any host that matches (the
 #    manual's ".*" example opens every host); ACNG_PASSTHROUGH_KEEP="yes" keeps them.

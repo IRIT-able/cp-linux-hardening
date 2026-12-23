@@ -397,7 +397,7 @@ if command -v dconf >/dev/null; then
     for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled \
              /org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never \
              /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen; do
-      v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read "$k" 2>/dev/null)
+      v=$(dconf_read_as "$u" "$h" "$k")
       [[ -z $v ]] && continue
       line "dconf $u $k = $v"
       case $k in
