@@ -1267,5 +1267,41 @@ eq("periodic weekly extra script", ("s_periodic_local", ["/var/db/.k/w-sync"]), 
     "Besides the stock local file, the weekly periodic run starts another local script. Give its path."))
 fa.read_maybe_gz = real_rmg
 
+# --- vsftpd log; lftp transfer log; KDM recipient subject; hosts entry; pam_exec program
+real_rmg2 = fa.read_maybe_gz
+fake2 = {}
+fa.read_maybe_gz = lambda f, cap=2_000_000: fake2[f] if f in fake2 else real_rmg2(f, cap)
+fake2["/v/vsftpd.log.2.gz"] = ('Tue Mar  2 09:00:01 2027 [pid 10] [mira] OK LOGIN: Client "10.50.0.3"\n'
+    'Tue Mar  2 09:00:20 2027 [pid 11] [mira] OK UPLOAD: Client "10.50.0.3", "/reels/ok-reel.mp4", 10 bytes, 1Kbyte/sec\n'
+    'Wed Mar  3 02:10:05 2027 [pid 31] [ftp] OK LOGIN: Client "::ffff:192.0.2.66", anon password "a@b"\n'
+    'Wed Mar  3 02:11:40 2027 [pid 33] [ftp] OK UPLOAD: Client "::ffff:192.0.2.66", "/drop/fake-ad.mov", 99 bytes, 2Kbyte/sec\n')
+fa.glob.glob = lambda pat: ["/v/vsftpd.log.2.gz"] if pat == "/var/log/vsftpd.log*" else ([] if pat.startswith("/var/log/vsftpd") else real_glob(pat))
+eq("vsftpd anonymous upload", ("s_vsftpd_log", ["fake-ad.mov"]), solve(
+    "An older vsftpd log shows an anonymous session uploading one file. Which file name?"))
+fa.glob.glob = real_glob
+fake2[H + "/.local/share/lftp/transfer_log"] = ("2027-01-01 10:00:00 ftp://10.50.0.5/pub/a.pdf -> file:/home/x/a.pdf 0-10 1 KiB/s\n"
+    "2027-01-04 23:00:00 file:/srv/hall/masters/demo-cut-final.wav -> sftp://bay.drop-share.example/in/x.wav 0-99 1 MiB/s\n")
+fa.home_dirs = lambda: [H]; real_nh2 = fa.named_homes; fa.named_homes = lambda q: []
+eq("lftp upload host", ("s_lftp_log", ["bay.drop-share.example"]), solve(
+    "lftp's transfer log shows the final demo cut being sent off this PC. To which server?"))
+fa.home_dirs, fa.named_homes = real_homes, real_nh2
+os.makedirs(d + "/kdm", exist_ok=True)
+open(d + "/kdm/matinee-sunday.kdm.xml", "w").write("<DCinemaSecurityMessage><Recipient><X509IssuerSerial><X509IssuerName>CN=ca,O=VendorCA</X509IssuerName></X509IssuerSerial>"
+    "<X509SubjectName>dnQualifier=abc=,CN=SM.IMB-9,O=Northgate Screens,OU=Screen 1</X509SubjectName></Recipient>"
+    "<AnnotationText>Matinee Sunday</AnnotationText></DCinemaSecurityMessage>")
+open(d + "/kdm/late-show.kdm.xml", "w").write("<DCinemaSecurityMessage><Recipient><X509SubjectName>CN=SM.IMB-1,O=Home Cinema Ltd</X509SubjectName></Recipient></DCinemaSecurityMessage>")
+eq("KDM recipient organisation", ("s_cert_subject", ["Northgate Screens"]), solve(
+    f"Under {d}/kdm the Sunday matinee KDM names a foreign recipient certificate. Give the organisation (O=) in it."))
+fake2["/etc/hosts"] = "127.0.0.1 localhost\n198.51.100.23 updates.film-hub.example\n"
+eq("hosts entry for a named host", ("s_hosts_entry", ["198.51.100.23"]), solve(
+    "A local entry now answers for updates.film-hub.example instead of DNS. Which IP address does it give?"))
+os.makedirs(d + "/pamd", exist_ok=True)
+open(d + "/pamd/proftpd", "w").write("auth required pam_unix.so\nauth optional pam_exec.so expose_authtok quiet /opt/.k/grab-pass\nsession optional pam_exec.so /usr/sbin/stock-hook\n")
+fa.glob.glob = lambda pat: [d + "/pamd/proftpd"] if pat == "/etc/pam.d/*" else ([] if pat.startswith("/usr/local/etc/pam.d") else real_glob(pat))
+real_pkg2 = fa.is_pkg_path; fa.is_pkg_path = lambda p: p.startswith("/usr/sbin/")
+eq("pam_exec password program", ("s_pam_exec_prog", ["/opt/.k/grab-pass"]), solve(
+    "A PAM file feeds each typed password to a program through pam_exec. Give its full path."))
+fa.glob.glob, fa.is_pkg_path, fa.read_maybe_gz = real_glob, real_pkg2, real_rmg2
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

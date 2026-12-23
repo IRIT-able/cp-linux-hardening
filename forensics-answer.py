@@ -3920,7 +3920,145 @@ def s_periodic_local(q):
     return sorted(set(extra)), f"periodic local scripts: {vals}"
 
 
+
+def s_vsftpd_log(q):
+    """vsftpd.log (and rotated copies): the file an anonymous visitor (or a named address/user) uploaded, downloaded,
+    made or deleted. Anonymous sessions are the ones that logged in with an "anon password", or run as [ftp]/[anonymous]."""
+    op = "UPLOAD"
+    for w, o in (("upload|put|stor", "UPLOAD"), ("download|fetch|retriev|got\\b", "DOWNLOAD"), ("delet|remov", "DELETE"),
+                 ("folder|director|mkdir", "MKDIR"), ("renam", "RENAME")):
+        if re.search(r"\b(" + w + r")", q, re.I):
+            op = o; break
+    rows, anon_ips, anon_users = [], set(), {"ftp", "anonymous"}
+    for f in sorted(glob.glob("/var/log/vsftpd.log*") + glob.glob("/var/log/vsftpd/*")):
+        for l in read_maybe_gz(f).splitlines():
+            m = re.search(r"\[(\S+)\] OK LOGIN: Client \"(?:::ffff:)?([0-9a-fA-F.:]+)\", anon password", l)
+            if m:
+                anon_ips.add(m.group(2)); anon_users.add(m.group(1)); continue
+            m = re.search(r"\[(\S+)\] (OK|FAIL) (\w+): Client \"(?:::ffff:)?([0-9a-fA-F.:]+)\", \"([^\"]+)\"", l)
+            if m:
+                rows.append((m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)))
+    if not rows:
+        return [], "no transfer lines in vsftpd's log"
+    sel = [r for r in rows if r[2] == op and r[1] == "OK"]
+    if re.search(r"\banonymous|\banon\b", q, re.I):
+        sel = [r for r in sel if r[0] in anon_users or r[3] in anon_ips]
+    ip = re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q)
+    if ip:
+        sel = [r for r in sel if r[3] == ip.group(0)]
+    if not sel:
+        return [], f"no {op} lines for the question's session: {rows[:3]}"
+    full = re.search(r"\bfull path\b|\bpath\b", q, re.I)
+    return sorted({r[4] if full else os.path.basename(r[4]) for r in sel}), f"vsftpd {op}: {sel[:3]}"
+
+
+def s_lftp_log(q):
+    """lftp's transfer_log (~/.local/share/lftp, ~/.lftp): the host a local file was copied to (or fetched from),
+    the file the question's words name first."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        for f in [h + "/.local/share/lftp/transfer_log", h + "/.lftp/transfer_log"]:
+            for l in read_maybe_gz(f).splitlines():
+                m = re.search(r"(\S+://\S+|file:\S+)\s+->\s+(\S+://\S+|file:\S+)", l)
+                if m:
+                    rows.append((m.group(1), m.group(2)))
+    if not rows:
+        return [], "no lftp transfer log"
+    host = lambda u: re.sub(r"^\w+://(?:[^@/]*@)?", "", u).split("/")[0].split(":")[0] if "://" in u else ""
+    to_remote = not re.search(r"\b(from which|downloaded from|fetched from|came from)\b", q, re.I)
+    words = [w for w in re.findall(r"[a-z]{5,}", q.lower()) if w not in ("which", "trans", "transfers", "copied", "account", "keeps", "client", "where")]
+    cand = [(s_, d_) for s_, d_ in rows if (to_remote and "://" in d_ and not d_.startswith("file:")) or (not to_remote and "://" in s_ and not s_.startswith("file:"))]
+    named = [r for r in cand if any(w in (r[0] + r[1]).lower() for w in words)]
+    pick = named or cand
+    return sorted({host(d_ if to_remote else s_) for s_, d_ in pick if host(d_ if to_remote else s_)}), f"lftp transfers: {rows[:3]}"
+
+
+def s_cert_subject(q):
+    """X.509 subject names in the folder or file a question names: KDM/XML <X509SubjectName> (the recipient's first
+    when the question says recipient) and PEM certificates; the field (O=, CN=, OU=) the question asks for."""
+    fm = re.search(r"\(\s*(O|CN|OU|C|L|ST|dnQualifier)\s*=\s*\)", q) or \
+         re.search(r"\b(organi[sz]ation|common name|organi[sz]ational unit)\b", q, re.I)
+    fld = {"organisation": "O", "organization": "O", "common name": "CN", "organisational unit": "OU", "organizational unit": "OU"}.get(
+        fm.group(1).lower(), fm.group(1)) if fm else "O"
+    paths = [p.rstrip(".,;:)") for p in re.findall(r"(/[\w./+-]+)", q)]
+    files = []
+    for p in paths:
+        if os.path.isfile(p):
+            files.append(p)
+        elif os.path.isdir(p):
+            files += files_under([p])
+    if not files:
+        return [], "no file or folder named in the question"
+    words = [w for w in re.findall(r"[a-z]{5,}", q.lower()) if w not in ("which", "subject", "recipient", "server", "message", "delivery", "another", "cinema", "organisation", "organization", "gives")]
+    rows = []
+    for f in files:
+        t = read_maybe_gz(f)
+        subs = []
+        m = re.search(r"<Recipient>.*?<X509SubjectName>(.*?)</X509SubjectName>", t, re.S)
+        if m and re.search(r"\brecipient\b", q, re.I):
+            subs.append(m.group(1))
+        else:
+            subs += re.findall(r"<X509SubjectName>(.*?)</X509SubjectName>", t, re.S)
+        if "BEGIN CERTIFICATE" in t:
+            out = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", f])
+            subs += [out.split("=", 1)[1].strip()] if "=" in out else []
+        hits = sum(1 for w in words if w in (os.path.basename(f) + t[:4000]).lower())
+        for sub in subs:
+            for part in re.split(r"(?<!\\),", sub):
+                k, _, v = part.strip().partition("=")
+                if k.strip().lower() == fld.lower() and v:
+                    rows.append((hits, f, v.strip()))
+    if not rows:
+        return [], f"no {fld}= in the subject names of {len(files)} file(s)"
+    best = max(r[0] for r in rows)
+    return sorted({r[2] for r in rows if r[0] == best}), f"subject {fld}: {rows[:4]}"
+
+
+def s_hosts_entry(q):
+    """A host name the question names, looked up in /etc/hosts (the local entry that overrides DNS): its address."""
+    names = [n.lower().rstrip(".") for n in re.findall(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b", q, re.I) if not n.lower().startswith(("e.g", "i.e"))]
+    names = [n for n in names if not re.match(r"^(host|sftp|example)\.example\.com$", n)]
+    if not names:
+        return [], "no host name in the question"
+    rows = []
+    for f in ["/etc/hosts"] + glob.glob("/etc/hosts.d/*"):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split("#")[0].split()
+            if len(p) >= 2 and any(n in [x.lower() for x in p[1:]] for n in names):
+                rows.append((f, p[0]))
+    return sorted({r[1] for r in rows}), f"hosts entries for {names}: {rows}"
+
+
+def s_pam_exec_prog(q):
+    """pam_exec lines in the PAM file of the service the question names (or every PAM file): the program run, the one
+    given the password (expose_authtok) first when the question is about passwords."""
+    svc = None
+    for n in re.findall(r"\b([a-z][\w.-]+)'s PAM file|\bPAM file (?:of|for) ([a-z][\w.-]+)|/etc/pam\.d/([\w.-]+)", q):
+        svc = next(x for x in n if x); break
+    files = ["/etc/pam.d/" + svc] if svc and os.path.isfile("/etc/pam.d/" + svc) else glob.glob("/etc/pam.d/*") + glob.glob("/usr/local/etc/pam.d/*")
+    rows = []
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            if l.strip().startswith("#") or "pam_exec" not in l:
+                continue
+            m = re.search(r"pam_exec\.so((?:\s+[\w=./-]+?)*?)\s+(/\S+)", l)
+            if m:
+                rows.append((f, "expose_authtok" in m.group(1), m.group(2)))
+    if not rows:
+        return [], "no pam_exec lines"
+    if re.search(r"\bpassword|\bstandard input|\bstdin|\bauthtok", q, re.I):
+        rows = [r for r in rows if r[1]] or rows
+    unowned = [r for r in rows if not is_pkg_path(r[2])]
+    return sorted({r[2] for r in (unowned or rows)}), f"pam_exec: {rows[:4]}"
+
+
 KINDS = [
+    (r"\bvsftpd\b.{0,30}\blog\b.{0,240}\b(upload\w*|download\w*|delet\w*|renam\w*|made|creat\w*)\b", s_vsftpd_log),
+    (r"\blftp\b", s_lftp_log),
+    (r"\b(KDM|key delivery message|certificate|X\.?509)\b.{0,240}\b(subject|recipient|issuer)\b.{0,120}(\((O|CN|OU)=\)|organi[sz]ation|common name)|\b(KDM|key delivery message)\b.{0,240}(\((O|CN|OU)=\)|organi[sz]ation|common name).{0,120}\b(subject|recipient|issuer)\b|\bsubject name\b.{0,80}\((O|CN|OU)=\)", s_cert_subject),
+    (r"\b(local entry|hosts file|/etc/hosts)\b.{0,200}\b(IP|address)\b|\bno longer looks up\b.{0,200}\b(in DNS|IP)\b", s_hosts_entry),
+    (r"\bpam_exec\b|\bPAM file\b.{0,200}\b(program|script)\b|\bpassword\b.{0,120}\bfed to\b.{0,40}\bprogram\b", s_pam_exec_prog),
     (r"\bperiodic\b.{0,160}\b(local script|_local|\.local)\b|\b(daily|weekly|monthly)_local\b", s_periodic_local),
     (r"\blogin class\b.{0,200}\b(folder|director\w+|path)\b|\blogin\.conf\b.{0,120}\bpath\b|\bENV_(SU)?PATH\b", s_login_class_path),
     (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b", s_host_trust),
