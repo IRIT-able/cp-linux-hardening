@@ -112,3 +112,17 @@ nginx_tokens_stream() {
       }
     }' "$1"
 }
+
+# progs_in LINE: the absolute paths a line names (after a space, quote, =, +, (, ;, | or -).
+progs_in() { grep -oE '(^|[[:space:]"=+(;|-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;|-]//' | sort -u; }
+rc_unowned_exec() { # line: the first executable it runs that is from no package, not under /etc or /home
+  local p; while read -r p; do
+    [[ -n $p && -f $p && -x $p && $p != /etc/* && $p != /home/* ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }
+  done < <(progs_in "$1"); return 1; }
+rc_comment_exec() { # file: comment out active lines that rc_unowned_exec matches (keeps owner, mode and inode)
+  local f=$1 t l; t=$(mktemp) || return 1
+  unflag "$f"; backup_file "$f"
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ ! $l =~ ^[[:space:]]*# && -n ${l//[[:space:]]/} ]] && rc_unowned_exec "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
+  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+}

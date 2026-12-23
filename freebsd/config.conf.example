@@ -168,6 +168,7 @@ FTP_ROOT="/var/ftp"              # where the README says the FTP files live
 # 120-updates.sh
 # =====================================================================================================================
 PERIODIC_FIX="yes"               # periodic.conf: daily/security status reports on (chksetuid, loginfail, pkg audit ...)
+ACCOUNTING="yes"                 # process accounting on (accounting_enable=YES, lastcomm); "no" leaves it
 FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
 PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
 PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities

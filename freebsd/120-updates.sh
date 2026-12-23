@@ -22,6 +22,12 @@ for k in "${PERIODIC_WANT[@]}"; do
   if [[ ${PERIODIC_FIX,,} == no ]]; then report "$k=${cur:-unset} (PERIODIC_FIX=no)"; continue; fi
   fix "$k=YES in /etc/periodic.conf (was ${cur:-unset})" periodic_set "$k" YES
 done
+# Process accounting (accton/lastcomm): a record of every command run; stock FreeBSD ships it off.
+acct_on() { rc_set accounting_enable YES || return 1; service accounting onestart >/dev/null 2>&1 || service accounting start >/dev/null 2>&1; return 0; }
+cur=$(rc_get accounting_enable 2>/dev/null)
+if [[ ${cur^^} == YES ]]; then ok "accounting_enable=YES (process accounting)"
+elif [[ ${ACCOUNTING,,} == no ]]; then report "process accounting is off (accounting_enable=${cur:-unset}; ACCOUNTING=no)"
+else fix "accounting_enable=YES and start process accounting (was ${cur:-unset})" acct_on; fi
 for k in daily_output daily_status_security_output weekly_output monthly_output; do
   v=$(periodic_get "$k" 2>/dev/null); info "$k = ${v:-(empty)}"
   for f in /etc/periodic.conf /etc/periodic.conf.local; do

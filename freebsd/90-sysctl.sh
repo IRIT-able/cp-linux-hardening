@@ -35,6 +35,7 @@ else
   want security.bsd.unprivileged_read_msgbuf 0 "$S"
   want security.bsd.unprivileged_proc_debug 0 "$S"
   want security.bsd.hardlink_check_uid 1 "$S"
+  want security.bsd.unprivileged_chroot 0 "FreeBSD default; 1 lets any user chroot(2) with set-UID programs disabled"
   want security.bsd.hardlink_check_gid 1 "$S"
   want kern.sugid_coredump 0 "$S (set-id programs write no core dumps holding their secrets)"
 

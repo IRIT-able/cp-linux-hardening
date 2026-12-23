@@ -47,7 +47,7 @@ KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtra
 DM_HARDEN="yes"; APACHE_HARDEN="yes"; NGINX_HARDEN="yes"; PHP_HARDEN="yes"; VSFTPD_HARDEN="yes"; SAMBA_HARDEN="yes"
 MYSQL_HARDEN="yes"; CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; FIREFOX_POLICY="yes"
 # 120 updates
-PERIODIC_FIX="yes"; FREEBSD_UPDATE="yes"; PKG_UPGRADE="yes"; PKG_AUDIT="yes"
+ACCOUNTING="yes"; PERIODIC_FIX="yes"; FREEBSD_UPDATE="yes"; PKG_UPGRADE="yes"; PKG_AUDIT="yes"
 
 MASTER_PASSWD="${MASTER_PASSWD:-/etc/master.passwd}"   # overridable for the offline tests
 UID_MIN=1000
