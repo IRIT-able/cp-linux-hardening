@@ -65,6 +65,8 @@ PASS_MINLEN=12
 PASS_MAX_DAYS=90
 PASS_MIN_DAYS=2
 PASS_REMEMBER=5
+PASS_DIFOK=5                     # pwquality difok: characters a new password must change (raised only)
+LOCKOUT_DENY=5                   # faillock.conf deny (lowered only) with unlock_time 900; set the README's number
 PASS_CLASSES="yes"               # pam_pwquality ucredit/lcredit/dcredit/ocredit=-1 (at least one of each class)
 ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a snapshot first)
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
