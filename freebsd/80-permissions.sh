@@ -138,12 +138,17 @@ while IFS= read -r f; do
   esac
 done < <(find -H /etc /home /opt /srv /var /usr/local /root -xdev \( -nouser -o -nogroup \) -print -prune 2>/dev/null | head -40)
 
-section "Home directories (report only)"
+# A home that others can read, enter or write, or its group can write: 750 or stricter, as on Linux (HOME_PERM_FIX).
+section "Home directories"
 for h in /home/*; do
-  [[ -d $h ]] || continue
+  [[ -d $h && ! -L $h ]] || continue
   u=${h##*/}; own=$(file_owner "$h"); m=$(file_mode "$h")
   [[ $own == "$u" || $own == root ]] || report "$h is owned by $own"
-  (( 8#$m & 8#002 )) && report "$h is world-writable ($m)"
+  if (( 8#$m & 8#027 )); then
+    if ! on HOME_PERM_FIX; then report "$h is mode $m (others can get in; 750 or stricter expected)"
+    elif ! is_apply; then would "chmod g-w,o-rwx $h (was $m)"
+    else fix "chmod g-w,o-rwx $h (was $m)" chmod g-w,o-rwx "$h"; fi
+  fi
   for r in .profile .shrc .cshrc .login .ssh .ssh/authorized_keys; do
     [[ -e $h/$r ]] || continue
     rm_=$(file_mode "$h/$r"); ro=$(file_owner "$h/$r")

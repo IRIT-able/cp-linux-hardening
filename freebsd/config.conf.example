@@ -108,6 +108,8 @@ PERM_FIX="yes"                   # master.passwd 600, passwd/group 644, sudoers 
 WORLD_WRITABLE_FIX="yes"         # chmod o-w on world-writable files under /etc /usr /boot /usr/local
 SUID_FIX="yes"                   # remove SUID/SGID from shells/interpreters and from files no package or base owns
 CHFLAGS_FIX="yes"                # clear schg/sappnd/uchg/uappnd on system and user config files (securelevel must be <= 0)
+HOME_PERM_FIX="yes"              # home directories: group-write and every "other" bit removed (750 or stricter)
+SYSTEM_SHELL_FIX="yes"           # a service account with a login shell (and nothing else odd) gets nologin; toor is left alone
 
 # =====================================================================================================================
 # 90-sysctl.sh
