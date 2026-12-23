@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- CUPS: AccessLogLevel none goes back to actions, Sandboxing relaxed to strict, LogFilePerm loses group/other write (0644) and ConfigFilePerm other read (0640); ServerAlias * is commented out (CUPS_SERVER_ALIAS="no" removes every alias); PreserveJobFiles from the README (CUPS_PRESERVE_JOB_FILES); conversion rules (*.convs) with a filter from no package are commented out. SSH (Linux and FreeBSD): ClientAliveCountMax at most 3.
 - Samba (Linux): null passwords = no and allow insecure wide links = no always; admin users lines in shares commented out (SAMBA_ADMIN_USERS_KEEP="yes" keeps them); smb.conf loses others-write. From the README: SAMBA_ENCRYPT (smb encrypt), SAMBA_USERSHARES="no" (usershare max shares = 0), SAMBA_VALID_USERS ("share=@group"). A real testparm accepted the result.
 - FreeBSD: in system-wide and root's shell start-up files (csh.cshrc, csh.login, profile, skel, ...) a line that runs an executable from no package (not under /etc or /home) is commented out (SHELL_RC_FIX); security.bsd.unprivileged_chroot goes back to 0; process accounting is turned on (ACCOUNTING="yes": accounting_enable=YES and started). progs_in and the new helpers moved to freebsd/lib/persist.sh with offline tests.
 - SSH (Linux and FreeBSD): with SSH_FORWARDING="no" (the default) sshd also gets DisableForwarding yes, the one switch that covers every kind of forwarding.

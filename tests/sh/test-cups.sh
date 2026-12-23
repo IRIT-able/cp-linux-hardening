@@ -4,7 +4,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-for fn in cups_kv_get cups_kv_stream cups_want cups_backend_stock; do
+for fn in cups_kv_get cups_kv_stream cups_want cups_backend_stock cups_alias_stream cups_convs_bad; do
   eval "$(awk -v f="$fn" '$0 ~ "^" f "\\(\\)" {on=1} on {print} on && (/^}/ || /^[a-z_]+\(\) \{.*\}; *$/) {exit}' "$REPO/lib/common.sh")"
 done
 cat >"$T/cupsd.conf" <<'C'
@@ -51,4 +51,22 @@ printf '#!/bin/sh\n' >"$T/cups/backend/ipp"; printf '#!/bin/sh\n' >"$T/cups/back
 ln "$T/cups/backend-available/usb" "$T/cups/backend/usbalias"
 for b in usb lpd socket ipp oddsync usbalias; do cups_backend_stock "$T/cups/backend/$b" && r=stock || r=foreign; eq "backend $b" \
   "$(case $b in usb|lpd|ipp|usbalias) echo stock;; *) echo foreign;; esac)" "$r"; done
+
+# access log, sandbox, file permissions; ServerAlias; conversion filters from no package
+eq "AccessLogLevel none" actions "$(cups_want AccessLogLevel none)"
+eq "AccessLogLevel actions kept" "" "$(cups_want AccessLogLevel actions)"
+eq "Sandboxing relaxed" strict "$(cups_want Sandboxing Relaxed)"
+eq "Sandboxing strict kept" "" "$(cups_want Sandboxing strict)"
+eq "LogFilePerm 0666" 0644 "$(cups_want LogFilePerm 0666)"
+eq "LogFilePerm 0640 kept" "" "$(cups_want LogFilePerm 0640)"
+eq "ConfigFilePerm 0644" 0640 "$(cups_want ConfigFilePerm 0644)"
+eq "ConfigFilePerm 0640 kept" "" "$(cups_want ConfigFilePerm 0640)"
+printf 'Port 631\nServerAlias *\nServerAlias print.local\n' >"$T/alias.conf"
+eq "ServerAlias * commented" "Port 631|# disabled by cp scripts: ServerAlias *|ServerAlias print.local" "$(cups_alias_stream "$T/alias.conf" "" | paste -sd'|' -)"
+eq "every ServerAlias commented with no" 2 "$(cups_alias_stream "$T/alias.conf" no | grep -c '^# disabled')"
+mkdir -p "$T/lf"; printf '#!/bin/sh\n' >"$T/lf/stash"; chmod 755 "$T/lf/stash"
+is_pkg_file() { [[ $1 != "$T/lf/stash" ]]; }
+printf '# local rules\napplication/pdf application/vnd.cups-pdf 66 pdftopdf\napplication/postscript\tapplication/vnd.cups-postscript  0  %s\n' "$T/lf/stash" >"$T/local.convs"
+eq "convs filter from no package" "application/postscript application/vnd.cups-postscript 0 $T/lf/stash" "$(cups_convs_bad "$T/local.convs")"
+
 echo "cups: $pass passed, $fail failed"; (( fail == 0 ))

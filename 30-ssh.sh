@@ -71,6 +71,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want X11Forwarding no "CIS; scored on a practice image (README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
   want_at_most LoginGraceTime 60 "CIS; scored on a practice image (at most 60)"
   want_at_most MaxSessions 4 "sessions per connection; CIS says 10, a practice README asked for at most 4"
+  want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
   want_loglevel "failed logins must stay in the log; scored on a practice image"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored

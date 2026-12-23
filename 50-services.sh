@@ -157,8 +157,9 @@ cups_restart_check() { # restart cups; roll every CUPS file back if it does not 
 }
 if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
   cups_changed=0
-  for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "/etc/cups/cups-files.conf FileDevice" \
-            "/etc/cups/cups-files.conf SystemGroup"; do
+  for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "$CUPSD AccessLogLevel" \
+            "/etc/cups/cups-files.conf FileDevice" "/etc/cups/cups-files.conf SystemGroup" "/etc/cups/cups-files.conf Sandboxing" \
+            "/etc/cups/cups-files.conf LogFilePerm" "/etc/cups/cups-files.conf ConfigFilePerm"; do
     f=${kv% *}; k=${kv##* }; [[ -f $f ]] || continue
     cur=$(cups_kv_get "$f" "$k"); want=$(cups_want "$k" "$cur")
     if [[ -z $want ]]; then ok "CUPS $k is ${cur:-unset (default)} in $f"
@@ -170,6 +171,26 @@ if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
             else fix "CUPS: WebInterface ${cur:-unset} -> $want (README)" cups_set "$CUPSD" WebInterface "$want" && cups_changed=1; fi ;;
     *) info "CUPS WebInterface is $(cups_kv_get "$CUPSD" WebInterface | sed 's/^$/unset/'); set CUPS_WEB_INTERFACE to \"no\" when the README says the web pages must be off" ;;
   esac
+  # ServerAlias * lets any host name reach cupsd (no Host check); CUPS_SERVER_ALIAS="no" (README: answer only to its
+  # own name) removes every ServerAlias line. PreserveJobFiles from the README (CUPS_PRESERVE_JOB_FILES, e.g. No).
+  if [[ -n $(diff <(cups_alias_stream "$CUPSD" "${CUPS_SERVER_ALIAS:-}") "$CUPSD") ]]; then
+    fix "CUPS: comment out ServerAlias $([[ ${CUPS_SERVER_ALIAS,,} == no ]] && echo lines || echo '*') in $CUPSD" edit_file_with "$CUPSD" cups_alias_stream "$CUPSD" "${CUPS_SERVER_ALIAS:-}" && cups_changed=1
+  else ok "CUPS: no ServerAlias * line"; fi
+  if [[ -n ${CUPS_PRESERVE_JOB_FILES:-} ]]; then
+    cur=$(cups_kv_get "$CUPSD" PreserveJobFiles)
+    if [[ ${cur,,} == "${CUPS_PRESERVE_JOB_FILES,,}" ]]; then ok "CUPS PreserveJobFiles is $cur (README)"
+    else fix "CUPS: PreserveJobFiles ${cur:-unset} -> $CUPS_PRESERVE_JOB_FILES (README)" cups_set "$CUPSD" PreserveJobFiles "$CUPS_PRESERVE_JOB_FILES" && cups_changed=1; fi
+  fi
+  # Conversion rules (*.convs) whose filter no package installed: CUPS runs that filter on every matching job.
+  for cv in /etc/cups/*.convs /usr/share/cups/mime/*.convs; do
+    [[ -f $cv ]] || continue
+    while IFS= read -r l; do
+      report "CUPS conversion rule with a filter from no package in $cv: $l"
+      if [[ ${CUPS_BACKEND_FIX,,} != no ]] && forensics_gate "edit $cv"; then
+        fix "CUPS: comment out in $cv: $l" edit_file_with "$cv" awk -v l="$l" '{ x = $0; gsub(/[ \t]+/, " ", x); sub(/^ /, "", x); sub(/ $/, "", x) } x == l { print "# disabled by cp scripts (filter from no package): " $0; next } { print }' "$cv" && cups_changed=1
+      fi
+    done < <(cups_convs_bad "$cv")
+  done
   if (( cups_changed )) && is_apply; then fix "restart CUPS and check it comes back" cups_restart_check; fi
   CB=/etc/cups/cups-browsed.conf
   if [[ -f $CB ]]; then

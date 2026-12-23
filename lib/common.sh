@@ -42,7 +42,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -166,6 +166,18 @@ cups_kv_stream() {
 # cups_backend_stock FILE: true when a CUPS backend came with the system. Debian ships backends in backend-available/ and
 # its install script hard-links them into backend/ (dpkg does not list them there), so a same-named file with the same
 # content there counts too. (A test round found every stock backend reported as "from no package" before this.)
+# cups_alias_stream FILE ALL -> FILE with "ServerAlias *" lines commented out (every ServerAlias line when ALL is "no").
+cups_alias_stream() {
+  awk -v all="${2,,}" 'tolower($1)=="serveralias" && $1 !~ /^#/ && ($2 == "*" || all == "no") { print "# disabled by cp scripts: " $0; next } { print }' "$1"
+}
+# cups_convs_bad FILE -> the active lines of a CUPS .convs file whose filter (4th field) is a program from no package.
+cups_convs_bad() {
+  local src dst cost prog rest
+  while read -r src dst cost prog rest; do
+    [[ -z $src || $src == \#* || $prog != /* ]] && continue
+    [[ -e $prog ]] && ! is_pkg_file "$prog" && echo "$src $dst $cost $prog${rest:+ $rest}"
+  done <"$1"
+}
 cups_backend_stock() {
   local b=$1 a
   # Any file there, not only the same name: Debian's script also links dnssd in as "mdns".
@@ -175,7 +187,8 @@ cups_backend_stock() {
   is_pkg_file "$b"
 }
 # cups_want KEY VALUE -> the value the hardening wants ("" = already fine). Keys: ServerTokens, LogLevel,
-# DefaultEncryption, FileDevice, SystemGroup, BrowseRemoteProtocols.
+# DefaultEncryption, FileDevice, SystemGroup, BrowseRemoteProtocols, AccessLogLevel (none -> actions), Sandboxing
+# (relaxed -> strict), LogFilePerm (writable by group or others -> 0644), ConfigFilePerm (readable by others -> 0640).
 cups_want() {
   local k=${1,,} v=${2,,}
   case $k in
@@ -186,6 +199,10 @@ cups_want() {
     systemgroup) local g out=""; for g in $2; do [[ $g =~ ^(lpadmin|root|sys|wheel)$ ]] && out+="$g "; done
                  out=${out% }; [[ -z $out ]] && out=lpadmin; [[ $out != "$2" ]] && echo "$out" ;;
     browseremoteprotocols) [[ $v == *cups* ]] && { local r=${v//cups/}; r=$(echo $r); echo "${r:-dnssd}"; } ;;
+    accessloglevel) [[ $v == none ]] && echo actions ;;
+    sandboxing) [[ $v == relaxed ]] && echo strict ;;
+    logfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#022 )) && echo 0644 ;;
+    configfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#007 )) && echo 0640 ;;
   esac
   return 0
 }

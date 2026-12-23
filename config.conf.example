@@ -96,9 +96,12 @@ HOME_PERM_FIX="yes"
 # printer sharing must stay on, "" to leave it as it is.
 CUPS_BROWSING=""
 # CUPS hardening: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, FileDevice No,
+# AccessLogLevel not none, Sandboxing strict, LogFilePerm/ConfigFilePerm tight, no conversion filter from no package,
 # SystemGroup only lpadmin, cups-browsed without the old "cups" protocol (cups restarted, rolled back if it fails).
 CUPS_HARDEN="yes"
 CUPS_WEB_INTERFACE=""            # "no" when the README says the CUPS web pages must be off, "yes" when they must stay on
+CUPS_SERVER_ALIAS=""             # "no" when the README says CUPS answers only to its own name (every ServerAlias line goes; "ServerAlias *" always goes)
+CUPS_PRESERVE_JOB_FILES=""       # the README's PreserveJobFiles value (e.g. "No": printed jobs' files are not kept); "" leaves it
 CUPS_BACKEND_FIX="yes"           # move CUPS backends that no package installed to the backup folder (after forensics)
 # Planted persistence: listener lines in rc.local and shell rc files, sudo/su aliases and PATH hijacks, profile.d
 # hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package sources, a Firefox
