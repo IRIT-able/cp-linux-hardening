@@ -412,6 +412,8 @@ secure_path_bad() {
     [[ -z $d ]] && continue
     case $d in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/home/*|/usr/home/*|/root/*|/run/user/*) out+=("$d"); continue ;; esac
     [[ $d == /* ]] || { out+=("$d"); continue; }
+    # a hidden folder (/var/lib/x/.bin) is never one of the system's own, whoever owns it
+    [[ $d == */.* ]] && { out+=("$d"); continue; }
     [[ -e $d ]] || continue
     st=$(stat -Lc '%u %a' "$d" 2>/dev/null) || continue
     # world-writable, or not root's (group-writable alone is allowed: older Debian ships /usr/local/* root:staff 2775)
