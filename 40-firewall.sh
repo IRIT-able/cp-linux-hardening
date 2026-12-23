@@ -35,6 +35,13 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   (( got )) || report "no known port for required service '$s' - add its port to UFW_ALLOW (x2go uses SSH, so needs nothing extra)"
 done
 RULES+=("${UFW_ALLOW[@]}")
+# UFW_CLOSE: ports the README says must not be reachable even though a required service listens on them (Samba
+# without NetBIOS 139, a web server on 443 only). Taken out of the list above; their allow rules are deleted below.
+ufw_norm() { [[ $1 == */* ]] && echo "${1,,}" || echo "${1,,}/tcp"; }   # "139" -> "139/tcp"
+closed() { local c n; n=$(ufw_norm "$1"); for c in "${UFW_CLOSE[@]}"; do [[ $n == "$(ufw_norm "$c")" ]] && return 0; done; return 1; }
+if (( ${#UFW_CLOSE[@]} )); then
+  kept=(); for r in "${RULES[@]}"; do closed "$r" && info "not allowed (UFW_CLOSE): $r" || kept+=("$r"); done; RULES=("${kept[@]}")
+fi
 existing=$(ufw show added 2>/dev/null)
 for r in "${RULES[@]}"; do
   if grep -Eq "^ufw allow ${r//\//\\/}\$" <<<"$existing"; then ok "rule present: allow $r"
@@ -45,16 +52,18 @@ done
 # and "ufw allow NAME" rules are touched; rules with from/to addresses are reported. Option UFW_PRUNE.
 if [[ ${UFW_PRUNE,,} != no ]]; then
   KEEP=("${RULES[@]}")
+  # Samba's names: only the ports still allowed after UFW_CLOSE.
   for s in "${REQUIRED_SERVICES[@]}"; do case $s in
     nginx|apache2|httpd|lighttpd) KEEP+=(80 http 443/tcp 443 https "Nginx HTTP" "Nginx HTTPS" "Nginx Full" Apache "Apache Secure" "Apache Full" WWW "WWW Full") ;;
     ssh|sshd|openssh-server) sshd_may_use_port 22 && KEEP+=(22 ssh OpenSSH) ;;   # a moved SSH port leaves 22 closed
     vsftpd|proftpd|pure-ftpd) KEEP+=(21 ftp) ;;
-    samba|smbd) KEEP+=(Samba 139 445) ;;
+    samba|smbd) for x in 139 445; do closed "$x" || KEEP+=("$x"); done; { closed 139 || closed 445; } || KEEP+=(Samba) ;;
   esac; done
   while read -r line; do
     r=${line#ufw allow }
     [[ $r == "$line" ]] && continue
     case $r in *" from "*|*" to "*|*" in on "*|*" out "*) report "ufw rule with addresses, check it by hand: $line"; continue ;; esac
+    closed "$r" && { fix "ufw delete allow $r (UFW_CLOSE: the README says it must stay closed)" ufw --force delete allow $r; continue; }
     in_list "$r" "${KEEP[@]}" && continue
     in_list "${r%/tcp}" "${KEEP[@]}" && continue
     in_list "$r/tcp" "${KEEP[@]}" && continue

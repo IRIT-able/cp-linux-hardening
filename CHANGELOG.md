@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Firewall (Linux, new UFW_CLOSE): ports the README says stay closed although a required service uses them (Samba without NetBIOS 139) are not allowed, and their allow rules are deleted. New test tests/sh/test-ufw-close.sh (runs as root in a container).
 - Text consoles (AUTOLOGIN_OTHERS_FIX): a getty unit or drop-in in /etc/systemd/system or /run/systemd/system whose ExecStart passes --autologin USER or -a USER to agetty loses that option for root and for any account but CURRENT_USER; systemd reloads, no console is restarted. New test tests/sh/test-getty-autologin.sh.
 - SSH (SSH_EXTRA): LoginGraceTime at most 60 (a stricter value is kept); LogLevel QUIET/SILENT, FATAL or ERROR back to INFO. FreeBSD: sshd_flags in rc.conf, rc.conf.local or rc.conf.d/sshd with -o or -f options is cleared and sshd restarted, so sshd takes its settings from sshd_config alone.
 - Samba (SAMBA_FIX, new SAMBA_SIGNING): smbd lines that run a program from no package (root preexec, preexec, postexec, exec, username map script and the other *script options) are commented out; wide links = no; lanman auth = no; ntlm auth = ntlmv2-only instead of yes/ntlmv1-permitted; restrict anonymous = 2 in [global] when no share keeps guests; server signing set to the README's value. testparm-checked as before. New test tests/sh/test-samba-conf.sh.

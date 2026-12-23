@@ -37,6 +37,7 @@ Every README-derived value must come from the README text. Never add a user, ser
 | Directories whose files are "business-related and should not be removed" | `MEDIA_KEEP_PATHS` | Add them to the default list. |
 | "This machine routes / forwards traffic" | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
 | A port the README needs that no required service explains | Linux `UFW_ALLOW`, FreeBSD `FW_ALLOW` | e.g. `("8080/tcp")`. Ports of required services are opened automatically. |
+| A port the README says must stay closed although a required service uses it ("port 139 is not needed") | Linux `UFW_CLOSE` | e.g. `("139/tcp")`; its allow rule is deleted |
 | FreeBSD: "use pf" / "use ipfw" / "do not change the firewall" | `FIREWALL="pf"`, `"ipfw"` or `"none"` | pf is the default. `"none"` when the README forbids touching it. |
 
 ### Package names
@@ -78,6 +79,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `FORENSICS_DONE` | `"no"` | the person running the round says every forensics question is answered |
 | `MEDIA_KEEP_PATHS` | `(/srv /var/www)` | README names business media directories |
 | `UFW_ALLOW` | `()` | README needs a port no required service explains |
+| `UFW_CLOSE` | `()` | README says a required service's port must not be open |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |

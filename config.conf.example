@@ -59,6 +59,7 @@ MEDIA_KEEP_PATHS=(/srv /var/www)
 # ---- Firewall ----
 # Ports for REQUIRED_SERVICES are allowed automatically. Add anything else here, in ufw syntax.
 UFW_ALLOW=()                     # e.g. ("8080/tcp")
+UFW_CLOSE=()                     # ports the README says stay closed although a required service uses them, e.g. ("139/tcp")
 
 # ---- Policy values (defaults satisfy every key read so far) ----
 PASS_MINLEN=12
