@@ -94,6 +94,11 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
   want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
+  want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
+  want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit
+  want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
+  # kexec_load_disabled cannot be switched back off until a reboot: nothing on a practice image loads a new kernel.
+  want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
   if [[ -n $bpf ]]; then
