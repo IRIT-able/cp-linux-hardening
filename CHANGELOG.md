@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: a user's ~/.login_conf that sets a loader variable (LD_PRELOAD, LD_LIBRARY_PATH) in setenv loses it (LOGIN_CONF_FIX), as /etc/login.conf classes already did; the rest of the file stays and is reported. Empty ~/.login_conf files are no longer reported.
 - rsyncd on FreeBSD (RSYNC_HARDEN, RSYNC_MODULES_KEEP, RSYNC_HOSTS_ALLOW): the Linux rules now apply to /usr/local/etc/rsync/rsyncd.conf too; rsyncd is restarted and the file restored if it does not come back; secrets files become root-owned 600. The editor moved to lib/common.sh (rsyncd_stream) for both. New RSYNC_LIST="no" (default, both): every module gets "list = no", so a client asking for the module list sees none.
 - SSH (Linux and FreeBSD): ClientAliveInterval is held to 300 seconds or less; 0, the default, never checks whether an idle client is still there.
 - tinyproxy (TINYPROXY_FIX="yes"): Upstream lines are commented out (TINYPROXY_UPSTREAM_KEEP="yes" keeps them), XTinyproxy No, DisableViaHeader Yes, User and Group tinyproxy, a LogLevel below Connect becomes Connect, and CONNECT is limited to ports 443 and 563. TINYPROXY_ALLOW (the README's networks) makes the Allow lines exactly those plus 127.0.0.1 and ::1; without it an Allow for the whole internet is commented out. The new file is tried on a spare port first and written only if tinyproxy starts with it. The file loses go-w.

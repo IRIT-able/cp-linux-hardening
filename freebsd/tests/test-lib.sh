@@ -78,6 +78,16 @@ logincap_set_stream "$T/lc1" default passwordtime 90d >"$T/lc2"
 eq "logincap_set add" 90d "$(logincap_get "$T/lc2" default passwordtime)"
 eq "logincap_set add line" $'default:\\\n\t:passwordtime=90d:\\' "$(sed -n 2,3p "$T/lc2")"
 eq "logincap_set keeps umask" 022 "$(logincap_get "$T/lc2" default umask)"
+# A user's ~/.login_conf: one "me" record on one line; the loader variable is taken out of setenv.
+printf 'me:setenv=LD_PRELOAD=/var/db/.qa/libq.so,EDITOR=vi:lang=en_GB.UTF-8:\n' >"$T/ulc1"
+eq "user file setenv read" "LD_PRELOAD=/var/db/.qa/libq.so,EDITOR=vi" "$(logincap_get "$T/ulc1" me setenv)"
+logincap_set_stream "$T/ulc1" me setenv "EDITOR=vi" >"$T/ulc2"
+eq "user file loader variable dropped" "EDITOR=vi" "$(logincap_get "$T/ulc2" me setenv)"
+eq "user file other capability kept" "en_GB.UTF-8" "$(logincap_get "$T/ulc2" me lang)"
+printf 'me:\\\n\t:setenv=LD_LIBRARY_PATH=/tmp/.l:\n' >"$T/ulc3"
+logincap_set_stream "$T/ulc3" me setenv "" >"$T/ulc4"
+eq "user file setenv emptied" "" "$(logincap_get "$T/ulc4" me setenv)"
+eq "user file has no loader variable left" 0 "$(grep -c 'LD_' "$T/ulc4")"
 eq "logincap_set line count" $(( $(wc -l <"$T/login.conf") + 1 )) "$(wc -l <"$T/lc2")"
 
 # ---------- pkg delete -n output ----------

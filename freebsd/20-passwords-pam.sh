@@ -67,8 +67,26 @@ else
   done < <(logincap_classes "$LC")
   [[ -f /etc/login.conf.db ]] && [[ $(file_mtime "$LC") -gt $(file_mtime /etc/login.conf.db) ]] &&
     fix "rebuild /etc/login.conf.db (login.conf is newer than its database)" cap_mkdb "$LC"
+  # A user's ~/.login_conf (login_conf(5), record "me") overrides the class for that user's logins: a loader variable
+  # there makes every program the user starts load that library, so it is taken out of setenv (no cap_mkdb: the
+  # user file is read directly). Anything else in it is reported.
+  user_lc_fix() { # file record value
+    local t; t=$(mktemp) || return 1; backup_file "$1"
+    logincap_set_stream "$1" "$2" setenv "$3" >"$t" || { rm -f "$t"; return 1; }
+    [[ $(logincap_get "$t" "$2" setenv) == "$3" ]] || { rm -f "$t"; echo "edit did not take; $1 left unchanged"; return 1; }
+    cat "$t" >"$1"; rm -f "$t"
+  }
   for f in /home/*/.login_conf /usr/home/*/.login_conf /root/.login_conf; do
-    [[ -f $f ]] && report "per-user login class overrides in $f: $(grep -v '^#' "$f" | tr -s '\t\n' '  ')"
+    [[ -f $f ]] || continue
+    while read -r c; do
+      v=$(logincap_get "$f" "$c" setenv)
+      [[ $v =~ (^|,)LD_[A-Z0-9_]*= ]] || continue
+      nv=$(tr ',' '\n' <<<"$v" | grep -Ev '^LD_[A-Z0-9_]*=' | paste -sd, -)
+      if on LOGIN_CONF_FIX; then fix "$f ($c): setenv=${nv} (was $v: a loader variable for every program this user starts)" user_lc_fix "$f" "$c" "$nv"
+      else report "$f ($c) sets loader variables for this user: setenv=$v"; fi
+    done < <(logincap_classes "$f")
+    o=$(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr -s '\t\n' '  ')
+    [[ -n ${o// /} ]] && report "per-user login class overrides in $f: $o"
   done
 fi
 
