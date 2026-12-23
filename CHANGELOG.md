@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Passwords: pwquality maxrepeat at most 3 (PASS_MAXREPEAT) and login.defs LOGIN_RETRIES at most 3 (LOGIN_RETRIES_MAX).
 - Forensics: tcpdump text summaries (the outside address on a port named by number or service), firewall logs (the outside source blocked most often on a port), the CUPS error log (the host an extra queue sends to), CUPS conversion filters from no package, FileZilla saved servers (base64 passwords), files in a dot-folder (their owner), Chromium-family bookmarks by folder, crontab lines with an encoded command (their weekday), VPN endpoints (NetworkManager, WireGuard, OpenVPN), Samba admin users, the value queried just before a database history export, and the one proper name in a tagged log line.
 - Desktop: DESKTOP_RECENT_FILES="no" turns the recently used files list off for every user (GNOME and Cinnamon, locked in the system dconf database). LibreOffice: links in documents open only with Ctrl held down again (HyperlinksWithCtrlClick, LIBREOFFICE_FIX). The config guide lists the new Samba, CUPS, desktop and FreeBSD inetd/accounting options.
 - Persistence: X session files (/etc/xprofile, ~/.xsessionrc, ~/.xprofile, ~/.xinitrc, ~/.xsession) that start a program from no package outside /home at desktop login: the line is commented out, or the file removed when that is all it does. sysctl: dev.tty.ldisc_autoload 0, net.core.bpf_jit_harden 2, vm.unprivileged_userfaultfd 0, kernel.kexec_load_disabled 1.
