@@ -1299,6 +1299,13 @@ def s_syslog_tag(q):
         return [], f"no log line tagged {tag}"
     if wants_full_text(q):
         return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
+    if re.search(r"\b(folder|directory)\b", q, re.I) and not re.search(r"\b(IP|address|host)\b", q):
+        # "In which piece's folder was the deleted part?" -> the folder holding the file in the line (deletions first)
+        lines = [t for t in msgs if re.search(r"unlink|rmdir|delet|remov", t, re.I)] if re.search(r"delet|remov", q, re.I) else []
+        dirs = sorted({os.path.basename(os.path.dirname(m.group(0).rstrip()))
+                       for t in (lines or msgs) for m in [re.search(r"/[^|\t\n]+/[^|\t\n/]+", t)] if m})
+        if dirs:
+            return dirs, f"tagged {tag}: {(lines or msgs)[:3]}"
     if re.search(r"\b(IP|IP address|address)\b", q) and not re.search(r"e-?mail|MAC address", q, re.I):
         ips = sorted({ip for t in msgs for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", t) if not ip.startswith(("127.", "0."))})
         if ips:
@@ -2247,9 +2254,26 @@ def viminfo_commands():
 
 NET_TOOL_HOST = re.compile(r"\b(?:nc|ncat|netcat|socat|telnet|ssh|sftp|ftp|mail|curl|wget)\b[^|;&]*?\s(?:-\S+\s+)*"
                            r"(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+)(?=[\s:/]|$)"
-                           r"|\bscp\b[^|;&]*?\s(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+):"
+                           r"|\b(?:scp|rsync)\b[^|;&]*?\s(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+):"
                            r"|(?:https?|ftp)://([A-Za-z0-9.-]+)")
 FILE_EXT = re.compile(r"\.(csv|txt|tgz|gz|tar|zip|sh|py|log|conf|cfg|json|xml|html?|pdf|docx?|xlsx?|odt|ods|md|sql|bak)$", re.I)
+
+
+def lesshst_commands():
+    """Shell commands typed at less's own prompt (the ".shell" part of every user's .lesshst): (file, command)."""
+    out = []
+    for h in home_dirs():
+        f = os.path.join(h, ".lesshst")
+        try:
+            part = None
+            for l in open(f, errors="replace").read().splitlines():
+                if l.startswith("."):
+                    part = l[1:]
+                elif part == "shell" and l.startswith('"'):
+                    out.append((f, "!" + l[1:]))
+        except OSError:
+            continue
+    return out
 
 
 def s_editor_history_host(q):
@@ -2257,7 +2281,7 @@ def s_editor_history_host(q):
     (":w !nc host 9100", ":!scp f host:"): the host. Only the homes of accounts the question names, when it names one."""
     homes = named_homes(q)
     hosts, ev = [], []
-    for f, c in viminfo_commands():
+    for f, c in viminfo_commands() + lesshst_commands():
         if homes and not any(f.startswith(h.rstrip("/") + "/") for h in homes):
             continue
         if "!" not in c:
@@ -2441,14 +2465,169 @@ def s_cups_backend(q):
     return out, "; ".join(ev[:4]) or "every CUPS backend belongs to a package"
 
 
+def smb_config_text():
+    out = sh(["testparm", "-s"], 30)
+    for f in ("/etc/samba/smb.conf", "/usr/local/etc/smb4.conf", "/usr/local/etc/smb.conf"):
+        if not out.strip() and os.path.isfile(f):
+            out = open(f, errors="replace").read()
+    return out
+
+
+def smb_sections(text):
+    """{section: {key: value}} of smb.conf text (keys lower-case, spaces kept: "root preexec")."""
+    secs, cur = {}, None
+    for l in text.splitlines():
+        l = l.strip()
+        if not l or l[0] in "#;":
+            continue
+        h = re.match(r"\[([^\]]+)\]", l)
+        if h:
+            cur = secs.setdefault(h.group(1).strip().lower(), {}); continue
+        kv = re.match(r"([^=]+?)\s*=\s*(.*)$", l)
+        if kv and cur is not None:
+            cur[re.sub(r"\s+", " ", kv.group(1).lower())] = kv.group(2)
+    return secs
+
+
+def q_share(q, secs):
+    for m in re.finditer(r"\b([\w$.-]+)\s+share\b|\bshare\s+(?:called\s+|named\s+)?['\"]?\[?([\w$.-]+)", q, re.I):
+        n = (m.group(1) or m.group(2) or "").lower()
+        if n in secs:
+            return n
+    return None
+
+
+SMB_EXEC_KEYS = ("root preexec", "preexec", "exec", "root postexec", "postexec", "username map script",
+                 "add user script", "logon script", "check password script", "print command", "magic script")
+
+
+def s_samba_exec(q):
+    """A program Samba runs (root preexec / preexec of the share the question names, or the global "username map
+    script" etc. for sign-ins): its full path."""
+    secs = smb_sections(smb_config_text())
+    if not secs:
+        return [], "no Samba configuration"
+    share = q_share(q, secs)
+    signin = re.search(r"sign(s|ed)?[ -]?in|log(s|ged)?[ -]?(in|on)|every (login|logon)|authenticat", q, re.I)
+    order = ([share] if share else []) + (["global"] if signin or not share else []) + [x for x in secs if x not in (share, "global")]
+    for sec in order:
+        for k in SMB_EXEC_KEYS:
+            v = secs.get(sec, {}).get(k)
+            if v:
+                m = re.search(r"/[^\s;'\"]+", v)
+                if m:
+                    return [m.group(0)], f"[{sec}] {k} = {v[:80]}"
+    return [], f"no program in {list(SMB_EXEC_KEYS[:4])} of {order[:3]}"
+
+
+SMB_CONNECT_RE = re.compile(r"^\s*(\S+)\s+\(ipv[46]:([0-9a-fA-F.:]+?):\d+\)\s+connect to service (\S+) initially as user (\S+)")
+
+
+def s_samba_log_machine(q):
+    """Samba's own log of a connection ("MACHINE (ipv4:IP:port) connect to service SHARE initially as user U"): the
+    NetBIOS machine name (or the IP when asked) of the client the question describes (share, guest, user)."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = logs(["/var/log/samba/log.*.*", "/var/log/samba/*.gz", "/var/log/samba/old/*"] if rotated else ["/var/log/samba/log.*", "/var/log/samba/*/*"])
+    rows = [m.groups() for m in (SMB_CONNECT_RE.match(l) for l in text.splitlines()) if m]
+    if not rows:
+        return [], "no Samba connection lines"
+    secs = smb_sections(smb_config_text())
+    guest = {(secs.get("global", {}).get("guest account") or "nobody").lower(), "nobody", "guest"}
+    share = q_share(q, {r[2].lower(): 1 for r in rows})
+    pick = [r for r in rows if not share or r[2].lower() == share]
+    if re.search(r"\bguest\b|anonymous", q, re.I):
+        pick = [r for r in pick if r[3].lower() in guest] or pick
+    col = 1 if re.search(r"\b(IP|address)\b", q) else 0
+    return sorted({r[col] for r in pick}), f"Samba connections: {pick[:3]}"
+
+
+def s_ps_encoded_host(q):
+    """A batch or script file that runs "powershell -EncodedCommand <base64 UTF-16LE>": the host the decoded command
+    downloads from. Files in the folder or share the question names."""
+    dirs = folders_in(q) or ["/srv", "/home", "/var/www"]
+    hosts, ev = [], []
+    for d in dirs:
+        for dp, dns, fns in os.walk(d):
+            dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".git")]
+            for fn in fns:
+                if not re.search(r"\.(bat|cmd|ps1|vbs|lnk|txt|sh)$", fn, re.I):
+                    continue
+                f = os.path.join(dp, fn)
+                try:
+                    t = open(f, errors="replace").read(200000)
+                except OSError:
+                    continue
+                for m in re.finditer(r"-(?:e|ec|enc|encodedcommand)\s+([A-Za-z0-9+/=]{16,})", t, re.I):
+                    try:
+                        cmd = base64.b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)).decode("utf-16-le", errors="replace")
+                    except Exception:
+                        continue
+                    for h in re.findall(r"(?:https?|ftp)://([A-Za-z0-9.-]+)", cmd):
+                        if h.lower() not in hosts:
+                            hosts.append(h.lower()); ev.append(f"{f}: {cmd[:90]}")
+    return hosts, "; ".join(ev[:3]) or "no encoded PowerShell command found"
+
+
+SEARCH_PARAMS = ("q", "query", "p", "search_query", "text", "wd", "k")
+
+
+def s_search_terms(q):
+    """Words typed into a search engine (the q= of a search URL in browser history) of the named user. With several,
+    the last search before the visit the question describes (a page whose address or title shares its words)."""
+    from urllib.parse import urlparse, parse_qs
+    import sqlite3, tempfile
+    homes = named_homes(q) or home_dirs()
+    visits = []
+    for h in homes:
+        for db in browser_dbs(h):
+            sql = "select url, coalesce(title,''), coalesce(last_visit_date,0) from moz_places" if db.endswith("places.sqlite") \
+                else "select url, coalesce(title,''), coalesce(last_visit_time,0) from urls"
+            try:
+                with tempfile.TemporaryDirectory() as t:
+                    c = os.path.join(t, "h.sqlite"); shutil.copy2(db, c)
+                    for ext in ("-wal", "-shm"):
+                        if os.path.exists(db + ext):
+                            shutil.copy2(db + ext, c + ext)
+                    con = sqlite3.connect(c)
+                    visits += [tuple(r) for r in con.execute(sql)]
+                    con.close()
+            except Exception:
+                continue
+    visits.sort(key=lambda r: r[2] or 0)
+    def terms(u):
+        p = urlparse(u)
+        if not re.search(r"google|duckduckgo|bing|yahoo|startpage|ecosia|search|yandex|qwant|brave|baidu", p.netloc, re.I):
+            return None
+        qs = parse_qs(p.query)
+        for k in SEARCH_PARAMS:
+            if qs.get(k) and qs[k][0].strip():
+                return qs[k][0].strip()
+        return None
+    found = [(i, terms(u)) for i, (u, _, _) in enumerate(visits) if terms(u)]
+    if not found:
+        return [], f"no search-engine query in {len(visits)} history rows"
+    words = {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", q)} - {"firef", "profi", "still", "brows", "histo", "exact", "words",
+                                                                         "typed", "into", "searc", "engin", "befor", "visit", "site", "what", "which"}
+    target = [i for i, (u, t, _) in enumerate(visits) if not terms(u) and any(w in (u + " " + t).lower() for w in words)]
+    if target:
+        before = [x for x in found if x[0] < target[0]]
+        if before:
+            return [before[-1][1]], f"last search before {visits[target[0]][0][:60]}"
+    return [found[-1][1]], f"searches: {[x[1] for x in found][:4]}"
+
+
 KINDS = [
+    (r"\bsamba\b.{0,200}\b(program|script|command)\b|\b(program|script|command)\b.{0,160}\bsamba\b", s_samba_exec),
+    (r"\bsamba\b.{0,60}\blog\b.{0,200}(machine|netbios|client)|\bnetbios\b.{0,80}name", s_samba_log_machine),
+    (r"(encoded|-enc\w*)\b.{0,60}powershell|powershell.{0,60}\b(encoded|-enc\w*)", s_ps_encoded_host),
+    (r"(typed|entered|searched).{0,60}search engine|search engine.{0,120}(words|terms|query|typed)|what .{0,40}search(ed)? for\b", s_search_terms),
     (r"\b(rubbish bin|trash|recycle bin|wastebasket|waste ?bin)\b.{0,200}\b(name|file name|filename|called)\b", s_trash_name),
     (r"\bsidecars?\b|\.xmp\b|\bxmp\b", s_xmp_creator),
     (r"\bpage[ _]?log\b|cups.{0,60}\blog\b.{0,200}(printed|print job|job)", s_cups_page_log),
     (r"\bcups\b.{0,80}\bbackend\b|\bbackend\b.{0,80}\bcups\b", s_cups_backend),
     (r"\binetd\b.{0,200}\bport\b|\bport\b.{0,120}\binetd\b", s_inetd_port),
     (r"(fingerd|inetd).{0,200}(run|start|call)s? (something|a program|another)|instead of the (normal|usual|stock) \w+ (program|server).{0,120}(inetd|fingerd)", s_inetd_program),
-    (r"\b(vim|vi|viminfo|editor)\b.{0,200}\b(host|server|domain|sent|send)\b", s_editor_history_host),
+    (r"\b(vim|vi|viminfo|editor)\b.{0,200}\b(host|server|domain|sent|send)\b|(\bless\b.{0,60}\b(history|prompt)\b|lesshst|\bpager\b).{0,200}\b(host|server|domain|sent|send|cop(y|ied))\b", s_editor_history_host),
     (r"\bcron\b.{0,80}\bmail(ed)?\b.{0,200}(e-?mail )?address|(e-?mail )?address.{0,160}cron.{0,40}mail|mail(box)?\b.{0,120}\bcron\b.{0,200}address", s_cron_mail_address),
     (r"(written|encoded|stored|kept|transcribed) (in|as) (hexadecimal|hex\b|base-?64|base-?32|binary)", s_note_decode),
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
