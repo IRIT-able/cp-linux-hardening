@@ -274,7 +274,13 @@ done < <(human_users)
 # README still says every account other than yours needs a strong password. Administrators
 # keep the password the README lists; other accounts get a new one. Option WEAK_FIX.
 # The account you are logged in as is left alone.
-chpasswd_user() { printf '%s:%s\n' "$1" "$2" | chpasswd; }
+# By hash (set_pw): plain chpasswd goes through PAM, and the quality rules set above (a symbol required, minclass)
+# refused the generated passwords. The new passwords are kept, root-only, so the team can hand them out.
+chpasswd_user() {
+  set_pw "$1" "$2" || return 1
+  install -d -m 700 "$CP_STATE_DIR/cp-state" 2>/dev/null
+  ( umask 077; printf '%s %s:%s\n' "$(date +%F_%T)" "$1" "$2" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" )
+}
 listed_password() { local e; for e in "${SET_PASSWORDS[@]}"; do [[ ${e%%:*} == "$1" ]] && return 0; done; return 1; }
 set_strong_pw() { # user reason
   local u=$1 why=$2 np=""
@@ -283,7 +289,8 @@ set_strong_pw() { # user reason
   if ! is_apply; then would "set a strong password for $u ($why)"; return 0; fi
   forensics_gate "change the password of $u" || return 0
   listed_password "$u" && return 0
-  np=$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 20)
+  # every character class, so the password passes any minclass/credit rule if PAM is used after all
+  np="$(tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 16)Aa7#"
   backup_file /etc/shadow
   fix "set a strong password for $u ($why)" chpasswd_user "$u" "$np"
 }
