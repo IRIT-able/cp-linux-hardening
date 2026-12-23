@@ -214,9 +214,40 @@ if command -v apache2ctl >/dev/null; then
   done
   grep -rnEi '^[[:space:]]*Options[^#]*\bIndexes\b' /etc/apache2/apache2.conf /etc/apache2/sites-enabled 2>/dev/null | while IFS= read -r l; do flag 2 "apache directory listing: $l"; done
 fi
-[[ -f /etc/ssh/sshd_config ]] && sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|maxauthtries|protocol|port|allowusers|allowgroups) ' | sed 's/^/      sshd: /' | tee -a "$CP_LOG"
+if [[ -f /etc/ssh/sshd_config ]]; then
+  sshd -T 2>/dev/null >"$TMPD/sshd-T"
+  [[ -s $TMPD/sshd-T ]] || failed "sshd -T printed nothing (config error?): effective SSH settings unknown"
+  grep -Ei '^(permitrootlogin|passwordauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|strictmodes|maxauthtries|permituserenvironment|hostbasedauthentication|ignorerhosts|allowtcpforwarding|clientaliveinterval|loglevel|protocol|port|allowusers|allowgroups|denyusers|authorizedkeysfile|usepam) ' "$TMPD/sshd-T" | sed 's/^/      sshd: /' | tee -a "$CP_LOG"
+  # Effective values that hardening checks score; each one is a finding, not only a line to read.
+  sv() { awk -v k="$1" '$1==k {print $2; exit}' "$TMPD/sshd-T"; }
+  [[ $(sv permitrootlogin) == yes ]] && flag 1 "sshd (effective): PermitRootLogin yes"
+  [[ $(sv permitemptypasswords) == yes ]] && flag 1 "sshd (effective): PermitEmptyPasswords yes"
+  [[ $(sv x11forwarding) == yes ]] && flag 2 "sshd (effective): X11Forwarding yes"
+  [[ $(sv strictmodes) == no ]] && flag 2 "sshd (effective): StrictModes no (key and home permissions not checked)"
+  [[ $(sv permituserenvironment) == yes ]] && flag 2 "sshd (effective): PermitUserEnvironment yes"
+  [[ $(sv hostbasedauthentication) == yes ]] && flag 2 "sshd (effective): HostbasedAuthentication yes"
+  [[ $(sv ignorerhosts) == no ]] && flag 2 "sshd (effective): IgnoreRhosts no"
+  ma=$(sv maxauthtries); [[ $ma =~ ^[0-9]+$ ]] && (( ma > 6 )) && flag 3 "sshd (effective): MaxAuthTries $ma"
+  [[ $(sv authorizedkeysfile) =~ (^|[[:space:]])/(tmp|var/tmp|dev/shm)/ ]] && flag 1 "sshd (effective): AuthorizedKeysFile in a temp directory: $(sv authorizedkeysfile)"
+fi
 [[ -f /etc/vsftpd.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/vsftpd.conf | sed 's/^/      vsftpd: /' | tee -a "$CP_LOG"
-command -v testparm >/dev/null && testparm -s 2>/dev/null | grep -Ei 'guest|map to|min protocol|restrict anonymous|writ|path|\[' | sed 's/^/      samba: /' | tee -a "$CP_LOG"
+if command -v testparm >/dev/null && [[ -f /etc/samba/smb.conf ]]; then
+  testparm -s 2>/dev/null >"$TMPD/smb"
+  grep -Ei 'guest|map to|min protocol|restrict anonymous|writ|path|\[' "$TMPD/smb" | sed 's/^/      samba: /' | tee -a "$CP_LOG"
+  # testparm -s prints only values that differ from the default, so "map to guest = Bad User" is shown when set.
+  mg=$(awk -F' = ' 'tolower($1) ~ /^[ \t]*map to guest$/ {print $2; exit}' "$TMPD/smb")
+  [[ -n $mg && ${mg,,} != never ]] && flag 2 "samba [global]: map to guest = $mg (unknown users become guest; never unless the README has a guest share)"
+  mp=$(awk -F' = ' 'tolower($1) ~ /^[ \t]*(server )?min protocol$/ {print $2; exit}' "$TMPD/smb")
+  [[ ${mp^^} =~ ^(NT1|LANMAN1|LANMAN2|CORE|COREPLUS)$ ]] && flag 1 "samba [global]: server min protocol = $mp (SMB1)"
+  awk -F' = ' '/^\[/{sec=$0} tolower($1) ~ /^[ \t]*(guest ok|public)$/ && tolower($2) ~ /^(yes|true|1)$/ {print sec}' "$TMPD/smb" | while IFS= read -r sh; do flag 2 "samba share $sh allows guests (guest ok = yes)"; done
+fi
+# CUPS: whether printers are advertised on the network. READMEs go both ways, so it is a P2 to check against it.
+for f in /etc/cups/cupsd.conf; do
+  [[ -f $f ]] || continue
+  b=$(awk 'tolower($1)=="browsing"{v=$2} END{print v}' "$f"); line "cups Browsing: ${b:-unset (Yes)}"
+  [[ ${b,,} =~ ^(no|off)$ ]] || flag 2 "CUPS Browsing ${b:-unset (Yes)} in $f: printers are advertised on the network (check the README; CUPS_BROWSING)"
+  grep -qiE '^[[:space:]]*Listen[[:space:]]+(\*|0\.0\.0\.0|\[::\])?:631' "$f" && line "cups listens on every interface (Listen *:631 or Port 631)"
+done
 for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/mysql.conf.d/mysqld.cnf; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(bind-address|skip-grant|local-infile|skip-networking)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 for f in /etc/php/*/*/php.ini; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(expose_php|display_errors|allow_url_include|allow_url_fopen|disable_functions)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 

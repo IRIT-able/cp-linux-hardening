@@ -719,7 +719,7 @@ for c in passwd_format minpasswordlen passwordtime warnpassword umask login-retr
 section "A11 SSH"
 if command -v sshd >/dev/null; then
   sshd -T 2>/dev/null >"$TMPD/sshd"
-  grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|maxauthtries|port|listenaddress|allowusers|allowgroups|denyusers|usepam|permituserenvironment|hostbasedauthentication|ignorerhosts|authorizedkeysfile|authorizedkeyscommand|gatewayports|allowtcpforwarding|permittunnel|banner|logingracetime|clientaliveinterval|subsystem) ' "$TMPD/sshd" | show
+  grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|strictmodes|maxauthtries|port|listenaddress|allowusers|allowgroups|denyusers|usepam|permituserenvironment|hostbasedauthentication|ignorerhosts|authorizedkeysfile|authorizedkeyscommand|gatewayports|allowtcpforwarding|permittunnel|banner|logingracetime|clientaliveinterval|subsystem) ' "$TMPD/sshd" | show
   sv() { awk -v k="$1" '$1==k {print $2; exit}' "$TMPD/sshd"; }
   [[ $(sv permitrootlogin) == yes ]] && flag 1 "sshd: PermitRootLogin yes"
   [[ $(sv permitrootlogin) == without-password || $(sv permitrootlogin) == prohibit-password ]] && flag 3 "sshd: PermitRootLogin $(sv permitrootlogin)"
@@ -727,7 +727,8 @@ if command -v sshd >/dev/null; then
   [[ $(sv permituserenvironment) == yes ]] && flag 2 "sshd: PermitUserEnvironment yes"
   [[ $(sv hostbasedauthentication) == yes ]] && flag 2 "sshd: HostbasedAuthentication yes"
   [[ $(sv ignorerhosts) == no ]] && flag 2 "sshd: IgnoreRhosts no"
-  [[ $(sv x11forwarding) == yes ]] && flag 3 "sshd: X11Forwarding yes"
+  [[ $(sv x11forwarding) == yes ]] && flag 2 "sshd: X11Forwarding yes"
+  [[ $(sv strictmodes) == no ]] && flag 2 "sshd: StrictModes no (key and home permissions not checked)"
   [[ $(sv maxauthtries) =~ ^[0-9]+$ ]] && (( $(sv maxauthtries) > 6 )) && flag 3 "sshd: MaxAuthTries $(sv maxauthtries)"
   [[ $(sv usepam) == no ]] && flag 2 "sshd: UsePAM no"
   [[ -n $(sv authorizedkeyscommand) && $(sv authorizedkeyscommand) != none ]] && flag 1 "sshd: AuthorizedKeysCommand $(sv authorizedkeyscommand)"
