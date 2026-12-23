@@ -198,6 +198,54 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "munin-node settings (MUNIN_FIX)"
+# munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address, no [*] user root.
+# A plugin in /etc/munin/plugins that came with no package (not a link to munin's own plugins) runs as munin-node's
+# user whenever the server asks: removed (a copy stays in the backup folder). plugin-conf.d may hold database
+# passwords: root:munin 640. Restarted; if munin-node does not come back, the old files are put back.
+mn_files=(); mn_fn=(); mn_plug=(); mn_perm=()
+if [[ -d /etc/munin ]]; then
+  f=/etc/munin/munin-node.conf
+  [[ -f $f ]] && ! cmp -s <(munin_node_conf_stream "$f") "$f" && { mn_files+=("$f"); mn_fn+=(munin_node_conf_stream); }
+  for f in /etc/munin/plugin-conf.d/*; do
+    [[ -f $f ]] || continue
+    cmp -s <(munin_plugin_conf_stream "$f") "$f" || { mn_files+=("$f"); mn_fn+=(munin_plugin_conf_stream); }
+    (( 8#$(stat -c %a "$f") & 8#037 )) && mn_perm+=("$f")
+  done
+  for f in /etc/munin/plugins/*; do
+    [[ -e $f || -L $f ]] || continue
+    t=$(readlink -f "$f" 2>/dev/null)
+    [[ -n $t && -e $t ]] && is_pkg_file "$t" && continue
+    mn_plug+=("$f")
+  done
+fi
+for i in "${!mn_files[@]}"; do
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "${mn_files[i]}") <(${mn_fn[i]} "${mn_files[i]}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
+    sed -E 's/^< //' | while IFS= read -r l; do report "munin ${mn_files[i]}: $l"; done
+done
+for f in "${mn_plug[@]}"; do report "munin plugin from no package: $f$( [[ -L $f ]] && echo " -> $(readlink "$f")")"; done
+if [[ ! -d /etc/munin ]]; then :
+elif (( ${#mn_files[@]} + ${#mn_plug[@]} + ${#mn_perm[@]} == 0 )); then ok "munin-node: no allow for every address, no [*] user root, only packaged plugins, plugin settings 640"
+elif [[ ${MUNIN_FIX:-yes} == [Nn][Oo] ]]; then report "munin-node settings left (MUNIN_FIX=no)"
+else
+  mn_fix() {
+    local i f b; b=$(mktemp -d) || return 1
+    for i in "${!mn_files[@]}"; do cp -a "${mn_files[i]}" "$b/$i"; edit_file_with "${mn_files[i]}" "${mn_fn[i]}" "${mn_files[i]}" || return 1; done
+    for f in "${mn_plug[@]}"; do backup_file "$f"; cp -a "$f" "$b/plug-${f##*/}"; rm -f -- "$f"; done
+    for f in "${mn_perm[@]}"; do chown root:munin "$f" 2>/dev/null || true; chmod 640 "$f"; done
+    systemctl try-restart munin-node 2>/dev/null || true; sleep 2
+    if systemctl is-enabled munin-node >/dev/null 2>&1 && ! systemctl is-active --quiet munin-node; then
+      for i in "${!mn_files[@]}"; do cp -a "$b/$i" "${mn_files[i]}"; done
+      for f in "${mn_plug[@]}"; do cp -a "$b/plug-${f##*/}" "$f"; done; rm -rf "$b"; systemctl restart munin-node 2>/dev/null
+      echo "munin-node did not start with the new settings - old files put back"; return 1
+    fi
+    rm -rf "$b"
+  }
+  if forensics_gate "edit the munin-node settings"; then
+    fix "munin-node: ${mn_files[*]:-}${mn_plug[*]:+ remove ${mn_plug[*]}}${mn_perm[*]:+ 640 ${mn_perm[*]}} (restarted; put back if it does not start)" mn_fix
+  fi
+fi
+
 section "Exim settings (EXIM_FIX)"
 # exim_update_conf_stream and exim_macros_stream in lib/common.sh have the rules: no relaying for every address or to
 # every domain, CFILEMODE 644, no passwords over unencrypted connections, normal logging, no system filter from no
