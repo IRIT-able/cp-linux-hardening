@@ -105,10 +105,16 @@ SHADOW_COPY_FIX="yes"
 UFW_PRUNE="yes"
 # Firefox system policy /etc/firefox/policies/policies.json: pop-ups blocked, telemetry and studies off.
 FIREFOX_POLICY="yes"
+# Firefox saves no site passwords (policy PasswordManagerEnabled false). "yes" when the README lets users keep them.
+FIREFOX_PASSWORD_MANAGER="no"
 # nginx: server_tokens off and autoindex off in every loaded config file (nginx -t checked, restored on failure).
 NGINX_HARDEN="yes"
 # Screen lock on, lock delay 0, idle 5 min for every user, locked in a system dconf db (GNOME and Cinnamon).
 SCREEN_LOCK_FIX="yes"
+# Removable media never autoruns (autorun-never=true, locked for every user). "no" leaves it.
+MEDIA_AUTORUN_FIX="yes"
+# Auto-login for any account other than CURRENT_USER is switched off (LightDM and GDM). "no" only reports it.
+AUTOLOGIN_OTHERS_FIX="yes"
 # Delete database dumps and backup archives under the web roots (/var/www, /srv/www, /usr/share/nginx/html).
 WEB_BACKUP_FIX="yes"
 # Move aside authorized_keys files of users (and root) the README does not say use SSH keys (copy kept in the backup).
@@ -120,6 +126,7 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
 SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
@@ -162,16 +169,35 @@ CHROMIUM_CLOSE="yes"
 # ---- Application servers (only those in REQUIRED_SERVICES are changed) ----
 # Apache: ServerTokens Prod, ServerSignature Off, TraceEnable Off; configtest and a site check, rolled back on failure.
 APACHE_HARDEN="yes"
+MYSQL_HARDEN="yes"               # required MariaDB/MySQL: bind-address 127.0.0.1, local-infile 0, drop anonymous and remote root accounts
+MYSQL_NETWORK="no"               # "yes" only when the README says other machines use the database (bind-address is then left alone)
+PG_HARDEN="yes"                  # required PostgreSQL: listen on localhost, scram-sha-256, log_connections, no pg_hba trust for network clients
+PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL
 # Postfix: an open mynetworks (0.0.0.0/0 and the like) is replaced with this list. Add the README's LAN if it says
 # local machines send mail through this server, e.g. "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128 10.0.0.0/24".
 POSTFIX_MYNETWORKS="127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
+POSTFIX_HARDEN="yes"             # installed postfix: smtpd_helo_required, disable_vrfy_command, no always_bcc/sender_bcc_maps/recipient_bcc_maps
+DOVECOT_HARDEN="yes"             # installed dovecot: no cleartext passwords, ssl = required, no passwords in the logs
 # Purge every installed package the archive files under Section "games" (unless REQUIRED_PACKAGES keeps it).
 PURGE_GAMES_SECTION="yes"
 
 # ---- FTP (only used when vsftpd is in REQUIRED_SERVICES) ----
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
+BIND_HARDEN="yes"                # installed bind9: run as bind, key files 640, no zone transfers to any, outside-address zones from no package commented out
+BIND_ZONES_KEEP=()               # zones the README says this DNS server serves, e.g. (office.lan)
+MOSQUITTO_HARDEN="yes"           # installed mosquitto: allow_anonymous false (when accounts exist), connection_messages, client IDs required, outside bridges off
+REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE
+REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
+REDIS_PW_MIN=16                  # shortest Redis password kept
+SQUID_HARDEN="yes"               # installed squid: comment out "http_access allow all" (-> allow localnet) and helpers from no package
+FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out)
+FIREFOX_BLOCK_ABOUT_CONFIG="no"  # "yes" when the README says about:config must be blocked (policy BlockAboutConfig)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+# snmpd: rw communities/users made read-only, extend/exec/pass lines running a program from no package off, files 600.
+SNMP_HARDEN="yes"
+SNMP_WRITE="no"                  # "yes" only when the README says an SNMP manager must change settings (rw lines stay)
 FTP_MODE=""
+FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.
                                  # The CP19 Mint image scored only with /var/ftp. Set equal to FTP_ROOT to skip the link.

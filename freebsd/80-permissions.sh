@@ -123,7 +123,7 @@ while IFS= read -r -d '' f; do
   if [[ ${CHFLAGS_FIX,,} == no ]]; then report "$f has flags $fl - nobody can change it until cleared: chflags noschg,nosappnd,nouchg,nouappnd $f"
   elif (( sysflag && SECURELEVEL > 0 )); then report "$f has system flags $fl and securelevel is $SECURELEVEL - clear after a reboot with kern_securelevel_enable=NO"
   else fix "clear flags $fl on $f (stops it from being edited or deleted)" clear_flags "$f"; fi
-done < <(find -H /etc /usr/local/etc /usr/local/bin /usr/local/sbin /root /boot /var/cron /var/spool /var/log /opt /srv /tmp /var/tmp /home -xdev \
+done < <(find -H /etc /usr/local/etc /usr/local/bin /usr/local/sbin /usr/share/skel /usr/home /root /boot /var/cron /var/spool /var/log /opt /srv /tmp /var/tmp /home -xdev \
            \( -path '/boot/kernel*' -o -path '*/.cache' \) -prune -o \
            -flags +schg,sappnd,uchg,uappnd,sunlnk,uunlnk -print0 2>/dev/null)
 (( nf )) || ok "no file in /etc, /usr/local, /root, /boot, cron, logs, /opt, /tmp or /home has an immutable or append-only flag"

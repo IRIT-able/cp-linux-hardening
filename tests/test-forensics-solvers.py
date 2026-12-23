@@ -173,7 +173,7 @@ open(d + "/home/tamsyn/.plan", "w").write(codecs.encode(
     "Note to self: the console code word is spindrift. Change it after the equinox.\n", "rot13"))
 redirect("/home/", d + "/home/")
 eq("rot13 dotfile", ("s_rotation", ["spindrift"]), solve(
-    "tamsyn's .plan file holds a note scrambled with a simple letter-rotation cipher. What is the code word in it?"))
+    "Decode the Caesar-shifted remark in tamsyn's .plan file and report the console code word it gives."))
 restore()
 
 # --- a sentence of evidence: the asked-for word, not the sentence
@@ -222,7 +222,7 @@ open(d + "/etc/pf.anchors/glass-svc", "w").write("pass in quick proto tcp to por
 open(d + "/etc/pf.anchors/quiet", "w").write("block in quick from 192.0.2.0/24\n")
 redirect("/etc/", d + "/etc/")
 eq("pf anchor", ("s_pf_anchor", ["glass-svc"]), solve(
-    "pf loads extra rules from an anchor that opens a port nobody needs. What is the anchor's name?"))
+    "Which named anchor, pulled into pf.conf, lets in traffic to a service that should be closed?"))
 restore()
 
 # --- answer shaped like the EXAMPLE, picked out of a note
@@ -289,7 +289,7 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-da
                 "-keyout", d + "/k.pem", "-out", d + "/home/osric/Downloads/plugin-ca.pem"], capture_output=True, check=True)
 fa.home_dirs = lambda: ["/root", d + "/home/osric"]
 eq("cert in the user's downloads", ("s_cert", ["Gatekeeper Trust Ltd"]), solve(
-    "osric downloaded a certificate authority file that a 'security plug-in' asked him to trust. Which organization (O=) does its subject name? ( EXAMPLE: Example Ltd )"))
+    "After a browser add-on prompt, osric saved a root CA in Downloads. Report the O= value of that certificate's subject."))
 fa.home_dirs = real_homes
 
 # --- the token after the noun the question names ("Which tank number" -> T7)
@@ -634,6 +634,107 @@ eq("hidden port, ps named", ("s_hidden_port", ["41777"]), solve(
 eq("hidden port, tool not named", ("s_hidden_port", ["41777"]), solve(
     "One of the stock commands was swapped for a tampered script that hides one listening port. Give that port."))
 fa.which = real_which
+
+
+# --- an outside client in a service's own rotated log
+os.makedirs(d + "/vl/keyvault")
+with gzip.open(d + "/vl/keyvault/keyvault.log.1.gz", "wt") as g:
+    g.write("901:M 04 Mar 2026 06:00:00.100 - Accepted 127.0.0.1:40100\n"
+            "901:M 04 Mar 2026 22:40:11.200 - Accepted 203.0.113.141:51234\n"
+            "901:M 04 Mar 2026 22:41:00.300 - Client closed connection addr=203.0.113.141:51234\n")
+redirect("/var/log", d + "/vl")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/vl"), "rt").read() if isinstance(cmd, list) and cmd[0] == "zcat" else ("" if isinstance(cmd, str) else real_sh(cmd, timeout))
+eq("service log outside client", ("s_service_log_client", ["203.0.113.141"]), solve(
+    "The keyvault log, in its archived compressed copy, records a client from outside this machine connecting. Give the IP. ( EXAMPLE: 192.0.2.1 )"))
+restore(); fa.sh = real_sh
+
+# --- the key a redis-cli history stored a planted SSH key under
+os.makedirs(d + "/home/morwen")
+open(d + "/home/morwen/.rediscli_history", "w").write(
+    "KEYS tide:*\nSET tide:next 0600\nCONFIG SET dir /root/.ssh\nCONFIG SET dbfilename authorized_keys\n"
+    "SET zz_quay \"\\n\\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQuay pier\\n\\n\"\nSAVE\n")
+fa.home_dirs = lambda: [d + "/home/morwen"]
+eq("redis history key", ("s_redis_history_key", ["zz_quay"]), solve(
+    "morwen's redis-cli history points the database file at root's .ssh folder. What key held the public key that was written there?"))
+fa.home_dirs = real_homes
+
+
+# --- the part of a decoded command the question asks for (an MQTT topic), not the whole command
+real_h = fa.history_lines
+cmd = base64.b64encode(b"mosquitto_pub -h 127.0.0.1 -t mill/loom4/speed -m 0 -r").decode()
+fa.history_lines = lambda: [("/home/hestia/.bash_history", "ls /etc/mosquitto"),
+                            ("/home/hestia/.bash_history", f"echo '{cmd}' | base64 -d | sh")]
+eq("decoded command topic", ("s_history_decode", ["mill/loom4/speed"]), solve(
+    "hestia's bash history decodes a base64 string and runs it. Which MQTT topic did it publish to? ( EXAMPLE: a/b/c )"))
+eq("decoded command whole", ("s_history_decode", ["mosquitto_pub -h 127.0.0.1 -t mill/loom4/speed -m 0 -r"]), solve(
+    "hestia's bash history decodes a base64 string and runs it. What command was decoded?"))
+fa.history_lines = real_h
+
+# --- the client ID of an anonymous outside client in a rotated Mosquitto log; the bridge a broker copies to
+os.makedirs(d + "/ml/mosquitto")
+with gzip.open(d + "/ml/mosquitto/mosquitto.log.2.gz", "wt") as g:
+    g.write("1760000000: New client connected from 10.20.30.11:40112 as loom-01 (p2, c1, k60, u'loom-01').\n"
+            "1760000004: New client connected from 10.20.30.12:38820 as loom-02 (p2, c1, k60, u'loom-02').\n"
+            "1760060000: New client connected from 10.20.30.13:38821 as spare-03 (p2, c1, k60).\n"
+            "1760086337: New connection from 198.51.100.77:51884 on port 1883.\n"
+            "1760086337: New client connected from 198.51.100.77:51884 as ghostly-cap (p2, c1, k30).\n")
+redirect("/var/log", d + "/ml")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/ml"), "rt").read() if isinstance(cmd, list) and cmd[0] == "zcat" else ("" if isinstance(cmd, str) else real_sh(cmd, timeout))
+eq("mqtt anonymous outside client id", ("s_mqtt_client_id", ["ghostly-cap"]), solve(
+    "In an archived gzip copy of the Mosquitto broker log, an anonymous device from a foreign address shows up. Report its client ID."))
+restore(); fa.sh = real_sh
+os.makedirs(d + "/mq/conf.d")
+open(d + "/mq/mosquitto.conf", "w").write("include_dir /etc/mosquitto/conf.d\n")
+open(d + "/mq/conf.d/10-local.conf", "w").write("listener 1883 127.0.0.1\nallow_anonymous false\n")
+open(d + "/mq/conf.d/80-copy.conf", "w").write("connection loom-copy\naddress 203.0.113.58:1883\ntopic # out 0\n")
+redirect("/etc/mosquitto", d + "/mq")
+eq("mqtt bridge address", ("s_mqtt_bridge_address", ["203.0.113.58"]), solve(
+    "Mosquitto has a bridge set up to a remote host. What is the host's IP? ( EXAMPLE: 198.51.100.9 )"))
+restore()
+
+
+# --- a tr(1) ROT13 command in a history, and the option the question asks for (an SNMP community)
+import codecs
+real_h = fa.history_lines
+enc = codecs.encode("snmpwalk -v2c -c lanternfish 10.9.8.7 system", "rot13")
+fa.history_lines = lambda: [("/home/bevan/.bash_history", "ls /etc/snmp"),
+                            ("/home/bevan/.bash_history", f"echo '{enc}' | tr 'A-Za-z' 'N-ZA-Mn-za-m' | bash")]
+eq("tr rot13 community", ("s_history_decode", ["lanternfish"]), solve(
+    "A line in bevan's bash history pipes rot13 text through tr and runs it. What community did the walk use?"))
+fa.history_lines = real_h
+
+# --- a URL in a tagged log message, when the question asks for the host
+real_all, real_j = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: "Mar  2 21:04:10 deck lightboard[311]: cue feed moved to rtsp://cues.shadow-rig.example:554/main\n"
+fa.journal = lambda args="": ""
+eq("tag message host", ("s_syslog_tag", ["cues.shadow-rig.example"]), solve(
+    "Messages tagged lightboard mention the cue feed being moved. Which host did it move to? ( EXAMPLE: example.org )"))
+
+# --- an outside address in one program's system-log lines (local network: the /24 of most peers)
+fa.all_logs = lambda names, rotated_only=False: (
+    "Mar  3 06:00:01 deck gaugemon[77]: poll from 10.4.4.20 ok\n"
+    "Mar  3 06:00:05 deck gaugemon[77]: poll from 10.4.4.21 ok\n"
+    "Mar  3 23:10:44 deck gaugemon[77]: poll from 203.0.113.99 ok\n"
+    "Mar  3 23:10:45 deck gaugemon[77]: write from 203.0.113.99 refused\n"
+    "Mar  3 23:11:00 deck sshd[90]: Accepted password for x from 198.51.100.5 port 2\n")
+eq("program log outside address", ("s_program_log_outside_ip", ["203.0.113.99"]), solve(
+    "In the rotated syslog, gaugemon answers polls from a machine outside the plant network. Give its IP."))
+fa.all_logs, fa.journal = real_all, real_j
+
+# --- browser titles kept only in the write-ahead log
+os.makedirs(d + "/home/nessa/.mozilla/firefox/q1.default")
+dbp = d + "/home/nessa/.mozilla/firefox/q1.default/places.sqlite"
+con = sqlite3.connect(dbp); con.execute("pragma journal_mode=wal"); con.execute("pragma wal_autocheckpoint=0")
+con.execute("create table moz_places (id integer primary key, url text, title text)")
+con.executemany("insert into moz_places (url, title) values (?, ?)", [("https://ferry-times.example/", "Ferry sailings"),
+                ("https://drop.quietbin.example/x9", "Lighthouse keepers rota and mobile numbers")])
+con.commit()
+fa.home_dirs = lambda: [d + "/home/nessa"]
+eq("browser site from WAL titles", ("s_browser_site", ["drop.quietbin.example"]), solve(
+    "nessa's Firefox history: on which site did the keepers' mobile numbers end up? ( EXAMPLE: example.com )"))
+con.close(); fa.home_dirs = real_homes
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

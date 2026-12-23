@@ -64,6 +64,7 @@ if [[ ${SSH_FORWARDING,,} != yes ]]; then
   want GatewayPorts no "forwarded ports open to other hosts; scored on a practice image"
   want PermitTunnel no "tun devices over SSH: a VPN into the network"
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
+  want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.

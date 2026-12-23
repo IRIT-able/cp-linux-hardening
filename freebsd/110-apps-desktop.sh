@@ -41,7 +41,12 @@ if [[ -d $LD ]]; then
   LFILES=("$LD/lightdm.conf"); for f in "$LD"/lightdm.conf.d/*.conf; do [[ -f $f ]] && LFILES+=("$f"); done
   for f in "${LFILES[@]}"; do
     [[ -f $f ]] || continue
-    al=$(ini_get "$f" 'Seat:*' autologin-user); [[ -n $al ]] && info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"
+    al=$(ini_get "$f" 'Seat:*' autologin-user)
+    # Auto-login for an account other than the README's own (CURRENT_USER) is a way into a desktop session without a
+    # password: commented out. The image's own auto-login is deliberate. Option AUTOLOGIN_OTHERS_FIX.
+    if [[ -n $al && -n ${CURRENT_USER:-} && $al != "$CURRENT_USER" && ${AUTOLOGIN_OTHERS_FIX,,} != no ]]; then
+      fix "$f: LightDM auto-login for '$al' commented out (only $CURRENT_USER logs in on its own; AUTOLOGIN_OTHERS_FIX)" edit_with "$f" autologin_off_stream "$f"
+    elif [[ -n $al ]]; then info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"; fi
     [[ $(ini_get "$f" 'Seat:*' greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
   done
   LDC=$LD/lightdm.conf
@@ -156,6 +161,9 @@ done
 section "Firefox"
 FFDIRS=(); for d in /usr/local/lib/firefox /usr/local/lib/firefox-esr; do [[ -d $d ]] && FFDIRS+=("$d"); done
 WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+# No saved site passwords (PasswordManagerEnabled/OfferToSaveLogins false; scored on practice images). Option
+# FIREFOX_PASSWORD_MANAGER="yes" when the README lets users keep saved passwords.
+[[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false, "OfferToSaveLogins": false}'
 ff_policy() { # policies.json : merge WANT_POL into it (python), or write it fresh (no python, no file)
   local f=$1
   mkdir -p "$(dirname "$f")"
@@ -186,7 +194,8 @@ for d in "${FFDIRS[@]}"; do
     info "Firefox policy file $P:"; sed 's/^/      /' "$P" | head -40 | tee -a "$CP_LOG"
     grep -Eq '"(Proxy|Certificates|ExtensionSettings|Extensions|Homepage|DisableAppUpdate|SSLVersionMin|DNSOverHTTPS|OverrideFirstRunPage|DisableSecurityBypass)"' "$P" &&
       report "$P sets policies that may be planted (proxy, certificates, extensions, homepage, updates off) - read it"
-    grep -Eq '"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" && { ok "$P blocks pop-ups and telemetry"; continue; }
+    grep -Eq '"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
+      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } && { ok "$P blocks pop-ups and telemetry"; continue; }
   fi
   if [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"; continue; fi
   fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy "$P"
@@ -197,6 +206,45 @@ done < <(find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) -pat
 
 # ---------- application servers ----------
 CP_CAT="APP-CONFIG"
+section "SNMP agent (net-snmp snmpd)"
+# As on Linux (lib/common.sh helpers): rw community/user lines read-only, extend/exec/pass lines that run a program
+# from no package commented out, mode 600; snmpd restarted and must still run, or the old files come back.
+# Options SNMP_HARDEN, SNMP_WRITE.
+SNF=(); for f in "$LE"/snmp/snmpd.conf "$LE"/snmpd.conf; do [[ -f $f ]] && SNF+=("$f"); done
+if (( ${#SNF[@]} == 0 )); then info "no net-snmp snmpd.conf - skipped"
+else
+  sn_todo=()
+  for f in "${SNF[@]}"; do
+    is_protected_path "$f" && continue
+    [[ ${SNMP_WRITE,,} != yes ]] && grep -Eq '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" && { sn_todo+=("rw:$f"); report "$f gives write access"; }
+    nl=()
+    while IFS=$'\t' read -r n prog; do
+      is_pkg_file "$prog" && continue
+      nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
+    done < <(snmp_prog_lines "$f")
+    (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
+    (( 8#$(stat -f %Lp "$f") & 8#077 )) && sn_todo+=("mode:$f")
+  done
+  snmp_apply() {
+    local t k f rest
+    for t in "${sn_todo[@]}"; do
+      k=${t%%:*}; rest=${t#*:}; f=${rest%%:*}
+      case $k in
+        rw) edit_with "$f" snmp_rw_to_ro_stream "$f" || return 1 ;;
+        prog) # shellcheck disable=SC2086
+              edit_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
+        mode) chmod 600 "$f" || return 1 ;;
+      esac
+    done
+    svc_restart_ok snmpd && return 0
+    for t in "${sn_todo[@]}"; do rest=${t#*:}; restore "${rest%%:*}"; done
+    service snmpd restart; echo "snmpd did not come back; the old files were put back"; return 1
+  }
+  if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
+  elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
+  else fix "snmpd: write access read-only, programs from no package off, files mode 600 (restart; rolled back if it does not come back)" snmp_apply; fi
+fi
+
 section "apache24"
 A=$LE/apache24
 if [[ -f $A/httpd.conf ]] && reviewed apache24 apache24; then
@@ -389,15 +437,18 @@ section "Redis"
 RC=/usr/local/etc/redis.conf
 if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
-  ru=$(sysrc -n redis_user 2>/dev/null)
-  [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (rc.conf redis_user)"; rtodo+=($'user\tredis\truns as '"$ru"); }
+  # redis_user can sit in rc.conf or in an rc.conf.d file for the service (which rc.conf does not show)
+  RUF=""; for x in /etc/rc.conf.d/redis /usr/local/etc/rc.conf.d/redis; do [[ -f $x ]] && grep -q '^[[:space:]]*redis_user=' "$x" && RUF=$x; done
+  if [[ -n $RUF ]]; then ru=$(sysrc -f "$RUF" -n redis_user 2>/dev/null); else ru=$(sysrc -n redis_user 2>/dev/null); fi
+  [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (redis_user in ${RUF:-rc.conf})"; rtodo+=($'user\tredis\truns as '"$ru"); }
   (( 8#$(stat -f %Lp "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -f %Lp "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
   redis_apply() {
-    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$(sysrc -n redis_user 2>/dev/null)
+    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$( [[ -n $RUF ]] && sysrc -f "$RUF" -n redis_user 2>/dev/null || sysrc -n redis_user 2>/dev/null )
     for l in "$@"; do
       IFS=$'\t' read -r k v _ <<<"$l"
       case $k in
-        user) sysrc redis_user=redis >/dev/null ;;
+        user) if [[ -n $RUF ]]; then backup_file "$RUF"; sysrc -f "$RUF" redis_user=redis >/dev/null; else sysrc redis_user=redis >/dev/null; fi
+              for x in /var/db/redis /var/log/redis /var/run/redis; do [[ -d $x ]] && chown -R redis:redis "$x"; done ;;
         perm) : ;;
         requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
                      redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; record_password "redis(requirepass)" "$pw" ;;
@@ -408,7 +459,7 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
     service redis restart >/dev/null 2>&1; sleep 2
     pw=${pw:-$(redis_conf_get "$RC" requirepass)}
     if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
-    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"; [[ -n $oldu ]] && sysrc redis_user="$oldu" >/dev/null
+    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"; [[ -n $oldu ]] && { if [[ -n $RUF ]]; then sysrc -f "$RUF" redis_user="$oldu"; else sysrc redis_user="$oldu"; fi; } >/dev/null
     service redis restart >/dev/null 2>&1; rm -f "$t" "$t.bak"; return 1
   }
   if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"

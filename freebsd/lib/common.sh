@@ -90,6 +90,7 @@ load_config() {
   # shellcheck disable=SC1090
   . "$CP_CONFIG"
   CONFIG_LOADED=1
+  authorize_new_users
   local n
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
@@ -301,6 +302,7 @@ periodic_set() { # key value: /etc/periodic.conf (and periodic.conf.local if it 
 kv_eq_get() { # file key -> last active value
   awk -F= -v k="$2" '/^[ \t]*#/ {next} {key=$1; gsub(/[ \t]/,"",key)} key==k {v=$2; sub(/[ \t]*#.*$/,"",v); gsub(/[ \t]/,"",v)} END{print v}' "$1" 2>/dev/null
 }
+autologin_off_stream() { sed -E 's/^([[:space:]]*autologin-user[[:space:]]*=.*)/# disabled by cp scripts: \1/' "$1"; }  # file -> stdout
 kv_eq_set_stream() { # file key value -> stdout (every active line for key replaced by one key=value)
   awk -v k="$2" -v v="$3" '
     /^[ \t]*#/ { print; next }

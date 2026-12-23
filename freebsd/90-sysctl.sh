@@ -112,6 +112,7 @@ rwant() { # key value source
 rwant clear_tmp_enable YES "bsdinstall hardening menu (clean /tmp at boot)"
 rwant icmp_drop_redirect YES "rc.conf(5)"
 rwant icmp_log_redirect YES "rc.conf(5)"
+rwant dumpdev NO "bsdinstall hardening menu (no crash dumps: they hold passwords and keys)"
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"

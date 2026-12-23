@@ -41,6 +41,8 @@ FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin)
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
+# Added after many configs were written: an older config.conf without them must still run (set -u).
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -123,6 +125,36 @@ detect_os() {
 
 valid_name() { [[ $1 =~ ^[a-z_][a-z0-9_.-]*\$?$ ]]; }
 
+# An account the README asks for (NEW_USERS) is authorized even when the lists were not given it as well: otherwise
+# the account was never created and its password never set (a practice config missed it). Called by load_config.
+authorize_new_users() {
+  local e u
+  for e in "${NEW_USERS[@]}"; do
+    u=${e%%:*}; [[ -n $u ]] || continue
+    if [[ ${e#*:} == admin ]]; then in_list "$u" "${AUTHORIZED_ADMINS[@]}" || AUTHORIZED_ADMINS+=("$u")
+    elif ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; then AUTHORIZED_USERS+=("$u"); fi
+  done
+}
+
+# edit_file_with FILE FUNCTION ARGS...: FUNCTION prints the new content of FILE; written in place (backed up first).
+edit_file_with() {
+  local f=$1 t rc; shift; t=$(mktemp) || return 1
+  "$@" >"$t" || { rm -f "$t"; return 1; }
+  backup_file "$f"; cat "$t" >"$f"; rc=$?; rm -f "$t"; return $rc
+}
+# snmpd.conf: read-write access lines (rwcommunity, rwcommunity6, rwuser) as read-only ones, the rest unchanged.
+snmp_rw_to_ro_stream() { sed -E 's/^([[:space:]]*)rw(community6?|user)([[:space:]])/\1ro\2\3/' "$1"; }
+# snmpd.conf lines that make snmpd run a program (extend, extendfix, exec, sh, pass, pass_persist): "lineno<TAB>path".
+snmp_prog_lines() {
+  awk '/^[[:space:]]*#/ {next}
+       $1 ~ /^(extend|extendfix|exec|sh|pass|pass_persist)$/ { for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } }' "$1"
+}
+# FILE LINENO... -> FILE with those lines commented out.
+lines_comment_stream() {
+  local f=$1; shift
+  awk -v L=" $* " 'index(L, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$f"
+}
+
 load_config() {
   if [[ ! -f "$CP_CONFIG" ]]; then
     if is_apply; then err "no config file at $CP_CONFIG - copy config.conf.example to config.conf and fill it in from the README"; exit 1; fi
@@ -145,6 +177,7 @@ load_config() {
   . "$CP_CONFIG"
   CONFIG_LOADED=1
   local n
+  authorize_new_users
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
   done
@@ -255,6 +288,139 @@ app_conf_apply() { # file: rewrite with app_conf_fix_stream, then no access for 
   rm -f "$t"; chmod g-w,o-rwx "$1"
 }
 
+# MariaDB/MySQL option files (110-apps-desktop.sh). MY_ETC and MY_PRINT_DEFAULTS are for the offline tests.
+my_cnf_files() { find "${MY_ETC:-/etc/mysql}" -name '*.cnf' -type f 2>/dev/null | sort; }
+my_eff() { ${MY_PRINT_DEFAULTS:-my_print_defaults} --mysqld 2>/dev/null | awk -F= -v k="$1" '{n=$1; sub(/^--/,"",n); gsub(/_/,"-",n)} n==k {v=(index($0,"=")?substr($0,index($0,"=")+1):"ON")} END{print v}'; }
+my_unit() { local u; for u in mariadb mysql; do systemctl cat "$u.service" >/dev/null 2>&1 && { echo "$u"; return; }; done; }
+my_last_file() { # the option file the server reads last, for settings that are in none
+  local d=${MY_ETC:-/etc/mysql}
+  if [[ -d $d/mariadb.conf.d ]]; then echo "$d/mariadb.conf.d/99-cp-hardening.cnf"
+  else echo "$d/mysql.conf.d/99-cp-hardening.cnf"; fi
+}
+my_set() { # key value : in every file that sets it under [mysqld]-like sections, else in the cp file
+  local k=$1 v=$2 f hit=0 rx
+  rx="^[[:space:]]*${k//-/[-_]}[[:space:]]*(=|$)"
+  while read -r f; do
+    grep -Eq "$rx" "$f" || continue
+    backup_file "$f"; sed -Ei "s/${rx}.*/${k} = ${v}/" "$f"; hit=1
+  done < <(my_cnf_files)
+  (( hit )) && return 0
+  f=$(my_last_file); mkdir -p "$(dirname "$f")"
+  [[ -f $f ]] || printf '# cp-linux-hardening: database settings the README asks for\n[mysqld]\n' >"$f"
+  printf '%s = %s\n' "$k" "$v" >>"$f"
+}
+my_apply() { # key=value ...
+  local kv u bak; bak=$(mktemp -d) || return 1; u=$(my_unit)
+  tar -C / -cf "$bak/etc-mysql.tar" etc/mysql 2>/dev/null
+  for kv in "$@"; do my_set "${kv%%=*}" "${kv#*=}"; done
+  [[ -n $u ]] && systemctl restart "$u"; sleep 2
+  if [[ -n $u ]] && ! systemctl is-active --quiet "$u"; then
+    echo "$u did not start with the new settings; restoring /etc/mysql"
+    rm -rf /etc/mysql; tar -C / -xf "$bak/etc-mysql.tar"; systemctl restart "$u"; rm -rf "$bak"; return 1
+  fi
+  rm -rf "$bak"
+}
+
+# php_only_phpinfo FILE: true when a small PHP file does nothing but call phpinfo() (comments and tags aside).
+php_only_phpinfo() {
+  local code
+  (( $(stat -c %s "$1" 2>/dev/null || echo 99999) <= 2048 )) || return 1
+  grep -Eqi 'phpinfo[[:space:]]*\(' "$1" || return 1
+  code=$(sed -E 's#//.*$##; s/#.*$//' "$1" | tr -d ' \t\r\n' | sed -E 's#/\*.*\*/##g; s/<\?(php)?//Ig; s/\?>//g; s/phpinfo\([^)]*\);?//Ig')
+  [[ -z $code ]]
+}
+# secure_path_bad "DIR:DIR:...": the directories in a PATH list that someone other than root could write to, or that
+# are relative, in a temp directory or in a home (printed space-separated; nothing when the list is safe).
+secure_path_bad() {
+  local d out=() st
+  local IFS=:
+  for d in $1; do
+    [[ -z $d ]] && continue
+    case $d in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/home/*|/usr/home/*|/root/*|/run/user/*) out+=("$d"); continue ;; esac
+    [[ $d == /* ]] || { out+=("$d"); continue; }
+    [[ -e $d ]] || continue
+    st=$(stat -Lc '%u %a' "$d" 2>/dev/null) || continue
+    # world-writable, or not root's (group-writable alone is allowed: older Debian ships /usr/local/* root:staff 2775)
+    if [[ ${st%% *} != 0 ]] || (( 8#${st#* } & 8#002 )); then out+=("$d"); fi
+  done
+  IFS=' '; echo "${out[*]}"
+}
+
+# hosts_bad_lines FILE "OWN ADDRESSES": "lineno<TAB>reason<TAB>line" for hosts entries that pin a name to a public
+# address, or any address for a well-known update/security site.
+hosts_bad_lines() {
+  awk -v own=" $2 " '
+    /^[[:space:]]*(#|$)/ { next }
+    { ip = $1; names = ""; for (i = 2; i <= NF && $i !~ /^#/; i++) names = names " " tolower($i)
+      known = (names ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|cloudflare|github|uscyberpatriot)\.(com|org|net)( |$)/)
+      local = (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ ||
+               ip ~ /^(::1?|fe80:|fe00::|ff0[0-9]::|fc|fd)/ || index(own, " " ip " "))
+      if (known && ip !~ /^0\.0\.0\.0$/) print NR "\twell-known site" "\t" $0
+      else if (!local) print NR "\tpublic address" "\t" $0 }' "$1" 2>/dev/null
+}
+
+# PostgreSQL (110-apps-desktop.sh). pg_conf_get FILE KEY: the last active value, quotes removed.
+pg_conf_get() { awk -v k="$2" '{l=$0; sub(/#.*/,"",l)} l ~ "^[ \t]*" k "[ \t]*=" {v=l; sub(/^[^=]*=[ \t]*/,"",v); gsub(/^[ \t'"'"']+|[ \t'"'"']+$/,"",v)} END{print v}' "$1" 2>/dev/null; }
+# pg_conf_set FILE KEY VALUE: every active line for KEY set; added at the end when there is none.
+pg_conf_set() {
+  if grep -Eq "^[[:space:]]*$2[[:space:]]*=" "$1"; then sed -Ei "s|^[[:space:]]*$2[[:space:]]*=.*|$2 = $3|" "$1"
+  else printf '%s = %s\t# cp-linux-hardening\n' "$2" "$3" >>"$1"; fi
+}
+# pg_cmd_program LINE: the program an archive_command/restore_command line runs ("" for an empty or shell-only one).
+pg_cmd_program() {
+  local v; v=$(sed -E "s/^[^=]*=[[:space:]]*//; s/^'//; s/'[[:space:]]*(#.*)?$//" <<<"$1")
+  v=${v%%[[:space:]]*}; [[ $v == /* ]] && echo "$v"
+}
+# pg_comment_cmd FILE PROG: comment out the archive_command/restore_command lines that run PROG.
+pg_comment_cmd() {
+  local t; t=$(mktemp) || return 1
+  awk -v p="$2" '/^[ \t]*(archive|restore)_command[ \t]*=/ && index($0, p) {print "# " $0 "   # cp-linux-hardening"; next} {print}' "$1" >"$t" &&
+    cat "$t" >"$1"; rm -f "$t"
+}
+# pg_hba_trust_lines FILE: active host/hostssl/hostnossl lines with "trust" (network clients let in without a password).
+pg_hba_trust_lines() { awk '/^[ \t]*#/ || NF < 5 {next} $1 ~ /^host(ssl|nossl|gssenc|nogssenc)?$/ && $NF == "trust" {print}' "$1" 2>/dev/null; }
+pg_hba_fix_stream() { awk '/^[ \t]*#/ || NF < 5 {print; next} $1 ~ /^host(ssl|nossl|gssenc|nogssenc)?$/ && $NF == "trust" {sub(/trust[ \t]*$/, "scram-sha-256")} {print}' "$1"; }
+pg_apply() { # version cluster key=value ...
+  local ver=$1 clu=$2 kv d=/etc/postgresql/$1/$2 bak t; shift 2
+  bak=$(mktemp -d) || return 1; cp -a "$d/postgresql.conf" "$d/pg_hba.conf" "$bak/"
+  backup_file "$d/postgresql.conf"; backup_file "$d/pg_hba.conf"
+  for kv in "$@"; do pg_conf_set "$d/postgresql.conf" "${kv%%=*}" "${kv#*=}"; done
+  t=$(mktemp) && pg_hba_fix_stream "$d/pg_hba.conf" >"$t" && cat "$t" >"$d/pg_hba.conf"; rm -f "$t"
+  pg_ctlcluster "$ver" "$clu" restart 2>/dev/null || systemctl restart "postgresql@$ver-$clu" 2>/dev/null
+  sleep 2
+  if ! pg_lsclusters -h 2>/dev/null | awk -v v="$ver" -v c="$clu" '$1==v && $2==c {print $4}' | grep -q online; then
+    echo "PostgreSQL $ver/$clu did not come back up; restoring its files"
+    cp -a "$bak/postgresql.conf" "$bak/pg_hba.conf" "$d/"; pg_ctlcluster "$ver" "$clu" restart 2>/dev/null; rm -rf "$bak"; return 1
+  fi
+  rm -rf "$bak"
+}
+
+# squid (110-apps-desktop.sh). squid_open_lines FILE: active "http_access allow all" lines (every client let through).
+squid_open_lines() { grep -nE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+all[[:space:]]*(#.*)?$' "$1" 2>/dev/null; }
+# squid_helper_programs FILE: "lineno<TAB>program" for helper keys that hand requests to a program
+# (url_rewrite_program, store_id_program, external_acl_type ... /path, auth_param ... program /path).
+squid_helper_programs() {
+  awk '/^[ \t]*#/ {next}
+       $1 == "url_rewrite_program" || $1 == "store_id_program" || $1 == "redirect_program" || $1 == "storeurl_rewrite_program" { for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } ; next }
+       $1 == "external_acl_type" || ($1 == "auth_param" && $3 == "program") { for (i = 3; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } }' "$1" 2>/dev/null
+}
+# squid_fix_stream FILE "LINENOS": those lines commented out; "allow all" replaced by "allow localnet" when an
+# active "acl localnet" exists and nothing else lets the network in (the README's clients keep working).
+squid_fix_stream() {
+  awk -v lines=" $2 " '
+    { all[NR] = $0 }
+    /^[ \t]*acl[ \t]+localnet[ \t]/ { localnet = 1 }
+    /^[ \t]*http_access[ \t]+allow[ \t]+localnet([ \t]|$)/ { allowln = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = all[i]
+        if (index(lines, " " i " ")) {
+          if (l ~ /http_access[ \t]+allow[ \t]+all/ && localnet && !allowln && !done) { print "http_access allow localnet   # cp-linux-hardening (was: allow all)"; done = 1 }
+          print "# disabled by cp scripts: " l
+        } else print l
+      }
+    }' "$1"
+}
 # sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
 # editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule
 # gives to every user (ALL) or to a group other than the admin groups. Nothing for Defaults/aliases/admin groups.
@@ -297,10 +463,64 @@ sudo_drop_default_stream() {
     { print }' "$1"
 }
 
+# BIND (110-apps-desktop.sh). bind_zone_blocks FILE: "start<TAB>end<TAB>name<TAB>type<TAB>zonefile" for each active
+# zone statement (one line or many).
+bind_zone_blocks() {
+  awk '
+    function flush() { if (st) print st "\t" NR "\t" nm "\t" ty "\t" fl; st = 0 }
+    /^[ \t]*(\/\/|#)/ { next }
+    !st && /^[ \t]*zone[ \t]+"/ { st = NR; nm = $0; sub(/^[ \t]*zone[ \t]+"/, "", nm); sub(/".*/, "", nm); ty = ""; fl = ""; depth = 0 }
+    st {
+      l = $0
+      if (match(l, /type[ \t]+[a-z]+/)) { ty = substr(l, RSTART, RLENGTH); sub(/type[ \t]+/, "", ty) }
+      if (match(l, /file[ \t]+"[^"]+"/)) { fl = substr(l, RSTART, RLENGTH); sub(/file[ \t]+"/, "", fl); sub(/"$/, "", fl) }
+      o = gsub(/\{/, "{", l); c = gsub(/\}/, "}", l); depth += o - c
+      if (depth <= 0 && $0 ~ /\}[ \t]*;/) flush()
+    }' "$1" 2>/dev/null
+}
+# bind_zone_public ZONEFILE: the public addresses its A/AAAA records name (a local server's own zones hold local ones).
+bind_zone_public() {
+  awk '
+    /^[ \t]*;/ { next }
+    { for (i = 1; i < NF; i++) if ($i == "A" || $i == "AAAA") { ip = $(i + 1)
+        if (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ || ip ~ /^(::1?$|fe80:|fc|fd)/) continue
+        print ip } }' "$1" 2>/dev/null | sort -u
+}
+# bind_comment_range FILE START END: those lines commented out with //.
+bind_comment_range() { awk -v a="$2" -v b="$3" 'NR >= a && NR <= b { print "// disabled by cp scripts: " $0; next } { print }' "$1"; }
+# bind_opts_user_fix LINE: an OPTIONS= line of /etc/default/named with "-u bind" (in place of -u root, or added).
+bind_opts_user_fix() {
+  local l=$1
+  if [[ $l =~ -u[[:space:]]+[A-Za-z0-9_]+ ]]; then sed -E 's/-u[[:space:]]+[A-Za-z0-9_]+/-u bind/' <<<"$l"
+  else sed -E 's/^([[:space:]]*OPTIONS[[:space:]]*=[[:space:]]*"?)/\1-u bind /' <<<"$l"; fi
+}
 # pth_runs_code FILE: true when a Python .pth file has an "import" line that runs a program or code (every python
 # start executes those lines; stock .pth files only add paths or import a package's own hook).
 pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
 
+# Mosquitto (110-apps-desktop.sh). mqtt_bridges FILE: "start<TAB>end<TAB>name<TAB>address" for each bridge
+# ("connection NAME" up to the next connection/listener line or the end), so an outside one can be commented out.
+mqtt_bridges() {
+  awk '
+    function flush(e) { if (st) print st "\t" e "\t" nm "\t" ad; st = 0 }
+    /^[ \t]*#/ { next }
+    /^[ \t]*connection[ \t]/ { flush(NR - 1); st = NR; nm = $2; ad = ""; next }
+    /^[ \t]*(listener|per_listener_settings|include_dir)[ \t]/ { flush(NR - 1) }
+    st && /^[ \t]*(address|addresses)[ \t]/ { ad = $2 }
+    END { flush(NR) }' "$1" 2>/dev/null
+}
+# mqtt_outside ADDRESS: true when a bridge address (host[:port]) is not on the loopback or a private network.
+mqtt_outside() {
+  local h=${1%%:*}
+  [[ $h =~ ^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|localhost$|::1$) ]] && return 1
+  return 0
+}
+# mqtt_set_stream FILE KEY VALUE: every active KEY line set to VALUE; one appended when there is none.
+mqtt_set_stream() {
+  awk -v k="$2" -v v="$3" '
+    $1 == k && $0 !~ /^[ \t]*#/ { print k " " v; done = 1; next } { print }
+    END { if (!done) print k " " v }' "$1"
+}
 # Redis (110-apps-desktop.sh on Linux and FreeBSD). redis_conf_get FILE KEY: the last active value (quotes removed).
 redis_conf_get() { awk -v k="$2" '$0 !~ /^[ \t]*#/ && tolower($1) == k { $1 = ""; sub(/^[ \t]+/, ""); v = $0 } END { gsub(/^"|"$/, "", v); print v }' "$1" 2>/dev/null; }
 # redis_conf_set_stream FILE KEY VALUE: the first active KEY line becomes "KEY VALUE", later ones are dropped; the
