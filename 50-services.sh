@@ -418,6 +418,23 @@ if [[ -d /etc/apt-cacher-ng ]] && { command -v apt-cacher-ng >/dev/null 2>&1 || 
   for f in /etc/apt-cacher-ng/*.conf; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#002 )) && fix "chmod o-w $f (was $m)" chmod o-w "$f"; done
 fi
 
+section "journald keeps its logs (Storage=none)"
+# journald.conf or a drop-in with Storage=none throws every log away (nothing on disk, nothing forwarded): it goes to
+# persistent (CIS 6.2.1.x keeps the journal on disk). Other Storage values and settings stay; JOURNALD_FIX=no reports only.
+jd_bad=()
+for f in /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf; do
+  [[ -f $f ]] && grep -Eiq '^[[:space:]]*Storage[[:space:]]*=[[:space:]]*none[[:space:]]*$' "$f" && jd_bad+=("$f")
+done
+if (( ${#jd_bad[@]} == 0 )); then ok "journald keeps its logs (no Storage=none)"
+elif [[ ${JOURNALD_FIX:-yes} == [Nn][Oo] ]]; then report "journald Storage=none in ${jd_bad[*]} (JOURNALD_FIX=no)"
+else
+  jd_fix() {
+    local f; for f in "${jd_bad[@]}"; do safe_sed "$f" true 's/^[[:space:]]*[Ss]torage[[:space:]]*=[[:space:]]*[Nn][Oo][Nn][Ee][[:space:]]*$/Storage=persistent/' || return 1; done
+    mkdir -p /var/log/journal; systemctl restart systemd-journald 2>/dev/null || true
+  }
+  fix "journald Storage=persistent in ${jd_bad[*]} (was none: every log thrown away)" jd_fix
+fi
+
 section "rsyslog settings (RSYSLOG_FIX)"
 rsf=(); for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do [[ -f $f ]] && rsf+=("$f"); done
 if (( ${#rsf[@]} )) && command -v rsyslogd >/dev/null; then

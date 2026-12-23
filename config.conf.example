@@ -155,6 +155,7 @@ ACNG_PASSTHROUGH_KEEP="no"       # "yes" only if the README lets apt-cacher-ng t
 ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides debian.org, e.g. (mirror.example.ac.uk)
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
+JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
 EXIM_FIX="yes"                   # exim4: no relaying for every address or domain, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640
 NETDATA_FIX="yes"                # netdata: own account, dashboard not open to all, management local, stock plugins, no streamed-in metrics, no unknown alert program
 NETDATA_ALLOW=""                 # who may see the netdata dashboard, e.g. "localhost 10.48.0.*"; "" = this machine and the private ranges
