@@ -318,6 +318,21 @@ for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share
   [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
 done
 grep -rEiq '^[[:space:]]*(greeter-)?allow-guest[[:space:]]*=[[:space:]]*true' /etc/lightdm 2>/dev/null && flag 1 "LightDM guest session is allowed"
+# Screen lock and idle time as each user's desktop reads them (their own dconf, then any locked system value).
+if command -v dconf >/dev/null; then
+  for h in /home/*; do
+    u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
+    for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled; do
+      v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read "$k" 2>/dev/null)
+      [[ -z $v ]] && continue
+      line "dconf $u $k = $v"
+      case $k in
+        */idle-delay) n=${v##* }; [[ $n =~ ^[0-9]+$ ]] && { (( n == 0 )) && flag 2 "$u: screen never blanks ($k = 0)"; (( n > 900 )) && flag 2 "$u: screen blanks only after $((n/60)) min ($k)"; } ;;
+        */lock-enabled) [[ $v == false ]] && flag 2 "$u: screen lock is off ($k)" ;;
+      esac
+    done
+  done
+fi
 
 # ---------------------------------------------------------------------------------------------------------------
 sec "R11 Browser profiles (every user)"
