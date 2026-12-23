@@ -33,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+UFW_ALLOW=(); TINYPROXY_FIX="yes"; TINYPROXY_ALLOW=(); TINYPROXY_UPSTREAM_KEEP="no"; RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -464,6 +464,40 @@ rsyslog_stream() {
       if (match(line, /[fF]ile[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 16, RLENGTH - 17); if (weakf(m)) sub(/[fF]ile[cC]reate[mM]ode="[0-7]+"/, "fileCreateMode=\"0640\"", line) }
       if (match(line, /[dD]ir[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 15, RLENGTH - 16); if (weakd(m)) sub(/[dD]ir[cC]reate[mM]ode="[0-7]+"/, "dirCreateMode=\"0755\"", line) }
       print line
+    }' "$1"
+}
+
+# tinyproxy settings (tinyproxy.conf(5)). tinyproxy_stream FILE prints FILE with: Upstream lines commented out (requests
+# go straight to the sites) unless TINYPROXY_UPSTREAM_KEEP=yes; XTinyproxy off (no client address sent to sites);
+# DisableViaHeader Yes; User and Group tinyproxy; a LogLevel below Connect raised to Connect; ConnectPort only 443 and
+# 563 (no ConnectPort line lets CONNECT reach any port, mail servers included); with TINYPROXY_ALLOW (the README's
+# networks) the Allow lines become exactly those plus 127.0.0.1 and ::1, else an Allow for the whole internet is
+# commented out.
+tinyproxy_stream() {
+  awk -v allow="${TINYPROXY_ALLOW[*]:-}" -v upkeep="${TINYPROXY_UPSTREAM_KEEP:-no}" '
+    BEGIN { n = split(allow, A, " "); for (i = 1; i <= n; i++) WANT[A[i]] = 1; if (n) { WANT["127.0.0.1"] = 1; WANT["::1"] = 1 } }
+    function off(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ || /^[ \t]*$/ { print; next }
+    { k = tolower($1) }
+    k == "upstream" && tolower(upkeep) != "yes" { off($0); next }
+    k == "xtinyproxy" { print "XTinyproxy No"; next }
+    k == "disableviaheader" { print "DisableViaHeader Yes"; via = 1; next }
+    k == "user" { print "User tinyproxy"; next }
+    k == "group" { print "Group tinyproxy"; next }
+    k == "loglevel" && tolower($2) ~ /^(critical|error|warning|notice)$/ { print "LogLevel Connect"; next }
+    k == "connectport" { if ($2 == "443" || $2 == "563") { CP[$2] = 1; print } else off($0); next }
+    k == "allow" {
+      if (n) { if ($2 in WANT && !($2 in HAVE)) { HAVE[$2] = 1; print } else off($0); next }
+      if ($2 == "0.0.0.0/0" || $2 == "::/0" || $2 == "0/0") { off($0); next }
+      print; next
+    }
+    { print }
+    END {
+      if (!via) print "DisableViaHeader Yes"
+      if (!("443" in CP)) print "ConnectPort 443"
+      if (!("563" in CP)) print "ConnectPort 563"
+      for (i = 1; i <= n; i++) if (!(A[i] in HAVE)) { print "Allow " A[i]; HAVE[A[i]] = 1 }
+      if (n && !("127.0.0.1" in HAVE)) print "Allow 127.0.0.1"
     }' "$1"
 }
 

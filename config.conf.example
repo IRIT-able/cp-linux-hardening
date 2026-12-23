@@ -142,6 +142,9 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+TINYPROXY_FIX="yes"              # tinyproxy: no Upstream, XTinyproxy No, DisableViaHeader Yes, User/Group tinyproxy, LogLevel >= Connect, ConnectPort 443 563 only
+TINYPROXY_ALLOW=()               # the networks the README lets use the proxy, e.g. ("10.0.0.0/24"); 127.0.0.1 and ::1 are added
+TINYPROXY_UPSTREAM_KEEP="no"     # "yes" only if the README says requests go on through another proxy
 RSYSLOG_FIX="yes"                # rsyslog: $FileCreateMode 0640, $DirCreateMode 0755 (when weaker), control characters escaped on receive
 RSYSLOG_ALLOWED_SENDERS=""       # the README's $AllowedSender value, e.g. "TCP, 127.0.0.1, 10.0.0.0/24"
 XRDP_FIX="yes"                   # xrdp: TLS, crypt_level high, TLS 1.2/1.3 only, sesman on loopback, no root login, MaxLoginRetry 3, disconnected sessions end within an hour

@@ -113,6 +113,34 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "tinyproxy settings (TINYPROXY_FIX)"
+# tinyproxy_stream in lib/common.sh has the rules. The new file is tried first: tinyproxy runs in the foreground for two
+# seconds from a copy on a spare port; only a file it starts with replaces the old one, then the service is restarted.
+tpf=/etc/tinyproxy/tinyproxy.conf; [[ -f $tpf ]] || tpf=/etc/tinyproxy.conf
+if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
+  tp_new=$(mktemp); tinyproxy_stream "$tpf" >"$tp_new"
+  tp_try() { # file: 0 when tinyproxy starts with it
+    local d c rc; d=$(mktemp -d); c=$d/t.conf
+    sed -E -e "s|^[[:space:]]*Port[[:space:]].*|Port $((20000 + RANDOM % 20000))|" -e '/^[[:space:]]*(PidFile|LogFile|Syslog|Listen|Bind)[[:space:]]/d' "$1" >"$c"
+    printf 'PidFile "%s/t.pid"\nLogFile "%s/t.log"\n' "$d" "$d" >>"$c"; chmod 755 "$d"; chmod 644 "$c"; touch "$d/t.log"; chmod 666 "$d/t.log"
+    timeout 2 tinyproxy -d -c "$c" >/dev/null 2>&1; rc=$?; rm -rf "$d"; (( rc == 124 ))
+  }
+  if cmp -s "$tp_new" "$tpf"; then ok "tinyproxy: no upstream proxy, CONNECT to 443/563 only, no XTinyproxy or Via header, runs as tinyproxy"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$tpf") <(grep -Ev '^[[:space:]]*(#|$)' "$tp_new") | grep -E '^[<>]' | while IFS= read -r l; do report "tinyproxy: $l"; done
+    [[ ${#TINYPROXY_ALLOW[@]} -eq 0 ]] && info "TINYPROXY_ALLOW is not set - if the README names the networks the proxy serves, set it (Allow lines)"
+    tp_fix() {
+      tp_try "$tp_new" || { echo "tinyproxy does not start with the new settings - file left"; return 1; }
+      edit_file_with "$tpf" cat "$tp_new" || return 1
+      systemctl try-restart tinyproxy 2>/dev/null || true
+    }
+    if [[ ${TINYPROXY_FIX:-yes} == [Nn][Oo] ]]; then report "tinyproxy settings left (TINYPROXY_FIX=no)"
+    elif forensics_gate "edit $tpf"; then fix "tinyproxy settings in $tpf (tried on a spare port first; restarted)" tp_fix; fi
+  fi
+  rm -f "$tp_new"
+  m=$(stat -c %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
+fi
+
 section "rsyslog settings (RSYSLOG_FIX)"
 rsf=(); for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do [[ -f $f ]] && rsf+=("$f"); done
 if (( ${#rsf[@]} )) && command -v rsyslogd >/dev/null; then
