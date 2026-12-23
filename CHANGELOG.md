@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: a port question that names a service (one with a packaged unit) is answered only from that service's own live listener; the general backdoor-port search no longer answers it from an unrelated start-up line.
 - Forensics: a question about a service listening on an extra port reads that service's own socket and service overrides in /etc/systemd/system, before the general backdoor-port search.
 - login.defs PASS_MIN_LEN raised to PASS_MINLEN; the Cinnamon lock screen takes no keyboard shortcuts (locked dconf key); the Firefox policy turns tracking protection on (EnableTrackingProtection); whatweb, wapiti, skipfish, wpscan and joomscan (web scanners) join the hacking-tool list.
 - A systemd service from no package whose command starts a network listener or shell is removed with its timer even when nothing listens at the time; sshd MaxStartups looser than 10:30:100 goes back to it; Firefox prefs turning off the data: URL block or turning on Mozilla studies are commented out; IPv6 forwarding 0 on new interfaces too.

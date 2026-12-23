@@ -753,6 +753,7 @@ def s_buildid(q):
 
 UNIT_DIRS = ("/lib/systemd/system", "/usr/lib/systemd/system")
 ETC_UNITS = "/etc/systemd/system"
+USER_UNIT_DIRS = ("/usr/lib/systemd/user",)
 
 
 def unit_ports(text):
@@ -794,7 +795,25 @@ def s_unit_extra_port(q):
     return sorted(found), "extra listen port in " + ", ".join(seen) if seen else "no unit override with another port"
 
 
+LISTENER_WORDS = {"nc", "ncat", "netcat", "socat", "shell", "bash", "sh", "dash", "zsh", "socket", "backdoor", "listener", "port",
+                  "python", "python3", "perl", "ruby", "php", "node", "cron", "crontab", "systemd", "timer"}
+
+
+def q_programs(q):
+    """Services the question names (a word with a packaged system or user unit), netcat and shell words left out."""
+    def unit(w):
+        return any(os.path.isfile(f"{d}/{w}.{k}") for d in UNIT_DIRS + USER_UNIT_DIRS for k in ("service", "socket"))
+    return sorted({w for w in re.findall(r"[a-z][a-z0-9_.-]{2,}", q.lower()) if w not in LISTENER_WORDS and unit(w)})
+
+
 def s_port(q):
+    named = q_programs(q)
+    if named:
+        # "Which port does <program> ...": only a live listener or start-up line of that program answers.
+        live = {p for p, prog, cmd, pid in listeners() if any(n in prog.lower() or n in cmd.lower() for n in named)}
+        if live:
+            return sorted(live), "live listeners of " + ", ".join(named)
+        return [], "the question names " + ", ".join(named) + ": the general backdoor-port search does not answer it"
     ports, ev = backdoor_ports()
     return sorted(ports), ev
 

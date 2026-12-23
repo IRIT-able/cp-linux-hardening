@@ -889,6 +889,14 @@ open(d + "/profile", "w").write("export PATH\n(nc -lk 127.0.0.1 7310 >/dev/null 
 redirect("/etc/profile", d + "/profile")
 eq("listener in /etc/profile", ("s_port", ["7310"]), solve(
     "Something in the shell profile reopens a netcat socket at each sign-in; give its port number."))
+ud = tempfile.mkdtemp(); open(ud + "/lampd.service", "w").write("[Service]\nExecStart=/usr/bin/lampd\n")
+real_ud2, real_uud = fa.UNIT_DIRS, fa.USER_UNIT_DIRS; fa.UNIT_DIRS = (ud,); fa.USER_UNIT_DIRS = ()
+eq("a common word that is no service does not count as a named program", [], fa.q_programs("Give the time and the port the last host entry names."))
+eq("a question naming another program is not answered from an unrelated start-up line", [], fa.s_port(
+    "The lampd daemon accepts clients from anywhere; on which TCP port? ( EXAMPLE: 1234 )")[0])
+fa.listeners = lambda: [("8123", "lampd", "/usr/bin/lampd --any", "77"), ("7310", "nc", "nc -lk 7310", "78")]
+eq("... but that program's own live listener is", ["8123"], fa.s_port("On which port does lampd accept clients?")[0])
+fa.UNIT_DIRS, fa.USER_UNIT_DIRS = real_ud2, real_uud; shutil.rmtree(ud)
 restore(); fa.listeners = real_listeners
 
 # --- Samba: programs it runs (a share's root preexec, the global sign-in script), and its connection log
