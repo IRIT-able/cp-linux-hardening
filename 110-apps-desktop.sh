@@ -782,7 +782,11 @@ if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
   if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on"
   else
     diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
     fix "rsyncd: $ch line(s) in $RSYNCD (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged})" rsync_fix
+    while IFS= read -r mod; do
+      [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
+    done <<<"$rs_dropped"
   fi
   m=$(stat -c %a "$RSYNCD"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSYNCD (was $m)" chmod go-w "$RSYNCD"
   while read -r sf; do

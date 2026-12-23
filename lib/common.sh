@@ -11,6 +11,7 @@ export CP_TS="${CP_TS:-$(date +%Y%m%d-%H%M%S)}"
 CP_STATE_DIR="${CP_STATE_DIR:-/root}"   # override only for testing the scripts themselves
 CP_LOG="$CP_STATE_DIR/cp-log-$CP_TS.txt"
 CP_BACKUP="$CP_STATE_DIR/cp-backup/$CP_TS"
+CP_WARN="$CP_STATE_DIR/cp-warn-$CP_TS.txt"   # end_warn lines: run-all.sh prints them at the end of the run
 CP_CONFIG="${CP_CONFIG:-$CP_ROOT/config.conf}"
 CP_CAT="GENERAL"
 MODE="audit"
@@ -59,6 +60,8 @@ changed() { N_CHANGED=$((N_CHANGED+1)); _log "CHANGED" "$C_CYN" "$@"; }
 report()  { N_REPORT=$((N_REPORT+1)); _log "REPORT - human decision" "$C_MAG" "$@"; }
 skip()    { _log "SKIPPED" "$C_YEL" "$@"; }
 err()     { N_ERR=$((N_ERR+1)); _log "ERROR" "$C_RED" "$@"; }
+# end_warn MSG: a REPORT that also goes in the end summary (a choice a player must check against the README).
+end_warn() { report "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
 section() { printf '\n%s== %s ==%s\n' "$C_BLD" "$*" "$C_RST"; [[ -w "$CP_LOG" ]] && printf '\n== %s ==\n' "$*" >>"$CP_LOG"; return 0; }
 
 is_apply() { [[ $MODE == apply ]]; }

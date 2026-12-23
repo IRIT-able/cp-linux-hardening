@@ -60,6 +60,10 @@ EOF
   echo "${B}Log: /root/cp-log-$CP_TS.txt${R}"
   [[ -d /root/cp-backup/$CP_TS ]] && echo "${B}Backups: /root/cp-backup/$CP_TS${R}"
   echo "Findings marked REPORT need a person:  grep REPORT /root/cp-log-$CP_TS.txt"
+  if [[ -s /root/cp-warn-$CP_TS.txt ]]; then
+    echo "${YEL}${B}Check these against the README (a service it needs may be affected):${R}"
+    sed 's/^/  /' "/root/cp-warn-$CP_TS.txt"
+  fi
 }
 
 # ---------- non-interactive ----------

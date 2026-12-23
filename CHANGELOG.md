@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- rsync: a module commented out because it offers a system folder is also listed at the end of run-all.sh with the option that keeps it (RSYNC_MODULES_KEEP). New helper end_warn: a REPORT that also goes in that end summary.
 - Samba: on a domain controller (server role ... domain controller, or domain logons = yes) restrict anonymous is left as it is and only reported, because domain members look users up anonymously.
 - Service accounts: SYSTEM_SHELL_KEEP now also keeps the login shell of git, gitea, gitlab, git-daemon, gitolite, gitolite3, backuppc, jenkins, nagios and icinga, and a required service's account whose home has SSH keys in .ssh/authorized_keys is only reported.
 - Forensics: new solvers for ftpd's file-operation log (the file a session from an outside address deleted, uploaded or fetched), base64 commands in at(1)/cron spool jobs (the host the decoded command talks to), host trust files (.shosts, .rhosts, hosts.equiv: the outside host), a login class's command path (login.conf; login.defs ENV_PATH/ENV_SUPATH: the extra folder) and periodic daily/weekly/monthly_local extra scripts.
