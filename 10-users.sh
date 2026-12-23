@@ -232,6 +232,12 @@ sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
   sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
   if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
+sudoers_secure_path() { # file line: the stock secure_path in place of that line
+  local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  awk -v l="$l" -v n='Defaults\tsecure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
+    '$0 == l && !d { print "# disabled by cp scripts: " $0; print n; d=1; next } {print}' "$f" >"$t"
+  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
 sudoers_drop_default() { # file: weak options out of its Defaults lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sudo_drop_default_stream "$f" >"$t"
@@ -273,6 +279,16 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
         # practice image. Commented out (visudo-checked) with SUDOERS_FIX.
         if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that passes environment variables to root: $line" sudoers_comment "$f" "$line"
         else report "$f: passes environment variables to root: $line"; fi ;;
+      Defaults*secure_path*)
+        # The directories sudo searches for the commands it runs as root. One anyone can write to (/var/tmp/x, a home)
+        # lets them plant "apt" or "ls" there and have it run as root. Scored on a practice image.
+        sp=$(sed -nE 's/.*secure_path[[:space:]]*=[[:space:]]*"?([^"]*)"?.*/\1/p' <<<"$line")
+        bad=$(secure_path_bad "$sp")
+        if [[ -z $bad ]]; then :
+        elif [[ ${SUDOERS_FIX,,} == no ]]; then report "$f: secure_path searches directories others can write to: $bad"
+        elif [[ $f == /etc/sudoers ]]; then
+          fix "$f: secure_path without the writable directories ($bad)" sudoers_secure_path "$f" "$line"
+        else fix "$f: comment out secure_path that searches writable directories first ($bad); /etc/sudoers keeps its own" sudoers_comment "$f" "$line"; fi ;;
       *'!requiretty'*) report "$f: weakened default: $line" ;;
       Defaults*|root*|%sudo*|%admin*|@include*|'#include'*) ;;
       *)

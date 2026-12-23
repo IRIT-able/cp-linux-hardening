@@ -33,6 +33,7 @@ Every README-derived value must come from the README text. Never add a user, ser
 | "U must change password at next login" | `FORCE_PW_CHANGE=(U)` | |
 | An administrator whose listed password is weak; new accounts | `SET_PASSWORDS` | See "Passwords". |
 | "FTP users may log in only as anonymous" | `FTP_MODE="anonymous-only"` | Set `FTP_ROOT` to the directory the README names. |
+| "Users sign in to FTP with their local accounts; no anonymous FTP; lock users into their home; log transfers" | `FTP_MODE="local"` | `write_enable` is left as it is: keep it YES when the README says users upload. |
 | Directories whose files are "business-related and should not be removed" | `MEDIA_KEEP_PATHS` | Add them to the default list. |
 | "This machine routes / forwards traffic" | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
 | A port the README needs that no required service explains | Linux `UFW_ALLOW`, FreeBSD `FW_ALLOW` | e.g. `("8080/tcp")`. Ports of required services are opened automatically. |
@@ -116,7 +117,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `LOGIN_CONF_FIX`, `PASSWDQC_ENABLE`, `NULLOK_FIX`, `PASSWORD_EXPIRY_FIX`, `WEAK_PW_FIX` | `"yes"` | - |
 | `SSH_HARDEN`, `SSH_EXTRA` | `"yes"` | README requires root SSH logins or X11 forwarding |
+| `PG_HARDEN` / `PG_NETWORK` | `"yes"` / `"no"` | `PG_NETWORK="yes"` when the README says other machines connect to PostgreSQL |
+| `MYSQL_HARDEN` / `MYSQL_NETWORK` | `"yes"` / `"no"` | `MYSQL_NETWORK="yes"` when the README says other machines connect to the database |
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
+| `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
 | `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
 | `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |

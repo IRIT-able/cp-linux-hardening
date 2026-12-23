@@ -106,6 +106,17 @@ while IFS= read -r -d '' d; do
   if ! is_apply; then would "delete $d (version-control folder in a web root)"
   elif forensics_gate "delete $d"; then fix "delete $d (version-control folder in a web root; copy in the backup folder)" web_vcs_remove "$d"; fi
 done < <(find /var/www /srv/www /srv/http /usr/share/nginx/html -xdev -type d \( -name .git -o -name .svn -o -name .hg -o -name .bzr \) -prune -print0 2>/dev/null)
+# A page that calls phpinfo() shows the whole PHP and server set-up to anyone (scored on a practice image). Only small
+# files whose code is little more than the call are removed; a real application that also calls it is reported.
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  grep -Eqi 'phpinfo[[:space:]]*\(' "$f" 2>/dev/null || continue
+  nwb=$((nwb+1))
+  if ! php_only_phpinfo "$f"; then report "web page calls phpinfo() among other code: $f - remove the call by hand"; continue; fi
+  if [[ ${WEB_BACKUP_FIX,,} == no ]]; then report "phpinfo page in a web root: $f"; continue; fi
+  if ! is_apply; then would "delete $f (phpinfo page: shows the PHP and server set-up to anyone)"
+  elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete $f (phpinfo page in a web root; copy in the backup folder)" rm -f -- "$f"; fi
+done < <(find /var/www /srv/www /srv/http /usr/share/nginx/html -xdev -type f \( -iname '*.php' -o -iname '*.phtml' -o -iname '*.php[0-9]' \) -size -64k -print0 2>/dev/null)
 (( nwb )) || ok "no backups, dumps or version-control folders in the web roots"
 
 section "Files of personal information (names with card, SSN, phone or address columns)"

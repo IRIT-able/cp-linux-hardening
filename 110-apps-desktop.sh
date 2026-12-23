@@ -129,7 +129,7 @@ section "Screen lock (GNOME and Cinnamon)"
 # disable-lock-screen=false too: a planted lockdown key otherwise lets anyone switch the lock off (scored on a
 # practice image). Option SCREEN_LOCK_FIX.
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
-         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay
+         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay
          /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
@@ -139,6 +139,7 @@ screen_lock() {
   printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
@@ -183,6 +184,8 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
 MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
+# README "Firefox must always use a proxy": FIREFOX_PROXY_REQUIRED="yes" also comments out prefs that set no proxy.
+[[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
   local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
   CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
@@ -215,7 +218,10 @@ done
 # A practice image scored "Firefox policy PopupBlocking.Default is true".
 if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || [[ -d /usr/lib/firefox || -d /usr/lib/firefox-esr ]]; then
   P=/etc/firefox/policies/policies.json
-  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+  # OfferToSaveLogins: a README "Firefox must not offer to save passwords" was scored (and it is CIS).
+  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
+  # README "about:config must stay blocked": FIREFOX_BLOCK_ABOUT_CONFIG="yes" adds BlockAboutConfig.
+  [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} == [Yy][Ee][Ss] ]] && WANT_POL=${WANT_POL%\}}', "BlockAboutConfig": true}'
   # PasswordManagerEnabled false: saved site passwords sit in each profile, readable by anyone who gets the account
   # (scored on a practice image). FIREFOX_PASSWORD_MANAGER="yes" when the README says users keep saved passwords.
   [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false}'
@@ -239,8 +245,10 @@ json.dump(d, open(f, "w"), indent=2)
 PY
     else printf '{\n  "policies": %s\n}\n' "$WANT_POL" >"$P" && chmod 644 "$P"; fi
   }
-  if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" \
-     && { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; }; then
+  if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
+     grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
+     { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
+     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; }; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
@@ -358,8 +366,23 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
     fi
     if (( ${#todo[@]} )); then fix "vsftpd anonymous-only: ${todo[*]} in $F, then restart vsftpd [README; untested for score]" vs_apply "${todo[@]}"
     else ok "vsftpd is anonymous-only with anonymous uploads off"; fi
+  elif [[ ${FTP_MODE,,} == local ]]; then
+    # README: users sign in with their own local accounts, no anonymous FTP, each locked into their home, every transfer
+    # logged. chroot_list_enable is turned off because with chroot_local_user=YES the list names users NOT locked in.
+    # allow_writeable_chroot: vsftpd 3 refuses a chrooted login into a home the user can write to. write_enable is
+    # left as it is (the README says whether uploads are needed). local_umask 000 makes uploads world-writable.
+    todo=()
+    [[ $(vs_get anonymous_enable) == NO ]] || todo+=("anonymous_enable=NO")
+    [[ $(vs_get local_enable) == YES ]] || todo+=("local_enable=YES")
+    [[ $(vs_get chroot_local_user) == YES ]] || todo+=("chroot_local_user=YES")
+    [[ $(vs_get chroot_list_enable) == YES ]] && todo+=("chroot_list_enable=NO")
+    [[ $(vs_get allow_writeable_chroot) == YES ]] || todo+=("allow_writeable_chroot=YES")
+    [[ $(vs_get xferlog_enable) == YES ]] || todo+=("xferlog_enable=YES")
+    [[ $(vs_get local_umask) == 000 || $(vs_get local_umask) == 0000 ]] && todo+=("local_umask=022")
+    if (( ${#todo[@]} )); then fix "vsftpd local accounts only: ${todo[*]} in $F, then restart vsftpd [README]" vs_apply "${todo[@]}"
+    else ok "vsftpd: local accounts only, chrooted, transfers logged"; fi
   else
-    info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or edit $F by hand"
+    info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or \"local\", or edit $F by hand"
     report "vsftpd: anonymous_enable=$(vs_get anonymous_enable) local_enable=$(vs_get local_enable) anon_upload_enable=$(vs_get anon_upload_enable) anon_mkdir_write_enable=$(vs_get anon_mkdir_write_enable)"
   fi
   report "vsftpd, decide by hand: write_enable=$(vs_get write_enable) (NO if nobody uploads), ssl_enable=$(vs_get ssl_enable), xferlog_enable=$(vs_get xferlog_enable), anon_umask=$(vs_get anon_umask) and local_umask=$(vs_get local_umask) (077 or 022 is usual; 000 makes uploads world-writable)"
@@ -475,6 +498,75 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
   for k in smtpd_tls_security_level smtpd_helo_required disable_vrfy_command smtpd_relay_restrictions smtpd_recipient_restrictions inet_interfaces; do
     info "postfix $k = $(postconf -h "$k" 2>/dev/null)"
   done
+  # POSTFIX_HARDEN: clients must say HELO, VRFY does not reveal which mailboxes exist, and no hidden copy of the
+  # mail goes anywhere (always_bcc, sender_bcc_maps, recipient_bcc_maps removed). postfix check, reload, SMTP test,
+  # main.cf restored on failure.
+  pf_todo=()
+  [[ $(postconf -h smtpd_helo_required 2>/dev/null) == yes ]] || pf_todo+=("smtpd_helo_required = yes")
+  [[ $(postconf -h disable_vrfy_command 2>/dev/null) == yes ]] || pf_todo+=("disable_vrfy_command = yes")
+  pf_bcc=()
+  for k in always_bcc sender_bcc_maps recipient_bcc_maps; do
+    v=$(postconf -nh "$k" 2>/dev/null); [[ -n $v ]] && { report "postfix $k = $v (a copy of mail goes there)"; pf_bcc+=("$k"); }
+  done
+  if (( ${#pf_todo[@]} + ${#pf_bcc[@]} )) && [[ ${POSTFIX_HARDEN:-yes} != [Nn][Oo] ]]; then
+    pf_harden() {
+      local mc=/etc/postfix/main.cf kv k; backup_file "$mc"; cp -a "$mc" "$mc.cp-tmp"
+      PF_SMTP_BEFORE=0; timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220 && PF_SMTP_BEFORE=1
+      for kv in "${pf_todo[@]}"; do postconf -e "$kv" || return 1; done
+      for k in "${pf_bcc[@]}"; do postconf -X "$k" || return 1; done
+      if postfix check && { systemctl reload postfix || systemctl restart postfix; } && sleep 1 && pf_smtp_ok; then rm -f "$mc.cp-tmp"; return 0; fi
+      echo "postfix check / reload / SMTP test failed; restoring main.cf"; mv -f "$mc.cp-tmp" "$mc"; systemctl restart postfix; return 1
+    }
+    pf_smtp_ok() { (( PF_SMTP_BEFORE )) || return 0; timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/25 && head -c 3 <&3' 2>/dev/null | grep -q 220; }
+    fix "postfix: ${pf_todo[*]}${pf_bcc:+; remove ${pf_bcc[*]}} (postfix check, reload, SMTP test)" pf_harden
+  else ok "postfix requires HELO, refuses VRFY and keeps no hidden copies"; fi
+  # /etc/aliases: an alias that pipes mail to a program from no package runs it for every message (as nobody/the
+  # alias owner). Commented out, then newaliases. Option HOOK_FIX.
+  if [[ -f /etc/aliases ]]; then
+    while IFS= read -r l; do
+      p=$(grep -oE '"?\|[[:space:]]*"?/[^ ",]+' <<<"$l" | head -1 | sed -E 's/^"?\|[[:space:]]*"?//')
+      [[ -n $p ]] || continue
+      [[ -e $p ]] && is_pkg_file "$p" && continue
+      report "/etc/aliases pipes mail to $p (from no package): $l"
+      [[ ${HOOK_FIX,,} == no ]] && continue
+      al_fix() { backup_file /etc/aliases; local t; t=$(mktemp); awk -v l="$1" '$0 == l { print "# disabled by cp scripts: " $0; next } { print }' /etc/aliases >"$t" && cat "$t" >/etc/aliases; rm -f "$t"; newaliases; }
+      fix "/etc/aliases: comment out the alias that pipes mail to $p, newaliases" al_fix "$l"
+    done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
+  fi
+fi
+# Dovecot (DOVECOT_HARDEN): no password over an unencrypted connection, TLS required, no passwords in the logs.
+# The setting is changed where it is set (every file under /etc/dovecot), else in conf.d/99-cp-hardening.conf;
+# doveconf -n must show the new values, and dovecot must restart, or /etc/dovecot is restored.
+if command -v doveconf >/dev/null && [[ -d /etc/dovecot ]]; then
+  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
+  dv_plain=disable_plaintext_auth; dv_plain_want=yes
+  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
+  dv_todo=()
+  for kv in "$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no"; do
+    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+    case $k in auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;; *) [[ $cur == "$want" ]] && continue ;; esac
+    report "dovecot $k = ${cur:-unset} (want $want)"; dv_todo+=("$kv")
+  done
+  if (( ${#dv_todo[@]} == 0 )); then ok "dovecot: no plaintext passwords, TLS required, no passwords in logs"
+  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
+    dv_apply() {
+      local bak kv k v f hit extra=/etc/dovecot/conf.d/99-cp-hardening.conf; bak=$(mktemp -d) || return 1
+      tar -C / -cf "$bak/dv.tar" etc/dovecot 2>/dev/null
+      for kv in "$@"; do
+        k=${kv%%=*}; v=${kv#*=}; hit=0
+        while read -r f; do backup_file "$f"; sed -Ei "s/^([[:space:]]*)${k}[[:space:]]*=.*/\1${k} = ${v}/" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" /etc/dovecot 2>/dev/null)
+        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
+      done
+      for kv in "$@"; do
+        k=${kv%%=*}; v=${kv#*=}
+        [[ $(doveconf -h "$k" 2>/dev/null) == "$v" ]] || { echo "doveconf shows $k = $(doveconf -h "$k" 2>/dev/null), not $v; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+      done
+      systemctl restart dovecot; sleep 1
+      if ! systemctl is-active --quiet dovecot; then echo "dovecot did not start; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; systemctl restart dovecot; rm -rf "$bak"; return 1; fi
+      rm -rf "$bak"
+    }
+    fix "dovecot: ${dv_todo[*]} (doveconf checked, restart, rollback on failure)" dv_apply "${dv_todo[@]}"
+  fi
 fi
 if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   show nginx /etc/nginx/nginx.conf server_tokens "off;"
@@ -517,6 +609,8 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
         if (s == "global" && k == "map to guest" && low(v) != "never" && keep == "  ") { print ind "map to guest = never"; next }
+        # Shares users make themselves (net usershare) open to guests: off unless the README keeps a guest share.
+        if (s == "global" && k == "usershare allow guests" && low(v) ~ /^(yes|true|1)$/ && keep == "  ") { print ind "usershare allow guests = no"; next }
         if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
@@ -599,6 +693,264 @@ for f in "${APP_CONF_FILES[@]}"; do
   fix "$f: ${d:+set $d }mode ${m} -> no access for others [README]" app_conf_apply "$f"
 done
 (( ${#APP_CONF_FILES[@]} )) || info "APP_CONF_FILES is empty (list the settings files the README names for an app)"
+
+section "MariaDB / MySQL server"
+# README: "the database is used only by the application on this machine" - listen on localhost only, no LOAD DATA LOCAL
+# from clients, no anonymous accounts, root only from this machine. The option files are edited where the setting is
+# (a scorer reads that file); a setting that is nowhere goes into a cp file read last. my_print_defaults shows the
+# value the server will use. The server is restarted and the files are put back if it does not come up.
+# Options MYSQL_HARDEN (default yes) and MYSQL_NETWORK ("yes" when the README says other hosts use the database).
+my_sql() { local c; c=$(command -v mariadb || command -v mysql) || return 1; "$c" --protocol=socket -uroot -N -B -e "$1" 2>/dev/null; }
+if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protected_service mysql; then
+  if [[ ${MYSQL_HARDEN:-yes} == [Nn][Oo] ]]; then report "MariaDB/MySQL settings not reviewed (MYSQL_HARDEN=no)"
+  else
+    todo=()
+    ba=$(my_eff bind-address); sn=$(my_eff skip-networking)
+    if [[ ${MYSQL_NETWORK:-no} != [Yy][Ee][Ss] && $sn != ON && $sn != 1 ]]; then
+      case $ba in 127.0.0.1|localhost|::1) ;; *) todo+=("bind-address=127.0.0.1") ;; esac
+    fi
+    li=$(my_eff local-infile)
+    case ${li^^} in 0|OFF) ;; *) todo+=("local-infile=0") ;; esac
+    if (( ${#todo[@]} )); then fix "MariaDB/MySQL: ${todo[*]} (was bind-address=${ba:-default all addresses}, local-infile=${li:-default}), then restart [README]" my_apply "${todo[@]}"
+    else ok "MariaDB/MySQL listens on localhost only and refuses LOAD DATA LOCAL"; fi
+    # Accounts: anonymous ones and root from other hosts. Read through the root socket login (Debian's default).
+    if accts=$(my_sql "SELECT CONCAT(QUOTE(User),'@',QUOTE(Host)) FROM mysql.user WHERE User='' OR (User='root' AND Host NOT IN ('localhost','127.0.0.1','::1'))"); then
+      if [[ -z $accts ]]; then ok "no anonymous database accounts and no remote root"
+      else
+        while read -r a; do
+          [[ -n $a ]] && fix "drop database account $a (anonymous or remote root) [README]" my_sql "DROP USER $a"
+        done <<<"$accts"
+        is_apply && my_sql "FLUSH PRIVILEGES" >/dev/null
+      fi
+    else report "could not read the database accounts as root through the socket: check anonymous and remote root accounts by hand"; fi
+  fi
+fi
+
+section "BIND DNS server"
+# When bind9/named is installed: it runs as the bind account (OPTIONS -u bind in /etc/default/named), its key files
+# are not readable by others (640, group bind), zone transfers are not offered to everyone, and a master zone from no
+# package whose records point names at public addresses is commented out (a local server answering for an outside
+# name sends its clients elsewhere). BIND_ZONES_KEEP lists zones the README says this server serves. named-checkconf
+# checks every edit, then a restart; /etc/bind and /etc/default/named are restored if named does not come back.
+# Option BIND_HARDEN.
+BIND_UNIT=""; for u in named bind9; do systemctl cat "$u.service" >/dev/null 2>&1 && { BIND_UNIT=$u; break; }; done
+if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
+  bind_todo=()
+  DEFN=/etc/default/named; [[ -f $DEFN ]] || DEFN=/etc/default/bind9
+  if [[ -f $DEFN ]] && id bind >/dev/null 2>&1; then
+    ol=$(grep -E '^[[:space:]]*OPTIONS[[:space:]]*=' "$DEFN" | tail -1)
+    if [[ -n $ol && ! $ol =~ -u[[:space:]]+bind([[:space:]\"]|$) ]]; then report "$DEFN: named does not run as bind: $ol"; bind_todo+=("opts")
+    else ok "named runs as the bind account ($DEFN)"; fi
+  fi
+  for k in /etc/bind/*.key /etc/bind/rndc.conf; do
+    [[ -f $k ]] || continue
+    m=$(stat -c %a "$k"); (( 8#$m & 8#007 )) && { report "$k is readable by others (mode $m)"; bind_todo+=("key:$k"); }
+  done
+  for c in /etc/bind/named.conf /etc/bind/named.conf.options /etc/bind/named.conf.local; do
+    [[ -f $c ]] && grep -Eq '^[[:space:]]*allow-transfer[[:space:]]*\{[[:space:]]*any[[:space:]]*;' "$c" && { report "$c offers zone transfers to anyone"; bind_todo+=("xfer:$c"); }
+  done
+  for c in /etc/bind/named.conf.local /etc/bind/named.conf; do
+    [[ -f $c ]] || continue
+    while IFS=$'\t' read -r a b zn zt zf; do
+      [[ $zt == master || $zt == primary ]] || continue
+      in_list "$zn" "${BIND_ZONES_KEEP[@]}" && continue
+      [[ $zf == /* ]] || zf=/var/cache/bind/$zf
+      [[ -f $zf ]] || continue
+      is_pkg_file "$zf" && continue
+      pub=$(bind_zone_public "$zf" | tr '\n' ' ')
+      [[ -n $pub ]] || continue
+      report "$c: zone \"$zn\" ($zf, from no package) points names at public addresses: $pub"
+      bind_todo+=("zone:$c:$a:$b")
+    done < <(bind_zone_blocks "$c")
+  done
+  bind_apply() {
+    local bak t x f a b; bak=$(mktemp -d) || return 1
+    tar -C / -cf "$bak/etc.tar" etc/bind "${DEFN#/}" 2>/dev/null
+    for x in "$@"; do
+      case $x in
+        opts) backup_file "$DEFN"; t=$(mktemp); while IFS= read -r l; do
+                if [[ $l =~ ^[[:space:]]*OPTIONS[[:space:]]*= ]]; then bind_opts_user_fix "$l"; else printf '%s\n' "$l"; fi
+              done <"$DEFN" >"$t" && cat "$t" >"$DEFN"; rm -f "$t" ;;
+        key:*) f=${x#key:}; chgrp bind "$f" 2>/dev/null; chmod o-rwx,g-w "$f" ;;
+        xfer:*) f=${x#xfer:}; backup_file "$f"; sed -Ei 's/^([[:space:]]*allow-transfer[[:space:]]*\{)[[:space:]]*any[[:space:]]*;/\1 none;/' "$f" ;;
+      esac
+    done
+    # zones last, bottom-up per file, so earlier line numbers stay right
+    for x in $(printf '%s\n' "$@" | grep '^zone:' | sort -t: -k3,3nr); do
+      IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
+      bind_comment_range "$f" "$a" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    if command -v named-checkconf >/dev/null && ! named-checkconf >/dev/null 2>&1; then
+      echo "named-checkconf rejects the edits; restoring"; tar -C / -xf "$bak/etc.tar"; rm -rf "$bak"; return 1
+    fi
+    systemctl restart "$BIND_UNIT"; sleep 2
+    if ! systemctl is-active --quiet "$BIND_UNIT"; then
+      echo "$BIND_UNIT did not start; restoring"; tar -C / -xf "$bak/etc.tar"; systemctl restart "$BIND_UNIT"; rm -rf "$bak"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#bind_todo[@]} == 0 )); then ok "bind: runs as bind, keys private, no open transfers, no outside zones"
+  elif [[ ${BIND_HARDEN:-yes} == [Nn][Oo] ]]; then :
+  else fix "bind: ${bind_todo[*]} (named-checkconf, restart, rollback on failure)" bind_apply "${bind_todo[@]}"; fi
+fi
+
+section "Mosquitto MQTT broker"
+# MOSQUITTO_HARDEN: no client without an account (allow_anonymous false, only when a password_file or auth plugin
+# exists), every connection logged (connection_messages true), no client without an ID (allow_zero_length_clientid
+# false), no bridge that copies messages to a broker outside the private networks, settings not writable by others
+# and the password file not readable by them. A key is changed where it is set, else added to the main file;
+# mosquitto must restart, or /etc/mosquitto is restored.
+if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; then
+  MQ=/etc/mosquitto/mosquitto.conf
+  mq_files=(); for f in "$MQ" /etc/mosquitto/conf.d/*.conf; do [[ -f $f ]] && mq_files+=("$f"); done
+  mq_get() { awk -v k="$1" '$0 !~ /^[ \t]*#/ && $1 == k { v = $2 } END { print v }' "${mq_files[@]}"; }
+  mq_todo=()
+  auth=$(cat "${mq_files[@]}" | grep -Ec '^[[:space:]]*(password_file|auth_plugin|plugin)[[:space:]]')
+  if [[ $(mq_get allow_anonymous) != false ]]; then
+    if (( auth )); then report "mosquitto lets clients in without an account (allow_anonymous $(mq_get allow_anonymous))"; mq_todo+=("set:allow_anonymous:false")
+    else report "mosquitto allow_anonymous is not false, but no password_file or auth plugin is set - add accounts first (mosquitto_passwd)"; fi
+  fi
+  [[ $(mq_get connection_messages) == false ]] && { report "mosquitto does not log client connections"; mq_todo+=("set:connection_messages:true"); }
+  [[ $(mq_get allow_zero_length_clientid) != false ]] && { report "mosquitto accepts clients with no client ID"; mq_todo+=("set:allow_zero_length_clientid:false"); }
+  for f in "${mq_files[@]}"; do
+    while IFS=$'\t' read -r a b nm ad; do
+      mqtt_outside "$ad" || continue
+      report "$f: bridge \"$nm\" copies messages to $ad (outside the private networks)"; mq_todo+=("bridge:$f:$a:$b")
+    done < <(mqtt_bridges "$f")
+    (( 8#$(stat -c %a "$f") & 8#022 )) && { report "$f is writable by group/others"; mq_todo+=("perm:$f"); }
+  done
+  pwf=$(cat "${mq_files[@]}" | awk '$0 !~ /^[ \t]*#/ && $1 == "password_file" { print $2 }' | tail -1)
+  [[ -n $pwf && -f $pwf ]] && (( 8#$(stat -c %a "$pwf") & 8#007 )) && { report "$pwf (mosquitto accounts) is readable by others"; mq_todo+=("pwperm:$pwf"); }
+  mq_apply() {
+    local bak x k v f a b t hit; bak=$(mktemp -d) || return 1
+    tar -C / -cf "$bak/mq.tar" etc/mosquitto 2>/dev/null
+    for x in $(printf '%s\n' "$@" | grep '^bridge:' | sort -t: -k3,3nr); do
+      IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
+      awk -v a="$a" -v b="$b" 'NR >= a && NR <= b && $0 !~ /^[ \t]*#/ && NF { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    for x in "$@"; do
+      case $x in
+        set:*) IFS=: read -r _ k v <<<"$x"; hit=0
+               for f in "${mq_files[@]}"; do grep -Eq "^[[:space:]]*$k[[:space:]]" "$f" || continue
+                 backup_file "$f"; t=$(mktemp); mqtt_set_stream "$f" "$k" "$v" >"$t" && cat "$t" >"$f"; rm -f "$t"; hit=1; done
+               (( hit )) || { backup_file "$MQ"; printf '%s %s\n' "$k" "$v" >>"$MQ"; } ;;
+        perm:*) chmod go-w "${x#perm:}" ;;
+        pwperm:*) chmod o-rwx "${x#pwperm:}"; chgrp mosquitto "${x#pwperm:}" 2>/dev/null; chmod g+r "${x#pwperm:}" ;;
+      esac
+    done
+    systemctl restart mosquitto; sleep 2
+    if ! systemctl is-active --quiet mosquitto; then
+      echo "mosquitto did not start with the changes; restoring /etc/mosquitto"; rm -rf /etc/mosquitto; tar -C / -xf "$bak/mq.tar"; systemctl restart mosquitto; rm -rf "$bak"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#mq_todo[@]} == 0 )); then ok "mosquitto: accounts required, connections logged, client IDs required, no outside bridge"
+  elif [[ ${MOSQUITTO_HARDEN:-yes} != [Nn][Oo] ]]; then fix "mosquitto: ${mq_todo[*]} (restart, rollback on failure)" mq_apply "${mq_todo[@]}"; fi
+fi
+
+section "Redis"
+# REDIS_HARDEN: listen on this machine alone, protected mode on, a password of REDIS_PW_MIN or more characters
+# (REDIS_PASSWORD, or a generated one written to the generated-passwords file for the README's program), no DEBUG
+# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. systemctl restart redis-server and a
+# PING with the password; the old config and rc.conf value come back on failure.
+RC=/etc/redis/redis.conf
+if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
+  rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
+  ru=$(systemctl show -p User --value redis-server 2>/dev/null)
+  [[ -n $ru && $ru != redis ]] && report "redis-server runs as $ru (a systemd drop-in sets User=) - put it back to redis"
+  (( 8#$(stat -c %a "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -c %a "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
+  redis_apply() {
+    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=""
+    for l in "$@"; do
+      IFS=$'\t' read -r k v _ <<<"$l"
+      case $k in
+        user) : ;;
+        perm) : ;;
+        requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
+                     redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$pw" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" ) ;;
+        *) redis_conf_set_stream "$RC" "$k" "$v" >"$t" && cat "$t" >"$RC" ;;
+      esac
+    done
+    chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"
+    systemctl restart redis-server; sleep 2
+    pw=${pw:-$(redis_conf_get "$RC" requirepass)}
+    if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
+    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"
+    systemctl restart redis-server; rm -f "$t" "$t.bak"; return 1
+  }
+  if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
+  elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
+fi
+
+section "squid proxy"
+# A required proxy must not let every client through ("http_access allow all") or hand requests to a program no
+# package installed (url_rewrite_program and friends see every URL). Those lines are commented out; "allow all"
+# becomes "allow localnet" when an acl localnet exists. squid -k parse checks it, then a reload; rolled back on
+# failure. Option SQUID_HARDEN.
+if [[ -f /etc/squid/squid.conf ]]; then
+  for f in /etc/squid/squid.conf /etc/squid/conf.d/*.conf; do
+    [[ -f $f ]] || continue
+    ln_list=()
+    while IFS= read -r l; do ln_list+=("${l%%:*}"); report "$f lets every client through: ${l#*:}"; done < <(squid_open_lines "$f")
+    while IFS=$'\t' read -r n prog; do
+      [[ -e $prog ]] && owned "$prog" && continue
+      ln_list+=("$n"); report "$f hands requests to $prog (from no package)"
+    done < <(squid_helper_programs "$f")
+    (( ${#ln_list[@]} )) || continue
+    if [[ ${SQUID_HARDEN:-yes} == [Nn][Oo] ]]; then continue; fi
+    squid_apply() {
+      local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"; cp -a "$f" "$t.bak"
+      squid_fix_stream "$f" "${*:2}" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      if command -v squid >/dev/null && ! squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1; then
+        echo "squid -k parse failed; restoring $f"; cat "$t.bak" >"$f"; rm -f "$t.bak"; return 1
+      fi
+      rm -f "$t.bak"; systemctl reload squid 2>/dev/null || systemctl restart squid 2>/dev/null; return 0
+    }
+    fix "$f: comment out ${#ln_list[@]} line(s) (allow all / helper programs from no package), squid -k parse, reload" squid_apply "$f" "${ln_list[@]}"
+  done
+fi
+
+section "PostgreSQL server"
+# README: "the database is used only by the program on this machine": listen on localhost, SCRAM-SHA-256 passwords,
+# every connection logged, and no network client let in without a password (pg_hba "trust" on host lines becomes
+# scram-sha-256; local peer lines stay). postgresql.conf is edited where the setting is; the cluster is restarted and
+# the files are put back if it does not come up. Options PG_HARDEN (default yes), PG_NETWORK ("yes" keeps
+# listen_addresses for a README whose clients are on other machines).
+if command -v pg_lsclusters >/dev/null && is_protected_service postgresql; then
+  if [[ ${PG_HARDEN:-yes} == [Nn][Oo] ]]; then report "PostgreSQL settings not reviewed (PG_HARDEN=no)"
+  else
+    while read -r ver clu _; do
+      conf=/etc/postgresql/$ver/$clu/postgresql.conf; hba=/etc/postgresql/$ver/$clu/pg_hba.conf
+      [[ -f $conf ]] || continue
+      todo=()
+      la=$(pg_conf_get "$conf" listen_addresses); pe=$(pg_conf_get "$conf" password_encryption); lc=$(pg_conf_get "$conf" log_connections)
+      [[ ${PG_NETWORK:-no} == [Yy][Ee][Ss] || $la == localhost || $la == 127.0.0.1 || -z $la ]] || todo+=("listen_addresses='localhost'")
+      [[ ${pe,,} == scram-sha-256 || -z $pe ]] || todo+=("password_encryption='scram-sha-256'")
+      [[ ${lc,,} =~ ^(on|true|yes|1)$ ]] || todo+=("log_connections=on")
+      trust=$(pg_hba_trust_lines "$hba")
+      # pg_hba.conf decides who may sign in: no more than 640 (it is planted world-writable).
+      if [[ -f $hba ]] && (( 8#$(stat -c %a "$hba") & 8#037 )); then
+        fix "chmod 640 $hba (was $(stat -c %a "$hba"))" chmod 640 "$hba"
+      fi
+      # archive_command / restore_command hand every write-ahead log to a program: one no package installed is a
+      # copy of the whole database leaving the machine. Commented out (in postgresql.conf and conf.d/*.conf).
+      for f in "$conf" /etc/postgresql/$ver/$clu/conf.d/*.conf; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+          prog=$(pg_cmd_program "$line")
+          [[ -n $prog ]] || continue
+          [[ -e $prog ]] && is_pkg_file "$prog" && continue
+          fix "$f: comment out '$line' (runs $prog, which no package installed)" pg_comment_cmd "$f" "$prog" && pg_reload=1
+        done < <(grep -E "^[[:space:]]*(archive|restore)_command[[:space:]]*=" "$f")
+      done
+      (( ${pg_reload:-0} )) && { pg_ctlcluster "$ver" "$clu" reload 2>/dev/null; pg_reload=0; }
+      if (( ${#todo[@]} )) || [[ -n $trust ]]; then
+        [[ -n $trust ]] && report "$hba lets network clients in without a password: $(tr '\n' ';' <<<"$trust")"
+        fix "PostgreSQL $ver/$clu: ${todo[*]}${trust:+ pg_hba trust->scram-sha-256 on host lines}, then restart [README]" pg_apply "$ver" "$clu" "${todo[@]}"
+      else ok "PostgreSQL $ver/$clu: localhost only, SCRAM passwords, connections logged, no trust for network clients"; fi
+    done < <(pg_lsclusters -h 2>/dev/null)
+  fi
+fi
 
 section "LibreOffice macro security (every user)"
 # MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.
