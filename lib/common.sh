@@ -572,7 +572,7 @@ squid_fix_stream() {
 # sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
 # editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule
 # gives to every user (ALL) or to a group other than the admin groups. Nothing for Defaults/aliases/admin groups.
-SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
+SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|logrotate|tcpdump|nohup|install|cpio|7z|7za|unzip|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
 sudo_rule_escape() {
   local l=$1 who cmds c
   who=${l%%[[:space:]]*}
