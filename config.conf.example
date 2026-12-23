@@ -88,6 +88,9 @@ PWQUALITY_INSTALL="yes"
 WEAK_FIX="yes"
 # Home directories: group-write and every "other" bit removed (750 or stricter). "no" if the README shares a home.
 HOME_PERM_FIX="yes"
+# CUPS printer sharing (Browsing): "no" when the README says printers must not be advertised, "yes" when it says
+# printer sharing must stay on, "" to leave it as it is.
+CUPS_BROWSING=""
 # Planted persistence: listener lines in rc.local and shell rc files, sudo/su aliases and PATH hijacks, profile.d
 # hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package sources, a Firefox
 # policies.json from no package. Each edit is backed up; evidence waits for FORENSICS_DONE.

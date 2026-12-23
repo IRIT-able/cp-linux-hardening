@@ -93,6 +93,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `APACHE_HARDEN` | `"yes"` | - |
 | `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
 | `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a game |
+| `CUPS_BROWSING` | `""` | README says CUPS must not advertise printers (`"no"`) or printer sharing must stay on (`"yes"`) |
+| `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 
 ### FreeBSD (`freebsd/config.conf`)

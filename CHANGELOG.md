@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Linux: new option `CUPS_BROWSING` ("no" / "yes" from the README, "" leaves it) sets CUPS printer sharing (Browsing in cupsd.conf, cupsctl, cups-browsed). FreeBSD: home directories are tightened as on Linux.
 - Linux and FreeBSD: the pam.d structure check accepts an OpenPAM `include` line (FreeBSD's `auth include system`), so commenting an unpackaged pam_exec out of `/etc/pam.d/login` is no longer refused.
 - FreeBSD: a service account with a real login shell and nothing else suspicious gets nologin (`SYSTEM_SHELL_FIX`, as on Linux; toor is left alone). Non-administrators without a password in `SET_PASSWORDS` get a generated strong one, as on Linux. Both platforms set `StrictModes yes` with SSH_EXTRA.
 - forensics-answer.py answers the IP in a log the question names by path, a time of day (not only a date) from Unix timestamps, the directory a libmap file points to, and a letter-rotation note in a named dotfile.
