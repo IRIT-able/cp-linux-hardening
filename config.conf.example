@@ -83,6 +83,9 @@ PERSIST_UNIT_FIX="yes"
 CRED_FILES_FIX="yes"
 # Install libpam-pwquality when it is missing (pam-auth-update adds it to common-password); pwquality.conf is set either way.
 PWQUALITY_INSTALL="yes"
+# Weak passwords: an obvious one is changed, and accounts that are not administrators get a strong one unless
+# SET_PASSWORDS lists them ("no": report only).
+WEAK_FIX="yes"
 # Planted persistence: listener lines in rc.local and shell rc files, sudo/su aliases and PATH hijacks, profile.d
 # hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package sources, a Firefox
 # policies.json from no package. Each edit is backed up; evidence waits for FORENSICS_DONE.
