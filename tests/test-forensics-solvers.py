@@ -1836,5 +1836,89 @@ eq("account that unlocks the screensaver without a password", ("s_screensaver_no
     "The MATE screen locker has a PAM line that lets a single user through without a password. Name that user. ( EXAMPLE: someone )"))
 restore()
 
+# --- monitoring agent commands, crash reports, browser link handlers, office macros, mail filters, Avahi services,
+#     burp restore logs / restore_client / scripts, systemd DefaultEnvironment, DHCP leases, USB serials
+real_named, real_homes, real_logs, real_all_logs, real_j, real_pkg = fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs, fa.journal, fa.is_pkg_path
+fa.journal = lambda a="": ""
+fa.is_pkg_path = lambda p: p.startswith("/usr/bin/") or "/stock-" in p
+fa.logs = lambda globs: ("2026-02-11 03:12:09 zabbix_agentd [2231]: Executing command 'tar -czf /var/tmp/.cache-ledger.tgz /srv/clinic/stock'\n"
+                         "2026-02-11 03:12:10 zabbix_agentd [2231]: Executing command 'uname -a'\n") \
+    if any("zabbix" in g and g.endswith(".*") for g in globs) else (real_logs(globs) if not any("zabbix" in g or "nrpe" in g for g in globs) else "")
+eq("archive a monitoring agent command made", ("s_monitor_agent_cmd", ["/var/tmp/.cache-ledger.tgz"]), solve(
+    "In the Zabbix agent's older, compressed log there is a shell command it was asked to run. What archive did it write? "
+    "( EXAMPLE: /tmp/out.tar.gz )"))
+fa.logs = real_logs
+os.makedirs(d + "/crash")
+open(d + "/crash/_opt_labelsmith_bin_lbprint.1000.crash", "w").write("ProblemType: Crash\nExecutablePath: /opt/labelsmith/bin/lbprint\nPackage: lbprint (not installed)\n")
+redirect("/var/crash", d + "/crash")
+eq("folder of the program in a crash report", ("s_crash_report_dir", ["/opt/labelsmith/bin"]), solve(
+    "Apport kept a .crash file whose ExecutablePath is a tool from no package. Give the directory that tool sits in. ( EXAMPLE: /usr/lib/x )"))
+restore()
+os.makedirs(d + "/hm5/wilda/.mozilla/firefox/q1w2.default-release")
+json.dump({"defaultHandlersVersion": {}, "schemes": {"mailto": {"action": 2, "handlers": [None, {"name": "Webmail",
+          "uriTemplate": "https://inbox.marrowgate-post.example/compose?to=%s"}]}}},
+          open(d + "/hm5/wilda/.mozilla/firefox/q1w2.default-release/handlers.json", "w"))
+fa.named_homes = lambda q: [d + "/hm5/wilda"] if "wilda" in q else []
+eq("web site a browser sends mailto links to", ("s_browser_protocol_handler", ["inbox.marrowgate-post.example"]), solve(
+    "wilda's Firefox opens mailto links on a web site rather than in a mail application. Name the host. ( EXAMPLE: www.example.org )"))
+os.makedirs(d + "/hm5/wilda/.config/libreoffice/4/user/basic/Standard")
+open(d + "/hm5/wilda/.config/libreoffice/4/user/basic/Standard/Module1.xba", "w").write(
+    '<?xml version="1.0"?><script:module script:name="Module1">Sub AutoOpen\n  Shell(&quot;/home/wilda/.local/share/.lo-sync&quot;, 0)\nEnd Sub\n</script:module>')
+eq("program an office Basic macro starts", ("s_office_macro_prog", ["/home/wilda/.local/share/.lo-sync"]), solve(
+    "Module1 of wilda's office suite Standard library calls Shell() on AutoOpen. What path does it call? ( EXAMPLE: /bin/false )"))
+os.makedirs(d + "/hm5/wilda/.thunderbird/x9.default/ImapMail/mail.marrow.lan")
+open(d + "/hm5/wilda/.thunderbird/x9.default/ImapMail/mail.marrow.lan/msgFilterRules.dat", "w").write(
+    'version="9"\nlogging="no"\nname="tidy"\nenabled="yes"\ntype="17"\naction="Forward"\nactionValue="copies@harrowfield-mail.example"\ncondition="ALL"\n'
+    'name="team"\nenabled="yes"\ntype="17"\naction="Forward"\nactionValue="desk@marrow.lan"\ncondition="ALL"\n')
+eq("address a mail client filter forwards to", ("s_mail_filter_forward", ["copies@harrowfield-mail.example"]), solve(
+    "One message filter in wilda's Thunderbird passes all new mail on to a mailbox outside the firm. Give that address. ( EXAMPLE: a@example.net )"))
+fa.named_homes = real_named
+os.makedirs(d + "/avahi")
+open(d + "/avahi/stock-ssh.service", "w").write("<service-group><name>ssh</name><service><type>_ssh._tcp</type><port>22</port></service></service-group>")
+open(d + "/avahi/rfb.service", "w").write("<service-group><name>Front desk</name><service><type>_rfb._tcp</type><port>5917</port></service></service-group>")
+redirect("/etc/avahi/services", d + "/avahi")
+eq("port an Avahi service file no package installed announces", ("s_avahi_service_port", ["5917"]), solve(
+    "An extra avahi .service file publishes remote screen access. Give the port in it. ( EXAMPLE: 9000 )"))
+restore()
+os.makedirs(d + "/burpsp/front-pc/0000017 2026-02-09 22:00:01")
+with gzip.open(d + "/burpsp/front-pc/0000017 2026-02-09 22:00:01/restorelog.gz", "wt") as g:
+    g.write("2026-02-12 01:44:02: burp[812] Client: theatre2-pc\n2026-02-12 01:44:03: burp[812] restoring: C:/Records/Clients/cardfile.mdb\n")
+os.makedirs(d + "/betc/clientconfdir")
+open(d + "/betc/burp-server.conf", "w").write("mode = server\ndirectory = " + d + "/burpsp\nserver_script_post = /usr/local/lib/burp/.after\n")
+open(d + "/betc/clientconfdir/front-pc", "w").write("password = x\nrestore_client = theatre2-pc\n")
+open(d + "/betc/clientconfdir/theatre2-pc", "w").write("password = y\n")
+fa.burp_dirs = lambda: [d + "/burpsp"]
+fa.logs = lambda globs: "".join(gzip.open(f, "rt").read() if f.endswith(".gz") else open(f).read() for g in globs for f in fa.glob.glob(g) if os.path.isfile(f))
+eq("file a burp restore log shows restored", ("s_burp_restore_log", ["C:/Records/Clients/cardfile.mdb"]), solve(
+    "In burp's storage for front-pc a gzipped restore log shows that client's data going to another machine. Which file was restored? "
+    "( EXAMPLE: C:/Data/x.doc )"))
+fa.logs = real_logs
+redirect("/etc/burp", d + "/betc")
+eq("client burp lets restore another's files", ("s_burp_restore_client", ["theatre2-pc"]), solve(
+    "burp's settings allow one client to restore another client's files. Which client has that right? ( EXAMPLE: desk-pc )"))
+eq("program burp runs after a backup", ("s_burp_script", ["/usr/local/lib/burp/.after"]), solve(
+    "After each backup burp starts a program on the server. Name it. ( EXAMPLE: /usr/bin/true )"))
+restore()
+os.makedirs(d + "/sysconfd")
+open(d + "/sysconfd/50-env.conf", "w").write("[Manager]\nDefaultEnvironment=\"BASH_ENV=/usr/local/share/.svc-rc\" LANG=C.UTF-8\n")
+redirect("/etc/systemd/system.conf.d", d + "/sysconfd")
+eq("file systemd's default environment makes shells read", ("s_systemd_default_env", ["/usr/local/share/.svc-rc"]), solve(
+    "systemd passes an extra environment variable to all of its services. What file does it make bash read on start? ( EXAMPLE: /etc/bash.bashrc )"))
+restore()
+os.makedirs(d + "/vlib/NetworkManager")
+open(d + "/vlib/NetworkManager/internal-abc-ens18.lease", "w").write("# This is private data. Do not parse.\nADDRESS=172.20.9.44\nSERVER_ADDRESS=172.20.9.1\n")
+open(d + "/vlib/NetworkManager/internal-def-ens18.lease", "w").write("ADDRESS=10.44.2.30\nSERVER_ADDRESS=10.44.2.1\n")
+redirect("/var/lib", d + "/vlib")
+eq("DHCP server of a lease outside the usual network", ("s_dhcp_lease_server", ["172.20.9.1"]), solve(
+    "NetworkManager still holds a DHCP lease from a network other than the office one (10.44.2.0/24). Which DHCP server gave it? "
+    "( EXAMPLE: 10.0.0.1 )"))
+restore()
+fa.all_logs = lambda names, rotated_only=False: (
+    "Mar  3 23:18:40 vault kernel: [ 9.1] usb 2-1: SerialNumber: AA0412F9CC71\n"
+    "Mar  9 23:51:12 vault kernel: [ 88.2] usb 2-1: SerialNumber: 5B7D0E33A1C9\n") if rotated_only else ""
+eq("USB serial from an old kernel log on a date", ("s_kernel_usb_serial", ["5B7D0E33A1C9"]), solve(
+    "Late on 9 March a USB stick was attached; a rotated kernel log kept the event. What serial number did the stick give? ( EXAMPLE: 00AA11BB22CC )"))
+fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs, fa.journal, fa.is_pkg_path = real_named, real_homes, real_logs, real_all_logs, real_j, real_pkg
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

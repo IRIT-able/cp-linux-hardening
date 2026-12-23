@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: a command a monitoring agent ran (Zabbix, NRPE logs, rotated too) and the archive it made; the folder of a program in a crash report; the web site a browser hands mailto or other links to; the program an office Basic macro starts; the address a mail client filter forwards to (outside the account's own domain); the port, type or name an Avahi service file announces; burp's restore logs, restore_client and server scripts; systemd's DefaultEnvironment; the DHCP server of a kept lease outside a named network; a USB drive's serial number from the kernel log on a given day.
 - Prosody: client sign-up off (PROSODY_REGISTRATION="yes" keeps it), encrypted client and server links, no password over an unencrypted link, set in the global part and inside each VirtualHost; prosodyctl must load the result and the service must restart, or the old files go back (PROSODY_FIX). Its private keys become root:prosody 640.
 - Desktop: removable media also no longer opens a file manager window by itself (automount-open=false, GNOME and Cinnamon, locked).
 - Firefox policy: DisablePasswordReveal, so saved passwords cannot be shown on screen.

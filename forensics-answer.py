@@ -18,7 +18,7 @@ import ipaddress
 import socket
 import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
-import collections, json, urllib.parse
+import collections, html, json, shlex, urllib.parse
 
 APPLY = "--apply" in sys.argv
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -1366,6 +1366,314 @@ def s_screensaver_nopass(q):
                 if m and os.path.isfile(m.group(1)):
                     names += [x.strip() for x in open(m.group(1), errors="replace").read().split() if x.strip()]
     return sorted(set(names)), f"screensaver PAM lets in without a password: {sorted(set(names))}" if names else "no screensaver PAM rule lets an account in without a password"
+
+
+ARCHIVE_RE = r"\.(?:tar(?:\.(?:gz|bz2|xz|zst))?|tgz|tbz2?|txz|zip|7z|rar|gz|bz2|xz|zst|cpio)$"
+
+
+def s_monitor_agent_cmd(q):
+    """A command a monitoring agent ran on request (Zabbix "Executing command", "system.run[...]"; NRPE "Running
+    command"), from its log, rotated logs first when asked. Answers the archive it made, the program, or the command."""
+    rot = bool(re.search(r"\b(previous|older|rotated|compressed|old)\b", q, re.I))
+    globs = []
+    for n in ["zabbix/zabbix_agentd.log", "zabbix/zabbix_agent2.log", "zabbix-agent/zabbix_agentd.log", "zabbix_agentd.log",
+              "nagios/nrpe.log", "nrpe.log", "zabbix-agent2/zabbix_agent2.log"]:
+        globs += [f"/var/log/{n}.*"] if rot else [f"/var/log/{n}", f"/var/log/{n}.*"]
+    text = logs(globs) or (logs([g.replace(".*", "") for g in globs]) if rot else "")
+    cmds = []
+    for l in text.splitlines():
+        m = re.search(r"(?:Executing command|executing command|Running command|run command)[:\s]+['\"]?(.+?)['\"]?\s*$", l) or \
+            re.search(r"system\.run\[\s*\"?(.+?)\"?\s*(?:,\s*\w+)?\]", l)
+        if m:
+            cmds.append(m.group(1).strip().strip("'\""))
+    if not cmds:
+        return [], "no command in the monitoring agent's log"
+    if re.search(r"\b(archive|tarball|zip|compressed file)\b", q, re.I):
+        out = []
+        for c in cmds:
+            toks = re.findall(r"(?:^|\s)(?:-[a-zA-Z]*f\s*)?(/[^\s'\";|&]+)", c)
+            out += [t for t in toks if re.search(ARCHIVE_RE, t, re.I)]
+        return sorted(set(out)), f"agent commands: {cmds[:4]}"
+    if re.search(r"\bwhich program\b|\bprogram\b.{0,40}\brun\b", q, re.I):
+        return sorted({c.split()[0] for c in cmds}), f"agent commands: {cmds[:4]}"
+    return sorted(set(cmds)), f"agent commands: {cmds[:4]}"
+
+
+def s_crash_report_dir(q):
+    """The folder of the program a crash report names (apport /var/crash/*.crash "ExecutablePath:", systemd-coredump
+    "Executable:", FreeBSD *.core names). Program names the question gives are preferred."""
+    paths = []
+    for f in glob.glob("/var/crash/*.crash") + glob.glob("/var/crash/*/*.crash") + glob.glob("/var/lib/apport/coredump/*"):
+        try:
+            t = open(f, errors="replace").read(200000)
+        except OSError:
+            continue
+        m = re.search(r"^ExecutablePath:\s*(\S+)", t, re.M) or re.search(r"^\s*Executable:\s*(\S+)", t, re.M)
+        if m:
+            paths.append(m.group(1))
+    for l in journal("-t systemd-coredump").splitlines():
+        m = re.search(r"Process \d+ \(([^)]+)\).*?dumped core", l)
+        e = re.search(r"Executable:\s*(\S+)", l)
+        if e:
+            paths.append(e.group(1))
+    paths = [p for p in paths if not is_pkg_path(p)] or paths
+    if not paths:
+        return [], "no crash report with a program path"
+    if re.search(r"\b(folder|directory)\b", q, re.I):
+        return sorted({os.path.dirname(p) for p in paths}), f"crashed programs: {paths[:4]}"
+    return sorted(set(paths)), f"crashed programs: {paths[:4]}"
+
+
+def s_browser_protocol_handler(q):
+    """The web site a browser profile hands a link type to (Firefox handlers.json "mailto"/"webcal"/... uriTemplate,
+    or prefs gecko.handlerService / network.protocol-handler). Host by default, the template when a URL is asked."""
+    scheme = (re.search(r"\b(mailto|webcal|irc|ircs|news|tel|sms|magnet|ftp)\b", q, re.I) or re.search(r"\b(e-?mail)\b", q, re.I))
+    sch = scheme.group(1).lower() if scheme else "mailto"
+    sch = "mailto" if sch.startswith("e") else sch
+    homes = named_homes(q) or home_dirs()
+    urls = []
+    for h in homes:
+        for prof in glob.glob(h + "/.mozilla/firefox/*/") + glob.glob(h + "/snap/firefox/common/.mozilla/firefox/*/") + \
+                glob.glob(h + "/.thunderbird/*/"):
+            f = prof + "handlers.json"
+            if os.path.isfile(f):
+                try:
+                    d = json.load(open(f, errors="replace"))
+                    for hd in (d.get("schemes", {}).get(sch, {}).get("handlers") or []):
+                        if isinstance(hd, dict) and hd.get("uriTemplate"):
+                            urls.append(hd["uriTemplate"])
+                except (ValueError, AttributeError):
+                    pass
+            for pf in [prof + "prefs.js", prof + "user.js"]:
+                if os.path.isfile(pf):
+                    t = open(pf, errors="replace").read()
+                    urls += re.findall(r'"(?:gecko\.handlerService\.schemes\.' + sch + r'\.\d+\.uriTemplate|network\.protocol-handler\.app\.' + sch + r')"\s*,\s*"([^"]+)"', t)
+    if not urls:
+        return [], f"no {sch} handler in a browser profile"
+    if re.search(r"\b(URL|address of the page|full address)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted(set(urls)), f"{sch} handlers: {urls[:4]}"
+    return sorted({urllib.parse.urlparse(u).hostname or u for u in urls}), f"{sch} handlers: {urls[:4]}"
+
+
+def s_office_macro_prog(q):
+    """The program a LibreOffice Basic macro starts (Shell("prog", ...) in ~/.config/libreoffice/*/user/basic/*/*.xba,
+    the same in documents' Basic folders under the user's home)."""
+    homes = named_homes(q) or home_dirs()
+    progs = []
+    for h in homes:
+        files = glob.glob(h + "/.config/libreoffice/*/user/basic/*/*.xba") + glob.glob(h + "/.openoffice*/*/user/basic/*/*.xba")
+        for f in files:
+            t = html.unescape(open(f, errors="replace").read())
+            progs += re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I)
+            progs += [m.split()[0] for m in re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I) if " " in m]
+    progs = [p.split()[0] for p in progs]
+    return sorted(set(progs)), f"macro programs: {sorted(set(progs))[:4]}" if progs else "no Shell() call in a Basic macro"
+
+
+def mail_filter_forwards(homes):
+    """(address, file) for mail client filters that forward, redirect or copy to an address: Thunderbird
+    msgFilterRules.dat (action Forward / Reply... actionValue), Evolution filters.xml, Claws matcherrc, Sylpheed."""
+    out = []
+    for h in homes:
+        for f in glob.glob(h + "/.thunderbird/*/*/*/msgFilterRules.dat") + glob.glob(h + "/.thunderbird/*/Mail/*/msgFilterRules.dat") + \
+                glob.glob(h + "/.thunderbird/*/ImapMail/*/msgFilterRules.dat") + glob.glob(h + "/.icedove/*/*/*/msgFilterRules.dat"):
+            t = open(f, errors="replace").read()
+            for m in re.finditer(r'action="(Forward|Redirect|Copy to folder|Reply)"\s*\n\s*actionValue="([^"]+)"', t):
+                if "@" in m.group(2):
+                    out.append((m.group(2), f))
+        for f in glob.glob(h + "/.config/evolution/mail/filters.xml") + glob.glob(h + "/.evolution/mail/filters.xml"):
+            t = html.unescape(open(f, errors="replace").read())
+            for m in re.finditer(r'<part name="(?:forward|redirect)[^"]*">.*?<value[^>]*>\s*(?:<address>)?\s*([^<\s]+@[^<\s]+)', t, re.S):
+                out.append((m.group(1), f))
+        for f in glob.glob(h + "/.claws-mail/matcherrc") + glob.glob(h + "/.sylpheed*/filter.xml"):
+            t = open(f, errors="replace").read()
+            out += [(a, f) for a in re.findall(r'\b(?:forward|redirect|forward_as_attachment)\s+\d*\s*"?([\w.+-]+@[\w.-]+)', t, re.I)]
+    return out
+
+
+def s_mail_filter_forward(q):
+    """The address a mail client's message filter forwards or copies mail to; "outside" -> not the local domain."""
+    homes = named_homes(q) or home_dirs()
+    got = mail_filter_forwards(homes)
+    addrs = sorted({a.lower() for a, _ in got})
+    if not addrs:
+        return [], "no forwarding filter in a mail client"
+    if len(addrs) > 1 and re.search(r"\b(outside|external|not the|another domain)\b", q, re.I):
+        reg = lambda x: ".".join(x.lower().split(".")[-2:])
+        # Local: the mail server folders the filter files sit in (Thunderbird ImapMail/<server>), local-only TLDs,
+        # then the most common domain.
+        local = {reg(p) for _, f in got for p in re.findall(r"/(?:ImapMail|Mail)/([^/]+)/", f)}
+        local |= {reg(a.split("@")[1]) for a in addrs if re.search(r"\.(lan|local|internal|corp|home|localdomain)$", a)}
+        if not local:
+            local = {collections.Counter(reg(a.split("@")[1]) for a in addrs).most_common(1)[0][0]}
+        addrs = [a for a in addrs if reg(a.split("@")[1]) not in local] or addrs
+    return addrs, f"mail filter forwards: {addrs[:4]}"
+
+
+def s_avahi_service_port(q):
+    """The port (or type, or name) an Avahi service file announces; with "never set up"/"unknown", files no package
+    installed first (/etc/avahi/services/*.service, /usr/local/etc/avahi/services)."""
+    files = glob.glob("/etc/avahi/services/*.service") + glob.glob("/usr/local/etc/avahi/services/*.service")
+    if not files:
+        return [], "no Avahi service file"
+    if re.search(r"\b(never set up|not set up|unknown|nobody|did not|didn't|planted|odd|extra|added)\b", q, re.I):
+        files = [f for f in files if not is_pkg_path(f)] or files
+    ports, types, names = [], [], []
+    for f in files:
+        t = open(f, errors="replace").read()
+        ports += re.findall(r"<port>\s*(\d+)\s*</port>", t)
+        types += re.findall(r"<type>\s*([^<\s]+)\s*</type>", t)
+        names += re.findall(r"<name[^>]*>\s*([^<]+?)\s*</name>", t)
+    if re.search(r"\bport\b", q, re.I):
+        return sorted(set(ports)), f"Avahi services: ports {ports[:4]} types {types[:4]}"
+    if re.search(r"\btype\b", q, re.I):
+        return sorted(set(types)), f"Avahi services: types {types[:4]}"
+    return sorted(set(names)), f"Avahi services: names {names[:4]}"
+
+
+def burp_dirs():
+    out = []
+    for f in ["/etc/burp/burp-server.conf", "/usr/local/etc/burp/burp-server.conf"]:
+        if os.path.isfile(f):
+            out += re.findall(r"^\s*directory\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+    return [d for d in out if os.path.isdir(d)] or [d for d in ["/var/spool/burp", "/var/lib/burp", "/var/db/burp"] if os.path.isdir(d)]
+
+
+def s_burp_restore_log(q):
+    """A file a burp restore log (restorelog/restorelog.gz in a client's backup folder) shows being restored. The client
+    the question names is preferred; Windows-style paths too."""
+    m = re.search(r"\b(?:for|of)\s+([A-Za-z0-9][\w.-]*)['’]?s?\b", q)
+    names = re.findall(r"\b([a-z0-9][\w-]*-(?:pc|laptop|desk|server|srv|client))\b", q, re.I)
+    files = []
+    for d in burp_dirs():
+        files += glob.glob(d + "/*/*/restorelog*") + glob.glob(d + "/*/*/log*") + glob.glob(d + "/*/restorelog*")
+    if names:
+        files = [f for f in files if any("/" + n + "/" in f for n in names)] or files
+    paths = []
+    for f in files:
+        t = logs([f])
+        if "restore" not in t.lower() and "restorelog" not in f:
+            continue
+        for l in t.splitlines():
+            if re.search(r"restor", l, re.I) or "restorelog" in f:
+                paths += re.findall(r"([A-Za-z]:[\\/][^\s'\"]+|/(?:home|srv|etc|var|root|Users)/[^\s'\"]+)", l)
+    paths = [p for p in paths if not p.endswith(("/", "\\"))]
+    return sorted(set(paths)), f"restored files: {sorted(set(paths))[:4]}" if paths else "no restore log with a file path"
+
+
+def burp_conf_values(key):
+    """(value, file) of a burp server setting in burp-server.conf and the client config folder."""
+    out = []
+    for base in ["/etc/burp", "/usr/local/etc/burp"]:
+        for f in [base + "/burp-server.conf"] + glob.glob(base + "/clientconfdir/*") + glob.glob(base + "/clientconfdir/incexc/*"):
+            if not os.path.isfile(f):
+                continue
+            for mm in re.finditer(r"^\s*" + key + r"\s*=\s*(.+?)\s*$", open(f, errors="replace").read(), re.M):
+                out.append((mm.group(1), f))
+    return out
+
+
+def s_burp_restore_client(q):
+    """The client a burp restore_client line lets restore another client's files."""
+    got = burp_conf_values("restore_client")
+    vals = sorted({v.strip() for v, _ in got for v in v.split(",") if v.strip()})
+    return vals, f"restore_client: {[(v, os.path.basename(f)) for v, f in got][:4]}" if got else "no restore_client line"
+
+
+def s_burp_script(q):
+    """The program burp runs as a server or client script (server_script_post / _pre, notify_success_script, ...)."""
+    keys = "server_script_post|server_script_pre|server_script|notify_success_script|notify_failure_script|timer_script|backup_script_post|backup_script_pre|restore_script_post|restore_script_pre"
+    if re.search(r"\bafter\b", q, re.I):
+        keys = "server_script_post|backup_script_post|restore_script_post|notify_success_script"
+    elif re.search(r"\bbefore\b", q, re.I):
+        keys = "server_script_pre|backup_script_pre|restore_script_pre"
+    got = burp_conf_values("(?:" + keys + ")")
+    vals = [v.split()[0] for v, _ in got]
+    unk = [v for v in vals if not is_pkg_path(v)]
+    vals = unk or vals
+    return sorted(set(vals)), f"burp scripts: {vals[:4]}" if vals else "no burp script setting"
+
+
+def s_systemd_default_env(q):
+    """A variable systemd hands every service (DefaultEnvironment= in system.conf, system.conf.d, user.conf):
+    its value (the file BASH_ENV/ENV makes shells read when asked for a file), or its name."""
+    pairs = []
+    for f in ["/etc/systemd/system.conf", "/etc/systemd/user.conf"] + glob.glob("/etc/systemd/system.conf.d/*.conf") + \
+            glob.glob("/etc/systemd/user.conf.d/*.conf") + glob.glob("/usr/lib/systemd/system.conf.d/*.conf") + \
+            glob.glob("/run/systemd/system.conf.d/*.conf"):
+        if not os.path.isfile(f):
+            continue
+        for l in open(f, errors="replace").read().splitlines():
+            m = re.match(r"\s*DefaultEnvironment\s*=\s*(.+)$", l)
+            if m:
+                for a in shlex.split(m.group(1)):
+                    if "=" in a:
+                        pairs.append(tuple(a.split("=", 1)))
+    if not pairs:
+        return [], "no DefaultEnvironment setting"
+    if re.search(r"\b(file|read first|path)\b", q, re.I):
+        sh_vars = [v for k, v in pairs if k in ("BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "LD_PRELOAD", "PERL5OPT")] or [v for _, v in pairs]
+        return sorted(set(sh_vars)), f"DefaultEnvironment: {pairs[:4]}"
+    if re.search(r"\b(name|which variable)\b", q, re.I):
+        return sorted({k for k, _ in pairs}), f"DefaultEnvironment: {pairs[:4]}"
+    return sorted({f"{k}={v}" for k, v in pairs}), f"DefaultEnvironment: {pairs[:4]}"
+
+
+def s_dhcp_lease_server(q):
+    """The DHCP server of a kept lease (NetworkManager internal *.lease SERVER_ADDRESS=, dhclient leases
+    dhcp-server-identifier); a subnet named as "not the ..." (or "outside") drops leases inside it."""
+    leases = []
+    files = sorted(set(glob.glob("/var/lib/NetworkManager/*lease*")))
+    if not re.search(r"\bNetworkManager\b", q, re.I) or not files:
+        files += glob.glob("/var/lib/dhcp/*.leases") + glob.glob("/var/lib/dhclient/*.lease*") + glob.glob("/var/db/dhclient.leases*") + \
+            glob.glob("/run/systemd/netif/leases/*")
+    for f in files:
+        try:
+            t = logs([f])
+        except OSError:
+            continue
+        for blk in re.split(r"\n(?=lease\s*\{)", t):
+            srv = re.search(r"^\s*SERVER_ADDRESS=(\S+)", blk, re.M) or re.search(r"dhcp-server-identifier\s+([\d.]+)", blk)
+            addr = re.search(r"^\s*ADDRESS=(\S+)", blk, re.M) or re.search(r"fixed-address\s+([\d.]+)", blk)
+            if srv:
+                leases.append((srv.group(1).rstrip(";"), (addr.group(1).rstrip(";") if addr else "")))
+    if not leases:
+        return [], "no kept DHCP lease"
+    net = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", q)
+    if net and re.search(r"\b(not|outside|other than|isn't|is not)\b", q, re.I):
+        try:
+            n = ipaddress.ip_network(net.group(1), strict=False)
+            leases = [l for l in leases if not (l[1] and ipaddress.ip_address(l[1]) in n) and not ipaddress.ip_address(l[0]) in n] or leases
+        except ValueError:
+            pass
+    return sorted({s for s, _ in leases}), f"leases (server, address): {leases[:4]}"
+
+
+def s_kernel_usb_serial(q):
+    """The serial number a USB drive reported, from the kernel log (kern.log, messages, dmesg, rotated and compressed
+    copies, the journal): "usb 1-1: SerialNumber: X". A date or "night" in the question narrows the lines."""
+    rot = bool(re.search(r"\b(old|older|previous|rotated|compressed)\b", q, re.I))
+    text = all_logs(["kern.log", "messages", "syslog", "dmesg"], rotated_only=rot) or all_logs(["kern.log", "messages", "syslog", "dmesg"])
+    if not rot:
+        text += journal("-k")
+    mon, day, hh, _ = q_time(q)
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"\bSerialNumber:\s*(\S+)", l)
+        if not m:
+            continue
+        if mon and day:
+            d = re.match(r"\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b", l, re.I)
+            iso = re.match(r"\s*\d{4}-(\d{2})-(\d{2})", l)
+            if d and (MONTHS[d.group(1)[:3].lower()], int(d.group(2))) != (mon, day):
+                continue
+            if iso and (int(iso.group(1)), int(iso.group(2))) != (mon, day):
+                continue
+        hits.append(m.group(1))
+    shape = example_shape(q)
+    if shape and [x for x in hits if shape.fullmatch(x)]:
+        hits = [x for x in hits if shape.fullmatch(x)]
+    return sorted(set(hits)), f"USB serial numbers in the kernel log: {sorted(set(hits))[:4]}" if hits else "no SerialNumber line in the kernel log"
 
 
 def minidlna_conf_lines():
@@ -5599,6 +5907,18 @@ KINDS = [
     (r"\bcalendar\b.{0,240}\b(e-?mail|address|invited|invites|attendee|organi[sz]er)\b|\.ics\b.{0,200}\b(e-?mail|address)", s_ics_attendee),
     (r"\balternatives\b", s_alternatives_target),
     (r"\bsieve\b", s_sieve_redirect),
+    (r"\b(zabbix|nrpe|monitoring agent)\b.{0,200}\b(command|ran|run)\b", s_monitor_agent_cmd),
+    (r"\bcrash(ed)? report\b|/var/crash\b|\bprogram that crashed\b|\bapport\b|\.crash\b", s_crash_report_dir),
+    (r"\b(firefox|browser|thunderbird)\b.{0,200}\b(mailto|webcal|e-?mail) links?\b|\b(mailto|webcal):?\s+links?\b.{0,200}\b(web ?site|host|site)\b", s_browser_protocol_handler),
+    (r"\b(libreoffice|openoffice)\b.{0,120}\b(macro|basic)\b|\bbasic macro\b|\boffice suite\b.{0,120}\b(macro|library|Shell)|\bShell\(\)", s_office_macro_prog),
+    (r"\b(message|mail) filter\b|\bfilter (rule )?in .{0,40}\bmail (program|client)\b", s_mail_filter_forward),
+    (r"\badvertis\w*\b.{0,160}\b(local network|LAN)\b|\bavahi\b.{0,200}\b(service|port|announce)|\bannouncement\b.{0,80}\bport\b", s_avahi_service_port),
+    (r"\bburp\b.{0,240}\brestore log\b|\brestore log\b.{0,200}\bburp\b", s_burp_restore_log),
+    (r"\bburp\b.{0,200}\b(restore the files of another|restore another|another client'?s? files|right to restore)", s_burp_restore_client),
+    (r"\bburp\b.{0,200}\b(runs?|starts?)\b.{0,60}\bprogram\b", s_burp_script),
+    (r"\bsystemd\b.{0,200}\b(environment variable|every service)\b|\bDefaultEnvironment\b", s_systemd_default_env),
+    (r"\bDHCP\b.{0,200}\b(lease|server)\b", s_dhcp_lease_server),
+    (r"\b(USB|thumb|flash|memory) (drive|stick|key)\b.{0,300}\bserial\b|\bserial number\b.{0,200}\b(kernel log|USB)\b", s_kernel_usb_serial),
     (r"\bprosody\b.{0,240}\b(message|link)\b", s_prosody_store_link),
     (r"\b(chat|xmpp|jabber|pidgin|gajim)\b.{0,200}\b(account|signs? in|logs? in)\b.{0,200}\b(server|domain|host)\b", s_xmpp_account_server),
     (r"\b(proxy auto-?config|automatic proxy|pac(-| )?(url|file|script)|wpad)\b", s_nm_pac_host),
