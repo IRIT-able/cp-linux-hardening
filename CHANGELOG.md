@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Linux Samba: `map to guest` becomes `never` when SAMBA_GUEST_SHARES keeps no guest share (Debian ships `bad user`), as FreeBSD already did.
 - FreeBSD: `on()` is defined in the shared library, so every module can read an option switch (80-permissions called it without a definition, and the home-directory fix only reported). Login umask is 027 or stricter on both platforms (022 was accepted).
 - Linux: new option `CUPS_BROWSING` ("no" / "yes" from the README, "" leaves it) sets CUPS printer sharing (Browsing in cupsd.conf, cupsctl, cups-browsed). FreeBSD: home directories are tightened as on Linux.
 - Linux and FreeBSD: the pam.d structure check accepts an OpenPAM `include` line (FreeBSD's `auth include system`), so commenting an unpackaged pam_exec out of `/etc/pam.d/login` is no longer refused.

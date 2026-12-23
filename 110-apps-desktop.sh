@@ -467,7 +467,7 @@ fi
 if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   F=/etc/samba/smb.conf
   grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous|create mask|create mode|directory mask|directory mode)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
-  # SAMBA_FIX: SMB1 (NT1/LANMAN/CORE) off; shares not named in SAMBA_GUEST_SHARES (a README drop box) lose guest
+  # SAMBA_FIX: SMB1 (NT1/LANMAN/CORE) off; "map to guest = never" when no share keeps guests; shares not named in SAMBA_GUEST_SHARES (a README drop box) lose guest
   # access; create/directory masks that let others write lose that bit. testparm checks it; rolled back otherwise.
   smb_fix_stream() { # file "guest shares" -> stdout
     awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " '
@@ -477,6 +477,9 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
       { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); k = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
         ind = $0; sub(/[^ \t].*$/, "", ind)
         if (s == "global" && k == "server min protocol" && v ~ /^(NT1|LANMAN1|LANMAN2|CORE|COREPLUS)$/) { print ind "server min protocol = SMB2"; next }
+        # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
+        # share needs it (anonymous access to a drop box goes through that mapping).
+        if (s == "global" && k == "map to guest" && low(v) != "never" && keep == "  ") { print ind "map to guest = never"; next }
         if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
