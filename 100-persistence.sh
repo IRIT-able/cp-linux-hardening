@@ -127,12 +127,22 @@ while IFS= read -r l; do report "/etc/crontab entry (stock Ubuntu has only run-p
 # ---------- systemd ----------
 section "systemd units that belong to no package (report only)"
 while IFS= read -r -d '' f; do
+  [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   owned "$f" && continue
   ex=$(grep -E '^(ExecStart|ExecStartPre|ExecStartPost|OnCalendar|OnBootSec)=' "$f" 2>/dev/null | tr '\n' ' ')
   is_protected_path "$ex" && continue
   case $(basename "$f") in snap*|*.mount) continue ;; esac
   report "$f : $ex"
+  # A service from no package whose command starts a listener or a shell on the network (nc -l, socat, /dev/tcp)
+  # is removed with its timer, also when nothing listens right now (a timer or the next boot starts it again).
+  u=$(basename "$f")
+  if [[ $u == *.service && $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE" &&
+     [[ ${PERSIST_UNIT_FIX,,} != no ]] && ! is_protected_service "${u%.service}"; then
+    tf=${f%.service}.timer; [[ -f $tf ]] || tf=""
+    if ! is_apply; then would "remove $f ${tf:+and its timer $tf}: it starts a network listener or shell"
+    elif forensics_gate "remove unit $u"; then fix "remove unit $u${tf:+ and its timer} (starts a network listener or shell)" remove_unit "$u" "$f" "$tf"; fi
+  fi
 done < <(find /etc/systemd/system /usr/local/lib/systemd /home/*/.config/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
 
 # ---------- boot and login scripts ----------

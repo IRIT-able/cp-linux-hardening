@@ -47,6 +47,14 @@ want_at_most() {
   if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
   want "$k" "$m" "$src"
 }
+# MaxStartups start:rate:full - how many unauthenticated connections may wait. A limit looser than the stock
+# 10:30:100 (start above 10 or full above 100) lets connections pile up before login; it goes back to 10:30:100.
+want_maxstartups() {
+  local ev s f; ev=$(effective maxstartups)
+  IFS=: read -r s _ f <<<"$ev"; f=${f:-$s}
+  if [[ $s =~ ^[0-9]+$ && $f =~ ^[0-9]+$ ]] && (( s <= 10 && f <= 100 )); then ok "MaxStartups ${ev:-default}"; return; fi
+  want MaxStartups 10:30:100 "$1"
+}
 # LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
 want_loglevel() {
   local ev; ev=$(effective loglevel)
@@ -81,6 +89,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want X11Forwarding no "CIS (a README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
+  want_maxstartups "CIS: MaxStartups 10:30:60 or the stock 10:30:100"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"

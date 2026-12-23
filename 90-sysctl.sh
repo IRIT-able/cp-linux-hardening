@@ -85,7 +85,7 @@ fi
 section "Extra hardening suggested in Ubuntu's stock /etc/sysctl.conf (not in the keys; untested for score)"
 if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   S="Ubuntu sysctl.conf comments"
-  [[ ${ALLOW_IP_FORWARD,,} == yes ]] || want net.ipv6.conf.all.forwarding 0 "$S"
+  [[ ${ALLOW_IP_FORWARD,,} == yes ]] || { want net.ipv6.conf.all.forwarding 0 "$S"; want net.ipv6.conf.default.forwarding 0 "$S" explicit; }
   want net.ipv4.conf.all.rp_filter 1 "$S"
   want net.ipv4.conf.default.rp_filter 1 "$S"
   want net.ipv4.conf.all.accept_redirects 0 "$S"

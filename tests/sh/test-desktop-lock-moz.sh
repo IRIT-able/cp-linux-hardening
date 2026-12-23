@@ -12,7 +12,8 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'pref("security.cert_pinning.enforcement_level", 0);' 'pref("browser.startup.homepage", "about:blank");' \
   'lockPref("signon.management.page.breach-alerts.enabled", false);' 'pref("security.ssl.enable_ocsp_stapling", false);' \
   'pref("dom.block_download_insecure", false);' 'pref("extensions.autoDisableScopes", 0);' 'pref("extensions.autoDisableScopes", 15);' \
-  'pref("media.navigator.permission.disabled", true);' 'pref("permissions.default.camera", 1);' 'pref("permissions.default.camera", 2);' >$P/qa-site.js
+  'pref("media.navigator.permission.disabled", true);' 'pref("permissions.default.camera", 1);' 'pref("permissions.default.camera", 2);' \
+  'pref("security.data_uri.block_toplevel_data_uri_navigations", false);' 'pref("app.shield.optoutstudies.enabled", true);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -26,7 +27,7 @@ eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugi
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
 for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \
   signon.management.page.breach-alerts.enabled security.ssl.enable_ocsp_stapling dom.block_download_insecure \
-  media.navigator.permission.disabled; do
+  media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
