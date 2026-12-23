@@ -361,6 +361,33 @@ pg_apply() { # version cluster key=value ...
   rm -rf "$bak"
 }
 
+# squid (110-apps-desktop.sh). squid_open_lines FILE: active "http_access allow all" lines (every client let through).
+squid_open_lines() { grep -nE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+all[[:space:]]*(#.*)?$' "$1" 2>/dev/null; }
+# squid_helper_programs FILE: "lineno<TAB>program" for helper keys that hand requests to a program
+# (url_rewrite_program, store_id_program, external_acl_type ... /path, auth_param ... program /path).
+squid_helper_programs() {
+  awk '/^[ \t]*#/ {next}
+       $1 == "url_rewrite_program" || $1 == "store_id_program" || $1 == "redirect_program" || $1 == "storeurl_rewrite_program" { for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } ; next }
+       $1 == "external_acl_type" || ($1 == "auth_param" && $3 == "program") { for (i = 3; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } }' "$1" 2>/dev/null
+}
+# squid_fix_stream FILE "LINENOS": those lines commented out; "allow all" replaced by "allow localnet" when an
+# active "acl localnet" exists and nothing else lets the network in (the README's clients keep working).
+squid_fix_stream() {
+  awk -v lines=" $2 " '
+    { all[NR] = $0 }
+    /^[ \t]*acl[ \t]+localnet[ \t]/ { localnet = 1 }
+    /^[ \t]*http_access[ \t]+allow[ \t]+localnet([ \t]|$)/ { allowln = 1 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = all[i]
+        if (index(lines, " " i " ")) {
+          if (l ~ /http_access[ \t]+allow[ \t]+all/ && localnet && !allowln && !done) { print "http_access allow localnet   # cp-linux-hardening (was: allow all)"; done = 1 }
+          print "# disabled by cp scripts: " l
+        } else print l
+      }
+    }' "$1"
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')

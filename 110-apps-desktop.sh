@@ -151,6 +151,8 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
 MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
+# README "Firefox must always use a proxy": FIREFOX_PROXY_REQUIRED="yes" also comments out prefs that set no proxy.
+[[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
   local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
   CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
@@ -185,6 +187,8 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   P=/etc/firefox/policies/policies.json
   # OfferToSaveLogins: a README "Firefox must not offer to save passwords" was scored (and it is CIS).
   WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
+  # README "about:config must stay blocked": FIREFOX_BLOCK_ABOUT_CONFIG="yes" adds BlockAboutConfig.
+  [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} == [Yy][Ee][Ss] ]] && WANT_POL=${WANT_POL%\}}', "BlockAboutConfig": true}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -206,7 +210,8 @@ PY
     else printf '{\n  "policies": %s\n}\n' "$WANT_POL" >"$P" && chmod 644 "$P"; fi
   }
   if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
-     grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P"; then
+     grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
+     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; }; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
@@ -566,6 +571,34 @@ if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protecte
       fi
     else report "could not read the database accounts as root through the socket: check anonymous and remote root accounts by hand"; fi
   fi
+fi
+
+section "squid proxy"
+# A required proxy must not let every client through ("http_access allow all") or hand requests to a program no
+# package installed (url_rewrite_program and friends see every URL). Those lines are commented out; "allow all"
+# becomes "allow localnet" when an acl localnet exists. squid -k parse checks it, then a reload; rolled back on
+# failure. Option SQUID_HARDEN.
+if [[ -f /etc/squid/squid.conf ]]; then
+  for f in /etc/squid/squid.conf /etc/squid/conf.d/*.conf; do
+    [[ -f $f ]] || continue
+    ln_list=()
+    while IFS= read -r l; do ln_list+=("${l%%:*}"); report "$f lets every client through: ${l#*:}"; done < <(squid_open_lines "$f")
+    while IFS=$'\t' read -r n prog; do
+      [[ -e $prog ]] && owned "$prog" && continue
+      ln_list+=("$n"); report "$f hands requests to $prog (from no package)"
+    done < <(squid_helper_programs "$f")
+    (( ${#ln_list[@]} )) || continue
+    if [[ ${SQUID_HARDEN:-yes} == [Nn][Oo] ]]; then continue; fi
+    squid_apply() {
+      local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"; cp -a "$f" "$t.bak"
+      squid_fix_stream "$f" "${*:2}" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      if command -v squid >/dev/null && ! squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1; then
+        echo "squid -k parse failed; restoring $f"; cat "$t.bak" >"$f"; rm -f "$t.bak"; return 1
+      fi
+      rm -f "$t.bak"; systemctl reload squid 2>/dev/null || systemctl restart squid 2>/dev/null; return 0
+    }
+    fix "$f: comment out ${#ln_list[@]} line(s) (allow all / helper programs from no package), squid -k parse, reload" squid_apply "$f" "${ln_list[@]}"
+  done
 fi
 
 section "PostgreSQL server"

@@ -272,6 +272,16 @@ for f in /etc/ld.so.conf.d/*.conf; do
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# profile.d scripts run for every login shell: one from no package that starts a program from no package is a way
+# back in at each login (the lines are commented out; the rest of the file is kept).
+for f in /etc/profile.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "profile.d script" "$f" '/'; done
+# The display manager runs these as root at every desktop login or logout (LightDM *-script keys, GDM's script folders).
+for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
+  [[ -f $f ]] && hook_case "LightDM login script" "$f" '^[[:space:]]*(session-setup|session-cleanup|greeter-setup|display-setup|display-stopped)-script[[:space:]]*='
+done
+for f in /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do
+  [[ -f $f ]] && hook_case "GDM login script" "$f" '.'
+done
 # Drop-in directories a boot, network, sleep, log or login event runs. Stock files belong to a package.
 # A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \

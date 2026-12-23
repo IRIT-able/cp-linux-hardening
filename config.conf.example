@@ -173,6 +173,9 @@ PURGE_GAMES_SECTION="yes"
 
 # ---- FTP (only used when vsftpd is in REQUIRED_SERVICES) ----
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
+SQUID_HARDEN="yes"               # installed squid: comment out "http_access allow all" (-> allow localnet) and helpers from no package
+FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out)
+FIREFOX_BLOCK_ABOUT_CONFIG="no"  # "yes" when the README says about:config must be blocked (policy BlockAboutConfig)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
 FTP_MODE=""
 FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
