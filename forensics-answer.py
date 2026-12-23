@@ -4055,6 +4055,7 @@ EV_SEARCH_ROOTS = ["/etc", "/usr/local/etc", "/home", "/usr/home", "/root", "/sr
 EV_CONF_DIRS = ["/etc", "/usr/local/etc"]
 EV_CONF_GLOB_DIRS = ["/usr/local/etc"]
 EV_LOG_DIR = "/var/log"
+EV_SPOOL_DIR = "/var/spool"
 EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
 EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
 EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
@@ -4795,7 +4796,9 @@ def ev_named_programs(q, limit=6):
     for w in re.findall(r"[a-z0-9][a-z0-9_+.-]*[a-z0-9]", q.lower()):
         if len(w) < 3 or w in EV_STOP or re.fullmatch(r"[\d.]+", w):
             continue
-        for c in (w, EV_ALIASES.get(w), w + "2", w + "9", w + "d", w[:-1] if w.endswith("d") else None):
+        # The name in the question, a known alias, a version digit (exim -> exim4, php -> php8), a daemon "d".
+        digit = next((n for n in sorted(known) if re.fullmatch(re.escape(w) + r"\d", n)), None)
+        for c in (w, EV_ALIASES.get(w), digit, w + "d", w[:-1] if w.endswith("d") else None):
             if c and c in known and c not in EV_STOP and not EV_SKIP_RE.search(c):
                 if c not in out:
                     out.append(c)
@@ -4900,6 +4903,24 @@ def ev_program(x):
         p = os.path.join(d, x)
         if os.path.isfile(p):
             items.append((f"rc.d script of {x}", p, lambda p=p: ev_file(f"rc.d script of {x}", p, strip=True)))
+    # Its spool folder (/var/spool/X): queued messages and their logs are where a mail or print server keeps evidence.
+    sp = os.path.join(EV_SPOOL_DIR, x)
+    if os.path.isdir(sp) and not ev_skipped(sp):
+        sfiles = []
+        for dp, _dns, fns in ev_walk(sp, 3, max_depth=4):
+            for f in fns:
+                pth = os.path.join(dp, f)
+                try:
+                    st = os.lstat(pth)
+                except OSError:
+                    continue
+                if os.path.isfile(pth) and 0 < st.st_size <= 64 * 1024 and not ev_skipped(pth):
+                    sfiles.append((st.st_mtime, pth))
+        sfiles.sort(reverse=True)
+        for _t, f in sfiles[:6]:
+            items.append((f"spool file of {x}", f, lambda f=f: ev_file(f"spool file of {x}", f)))
+        if len(sfiles) > 6:
+            items.append((f"more spool files of {x} (not shown)", sp, lambda: [ev_block(f"more spool files of {x} (not shown)", sp, [f for _t, f in sfiles[6:40]])]))
     own, more = ev_log_files(x)
     for f in own:
         items.append((f"log of {x}", f, lambda f=f: ev_file(f"log of {x}", f, keep="tail")))

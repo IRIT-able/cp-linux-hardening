@@ -49,6 +49,7 @@ fa.EV_SEARCH_ROOTS = [f"{d}/etc", f"{d}/home", f"{d}/srv", f"{d}/opt", f"{d}/var
 fa.EV_CONF_DIRS = [f"{d}/etc", f"{d}/usr/local/etc"]
 fa.EV_CONF_GLOB_DIRS = [f"{d}/usr/local/etc"]
 fa.EV_LOG_DIR = f"{d}/var/log"
+fa.EV_SPOOL_DIR = f"{d}/var/spool"
 fa.EV_CRON_DIRS = [f"{d}/var/spool/cron/crontabs"]
 fa.EV_MAIL_DIRS = [f"{d}/var/mail"]
 fa.EV_RC_FILES = [f"{d}/etc/rc.conf"]
@@ -173,6 +174,16 @@ check("systemd unit, Environment and drop-in", "systemd unit of lanternd" in out
 check("rc.conf lines naming it", 'lanternd_flags="-r 198.51.100.62"' in out and "sshd_enable" not in out, out)
 check("own logs, rotated and compressed", all(s in out for s in ("relay 198.51.100.62 accepted", "rotated gz", "rotated bz2", "rotated xz")), out)
 check("general log lines naming it", "lanternd[42]: started" in out and "lanternd[41]: stopping" in out and "unrelated" not in out, out)
+
+# A program named without its version digit (the package and folders carry it), its log folder and its spool.
+w(f"{d}/etc/quillmail5/quillmail5.conf", "# relay\nsmarthost = relay.quillmail.test\n")
+w(f"{d}/var/log/quillmail5/mainlog.1.gz", gzip.compress(b"2026-01-01 00:00:01 <= ink@quill.test A=plain:inkwell\n"))
+w(f"{d}/var/spool/quillmail5/msglog/1abc-000", "2026-01-01 00:00:02 => far@reach.test H=out.reach.test\n")
+fa.EV_CACHE.pop("known", None)
+out = show("Quillmail's previous, compressed main log shows a login. Which mailbox name?")
+check("version digit: quillmail -> quillmail5 configuration", "configuration of quillmail5" in out and "smarthost = relay.quillmail.test" in out, out)
+check("version digit: its rotated log in its own folder", "A=plain:inkwell" in out, out)
+check("its spool folder", "spool file of quillmail5" in out and "H=out.reach.test" in out, out)
 
 # ---------------- rule 4: not text, and encoded lines
 blob = b"\x7fELF\x02\x01\x01\0" + b"\0" * 40 + b"beacon-relay-key\0" + os.urandom(300)
