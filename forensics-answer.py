@@ -2427,6 +2427,14 @@ def s_cups_backend(q):
     out, ev = [], []
     for d in ("/usr/lib/cups/backend", "/usr/libexec/cups/backend", "/usr/local/libexec/cups/backend"):
         for f in sorted(glob.glob(d + "/*")):
+            try:  # any file in backend-available/: Debian also links dnssd in as "mdns"
+                body = open(f, "rb").read()
+                stock = any(os.path.isfile(a) and open(a, "rb").read() == body
+                            for a in glob.glob(os.path.join(os.path.dirname(d), "backend-available", "*")))
+            except OSError:
+                stock = False
+            if stock:
+                continue  # Debian: shipped in backend-available/, linked into backend/ by the package's script
             if os.path.isfile(f) and not os.path.islink(f) and not is_pkg_path(f):
                 out.append(os.path.basename(f))
                 ev.append(f)

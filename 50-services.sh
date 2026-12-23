@@ -131,6 +131,55 @@ if [[ -f $CUPSD ]]; then
   esac
 fi
 
+section "CUPS settings (CUPS_HARDEN, CUPS_WEB_INTERFACE, CUPS_BACKEND_FIX)"
+# A practice image scored: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, WebInterface No,
+# SystemGroup only lpadmin, FileDevice No, cups-browsed without the old CUPS protocol, no backend from no package.
+cups_set() { # FILE KEY VALUE
+  edit_file_with "$1" cups_kv_stream "$1" "$2" "$3"
+}
+cups_restart_check() { # restart cups; roll every CUPS file back if it does not come back
+  systemctl try-restart cups.service 2>/dev/null
+  sleep 2
+  systemctl is-active -q cups.service 2>/dev/null && return 0
+  local f; for f in /etc/cups/cupsd.conf /etc/cups/cups-files.conf; do [[ -f $CP_BACKUP$f ]] && cat "$CP_BACKUP$f" >"$f"; done
+  systemctl restart cups.service 2>/dev/null
+  echo "cups did not come back after the edits; the CUPS files were rolled back"; return 1
+}
+if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
+  cups_changed=0
+  for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "/etc/cups/cups-files.conf FileDevice" \
+            "/etc/cups/cups-files.conf SystemGroup"; do
+    f=${kv% *}; k=${kv##* }; [[ -f $f ]] || continue
+    cur=$(cups_kv_get "$f" "$k"); want=$(cups_want "$k" "$cur")
+    if [[ -z $want ]]; then ok "CUPS $k is ${cur:-unset (default)} in $f"
+    else fix "CUPS: $k ${cur:-unset} -> $want in $f" cups_set "$f" "$k" "$want" && cups_changed=1; fi
+  done
+  case ${CUPS_WEB_INTERFACE,,} in
+    no|yes) want=$([[ ${CUPS_WEB_INTERFACE,,} == no ]] && echo No || echo Yes); cur=$(cups_kv_get "$CUPSD" WebInterface)
+            if [[ ${cur,,} == "${want,,}" ]]; then ok "CUPS WebInterface is $cur (README: ${CUPS_WEB_INTERFACE,,})"
+            else fix "CUPS: WebInterface ${cur:-unset} -> $want (README)" cups_set "$CUPSD" WebInterface "$want" && cups_changed=1; fi ;;
+    *) info "CUPS WebInterface is $(cups_kv_get "$CUPSD" WebInterface | sed 's/^$/unset/'); set CUPS_WEB_INTERFACE to \"no\" when the README says the web pages must be off" ;;
+  esac
+  if (( cups_changed )) && is_apply; then fix "restart CUPS and check it comes back" cups_restart_check; fi
+  CB=/etc/cups/cups-browsed.conf
+  if [[ -f $CB ]]; then
+    cur=$(cups_kv_get "$CB" BrowseRemoteProtocols); want=$(cups_want BrowseRemoteProtocols "$cur")
+    if [[ -z $want ]]; then ok "cups-browsed BrowseRemoteProtocols is ${cur:-unset}"
+    else fix "cups-browsed: BrowseRemoteProtocols $cur -> $want (no old CUPS protocol)" cups_set "$CB" BrowseRemoteProtocols "$want" &&
+         { ! is_apply || systemctl try-restart cups-browsed.service 2>/dev/null || true; }; fi
+  fi
+  # Backends no package installed. They run as root when not world-readable, for every printer list and job.
+  for b in /usr/lib/cups/backend/*; do
+    [[ -f $b && ! -L $b ]] || continue
+    cups_backend_stock "$b" && continue
+    users=$(grep -l "^[[:space:]]*DeviceURI[[:space:]]\+$(basename "$b"):" /etc/cups/printers.conf 2>/dev/null)
+    report "CUPS backend from no package: $b (mode $(stat -c %a "$b"))${users:+; printers.conf has a printer using it}"
+    if [[ ${CUPS_BACKEND_FIX,,} != no ]] && forensics_gate "remove CUPS backend $b"; then
+      fix "CUPS: move backend $b (from no package) to the backup folder" bash -c 'mkdir -p "$1$(dirname "$2")" && mv "$2" "$1$2"' _ "$CP_BACKUP" "$b"
+    fi
+  done
+fi
+
 section "Everything listening on the network (read this list)"
 ss -tulnp 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"
 info "for each line ask: does the README need this? Unknown program names are covered by 100-persistence.sh"

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Offline: the CUPS helpers of lib/common.sh (cups_kv_get, cups_kv_stream, cups_want). Run: bash tests/sh/test-cups.sh
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+pass=0 fail=0
+eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+for fn in cups_kv_get cups_kv_stream cups_want cups_backend_stock; do
+  eval "$(awk -v f="$fn" '$0 ~ "^" f "\\(\\)" {on=1} on {print} on && (/^}/ || /^[a-z_]+\(\) \{.*\}; *$/) {exit}' "$REPO/lib/common.sh")"
+done
+cat >"$T/cupsd.conf" <<'C'
+LogLevel none
+# ServerTokens Full
+serverTokens Full
+Port 631
+DefaultEncryption Never
+<Location />
+  Order allow,deny
+</Location>
+C
+eq "get is case-blind" "Full" "$(cups_kv_get "$T/cupsd.conf" ServerTokens)"
+eq "get unset" "" "$(cups_kv_get "$T/cupsd.conf" WebInterface)"
+eq "want tokens" "ProductOnly" "$(cups_want ServerTokens Full)"
+eq "want tokens unset" "ProductOnly" "$(cups_want ServerTokens '')"
+eq "tokens fine" "" "$(cups_want ServerTokens Major)"
+eq "loglevel none" "warn" "$(cups_want LogLevel none)"
+eq "loglevel unset" "warn" "$(cups_want LogLevel '')"
+eq "loglevel fine" "" "$(cups_want LogLevel info)"
+eq "encryption never" "IfRequested" "$(cups_want DefaultEncryption Never)"
+eq "encryption fine" "" "$(cups_want DefaultEncryption Required)"
+eq "filedevice yes" "No" "$(cups_want FileDevice Yes)"
+eq "filedevice fine" "" "$(cups_want FileDevice No)"
+eq "sysgroup extra" "lpadmin" "$(cups_want SystemGroup 'lpadmin users')"
+eq "sysgroup only stranger" "lpadmin" "$(cups_want SystemGroup 'printdesk')"
+eq "sysgroup fine" "" "$(cups_want SystemGroup 'lpadmin root')"
+eq "browsed cups dnssd" "dnssd" "$(cups_want BrowseRemoteProtocols 'dnssd cups')"
+eq "browsed cups only" "dnssd" "$(cups_want BrowseRemoteProtocols 'cups')"
+eq "browsed fine" "" "$(cups_want BrowseRemoteProtocols 'dnssd')"
+cups_kv_stream "$T/cupsd.conf" ServerTokens ProductOnly >"$T/o1"
+eq "set replaces the active line once" "ServerTokens ProductOnly" "$(grep -i '^servertokens' "$T/o1")"
+eq "set keeps the comment" "# ServerTokens Full" "$(grep '^#' "$T/o1")"
+eq "set keeps the rest" "8" "$(wc -l <"$T/o1" | tr -d ' ')"
+cups_kv_stream "$T/cupsd.conf" WebInterface No >"$T/o2"
+eq "set appends a missing key" "WebInterface No" "$(tail -1 "$T/o2")"
+# Stock backends: a hard link or copy of backend-available/<name> is stock even when dpkg does not list it.
+is_pkg_file() { [[ $(basename "$1") == ipp ]]; }
+mkdir -p "$T/cups/backend" "$T/cups/backend-available"
+printf '#!/bin/sh\n# usb\n' >"$T/cups/backend-available/usb"; ln "$T/cups/backend-available/usb" "$T/cups/backend/usb"
+printf '#!/bin/sh\n# lpd\n' >"$T/cups/backend-available/lpd"; cp "$T/cups/backend-available/lpd" "$T/cups/backend/lpd"
+printf '#!/bin/sh\n# changed\n' >"$T/cups/backend-available/socket"; printf '#!/bin/sh\n# planted\n' >"$T/cups/backend/socket"
+printf '#!/bin/sh\n' >"$T/cups/backend/ipp"; printf '#!/bin/sh\n' >"$T/cups/backend/oddsync"
+ln "$T/cups/backend-available/usb" "$T/cups/backend/usbalias"
+for b in usb lpd socket ipp oddsync usbalias; do cups_backend_stock "$T/cups/backend/$b" && r=stock || r=foreign; eq "backend $b" \
+  "$(case $b in usb|lpd|ipp|usbalias) echo stock;; *) echo foreign;; esac)" "$r"; done
+echo "cups: $pass passed, $fail failed"; (( fail == 0 ))

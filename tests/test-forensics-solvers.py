@@ -846,11 +846,21 @@ fa.logs = real_logs
 # --- a CUPS backend no package installed
 os.makedirs(d + "/backend", exist_ok=True)
 for b in ("ipp", "usb", "relaycopy"):
-    open(d + "/backend/" + b, "w").write("#!/bin/sh\n")
+    open(d + "/backend/" + b, "w").write(f"#!/bin/sh\n# {b}\n")
 real_pkg = fa.is_pkg_path
 fa.is_pkg_path = lambda p: os.path.basename(p) in ("ipp", "usb")
 redirect("/usr/lib/cups/backend", d + "/backend")
 eq("cups backend from no package", ("s_cups_backend", ["relaycopy"]), solve(
+    "Which CUPS backend did nobody install from a package?"))
+restore(); fa.is_pkg_path = real_pkg
+# Debian: stock backends sit in backend-available/ and are hard-linked into backend/, which dpkg does not list
+os.makedirs(d + "/backend-available", exist_ok=True)
+os.link(d + "/backend/usb", d + "/backend-available/usb")
+open(d + "/backend-available/lpd", "w").write("#!/bin/sh\n# lpd\n"); open(d + "/backend/lpd", "w").write("#!/bin/sh\n# lpd\n")
+os.link(d + "/backend-available/usb", d + "/backend/usbalias")  # the same file under another name
+fa.is_pkg_path = lambda p: False
+redirect("/usr/lib/cups/backend", d + "/backend")
+eq("cups backend: backend-available copies are stock", ("s_cups_backend", ["ipp", "relaycopy"]), solve(
     "Which CUPS backend did nobody install from a package?"))
 restore(); fa.is_pkg_path = real_pkg
 

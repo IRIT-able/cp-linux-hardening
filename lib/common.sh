@@ -42,7 +42,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -153,6 +153,41 @@ snmp_prog_lines() {
 lines_comment_stream() {
   local f=$1; shift
   awk -v L=" $* " 'index(L, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$f"
+}
+
+# CUPS files ("Key value" lines, keys case-insensitive; cupsd.conf, cups-files.conf, cups-browsed.conf).
+# cups_kv_get FILE KEY -> the last active value ("" when unset).
+cups_kv_get() { awk -v k="$2" 'tolower($1)==tolower(k) && $1 !~ /^#/ {$1=""; sub(/^[ \t]+/, ""); v=$0} END{print v}' "$1" 2>/dev/null; }
+# cups_kv_stream FILE KEY VALUE -> FILE with every active KEY line set to "KEY VALUE" (appended when there is none).
+cups_kv_stream() {
+  awk -v k="$2" -v v="$3" 'tolower($1)==tolower(k) && $1 !~ /^#/ { if (!done) print k " " v; done=1; next } { print }
+                          END { if (!done) print k " " v }' "$1"
+}
+# cups_backend_stock FILE: true when a CUPS backend came with the system. Debian ships backends in backend-available/ and
+# its install script hard-links them into backend/ (dpkg does not list them there), so a same-named file with the same
+# content there counts too. (A test round found every stock backend reported as "from no package" before this.)
+cups_backend_stock() {
+  local b=$1 a
+  # Any file there, not only the same name: Debian's script also links dnssd in as "mdns".
+  for a in "$(dirname "$(dirname "$b")")"/backend-available/*; do
+    [[ -f $a ]] && { [[ $b -ef $a ]] || cmp -s "$b" "$a"; } && return 0
+  done
+  is_pkg_file "$b"
+}
+# cups_want KEY VALUE -> the value the hardening wants ("" = already fine). Keys: ServerTokens, LogLevel,
+# DefaultEncryption, FileDevice, SystemGroup, BrowseRemoteProtocols.
+cups_want() {
+  local k=${1,,} v=${2,,}
+  case $k in
+    servertokens) [[ $v =~ ^(productonly|major|none)$ ]] || echo ProductOnly ;;
+    loglevel) [[ -z $v || $v =~ ^(none|emerg|alert|crit|error)$ ]] && echo warn ;;
+    defaultencryption) [[ $v == never ]] && echo IfRequested ;;
+    filedevice) [[ $v =~ ^(yes|on|true)$ ]] && echo No ;;
+    systemgroup) local g out=""; for g in $2; do [[ $g =~ ^(lpadmin|root|sys|wheel)$ ]] && out+="$g "; done
+                 out=${out% }; [[ -z $out ]] && out=lpadmin; [[ $out != "$2" ]] && echo "$out" ;;
+    browseremoteprotocols) [[ $v == *cups* ]] && { local r=${v//cups/}; r=$(echo $r); echo "${r:-dnssd}"; } ;;
+  esac
+  return 0
 }
 
 load_config() {
