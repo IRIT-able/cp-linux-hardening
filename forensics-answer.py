@@ -18,7 +18,7 @@ import ipaddress
 import socket
 import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
-import json, urllib.parse
+import collections, json, urllib.parse
 
 APPLY = "--apply" in sys.argv
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -3536,7 +3536,239 @@ def s_samba_admin(q):
     return sorted(set(vals)), f"admin users: {rows[:3]}"
 
 
+
+LOCAL_SUFFIX = re.compile(r"(^[^.]+$|\.(lan|local|home|internal|localdomain|arpa|intranet|corp|private)$)", re.I)
+
+
+def dnsmasq_conf_lines():
+    """(file, key, value) of the active lines of dnsmasq's config files."""
+    out = []
+    for f in ["/etc/dnsmasq.conf", "/usr/local/etc/dnsmasq.conf"] + sorted(glob.glob("/etc/dnsmasq.d/*")):
+        for l in read_maybe_gz(f).splitlines():
+            l = l.strip()
+            if not l or l.startswith("#"):
+                continue
+            k, _, v = l.partition("=")
+            out.append((f, k.strip(), v.strip()))
+    return out
+
+
+def local_domains():
+    """Domains this network calls its own: dnsmasq domain=/local=, resolv.conf search/domain, the host's own."""
+    doms = set()
+    for _f, k, v in dnsmasq_conf_lines():
+        if k in ("domain", "local"):
+            d = v.strip("/").split(",")[0].strip("/")
+            if d:
+                doms.add(d.lower())
+    for l in read_maybe_gz("/etc/resolv.conf").splitlines():
+        if re.match(r"\s*(search|domain)\s", l):
+            doms.update(x.lower() for x in l.split()[1:])
+    return doms
+
+
+def is_local_name(n, doms):
+    n = n.lower().rstrip(".")
+    return bool(LOCAL_SUFFIX.search(n)) or any(n == d or n.endswith("." + d) for d in doms)
+
+
+def s_dns_query_repeat(q):
+    """DNS server logs (dnsmasq, named query log): the client that asks again and again for a name outside this
+    network's own domains, or that name."""
+    files = []
+    for g in ["/var/log/dnsmasq*", "/var/log/syslog*", "/var/log/daemon.log*", "/var/log/messages*",
+              "/var/log/named/*", "/var/log/bind/*", "/var/named/log/*"]:
+        files += glob.glob(g)
+    doms = local_domains()
+    known_local = set()
+    rows = []
+    for f in sorted(set(files)):
+        t = read_maybe_gz(f)
+        for m in re.finditer(r"\bconfig\s+(\S+)\s+is\s", t):
+            known_local.add(m.group(1).lower())
+        for m in re.finditer(r"\bquery\[\w+\]\s+(\S+)\s+from\s+([0-9a-fA-F.:]+)", t):
+            rows.append((m.group(1).lower().rstrip("."), m.group(2)))
+        for m in re.finditer(r"client (?:@\S+ )?([0-9a-fA-F.:]+)#\d+ \(([^)]+)\): query:", t):
+            rows.append((m.group(2).lower().rstrip("."), m.group(1)))
+    if not rows:
+        return [], "no DNS query lines in the DNS server logs"
+    outside = [r for r in rows if r[0] not in known_local and not is_local_name(r[0], doms) and not re.match(r"^[\d.]+$", r[0])]
+    if not outside:
+        return [], f"every queried name is local ({len(rows)} queries)"
+    cnt = collections.Counter(outside)
+    (name, ip), n = cnt.most_common(1)[0]
+    if n < 2:
+        return [], f"no outside name asked for twice: {cnt.most_common(3)}"
+    want_name = re.search(r"\b(which|what)\s+(name|domain|host ?name|site)\b", q, re.I) and not re.search(r"\b(IP|address of the device|device's)\b", q)
+    return [name if want_name else ip], f"repeated outside queries: {cnt.most_common(3)}"
+
+
+def s_arp_duplicate(q):
+    """arpwatch databases (or arp.dat): an IP address seen with more than one hardware address; the address seen
+    later is the impostor (the device's own was seen first)."""
+    rows = []
+    for f in glob.glob("/var/lib/arpwatch/*") + glob.glob("/usr/local/arpwatch/*") + glob.glob("/var/arpwatch/*"):
+        if not os.path.isfile(f):
+            continue
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split()
+            if len(p) >= 3 and re.match(r"^([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}$", p[0], re.I) and re.match(r"^[\d.]+$", p[1]) and p[2].isdigit():
+                rows.append((p[0].lower(), p[1], int(p[2])))
+    if not rows:
+        return [], "no arpwatch database rows"
+    want_ip = set(re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q))
+    by_ip = collections.defaultdict(dict)
+    for mac, ip, ts in rows:
+        by_ip[ip][mac] = min(ts, by_ip[ip].get(mac, ts))
+    dup = {ip: m for ip, m in by_ip.items() if len(m) > 1 and (not want_ip or ip in want_ip)}
+    if not dup:
+        return [], f"no IP address with two hardware addresses ({len(by_ip)} addresses)"
+    if re.search(r"\bwhich (IP|address)\b(?!.{0,20}hardware)", q, re.I) and not want_ip:
+        return sorted(dup), f"addresses with two hardware addresses: {dup}"
+    out = []
+    for ip, macs in dup.items():
+        first = min(macs, key=macs.get)
+        out += [m for m in macs if m != first]
+    return sorted(set(out)), f"later hardware addresses: {dup}"
+
+
+PDF_FIELDS = ("author", "creator", "producer", "title", "subject", "keywords")
+
+
+def pdf_info(path):
+    """{field: value} from a PDF's document information dictionary and its XMP packet (uncompressed parts)."""
+    try:
+        b = open(path, "rb").read(4_000_000)
+    except OSError:
+        return {}
+    t = b.decode("latin-1")
+    info = {}
+    for fld in PDF_FIELDS:
+        m = re.search(r"/" + fld.capitalize() + r"\s*\(((?:\\.|[^\\)])*)\)", t)
+        if m:
+            info[fld] = re.sub(r"\\(.)", r"\1", m.group(1))
+            continue
+        m = re.search(r"/" + fld.capitalize() + r"\s*<([0-9A-Fa-f\s]+)>", t)
+        if m:
+            h = bytes.fromhex(re.sub(r"\s", "", m.group(1)))
+            info[fld] = h[2:].decode("utf-16-be", "replace") if h[:2] == b"\xfe\xff" else h.decode("latin-1")
+    xmp = {"author": r"<dc:creator>.*?<rdf:li[^>]*>(.*?)</rdf:li>", "title": r"<dc:title>.*?<rdf:li[^>]*>(.*?)</rdf:li>",
+           "producer": r"<pdf:Producer>(.*?)</pdf:Producer>", "creator": r"<xmp:CreatorTool>(.*?)</xmp:CreatorTool>"}
+    for fld, rx in xmp.items():
+        if fld not in info:
+            m = re.search(rx, t, re.S)
+            if m:
+                info[fld] = m.group(1).strip()
+    return info
+
+
+def s_pdf_meta(q):
+    """A PDF's document properties (author, creator, producer, title): the PDFs in the folder or file the question
+    names, else every PDF in homes and data folders; the one value that differs from the others' first."""
+    fld = next((f for f in PDF_FIELDS if re.search(r"\b" + f + r"\b", q, re.I)), "author")
+    if fld == "creator" and re.search(r"\b(who|person|name)\b", q, re.I):
+        fld = "author"
+    paths = [p.rstrip(".,;:)") for p in re.findall(r"(/[\w./+-]+)", q)]
+    pdfs = []
+    for p in paths:
+        if os.path.isfile(p) and p.lower().endswith(".pdf"):
+            pdfs.append(p)
+        elif os.path.isdir(p):
+            pdfs += [f for f in files_under([p]) if f.lower().endswith(".pdf")]
+    if not pdfs:
+        pdfs = [f for f in files_under(home_dirs() + ["/srv", "/opt", "/var/www"]) if f.lower().endswith(".pdf")]
+    vals = [(f, pdf_info(f).get(fld)) for f in pdfs]
+    vals = [(f, v) for f, v in vals if v]
+    if not vals:
+        return [], f"no {fld} in {len(pdfs)} PDF(s)"
+    words = [w for w in re.findall(r"[a-z]{4,}", q.lower()) if w not in ("which", "what", "their", "document", "properties", "written", "author", "name")]
+    named = [(f, v) for f, v in vals if any(w in os.path.basename(f).lower() for w in words)]
+    pick = named or vals
+    return sorted({v for _f, v in pick}), f"PDF {fld}: {vals[:4]}"
+
+
+def s_rclone(q):
+    """rclone remotes (~/.config/rclone/rclone.conf): the server (host, or the host of url/endpoint) a remote logs in
+    to, or its user, type or name when the question asks for that."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        for f in [h + "/.config/rclone/rclone.conf", h + "/.rclone.conf"]:
+            sec, cur = None, {}
+            for l in read_maybe_gz(f).splitlines() + ["[]"]:
+                l = l.strip()
+                m = re.match(r"^\[(.*)\]$", l)
+                if m:
+                    if sec:
+                        rows.append((f, sec, cur))
+                    sec, cur = m.group(1), {}
+                elif "=" in l and sec is not None:
+                    k, _, v = l.partition("=")
+                    cur[k.strip().lower()] = v.strip()
+    if not rows:
+        return [], "no rclone config"
+    out = []
+    for f, sec, d in rows:
+        if re.search(r"\b(user ?name|account|log in as|user)\b", q, re.I) and not re.search(r"\bserver\b", q, re.I):
+            v = d.get("user")
+        elif re.search(r"\btype\b|\bkind of\b", q, re.I):
+            v = d.get("type")
+        elif re.search(r"\bname of (the|her|his|their) remote\b|\bremote'?s name\b", q, re.I):
+            v = sec
+        else:
+            v = d.get("host") or d.get("endpoint") or d.get("url") or d.get("server")
+            if v and "://" in v:
+                v = re.sub(r"^\w+://(?:[^@/]*@)?", "", v).split("/")[0].split(":")[0]
+        if v:
+            out.append(v)
+    return sorted(set(out)), f"rclone remotes: {[(r[1], r[2].get('type'), r[2].get('host') or r[2].get('url')) for r in rows][:4]}"
+
+
+def s_dnsmasq_answer(q):
+    """dnsmasq address=/name/ip (and host-record) answers: the one sent to a public address or for a name outside
+    this network's domains; the IP, or the name when the question asks for it."""
+    rows = []
+    doms = local_domains()
+    for f, k, v in dnsmasq_conf_lines():
+        if k == "address":
+            parts = v.split("/")
+            if len(parts) >= 3 and parts[-1]:
+                rows.extend((f, n.lower(), parts[-1]) for n in parts[1:-1] if n)
+        elif k == "host-record":
+            p = [x.strip() for x in v.split(",")]
+            ips = [x for x in p if re.match(r"^[\d.]+$|^[0-9a-f:]+:[0-9a-f:]*$", x, re.I)]
+            rows.extend((f, n.lower(), ips[0]) for n in p if n not in ips and ips and not n.isdigit())
+    for l in read_maybe_gz("/etc/hosts").splitlines() if re.search(r"\bhosts\b", q, re.I) else []:
+        p = l.split("#")[0].split()
+        if len(p) >= 2:
+            rows.extend(("/etc/hosts", n.lower(), p[0]) for n in p[1:])
+    if not rows:
+        return [], "no address= answers in dnsmasq's config"
+    bad = [r for r in rows if r[2] not in ("0.0.0.0", "::") and (not PRIVATE.match(r[2]) or not is_local_name(r[1], doms))]
+    pick = bad or rows
+    want_name = re.search(r"\b(which|what)\s+(name|site|domain|host ?name)\b", q, re.I) and not re.search(r"\b(IP|address)\b.{0,10}\?", q)
+    return sorted({r[1] if want_name else r[2] for r in pick}), f"dnsmasq answers: {rows[:5]}"
+
+
+def s_dnsmasq_script(q):
+    """dnsmasq dhcp-script / dhcp-luascript (run as root for every lease or TFTP transfer): the program from no
+    package first."""
+    progs = []
+    for f, k, v in dnsmasq_conf_lines():
+        if k in ("dhcp-script", "dhcp-luascript") and v:
+            progs.append(v.split()[0])
+    if not progs:
+        return [], "no dhcp-script in dnsmasq's config"
+    unowned = [p for p in progs if not is_pkg_path(p)]
+    return sorted(set(unowned or progs)), f"dnsmasq scripts: {progs}"
+
+
 KINDS = [
+    (r"\brclone\b", s_rclone),
+    (r"\barpwatch\b|\bhardware address(es)?\b.{0,160}\b(seen|using|claimed)\b|\barp\b.{0,40}\b(table|cache|database)\b", s_arp_duplicate),
+    (r"\bpdf\b.{0,160}\b(author|creator|producer|title|properties|metadata)\b|\b(author|creator|producer)\b.{0,80}\bpdf\b", s_pdf_meta),
+    (r"\b(dnsmasq|name server|dns server)\b.{0,160}\b(starts|runs|launch\w*)\b.{0,40}\b(program|script)\b|\bdhcp-(lua)?script\b|\b(tftp|lease)\b.{0,120}\bdnsmasq\b.{0,60}\b(program|script)\b", s_dnsmasq_script),
+    (r"\b(dnsmasq|name server|dns server)\b.{0,160}\b(made-up|fake|false|forged|wrong|bogus)\b.{0,30}\banswer|\baddress=/", s_dnsmasq_answer),
     (r"\bfilezilla\b", s_filezilla),
     (r"\bconversion rules?\b|\bcups\b.{0,60}\b(\.?convs|conversion)\b", s_cups_convs_filter),
     (r"\bcups\b.{0,40}\berror[_ ]?log\b|\berror[_ ]?log\b.{0,120}\bqueue\b", s_cups_error_host),
@@ -3643,6 +3875,7 @@ KINDS = [
     (r"\bIP\b.*(fail|brute|attempt|log ?in)|(fail|brute).*\bIP\b", s_failed_ip),
     (r"which package|what package|package (name|provides)", s_package),
     (r"which user.*(cron|schedul|backdoor)|whose crontab", s_cron_user),
+    (r"\b(dnsmasq|dns|name server|named|bind)\b.{0,80}\blog\b.{0,240}\b(asking|asked|quer\w+|look(ed|s|ing)? up)\b", s_dns_query_repeat),
 ]
 
 

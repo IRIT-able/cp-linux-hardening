@@ -1183,5 +1183,53 @@ eq("syslog tag proper name", ("s_syslog_tag", ["Brindle"]), solve(
     "A line logged under the tag kennel-desk says keys were handed over after hours. Which van?"))
 fa.logs, fa.journal, fa.all_logs = real_logs2, real_j2, real_all
 
+# --- DNS log repeat asker; arpwatch duplicate; PDF author; rclone remote; dnsmasq fake answer and script
+os.makedirs(d + "/dnslog", exist_ok=True)
+with gzip.open(d + "/dnslog/dnsmasq.log.1.gz", "wt") as g:
+    g.write("Jun  1 06:00:01 dnsmasq[9]: query[A] printer.yard.lan from 10.30.0.12\n"
+            "Jun  1 06:00:01 dnsmasq[9]: config printer.yard.lan is 10.30.0.5\n"
+            + "".join(f"Jun  1 06:{m:02d}:00 dnsmasq[9]: query[A] beacon.cold-store.example from 10.30.0.44\n" for m in (5, 20, 35))
+            + "Jun  1 07:00:00 dnsmasq[9]: query[A] deb.debian.org from 10.30.0.12\n")
+fa.glob.glob = lambda pat: [d + "/dnslog/dnsmasq.log.1.gz"] if pat == "/var/log/dnsmasq*" else ([] if pat.startswith(("/var/log", "/var/named", "/etc/dnsmasq")) else real_glob(pat))
+real_dcl, real_ld = fa.dnsmasq_conf_lines, fa.local_domains
+fa.local_domains = lambda: {"yard.lan"}
+eq("dns log repeated outside asker", ("s_dns_query_repeat", ["10.30.0.44"]), solve(
+    "The DNS server's older log shows one machine looking up an outside name over and over. Which IP address asked?"))
+eq("dns log repeated outside name", ("s_dns_query_repeat", ["beacon.cold-store.example"]), solve(
+    "The dnsmasq log shows one machine asking again and again for an outside host. Which name did it ask for?"))
+os.makedirs(d + "/arpw", exist_ok=True)
+open(d + "/arpw/eth0.dat", "w").write("aa:bb:cc:00:00:01\t10.30.0.1\t1700000000\tgw\teth0\n"
+                                      "aa:bb:cc:00:00:07\t10.30.0.7\t1700000100\tcam\teth0\n"
+                                      "de:ad:be:ef:00:99\t10.30.0.1\t1700900000\t\teth0\n")
+fa.glob.glob = lambda pat: [d + "/arpw/eth0.dat"] if pat == "/var/lib/arpwatch/*" else ([] if "arpwatch" in pat else real_glob(pat))
+eq("arpwatch later hardware address", ("s_arp_duplicate", ["de:ad:be:ef:00:99"]), solve(
+    "arpwatch saw two hardware addresses claim the gateway 10.30.0.1. Which one is the impostor, seen after the real one?"))
+fa.glob.glob = real_glob
+os.makedirs(d + "/docs", exist_ok=True)
+open(d + "/docs/feed-order.pdf", "wb").write(b"%PDF-1.4\n4 0 obj << /Title (Order) /Author (Rowan Ashdown) /Producer (Writer) >> endobj\n%%EOF\n")
+open(d + "/docs/minutes.pdf", "wb").write(b"%PDF-1.4\n4 0 obj << /Author <FEFF0048006F006C006D> >> endobj\n%%EOF\n")
+eq("pdf author by file name", ("s_pdf_meta", ["Rowan Ashdown"]), solve(
+    f"The feed order in {d}/docs came from outside. Its PDF properties give an author. Who?"))
+eq("pdf author utf-16 hex", ("s_pdf_meta", ["Holm"]), solve(f"Who is named as author in the PDF {d}/docs/minutes.pdf?"))
+os.makedirs(H + "/.config/rclone", exist_ok=True)
+open(H + "/.config/rclone/rclone.conf", "w").write("[offsite]\ntype = webdav\nurl = https://dav.stash-box.example:8443/remote.php\nuser = q7\n")
+fa.home_dirs = lambda: [H]
+real_nh = fa.named_homes; fa.named_homes = lambda q: []
+eq("rclone remote server", ("s_rclone", ["dav.stash-box.example"]), solve(
+    "An rclone remote was added for nightly off-site copies. Give the host it uploads to."))
+eq("rclone remote user", ("s_rclone", ["q7"]), solve("Which user name does the rclone remote log in as?"))
+fa.named_homes, fa.home_dirs = real_nh, real_homes
+fa.dnsmasq_conf_lines = lambda: [("/etc/dnsmasq.d/x.conf", "address", "/printer.yard.lan/10.30.0.5"),
+                                 ("/etc/dnsmasq.d/x.conf", "address", "/shop.grain-co.example/198.51.100.77"),
+                                 ("/etc/dnsmasq.d/x.conf", "address", "/ads.example.net/0.0.0.0"),
+                                 ("/etc/dnsmasq.d/x.conf", "dhcp-script", "/usr/share/dnsmasq/stock-hook"),
+                                 ("/etc/dnsmasq.d/x.conf", "dhcp-script", "/opt/.hk/lease-run")]
+real_pkg = fa.is_pkg_path; fa.is_pkg_path = lambda p: p.startswith("/usr/share/")
+eq("dnsmasq made-up answer IP", ("s_dnsmasq_answer", ["198.51.100.77"]), solve(
+    "For one outside shop, dnsmasq returns a bogus answer set in its config. What IP is returned?"))
+eq("dnsmasq script from no package", ("s_dnsmasq_script", ["/opt/.hk/lease-run"]), solve(
+    "dnsmasq runs a program as root whenever a lease changes. Give the program's full path."))
+fa.dnsmasq_conf_lines, fa.local_domains, fa.is_pkg_path = real_dcl, real_ld, real_pkg
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
