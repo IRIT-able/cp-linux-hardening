@@ -1018,8 +1018,9 @@ $BadSoftware += "|$RmmPattern"
 # Seen on the Round 2 images but never "installed": HFS (portable web file server), SharpHound, a planted Minesweeper.
 $BadSoftware += '|\bhfs\b|http file server|sharphound|bloodhound|powersploit|minesweeper|pinball|solitaire|freecell|mahjong|tetris|sudoku|gog galaxy|battle\.net|itch\.io|supertux|wesnoth|openttd'
 # Whole words only (a version number may follow, as in CCleaner64): 'hydra' is not Hydraulic Calculator, 'steam' not Steamship,
-# 'ncat' not Concatenate, 'burp' not Burpee Tracker.
-$BadSoftware = '(?<![A-Za-z0-9])(?:' + $BadSoftware + ')(?:\d*)(?![A-Za-z])'
+# 'ncat' not Concatenate, 'burp' not Burpee Tracker. A capital after a small letter starts a new word too, so names
+# written together are still found (HydraGTK, ScreenConnectClient, oclHashcat); HYDRAULIC in capitals is one word.
+$BadSoftware = '(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?:' + $BadSoftware + ')(?:\d*)(?-i:(?![a-z])(?<![A-Z](?=[A-Z])))'
 # KEEP = the README requires it, REMOVE = the run would uninstall it, UNKNOWN = neither: decide by hand (Remove-BadSoftware and -Audit both ask this).
 function Get-ProgramVerdict($Name) {
     if (Test-Required $Name) { return 'KEEP' }

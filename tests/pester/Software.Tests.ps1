@@ -59,12 +59,14 @@ Describe 'Software the README requires or forbids' {
         Test-RemoveListed 'Game? Deluxe' | Should -BeTrue
     }
     It 'does not treat ordinary business software as prohibited (<Name>)' -ForEach @(
-        @{ Name = 'Hydraulic Calculator Pro' }, @{ Name = 'Steamship Billing Suite' }, @{ Name = 'Concatenate Studio' }, @{ Name = 'Burpee Tracker' }) {
+        @{ Name = 'Hydraulic Calculator Pro' }, @{ Name = 'Steamship Billing Suite' }, @{ Name = 'Concatenate Studio' }, @{ Name = 'Burpee Tracker' },
+        @{ Name = 'HYDRAULIC PRESS' }, @{ Name = 'Puppeteer' }) {
         Get-ProgramVerdict $Name | Should -Not -Be 'REMOVE'
     }
     It 'flags every well-known prohibited tool (<Name>)' -ForEach (@(
         'Wireshark', 'Npcap', 'Nmap', 'Zenmap', 'uTorrent', 'qBittorrent', 'Tor Browser', 'CCleaner', 'TeamViewer', 'AnyDesk', 'TightVNC', 'RealVNC', 'Steam', 'Epic Games Launcher',
-        'Minecraft Launcher', 'Cheat Engine 7.5', 'Advanced IP Scanner', 'FileZilla Server', 'John the Ripper', 'Cain & Abel', 'Metasploit', 'Burp Suite') | ForEach-Object { @{ Name = $_ } }) {
+        'Minecraft Launcher', 'Cheat Engine 7.5', 'Advanced IP Scanner', 'FileZilla Server', 'John the Ripper', 'Cain & Abel', 'Metasploit', 'Burp Suite',
+        'HydraGTK', 'HYDRA', 'oclHashcat', 'MetasploitFramework', 'ScreenConnectClient', 'SteamCMD', 'CCleaner64', 'SolitaireCollection') | ForEach-Object { @{ Name = $_ } }) {
         Get-ProgramVerdict $Name | Should -Be 'REMOVE'
     }
     It 'keeps every well-known business program out of the removal list (<Name>)' -ForEach (@(
