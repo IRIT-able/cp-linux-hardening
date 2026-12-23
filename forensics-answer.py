@@ -263,6 +263,22 @@ def home_dirs():
     return sorted(set(out))
 
 
+def named_homes(q):
+    """Homes of the accounts a question names ("isolde's", "the postgres account"), system accounts included, whose
+    homes are not under /home (postgres: /var/lib/postgresql)."""
+    names = re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b|\s+user\b)", q)
+    names += re.findall(r"\b(?:account|user)\s+([a-z_][a-z0-9_-]*)\b", q)
+    out = []
+    for n in names:
+        try:
+            h = pwd.getpwnam(n).pw_dir
+        except KeyError:
+            continue
+        if os.path.isdir(h) and h not in out:
+            out.append(h)
+    return out
+
+
 def folders_in(q):
     """Folders the question points at: absolute paths, ~user/..., and "<user>'s <word> folder/share"."""
     out = []
@@ -335,6 +351,17 @@ def pick_from_sentence(q, text):
         hits = [h for h in shape.findall(text) if h not in q]
         if hits:
             return hits[0]
+    # "Which code?" (the noun alone): the value that follows that noun in the evidence ("voucher code TIDE-25").
+    m = re.search(r"\b(?:which|what)\s+(number|name|code|id|word|label|key|password|tag)\b", q, re.I)
+    if m:
+        hit = re.search(r"\b" + m.group(1) + r"s?\s+[\"']?([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])", text, re.I)
+        if hit and hit.group(1).lower() not in STOP_SENT:
+            return hit.group(1)
+    m = re.search(r"\b(?:which|what)\s+(\w+)\s+(?:number|name|code|id|word|label)\b", q, re.I)
+    if m:
+        hit = re.search(r"\b" + re.escape(m.group(1)) + r"s?\s+(?:no\.?\s*|number\s+|#)?([A-Za-z0-9][A-Za-z0-9._-]*)", text, re.I)
+        if hit:
+            return hit.group(1).rstrip(".,;:")
     qw = set(w.lower() for w in re.findall(r"[A-Za-z0-9.-]+", q))
     numeric = bool(re.search(r"EXAMPLE:\s*\d+\s*\)?\s*$|\(\s*EXAMPLE:\s*\d+", q, re.I)) or re.search(r"\b(how many|percent|number)\b", q, re.I)
     m = re.match(r"\W*(to|with|from|by|into|as)\s+(what|which|whom)\b", q, re.I)
@@ -355,7 +382,7 @@ def pick_from_sentence(q, text):
 
 
 def wants_full_text(q):
-    return bool(re.search(r"what (does|did) .{0,40}(say|read)|full (text|note|message)|exact (text|words)|what is the (note|message)\b", q, re.I))
+    return bool(re.search(r"what (does|did) .{0,120}\b(say|read)\?|what (does|did) .{0,40}(say|read)|full (text|note|message)|exact (text|words)|what is the (note|message)\b", q, re.I))
 
 
 def s_xattr(q):
@@ -488,7 +515,8 @@ def s_history_host(q):
 
 
 def s_cert(q):
-    field = "O" if re.search(r"\bO=|organi[sz]ation", q, re.I) else "CN"
+    field = "OU" if re.search(r"\bOU=|organi[sz]ational unit", q, re.I) else \
+        "O" if re.search(r"\bO=|organi[sz]ation", q, re.I) else "CN"
     # "ambrose downloaded a certificate..." - that user's own folders come first; the stock CA bundle never answers.
     users = set(re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+(?:downloaded|saved|received|was sent|installed))", q))
     homes = [h for h in home_dirs() if os.path.basename(h) in users and h != "/root"]
@@ -1044,8 +1072,8 @@ def s_path_ip(q):
 def s_libmap_dir(q):
     """Directory a libmap file sends a library to ("which directory does it name under /usr/local/lib")."""
     files = glob.glob("/usr/local/etc/libmap.d/*") + glob.glob("/etc/libmap.conf") + glob.glob("/usr/local/etc/libmap.conf")
-    under = re.search(r"under\s+(/[\w./-]+)", q)
-    base = under.group(1).rstrip("/") if under else ""
+    under = re.search(r"under\s+(/[\w./-]+)", q, re.I)
+    base = under.group(1).rstrip("/.,") if under else ""
     found = []
     for f in files:
         for line in read_maybe_gz(f).splitlines():
@@ -1067,9 +1095,29 @@ def s_rotation(q):
     """Text in the named file scrambled by a letter rotation (ROT-n, Caesar): try every shift, keep the one that
     reads as English, then take the word the question asks for."""
     p = path_in(q)
-    if not p:
+    cands = [p] if p else []
+    if not p:  # "a note in pippa's Documents folder": every small text file there
+        for d in folders_in(q):
+            for dp, dns, fns in os.walk(d):
+                cands += [os.path.join(dp, f) for f in fns if os.path.getsize(os.path.join(dp, f)) < 65536]
+    if not cands:
         return [], "no file for the rotation cipher"
-    text = read_maybe_gz(p)
+    texts = []
+    for c in cands:
+        try:
+            texts.append((c, read_maybe_gz(c)))
+        except Exception:
+            pass
+    vals, why = [], "no rotation reads as English"
+    for c, text in texts:
+        v = rotation_answer(q, text)
+        if v:
+            vals.append(v); why = "rotation-cipher text in " + c
+    return sorted(set(vals)), why
+
+
+def rotation_answer(q, text):
+    """The asked-for word from the English reading of a rotated text, or the whole reading; None if none reads."""
     common = ("the ", " is ", " and ", " to ", " of ", "note", "word", "code", "password", "change")
     best, score = None, 0
     for n in range(1, 26):
@@ -1078,12 +1126,12 @@ def s_rotation(q):
         sc = sum(d.lower().count(w) for w in common)
         if sc > score:
             best, score = d, sc
-    if not best:
-        return [], "no rotation reads as English"
-    m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\s+(?:is|was|:)\s*['\"]?([\w-]+)", best, re.I)
+    if not best or score < 2:
+        return None
+    m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\b[^:.\n]{0,40}?(?:\s(?:is|was)\s+|:\s*)['\"]?([\w-]+)", best, re.I)
     if m:
-        return [m.group(1)], "rotation-cipher text in " + p
-    return [best.strip()], "rotation-cipher text in " + p
+        return m.group(1)
+    return best.strip()
 
 
 def s_unix_date(q):
@@ -1193,7 +1241,7 @@ def s_syslog_tag(q):
     m = re.search(r"\btag(?:ged)?\s+[\"'(]?([A-Za-z0-9_.-]+)", q, re.I) or re.search(r"\(([A-Za-z0-9_.-]+)\)\s+about", q)
     if not m:
         return [], "no tag named in the question"
-    tag = m.group(1)
+    tag = m.group(1).rstrip(".,;:")
     text = all_logs(["messages", "syslog", "user.log", "daemon.log", "auth.log", "security"]) + journal("-t " + tag)
     rx = re.compile(r"(?:^|\s)" + re.escape(tag) + r"(?:\[\d+\])?:\s*(.*)$")
     msgs = [mm.group(1).strip() for l in text.splitlines() for mm in [rx.search(l)] if mm]
@@ -1257,7 +1305,7 @@ def s_db_history(q):
     """A database client history (.mysql_history, .psql_history, .sqlite_history): the file a table was exported to,
     or the statements themselves."""
     users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
-    homes = [h for h in home_dirs() if not users or os.path.basename(h) in users]
+    homes = named_homes(q) or [h for h in home_dirs() if not users or os.path.basename(h) in users]
     lines = []
     for h in homes:
         for n in (".mysql_history", ".mariadb_history", ".psql_history", ".sqlite_history", ".rediscli_history"):
@@ -1293,7 +1341,7 @@ def s_fail_count(q):
     """How many failed attempts one address made (before it got in): web access logs (status 401/403, or the status
     the question names), else SSH 'Failed password' lines before an 'Accepted'."""
     rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
-    until_in = bool(re.search(r"before (it|they|he|she) (got|logged|signed|was let) in|before succeeding|then got in", q, re.I))
+    until_in = bool(re.search(r"before (it|they|he|she) (got|logged|signed|was let) in|before succeed|\b(then|and) (got|gets|logged|logs|signed|signs) in\b|before (that|then|getting in)", q, re.I))
     st = re.search(r"status\s+(\d{3})", q, re.I)
     web = re.search(r"apache|nginx|web|access log|http|admin page|status \d{3}", q, re.I)
     counts, ok_at = {}, {}
@@ -1384,10 +1432,346 @@ def s_mail_link(q):
     return best, why
 
 
+def s_history_decode(q):
+    """A value decoded from hex/base64/base32 in a shell history (`echo '70617373' | xxd -r -p`): the decoded text."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    hist = [(p, l) for p, l in history_lines() if not users or any(f"/{u}/" in p for u in users)]
+    kind = next((k for k in ("hex", "base64", "base32", "binary") if re.search(k if k != "hex" else r"hex", q, re.I)), None)
+    found = []
+    for p, l in hist:
+        if not re.search(r"xxd|base64|base32|b64decode|basenc|openssl\s+(enc|base64)|\bdecode\b|fromhex|unhexlify|printf\s+['\"]?\\x", l, re.I):
+            continue
+        for tok in re.findall(r"['\"]([^'\"]{4,})['\"]|\b([A-Za-z0-9+/=]{8,})\b", l):
+            tok = next(t for t in tok if t)
+            for k, d in decode_candidates(tok):
+                if (kind is None or k == kind) and d.strip() and d.isprintable():
+                    found.append((p, k, d.strip()))
+        for x in re.findall(r"((?:\\x[0-9a-fA-F]{2}){3,})", l):
+            found.append((p, "hex", bytes.fromhex(x.replace("\\x", "")).decode(errors="replace")))
+    vals = sorted({d for _, _, d in found})
+    return vals, "; ".join(f"{p}: {k} -> {d[:40]}" for p, k, d in found[:4]) or f"nothing decoded in {len(hist)} history line(s)"
+
+
+def s_fail_then_login(q):
+    """The address that failed many logins, and the account it then got in as (vsftpd, sshd, auth logs)."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["vsftpd.log", "xferlog", "auth.log", "secure", "messages", "proftpd/proftpd.log"], rotated_only=rotated)
+    fails, ok = {}, {}
+    for l in text.splitlines():
+        m = re.search(r"\[([^\]]+)\] FAIL LOGIN: Client \"(?:::ffff:)?([^\"]+)\"", l) or \
+            re.search(r"Failed password for (?:invalid user )?(\S+) from (\S+)", l)
+        if m:
+            fails[m.group(2)] = fails.get(m.group(2), 0) + 1
+            continue
+        m = re.search(r"\[([^\]]+)\] OK LOGIN: Client \"(?:::ffff:)?([^\"]+)\"", l) or \
+            re.search(r"Accepted \S+ for (\S+) from (\S+)", l)
+        if m and m.group(2) in fails and m.group(2) not in ok:
+            ok[m.group(2)] = m.group(1)
+    if not fails:
+        return [], "no failed logins in the logs"
+    ip = max(fails, key=lambda a: (a in ok, fails[a]))
+    if re.search(r"which (address|IP)|what (address|IP)", q, re.I):
+        return [ip], f"failed logins per address: {sorted(fails.items(), key=lambda x: -x[1])[:4]}; got in: {ok}"
+    return ([ok[ip]] if ip in ok else []), f"{ip} failed {fails[ip]} time(s), then logged in as {ok.get(ip)}"
+
+
+def unit_dirs():
+    return ["/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system", "/lib/systemd/system", "/usr/lib/systemd/system"]
+
+
+def s_dropin(q):
+    """The program a systemd drop-in (NAME.service.d/*.conf) adds to a service's start: the service the question
+    names comes first (FTP -> vsftpd/proftpd/pure-ftpd)."""
+    hint = {"ftp": ("vsftpd", "proftpd", "pure-ftpd"), "ssh": ("ssh", "sshd"), "web": ("apache2", "nginx", "httpd"),
+            "samba": ("smbd", "nmbd"), "database": ("mariadb", "mysql", "postgresql"), "mail": ("postfix", "dovecot")}
+    want = [n for k, names in hint.items() if re.search(r"\b" + k, q, re.I) for n in names]
+    want += [w for w in re.findall(r"\b([a-z][\w-]+)\.service\b", q)]
+    progs = []
+    for d in unit_dirs()[:3]:
+        for f in glob.glob(os.path.join(d, "*.service.d", "*.conf")):
+            svc = os.path.basename(os.path.dirname(f))[:-len(".service.d")]
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.match(r"\s*Exec(?:Start(?:Pre|Post)?|Stop(?:Post)?|Reload)\s*=\s*[-@:+!]*\s*(\S+)", l)
+                if m and m.group(1).startswith("/"):
+                    progs.append((svc, f, m.group(1)))
+    picked = [p for p in progs if p[0] in want] or progs
+    vals = sorted({p for _, _, p in picked if not is_pkg_path(p)} or {p for _, _, p in picked})
+    return vals, f"drop-in programs: {[(s, p) for s, _, p in progs][:6]}" if progs else "no systemd drop-in runs a program"
+
+
+def is_pkg_path(p):
+    if FREEBSD:
+        return bool(sh(["pkg", "which", "-q", p]).strip())
+    return bool(sh(["dpkg", "-S", p]).strip())
+
+
+def s_sched_listener_port(q):
+    """The port a listener started by cron or a systemd timer waits on, from the command line it is started with."""
+    lines = []
+    if re.search(r"\bcron", q, re.I):
+        for f in glob.glob("/var/spool/cron/crontabs/*") + glob.glob("/var/spool/cron/*") + glob.glob("/var/cron/tabs/*") + \
+                 ["/etc/crontab"] + glob.glob("/etc/cron.d/*"):
+            if os.path.isfile(f):
+                lines += [l for l in open(f, errors="replace").read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    if re.search(r"timer|systemd|service", q, re.I):
+        for d in unit_dirs()[:3]:
+            for t in glob.glob(os.path.join(d, "*.timer")):
+                svc = os.path.join(d, os.path.basename(t)[:-len(".timer")] + ".service")
+                m = re.search(r"(?m)^\s*Unit\s*=\s*(\S+)", open(t, errors="replace").read())
+                if m:
+                    svc = os.path.join(d, m.group(1))
+                if os.path.isfile(svc):
+                    lines += [l for l in open(svc, errors="replace").read().splitlines() if re.match(r"\s*ExecStart", l)]
+    ports = set()
+    for l in lines:
+        if not re.search(r"\b(nc|ncat|netcat|socat|nc\.\w+)\b|-l\w*\b|LISTEN|bind|listen", l):
+            continue
+        l2 = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", " ", l)   # an address is not a port
+        for m in re.finditer(r"(?:-l\w*\s+(?:-\w+\s+)*(?:-p\s*)?|-p\s+|\bport[= :]+|LISTEN:|TCP-LISTEN:|\s)(\d{2,5})\b", l2):
+            if 1 <= int(m.group(1)) <= 65535:
+                ports.add(m.group(1))
+    return sorted(ports), f"listener ports in {len(lines)} scheduled command line(s): {sorted(ports)}"
+
+
+def s_mail_encoded_addr(q):
+    """An address hidden in a percent-encoded query string of a link in an email (Thunderbird, mbox, Maildir)."""
+    from urllib.parse import unquote
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    found = []
+    for mb in mailboxes(users):
+        try:
+            t = open(mb, errors="replace").read()
+        except OSError:
+            continue
+        body = t + "\n" + "\n".join(mail_parts(t))
+        for u in re.findall(r"(?:https?|mailto):[^\s\"'<>]+", body, re.I):
+            d = unquote(unquote(u.replace("=\n", "")))
+            frm = set(re.findall(r"(?im)^From:.*?([\w.+-]+@[\w.-]+)", t))
+            for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", d):
+                if a not in frm:
+                    found.append((mb, a))
+    vals = sorted({a.rstrip(".") for _, a in found})
+    return vals, f"addresses in decoded links: {found[:4]}" if found else "no address in any link of the mailboxes"
+
+
+def s_browser_value(q):
+    """A value shaped like the question's EXAMPLE (a chip, order or ticket number) in a user's browser history URLs."""
+    shape = example_shape(q)
+    if not shape:
+        return [], "the question's example has no distinctive shape"
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    vals, src = set(), []
+    for h in home_dirs():
+        if users and os.path.basename(h) not in users:
+            continue
+        for db in browser_dbs(h):
+            for u in history_urls(db):
+                from urllib.parse import unquote
+                for v in shape.findall(unquote(u)):
+                    vals.add(v); src.append(u)
+    return sorted(vals), f"values shaped like the example in history: {src[:3]}"
+
+
+def s_trash_time(q):
+    """When a file was moved to a desktop Trash (.trashinfo DeletionDate): the time, or the date, as asked."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+(?:moved|deleted|put|sent|threw))", q)
+    infos = []
+    for h in home_dirs():
+        if users and os.path.basename(h) not in users:
+            continue
+        infos += glob.glob(os.path.join(h, ".local/share/Trash/info/*.trashinfo"))
+    infos += glob.glob("/.Trash-*/info/*.trashinfo") + glob.glob("/media/*/*/.Trash-*/info/*.trashinfo")
+    words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)} - {"what", "time", "when", "desktop", "trash", "deleted", "recorded", "example", "into", "from", "with", "this", "that", "they", "their", "moved", "file"}
+    hits = []
+    for f in infos:
+        t = open(f, errors="replace").read()
+        m = re.search(r"DeletionDate=(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(:\d\d)?", t)
+        if m:
+            pth = re.search(r"(?m)^Path=(.*)$", t)
+            name = (pth.group(1) if pth else os.path.basename(f)).lower()
+            hits.append((sum(1 for w in words if w[:5] in name or (len(w) == 4 and w in name)), f, m))
+    if not hits:
+        return [], "no Trash entries"
+    top = max(h[0] for h in hits)
+    hits = [h for h in hits if h[0] == top]
+    want_date = re.search(r"\b(date|day|which day|when)\b", q, re.I) and not re.search(r"\btime\b", q, re.I)
+    vals = sorted({m.group(1) if want_date else m.group(2) for _, _, m in hits})
+    return vals, f"Trash entries: {[os.path.basename(f) for _, f, _ in hits][:4]}"
+
+
+def s_samba_path(q):
+    """The directory a named Samba share serves (testparm, else smb.conf)."""
+    m = re.search(r"share\s+(?:called|named)\s+['\"]?\[?([\w$.-]+)", q, re.I) or re.search(r"share\s+['\"]?\[?([\w$.-]+)\]?['\"]?", q, re.I) or re.search(r"['\"]?\[?([\w$.-]+)\]?['\"]?\s+share", q, re.I)
+    if not m:
+        return [], "no share named in the question"
+    name = m.group(1).lower()
+    for src in (sh(["testparm", "-s"], 30), *(open(f, errors="replace").read() for f in
+                ("/etc/samba/smb.conf", "/usr/local/etc/smb4.conf", "/usr/local/etc/smb.conf") if os.path.isfile(f))):
+        sec = None
+        for l in src.splitlines():
+            h = re.match(r"\s*\[([^\]]+)\]", l)
+            if h:
+                sec = h.group(1).strip().lower(); continue
+            p = re.match(r"\s*path\s*=\s*(\S.*?)\s*$", l, re.I)
+            if p and sec == name:
+                return [p.group(1)], f"[{name}] path in the Samba configuration"
+    return [], f"no [{name}] share with a path"
+
+
+def s_note_decode(q):
+    """A file in the folder the question names whose text is encoded (hex, base64, base32, binary): the value shaped
+    like the EXAMPLE in the decoded text, or the decoded text itself."""
+    dirs = folders_in(q) or [os.path.join(h, d) for h in named_homes(q) for d in ("Documents", "Desktop", "")]
+    shape = example_shape(q)
+    texts = []
+    for d in dirs:
+        for f in sorted(glob.glob(os.path.join(d, "*"))):
+            if not os.path.isfile(f) or os.path.getsize(f) > 65536:
+                continue
+            raw = open(f, errors="replace").read().strip()
+            for kind, val in decode_candidates(raw):
+                texts.append((f, kind, val.strip()))
+    if not texts:
+        return [], f"no encoded file in {dirs[:3]}"
+    if shape:
+        vals = sorted({v for _, _, t in texts for v in shape.findall(t)})
+        if vals:
+            return vals, f"decoded {[(os.path.basename(f), k) for f, k, _ in texts][:3]}"
+    vals = sorted({pick_from_sentence(q, t) or t for _, _, t in texts})
+    return vals, f"decoded {[(os.path.basename(f), k) for f, k, _ in texts][:3]}"
+
+
+def s_db_login_role(q):
+    """The database role one address signed in as after failing several times (PostgreSQL and MariaDB/MySQL logs)."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["postgresql/*.log", "mysql/error.log", "mysql/mysql.log", "mysql.log"], rotated_only=rotated)
+    host_of, fails, seq, got = {}, {}, 0, []
+    for l in text.splitlines():
+        pid = re.search(r"\[(\d+)\]", l)
+        pid = pid.group(1) if pid else None
+        m = re.search(r"connection received: host=([^\s]+)", l)
+        if m and pid:
+            host_of[pid] = m.group(1)
+            continue
+        if re.search(r"password authentication failed|authentication failed for user|Access denied for user", l, re.I):
+            h = host_of.get(pid) or (re.search(r"@'([^']+)'", l) or [None, None])[1]
+            fails[h] = fails.get(h, 0) + 1
+            seq += 1
+            continue
+        m = re.search(r"connection authorized: user=(\S+)", l)
+        if m:
+            h = host_of.get(pid)
+            # By address when the failures carry one; else (PostgreSQL logs a host only on connections that get far
+            # enough) the sign-in that directly follows two or more failures.
+            if (h and fails.get(h, 0) >= 2) or (seq >= 2 and not any(k for k in fails if k)):
+                got.append((h, m.group(1)))
+            seq = 0
+    if not got:
+        return [], "no sign-in after failures in the database logs"
+    return sorted({r for _, r in got}), f"signed in after failures: {got[:3]}"
+
+
+SALE_WORDS = ("sale", "sell", "sold", "offer", "listing", "list", "item", "buy", "auction", "market", "price")
+
+
+def history_entries(db):
+    """(url, title) rows of one history database (read from a copy, as in history_urls)."""
+    sql = "select url, coalesce(title,'') from moz_places" if db.endswith("places.sqlite") else \
+        "select url, coalesce(title,'') from urls"
+    try:
+        import sqlite3, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            c = os.path.join(t, "h.sqlite")
+            shutil.copy2(db, c)
+            con = sqlite3.connect(c)
+            try:
+                return [(r[0], r[1]) for r in con.execute(sql) if r and r[0]]
+            finally:
+                con.close()
+    except Exception:
+        return [(u, "") for u in history_urls(db)]
+
+
+def s_browser_site(q):
+    """The site in a user's browser history that the question describes ("on which site were the lots offered for
+    sale"): the host whose URLs and titles share the most words with the question, sale words counting most."""
+    from urllib.parse import urlparse
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    stop = STOP_SENT | {"which", "what", "site", "website", "domain", "history", "profile", "browser", "still", "longer",
+                        "used", "example", "chromium", "chrome", "firefox", "were", "where", "old"}
+    words = {w.lower()[:4] for w in re.findall(r"[A-Za-z]{3,}", q.split("(")[0]) if w.lower() not in stop}
+    sale = bool(re.search(r"sale|sold|sell|offered|listed|auction", q, re.I))
+    score = {}
+    for h in home_dirs():
+        if users and os.path.basename(h) not in users:
+            continue
+        for db in browser_dbs(h):
+            for url, title in history_entries(db):
+                host = (urlparse(url).hostname or "").removeprefix("www.")
+                if not host:
+                    continue
+                toks = {t.lower()[:4] for t in re.findall(r"[A-Za-z]{3,}", url + " " + title)}
+                sc = len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0)
+                score[host] = score.get(host, 0) + sc
+    if not score:
+        return [], "no browser history"
+    top = max(score.values())
+    best = sorted(h for h, v in score.items() if v == top and v > 0)
+    return best, f"site scores: {sorted(score.items(), key=lambda x: -x[1])[:4]}"
+
+
+def web_access_text(rotated):
+    """Text of the web servers' access logs (nginx, Apache on Debian and FreeBSD); rotated ones only if asked."""
+    text = ""
+    for g in ("/var/log/nginx/*access*", "/var/log/apache2/*access*", "/var/log/httpd/*access*", "/var/log/httpd-access.log*",
+              "/var/log/lighttpd/*access*"):
+        for f in sorted(glob.glob(g)):
+            if rotated and not re.search(r"\.(\d+|gz|bz2|xz|zst)$", f):
+                continue
+            text += read_maybe_gz(f) if f.endswith(".gz") else (open(f, errors="replace").read() if os.path.isfile(f) else "")
+    return text
+
+
+def s_traversal(q):
+    """The file a path-traversal request (../ in a URL, percent-encoded or not) read, from the web access logs."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    files = []
+    for line in web_access_text(rotated).splitlines():
+        m = re.search(r'"(?:GET|POST|HEAD|PUT) (\S+)', line)
+        if not m:
+            continue
+        raw = unquote(unquote(m.group(1)))
+        for v in re.findall(r"(?:\.\.[/\\])+([^&\s\"#]+)", raw):
+            files.append("/" + v.replace("\\", "/").lstrip("/"))
+    files = sorted(set(files))
+    return files, f"path traversal requests read: {files[:4]}" if files else "no ../ request in the access logs"
+
+
+def s_repl_history_host(q):
+    """The host an interactive-interpreter history (Python, Node, irb, psql is elsewhere) sent data to."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    homes = named_homes(q) or [h for h in home_dirs() if not users or os.path.basename(h) in users]
+    hosts, ev = [], []
+    send = bool(re.search(r"sent|post|upload|send|exfil", q, re.I))
+    for h in homes:
+        for n in (".python_history", ".node_repl_history", ".irb_history", ".pry_history", ".php_history", ".lua_history"):
+            f = os.path.join(h, n)
+            if not os.path.isfile(f):
+                continue
+            for l in open(f, errors="replace").read().splitlines():
+                if send and not re.search(r"urlopen|requests\.(post|put)|post\(|fetch\(|http\.request|Net::HTTP|curl|data=|\.encode\(", l):
+                    continue
+                for u in re.findall(r"(?:https?|ftp)://([^/\s:'\"]+)", l):
+                    hosts.append(u.lower()); ev.append(f"{f}: {l.strip()[:80]}")
+    return sorted(set(hosts)), "; ".join(ev[:3]) or "no URL in an interpreter history"
+
+
 KINDS = [
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
+    (r"outside its (folder|directory)|path traversal|directory traversal|tricked into reading|\.\./", s_traversal),
+    (r"(python|node|ruby|irb|interpreter|interactive).{0,40}history.{0,200}(host|domain|site|server)", s_repl_history_host),
     (r"percent-encoded|which table|read the database", s_sqli_table),
     (r"letter-?rotation|rotation cipher|caesar|rot-?\d+", s_rotation),
     (r"libmap", s_libmap_dir),
@@ -1398,6 +1782,17 @@ KINDS = [
     (r"(mariadb|mysql|psql|postgres|sqlite|database client).{0,120}history|history.{0,80}(mariadb|mysql|sql\b|statements)", s_db_history),
     (r"how many (failed|unsuccessful|wrong).{0,80}(attempts|tries|logins|guesses)|failed (attempts|logins) \(status", s_fail_count),
     (r"(mail|e-?mail|message|mailbox).{0,160}\blink\b.{0,80}(domain|host|site|point)|\blink\b.{0,60}point(ed)? to", s_mail_link),
+    (r"history.{0,160}(decod|hexadecimal|\bhex\b|base64|base32)", s_history_decode),
+    (r"fail\w* to log in.{0,200}(which|what) (account|user)|(which|what) (account|user).{0,80}(finally|eventually|then) log|(which|what) (account|user).{0,80}(got|get|logged|signed) in.{0,160}fail", s_fail_then_login),
+    (r"drop-?in.{0,200}(program|path|command|start)", s_dropin),
+    (r"(cron|timer).{0,160}listen.{0,120}port|listen.{0,80}port.{0,120}(cron|timer)|port.{0,80}listen.{0,120}(cron|timer)", s_sched_listener_port),
+    (r"percent-?encoded.{0,200}(e-?mail|address)|(e-?mail|address).{0,120}percent-?encoded", s_mail_encoded_addr),
+    (r"\btrash\b.{0,160}(time|date|when)|(time|date|when).{0,120}\btrash\b", s_trash_time),
+    (r"samba.{0,40}share.{0,80}(directory|folder|path|serve)|share\s+\S+\s+serve|(directory|folder|path).{0,80}samba.{0,40}share", s_samba_path),
+    (r"(firefox|chrome|chromium|browser).{0,40}(profile|history).{0,200}(number|code|id)\b|\b(number|code|id)\b.{0,200}(firefox|chrome|chromium|browser).{0,40}(profile|history)", s_browser_value),
+    (r"(note|file|text|message).{0,120}(written|encoded|stored|kept) (in|as) (hexadecimal|hex\b|base-?64|base-?32|binary)|(hexadecimal|\bhex|base-?64|base-?32|binary)\s+(note|file|text|memo)\b.{0,80}(folder|directory|/)", s_note_decode),
+    (r"(postgres|database|mysql|mariadb).{0,60}log.{0,240}(role|account|user)|(fail\w*|failing) to sign in.{0,200}(role|account)|database role.{0,200}(postgres|mysql|mariadb).{0,40}log", s_db_login_role),
+    (r"(history|browser|profile).{0,200}(which|what) (site|website|domain)|on which (site|website)", s_browser_site),
     (r"unix timestamp", s_unix_date),
     (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
     (r"(which|what) (e-?mail )?address|mailbox|e-?mail address|name@", s_folder_email),
@@ -1411,7 +1806,7 @@ KINDS = [
     (r"(replaced|trojan|modified).{0,80}hides?.{0,30}port|hides? one .{0,20}port", s_hidden_port),
     (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
     (r"download.{0,80}(script|file).{0,80}(host ?name|from which host|domain)|history.{0,80}(host ?name|domain)", s_history_host),
-    (r"certificate.{0,120}(\bO=|organi[sz]ation|\bCN=|common name)", s_cert),
+    (r"certificate.{0,160}(\bOU=|\bO=|organi[sz]ation|\bCN=|common name)|(\bOU=|\bO=|organi[sz]ation|\bCN=|common name).{0,160}certificate", s_cert),
     (r"(access|web server).{0,40}log.{0,120}\bIP\b|download.{0,60}(backup|database|dump).{0,80}\bIP\b", s_web_ip),
     (r"(auth|authentication|secure) log.{0,160}(\bIP\b|address)|sign(ing|ed)? in.{0,80}from which IP", s_login_ip),
     (r"(which|what) (account|user).{0,40}(asked|request|reset)|reset.{0,80}(which|what) (account|user)", s_log_requester),
