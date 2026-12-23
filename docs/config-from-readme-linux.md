@@ -153,6 +153,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
+| `NETDATA_FIX` | `"yes"` | netdata: runs as netdata, the dashboard not open to every address, management and the settings page for this machine only, only the stock plugin folders, no API key that accepts streamed metrics, no alert program from no package; restarted and put back if it does not start |
+| `NETDATA_ALLOW` | `""` | README names the network that may see the dashboard, e.g. `"localhost 10.48.0.*"` (default: this machine and the private ranges) |
+| `NETDATA_STREAM_KEYS` | `()` | README says other machines stream metrics here with these API keys |
 | `MOTION_FIX` | `"yes"` | motion.conf and its camera files: web control only on this machine with no settings to change and no cross-site header, digest login for the stream, no event program or camera file from no package, mode 640; restarted and put back if it does not start |
 | `MURMUR_FIX` | `"yes"` | mumble-server.ini: no ping answers, user and message limits, the control interface (Ice) on loopback with a write secret, not on the public server list, autoban on, mode 640; restarted and put back if it does not start |
 | `MURMUR_USERS` | `""` | README gives the most users at a time, e.g. `"40"` (default: at most 100) |

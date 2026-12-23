@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -732,6 +732,61 @@ minidlna_stream() {
     { print }' "$1"
 }
 
+# netdata (/etc/netdata/netdata.conf), to stdout. $1 the file.
+#  - [global]/[web] "run as user" root becomes netdata (the package's own account);
+#  - [web] "allow connections from" and "allow dashboard from": a bare "*" (every address) becomes NETDATA_ALLOW
+#    (default: this machine and the private ranges); "allow management from" and "allow netdata.conf from" become
+#    "localhost" (netdata's own default for management);
+#  - [directories] "plugins": only the package's plugins.d and /etc/netdata/custom-plugins.d stay, so a hidden or other
+#    folder is no longer searched for plugins.
+# "default port", "bind to" and everything else stay.
+netdata_conf_stream() {
+  awk -v allow="${NETDATA_ALLOW:-localhost 10.* 192.168.* 172.16.* 172.17.* 172.18.* 172.19.* 172.2* 172.30.* 172.31.*}" '
+    function key(l,   k) { k = l; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); return tolower(k) }
+    function val(l,   v) { v = l; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); return v }
+    function ind(l,   i) { i = l; sub(/[^ \t].*/, "", i); return i }
+    /^[ \t]*\[/ { sec = tolower($0); gsub(/[ \t\[\]]/, "", sec); print; next }
+    /^[ \t]*#/ || !/=/ { print; next }
+    {
+      k = key($0); v = val($0)
+      if (k == "run as user" && v == "root") { print ind($0) "run as user = netdata"; next }
+      if (sec == "web" && (k == "allow connections from" || k == "allow dashboard from") && (" " v " ") ~ / \* /) {
+        print ind($0) k " = " allow; next }
+      if (sec == "web" && (k == "allow management from" || k == "allow netdata.conf from") && v != "localhost") {
+        print ind($0) k " = localhost"; next }
+      if (sec == "directories" && k == "plugins") {
+        n = split(v, a, /[ \t]+/); out = ""
+        for (i = 1; i <= n; i++) { d = a[i]; gsub(/"/, "", d)
+          if (d == "/usr/lib/netdata/plugins.d" || d == "/usr/libexec/netdata/plugins.d" || d == "/etc/netdata/custom-plugins.d")
+            out = out (out == "" ? "" : " ") "\"" d "\"" }
+        if (out == "") out = "\"/usr/lib/netdata/plugins.d\""
+        print ind($0) "plugins = " out; next }
+      print
+    }' "$1"
+}
+# netdata stream.conf, to stdout: an API key section ([UUID]) with "enabled = yes" accepts metrics streamed from any
+# machine that knows the key; it becomes "enabled = no" unless the key is in NETDATA_STREAM_KEYS. The [stream] section
+# (sending to a parent) stays.
+netdata_stream_stream() {
+  awk -v keep=" ${NETDATA_STREAM_KEYS[*]} " '
+    /^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); uuid = (length(s) == 36 && s ~ /^[0-9a-fA-F-]+$/ && substr(s, 9, 1) == "-" && substr(s, 24, 1) == "-") && index(keep, " " s " ") == 0; print; next }  # no {n} counts: mawk lacks them
+    uuid && /^[ \t]*enabled[ \t]*=/ && tolower($0) ~ /=[ \t]*yes/ { i = $0; sub(/[^ \t].*/, "", i); print i "enabled = no"; next }
+    { print }' "$1"
+}
+
+# netdata health_alarm_notify.conf, to stdout: a custom_sender function that runs a program from no package passes
+# every alert to it; the function line is commented out and SEND_CUSTOM goes to "NO".
+netdata_notify_stream() {
+  local l p bad=""
+  p=$(grep -E '^[[:space:]]*custom_sender[[:space:]]*\(\)' "$1" | grep -oE '/[^[:space:]"'\'';|&}]+' | head -1)
+  [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; } && bad=$p
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ -n $bad && $l =~ ^[[:space:]]*custom_sender[[:space:]]*\(\) ]]; then
+      printf '# disabled by cp scripts (passes every alert to a program from no package): %s\n' "$l"; continue; fi
+    if [[ -n $bad && $l =~ ^[[:space:]]*SEND_CUSTOM=[\"\']?YES ]]; then printf 'SEND_CUSTOM="NO"\n'; continue; fi
+    printf '%s\n' "$l"
+  done <"$1"
+}
 # motion (/etc/motion/motion.conf and the camera files it reads), to stdout. $1 the file.
 #  - webcontrol_localhost on and webcontrol_parms 0: the web control page answers only this machine and offers no
 #    settings to change (motion's own defaults); webcontrol_cors_header is commented out (other sites could drive it);

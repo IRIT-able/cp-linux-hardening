@@ -216,6 +216,37 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "netdata settings (NETDATA_FIX)"
+# netdata_conf_stream, netdata_stream_stream and netdata_notify_stream in lib/common.sh have the rules: its own account,
+# the dashboard for this machine and the private networks (NETDATA_ALLOW), management and its settings page for this
+# machine only, only the plugins that came with it, no metrics streamed in with an API key, no alert program from no
+# package. Restarted; if netdata does not come back, the old files are put back.
+nd_files=(); nd_fn=()
+for pair in "netdata.conf netdata_conf_stream" "stream.conf netdata_stream_stream" "health_alarm_notify.conf netdata_notify_stream"; do
+  read -r nf fn <<<"$pair"; f=/etc/netdata/$nf
+  [[ -f $f ]] || continue
+  cmp -s <($fn "$f") "$f" && continue
+  nd_files+=("$f"); nd_fn+=("$fn")
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($fn "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
+    sed -E 's/^< //' | while IFS= read -r l; do report "netdata $f: $l"; done
+done
+if [[ ! -d /etc/netdata ]]; then :
+elif (( ${#nd_files[@]} == 0 )); then ok "netdata: own account, dashboard not open to every address, management local, stock plugins, no streamed-in metrics, no unknown alert program"
+else
+  nd_fix() {
+    local i b; b=$(mktemp -d) || return 1
+    for i in "${!nd_files[@]}"; do cp -a "${nd_files[i]}" "$b/$i"; edit_file_with "${nd_files[i]}" "${nd_fn[i]}" "${nd_files[i]}" || return 1; done
+    systemctl try-restart netdata 2>/dev/null || true; sleep 3
+    if systemctl is-enabled netdata >/dev/null 2>&1 && ! systemctl is-active --quiet netdata; then
+      for i in "${!nd_files[@]}"; do cp -a "$b/$i" "${nd_files[i]}"; done; rm -rf "$b"; systemctl restart netdata 2>/dev/null
+      echo "netdata did not start with the new settings - old files put back"; return 1
+    fi
+    rm -rf "$b"
+  }
+  if [[ ${NETDATA_FIX:-yes} == [Nn][Oo] ]]; then report "netdata settings left (NETDATA_FIX=no)"
+  elif forensics_gate "edit the netdata settings"; then fix "netdata settings in ${nd_files[*]} (restarted; put back if it does not start)" nd_fix; fi
+fi
+
 section "motion (camera recorder) settings (MOTION_FIX)"
 # motion_stream in lib/common.sh has the rules: the web control page only on this machine with no settings to change
 # and no cross-site header, digest login for the stream, no event command and no camera file nobody installed.
