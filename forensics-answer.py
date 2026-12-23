@@ -433,6 +433,16 @@ def pick_from_sentence(q, text):
         hit = re.search(r"\b" + re.escape(m.group(1)) + r"s?\s+(?:no\.?\s*|number\s+|#)?([A-Za-z0-9][A-Za-z0-9._-]*)", text, re.I)
         if hit:
             return hit.group(1).rstrip(".,;:")
+    # "Which fault ... ( EXAMPLE: two words )": the phrase after that noun and a colon ("fault found: winch seized,"),
+    # up to the next comma or full stop (at most six words: the example's length is only a hint).
+    m = re.search(r"\b(?:which|what)\s+([a-z]{3,})\b", q, re.I)
+    ex = re.search(r"EXAMPLE:\s*([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*)+)\s*\)", q)
+    if m and ex and m.group(1).lower() not in STOP_SENT:
+        hit = re.search(r"\b" + re.escape(m.group(1)) + r"\w*\b[^:\n]{0,24}:\s*([^,.;:\n]+)", text, re.I)
+        if hit:
+            words = hit.group(1).split()[:6]
+            if words:
+                return " ".join(words)
     qw = set(w.lower() for w in re.findall(r"[A-Za-z0-9.-]+", q))
     numeric = bool(re.search(r"EXAMPLE:\s*\d+\s*\)?\s*$|\(\s*EXAMPLE:\s*\d+", q, re.I)) or re.search(r"\b(how many|percent|number)\b", q, re.I)
     m = re.match(r"\W*(to|with|from|by|into|as)\s+(what|which|whom)\b", q, re.I)
@@ -1235,9 +1245,17 @@ def rotation_answer(q, text):
             best, score = d, sc
     if not best or score < 2:
         return None
+    shape = example_shape(q)  # an EXAMPLE with a distinct shape ("0000", "AB-12") names what to take from the reading
+    hits = [h for h in shape.findall(best) if h not in q] if shape else []
+    if hits:
+        return hits[0]
     m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\b[^:.\n]{0,40}?(?:\s(?:is|was)\s+|:\s*)['\"]?([\w-]+)", best, re.I)
     if m:
         return m.group(1)
+    if not wants_full_text(q):  # "Which code does it say ...": the one value the question asks for, not the whole note
+        v = pick_from_sentence(q, best)
+        if v:
+            return v
     return best.strip()
 
 
@@ -4511,7 +4529,246 @@ def s_pkla_grant_all(q):
     return sorted({f if full else os.path.basename(f) for f in bad}), f"grant-all .pkla files: {bad}"
 
 
+# ---------- proxy, rsync, newsyslog, viminfo, capture, package checksums ----------
+TINYPROXY_CONFS = ("/etc/tinyproxy/tinyproxy.conf", "/etc/tinyproxy.conf",
+                   "/usr/local/etc/tinyproxy/tinyproxy.conf", "/usr/local/etc/tinyproxy.conf")
+
+
+def s_tinyproxy_port_client(q):
+    """The client address whose tinyproxy CONNECT went to the port the question names. tinyproxy logs the client on
+    a "Connect (file descriptor N): IP" line and the request on "Request (file descriptor N): CONNECT host:port";
+    the process id and descriptor join the two."""
+    pm = re.search(r"\bport\s+(\d{1,5})\b", q, re.I)
+    if not pm:
+        return [], "no port named in the question"
+    port = pm.group(1)
+    logs = sorted(set(glob.glob("/var/log/tinyproxy/tinyproxy.log*") + glob.glob("/var/log/tinyproxy.log*")))
+    ips, ev = [], []
+    for f in logs:
+        client = {}
+        for line in read_maybe_gz(f).splitlines():
+            m = re.search(r"\[(\d+)\]:\s+Connect \(file descriptor (\d+)\):\s+(\S+)", line)
+            if m:
+                client[(m.group(1), m.group(2))] = m.group(3)
+                continue
+            m = re.search(r"\[(\d+)\]:\s+Request \(file descriptor (\d+)\):\s+(?:CONNECT\s+|\w+\s+\w+://)([^/\s:]+):(\d+)", line)
+            if m and m.group(4) == port:
+                ip = client.get((m.group(1), m.group(2)))
+                if ip and ip not in ips:
+                    ips.append(ip); ev.append(f"{f}: {ip} -> {m.group(3)}:{port}")
+    return ips, "; ".join(ev[:4]) or f"no tinyproxy request to port {port} in {logs[:3]}"
+
+
+def s_tinyproxy_upstream(q):
+    """The upstream proxy tinyproxy hands requests to: "Upstream http host:port", "Upstream socks5 user:pw@host:port"
+    or the old "upstream host:port" (tinyproxy.conf(5)); "Upstream none" is not one."""
+    hosts, ev = [], []
+    for f in TINYPROXY_CONFS:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = re.match(r"\s*upstream\s+(?:(?:http|socks4|socks5)\s+)?(?:\S+@)?([A-Za-z0-9.-]+):\d+", line, re.I)
+            if m and m.group(1).lower() != "none" and m.group(1) not in hosts:
+                hosts.append(m.group(1)); ev.append(f"{f}: {line.strip()[:80]}")
+    return hosts, "; ".join(ev) or "no Upstream line in tinyproxy.conf"
+
+
+def s_viminfo_subst(q):
+    """What a substitute command in a user's .viminfo put in: the replacement of ":s/old/new/" lines in the
+    command-line history and the "Last Substitute String" entry, narrowed to the kind of value the EXAMPLE shows."""
+    homes = named_homes(q) or home_dirs()
+    reps, ev = [], []
+    for h in homes:
+        f = os.path.join(h, ".viminfo")
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines):
+            m = re.match(r":[%\d,.$'<>]*s(?:ubstitute)?([^\w\s\\|\"])(.*?)(?<!\\)\1(.*?)(?:(?<!\\)\1.*)?$", line)
+            if m:
+                reps.append(m.group(3).replace("\\" + m.group(1), m.group(1))); ev.append(f"{f}: {line[:80]}")
+            elif line.startswith("# Last Substitute String") and i + 1 < len(lines) and lines[i + 1].startswith("$"):
+                reps.append(lines[i + 1][1:]); ev.append(f"{f}: last substitute string")
+    vals = []
+    cidr = re.search(r"EXAMPLE:\s*\d+\.\d+\.\d+\.\d+/\d+", q)
+    for r in reps:
+        if cidr:
+            got = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}\b", r)
+        elif re.search(r"EXAMPLE:\s*\d+\.\d+\.\d+\.\d+\s*\)", q):
+            got = IPV4_RE.findall(r)
+        else:
+            got = [pick_from_sentence(q, r) or r.strip()]
+        for g in got:
+            if g and g not in vals and g not in q:
+                vals.append(g)
+    return vals, "; ".join(ev[:4]) or f"no substitute command in .viminfo under {homes[:3]}"
+
+
+def s_b64_script_host(q):
+    """The host a base64-encoded command in a user's script sends to ("echo <b64> | base64 -d | sh"): every base64
+    run in small text files under the named home is decoded, and the hosts of the decoded command are kept."""
+    homes = named_homes(q) or home_dirs()
+    hosts, ev = [], []
+    for f in files_under(homes, limit=3000):
+        try:
+            if os.path.getsize(f) > 65536:
+                continue
+            text = open(f, errors="strict").read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for tok in re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", text):
+            try:
+                dec = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not dec.isprintable() and "\n" not in dec:
+                continue
+            for h in cmd_hosts(dec):
+                if h not in hosts:
+                    hosts.append(h); ev.append(f"{f}: {dec.strip()[:70]}")
+    return outside_first(hosts), "; ".join(ev[:4]) or "no base64 command with a host under " + ", ".join(homes[:3])
+
+
+def s_basic_auth(q):
+    """The password (or user) in an HTTP "Authorization: Basic" header in a text capture or log: base64 of user:pw."""
+    dirs = folders_in(q) or ["/var/tmp", "/tmp", "/root"] + home_dirs()
+    found, ev = [], []
+    for f in files_under(dirs, limit=4000):
+        try:
+            if os.path.getsize(f) > 5_000_000:
+                continue
+        except OSError:
+            continue
+        for tok in re.findall(r"Authorization:\s*Basic\s+([A-Za-z0-9+/]+={0,2})", read_maybe_gz(f)):
+            try:
+                dec = base64.b64decode(tok + "=" * (-len(tok) % 4)).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if ":" in dec and dec not in found:
+                found.append(dec); ev.append(f"{f}: Basic {tok[:24]}")
+    want_user = re.search(r"\b(which|what)\s+(user ?name|user|account|login)\b", q, re.I) and not re.search(r"password", q, re.I)
+    vals = []
+    for d in found:
+        v = d.split(":", 1)[0] if want_user else d.split(":", 1)[1]
+        if v not in vals:
+            vals.append(v)
+    return vals, "; ".join(ev[:4]) or f"no Basic authorization header under {dirs[:3]}"
+
+
+def s_pkg_verify(q):
+    """A packaged file whose contents no longer match the package's checksum: dpkg --verify (the third flag is 5)
+    on Debian and Mint, pkg check -s on FreeBSD; narrowed to the folder the question names. Config files are left out."""
+    folders = folders_in(q)
+    bad, why = [], ""
+    if shutil.which("dpkg"):
+        try:
+            out = subprocess.run(["dpkg", "--verify"], capture_output=True, text=True, timeout=1200).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        for line in out.splitlines():
+            m = re.match(r"(\S{9})\s+(c\s+)?(/\S.*)$", line)
+            if m and m.group(1)[2] == "5" and not m.group(2):
+                bad.append(m.group(3).strip())
+        why = "dpkg --verify"
+    elif shutil.which("pkg"):
+        try:
+            r = subprocess.run(["pkg", "check", "-s", "-a"], capture_output=True, text=True, timeout=1200)
+            out = r.stdout + r.stderr
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        bad = re.findall(r"checksum mismatch for (/\S+)", out)
+        why = "pkg check -s -a"
+    if folders:
+        bad = [b for b in bad if any(b.startswith(f.rstrip("/") + "/") for f in folders)]
+    bad = sorted(set(bad))
+    return bad, f"{why}: {', '.join(bad[:6])}" if bad else f"{why or 'no package tool'}: no changed file" + (f" in {folders}" if folders else "")
+
+
+def s_newsyslog_rcmd(q):
+    """The command a newsyslog entry with the R flag runs after rotating (newsyslog.conf(5): the field after the flags
+    is then a command path, not a pid file). An entry for the log the question names comes first."""
+    files = ["/etc/newsyslog.conf"] + sorted(glob.glob("/etc/newsyslog.conf.d/*") + glob.glob("/usr/local/etc/newsyslog.conf.d/*"))
+    words = [w.lower() for w in re.findall(r"\b([a-z][a-z0-9_-]{2,})'s\b", q)]
+    named, other, ev = [], [], []
+    for f in files:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fl = line.split()
+            i = 2 if len(fl) > 1 and (":" in fl[1] or not fl[1].isdigit()) else 1
+            if len(fl) < i + 6:
+                continue
+            flags, path = fl[i + 4], fl[i + 5]
+            if "R" in flags.upper() and not flags.startswith("/") and path.startswith("/"):
+                (named if any(w in fl[0].lower() for w in words) else other).append(path)
+                ev.append(f"{f}: {line.strip()[:80]}")
+    vals = sorted(set(named or other))
+    return vals, "; ".join(ev[:4]) or "no newsyslog entry with the R flag"
+
+
+def s_login_conf_user(q):
+    """The account whose ~/.login_conf sets a loader variable (LD_PRELOAD, LD_LIBRARY_PATH) for every program it runs."""
+    users, ev = [], []
+    for pw in pwd.getpwall():
+        f = os.path.join(pw.pw_dir, ".login_conf")
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        if re.search(r"setenv\s*=[^:]*\bLD_[A-Z_]+=", text) and pw.pw_name not in users:
+            users.append(pw.pw_name); ev.append(f)
+    return users, ", ".join(ev) or "no ~/.login_conf with a loader variable"
+
+
+def s_lookalike_host(q):
+    """A look-alike host in a user's browser history: one that differs only slightly from another host visited
+    there (a dash, a swapped or extra letter, another top-level domain)."""
+    import difflib
+    homes = named_homes(q) or home_dirs()
+    hosts = []
+    for h in homes:
+        for db in browser_dbs(h):
+            for u in history_urls(db):
+                m = re.match(r"\w+://(?:[^@/]*@)?([^/:?#]+)", u)
+                if m and m.group(1).lower() not in hosts:
+                    hosts.append(m.group(1).lower())
+
+    def core(h):
+        parts = [p for p in h.split(".") if p not in ("www", "m")]
+        return "".join(parts[:-1] or parts).replace("-", "")
+    pairs = []
+    for a in hosts:
+        for b in hosts:
+            if a < b and core(a) and core(b):
+                r = difflib.SequenceMatcher(None, core(a), core(b)).ratio()
+                if r >= 0.8 or (core(a) != core(b) and (core(a) in core(b) or core(b) in core(a))) or (core(a) == core(b)):
+                    pairs.append((a, b))
+    if not pairs:
+        return [], f"no two similar hosts in the browser history of {homes[:3]}"
+    # Of each pair, the look-alike is the one with a dash, extra word or more letters than the other.
+    vals = sorted({max(p, key=lambda h: (h.count("-"), len(core(h)))) for p in pairs})
+    return vals, "similar hosts: " + "; ".join(f"{a} / {b}" for a, b in pairs[:4])
+
+
 KINDS = [
+    (r"\btinyproxy\b.{0,240}\bport\s+\d+\b.{0,160}\b(address|IP|device|client)\b|\b(address|IP|device|client)\b.{0,160}\btinyproxy\b.{0,160}\bport\s+\d+", s_tinyproxy_port_client),
+    (r"\btinyproxy\b.{0,200}(another proxy|\bupstream\b|parent proxy|\bpass(es|ed)?\b.{0,40}\bon\b)", s_tinyproxy_upstream),
+    (r"\.?viminfo\b|\bvim\b.{0,80}(substitut|command[- ]line history)", s_viminfo_subst),
+    (r"(\bscripts?\b.{0,160}\bbase64|\bbase64\b.{0,160}\bscripts?\b).{0,200}\b(host|domain|server)\b", s_b64_script_host),
+    (r"\bbasic auth", s_basic_auth),
+    (r"\b(checksum|hash|digest)\b.{0,80}\bpackage\b|\bpackage\b.{0,80}\b(checksum|hash|digest)\b|dpkg --verify|\bdebsums\b|\bpkg check\b", s_pkg_verify),
+    (r"\brsync\w*\b.{0,240}\b(which|what) file\b|\b(which|what) file\b.{0,240}\brsync", s_rsync_log_file),
+    (r"\bnewsyslog\b.{0,240}\bR flag\b|\bR flag\b.{0,240}\bnewsyslog\b", s_newsyslog_rcmd),
+    (r"(personal|own|user'?s?) login class\b|\.login_conf\b|\blogin class file\b", s_login_conf_user),
+    (r"\blook-?alike\b|\bspoof(ed)? (site|page|domain|host)\b|\bfake (site|page|login|booking|shop)\b|\btypo-?squat", s_lookalike_host),
+    (r"\b(sh|shell|bash|zsh|ksh|command) history\b.{0,200}\b(scp|sftp|rsync)\b|\b(scp|sftp)\b.{0,200}\b(sh|shell|bash|zsh|ksh) history\b", s_history_upload_host),
     (r"\bRemmina\b", s_remmina_server),
     (r"(\b(menu entry|launcher|applications folder)\b|\.desktop\b).{0,200}\b(sends?|copies|uploads?)\b.{0,120}\bhost\b", s_desktop_entry_host),
     (r"\bLibreOffice\b.{0,80}\brecent\w*\b.{0,200}\b(host|server|machine|share)\b", s_lo_recent_host),
