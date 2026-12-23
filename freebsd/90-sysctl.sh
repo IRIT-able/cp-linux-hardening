@@ -93,6 +93,8 @@ lwant() { # key value source
   else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" loader_set "$k" "$v"; fi
 }
 lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
+# hw.ibrs_disable=1 switches off the CPU's IBRS protection against Spectre v2 (the kernel default is 0, on).
+[[ $(loader_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
 ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
 bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"

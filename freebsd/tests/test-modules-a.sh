@@ -103,6 +103,15 @@ eq "doas non-admin commented" "# disabled by cp scripts: permit nopass ferris" "
 eq "doas other group commented" "# disabled by cp scripts: permit :staff" "$(sed -n 5p <<<"$out")"
 eq "doas deny kept" "deny dagny" "$(sed -n 6p <<<"$out")"
 eq "doas setenv kept" "permit setenv { PATH=/bin } corin cmd /sbin/reboot" "$(sed -n 7p <<<"$out")"
+cat >"$T/doas2.conf" <<'EOF'
+permit setenv { LD_PRELOAD } :wheel
+permit setenv { -ENV PATH=/bin LD_LIBRARY_PATH } corin
+permit setenv { PYTHONPATH=/tmp/x } wren cmd /usr/local/bin/backup
+EOF
+out=$(doas_edit_stream "$T/doas2.conf" "wren corin")
+eq "doas setenv with only LD_PRELOAD: block dropped" "permit :wheel" "$(sed -n 1p <<<"$out")"
+eq "doas setenv: loader variables dropped, others kept" "permit setenv { -ENV PATH=/bin } corin" "$(sed -n 2p <<<"$out")"
+eq "doas setenv: PYTHONPATH dropped, cmd kept" "permit wren cmd /usr/local/bin/backup" "$(sed -n 3p <<<"$out")"
 
 # ---------- cupsd.conf Browsing ----------
 printf 'LogLevel warn\nbrowsing On\nListen localhost:631\n' >"$T/cupsd1"

@@ -54,7 +54,11 @@ for p in "${INSTALL_PACKAGES[@]}"; do
 done
 
 # ---------- syslogd ----------
-section "syslogd (no network socket: -ss)"
+section "syslogd (switched on, no network socket: -ss)"
+# syslogd_enable=NO keeps every log from being written (rc.conf(5) default YES).
+if [[ $(rc_get syslogd_enable 2>/dev/null) =~ ^[Nn][Oo]$ ]]; then
+  fix "syslogd_enable=YES (was NO: no system log at all)" rc_set syslogd_enable YES && is_apply && fix "start syslogd" service syslogd start
+else ok "syslogd_enable is on"; fi
 cur=$(rc_get syslogd_flags 2>/dev/null)
 if [[ " $cur " == *" -ss "* ]]; then ok "syslogd_flags=\"$cur\""
 elif on SYSLOGD_NO_NETWORK; then

@@ -60,6 +60,7 @@ ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins 
 # =====================================================================================================================
 PASS_MINLEN=12                   # login.conf minpasswordlen and pam_passwdqc min=
 PASS_MAX_DAYS=90                 # login.conf passwordtime, and each user's password change date (pw usermod -p)
+PASS_WARN_AGE=7                  # login.conf warnpassword (days of warning before a password expires; raised only)
 PASS_CLASSES="yes"               # pam_passwdqc: refuse passwords with fewer than three character classes
 LOGIN_CONF_FIX="yes"             # /etc/login.conf default class: passwd_format=sha512, minpasswordlen, passwordtime; cap_mkdb
 PASSWDQC_ENABLE="yes"            # /etc/pam.d/passwd: pam_passwdqc.so requisite, enforce=everyone
@@ -139,7 +140,7 @@ RCLOCAL_FIX="yes"                # remove listener lines from /etc/rc.local (sto
 RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener: disable and remove
 SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt)
 LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
 
 # =====================================================================================================================

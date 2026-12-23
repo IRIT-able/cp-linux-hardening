@@ -28,6 +28,11 @@ else
   if [[ -n $d ]] && (( d >= 1 && d <= PASS_MAX_DAYS )); then ok "passwordtime=$cur"
   elif on LOGIN_CONF_FIX; then fix "login.conf: passwordtime=${PASS_MAX_DAYS}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default passwordtime "${PASS_MAX_DAYS}d"
   else report "login.conf passwordtime is ${cur:-unset}"; fi
+  # warnpassword: how long before a password expires users are warned (login.conf(5)); 0 or unset warns nobody.
+  cur=$(logincap_get "$LC" default warnpassword); d=$(logincap_days "$cur"); wa=${PASS_WARN_AGE:-7}
+  if [[ -n $d ]] && (( d >= wa )); then ok "warnpassword=$cur"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: warnpassword=${wa}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default warnpassword "${wa}d"
+  else report "login.conf warnpassword is ${cur:-unset}"; fi
   # login-retries: failed tries before login(1) disconnects (login.conf(5); unset means 10). A raised value is lowered.
   cur=$(logincap_get "$LC" default login-retries); lr=${LOGIN_RETRIES:-10}
   if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lr )); }; then ok "login-retries=${cur:-unset (10)}"

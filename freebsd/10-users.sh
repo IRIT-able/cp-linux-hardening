@@ -289,8 +289,14 @@ doas_edit_stream() { # file admins(space separated) -> stdout
       skipenv = 0
       for (i = 1; i <= n; i++) {
         if (w[i] == "") continue
-        if (w[i] == "setenv") skipenv = 1
-        if (skipenv) { out = out " " w[i]; if (w[i] ~ /}/) skipenv = 0; continue }
+        # setenv { ... }: a loader or interpreter variable passed to root (LD_PRELOAD runs any code as root) is dropped;
+        # "-VAR" (remove it) stays; an empty block goes with its setenv.
+        if (skipenv) {
+          x = w[i]; gsub(/[{}]/, "", x); y = x; sub(/^-/, "", y); sub(/=.*/, "", y)
+          if (x != "" && (x ~ /^-/ || y !~ /^(LD_[A-Z_]*|PYTHONPATH|PYTHONHOME|PERL5LIB|PERL5OPT|RUBYLIB|RUBYOPT|BASH_ENV|ENV|NODE_OPTIONS)$/)) env = env " " x
+          if (w[i] ~ /}/) { skipenv = 0; if (env != "") out = out " setenv {" env " }"; env = "" }
+          continue }
+        if (w[i] == "setenv") { skipenv = 1; env = ""; if (w[i+1] !~ /^{/) skipenv = 0; else continue }
         if (w[i] == "nopass" || w[i] == "keepenv") continue
         if (id == "" && i > 1 && w[i] != "persist" && w[i] != "nolog" && w[i] !~ /^[{}]/) id = w[i]
         out = out (out == "" ? "" : " ") w[i]
