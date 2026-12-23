@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; RADICALE_RIGHTS="owner_only"; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -484,6 +484,73 @@ dconf_read_as() {
         XDG_RUNTIME_DIR="$t" XDG_CACHE_HOME="$t" dconf read "$k" 2>/dev/null)
   rm -rf -- "$t"
   printf '%s' "$v"
+}
+
+# ssh_config (system or a user's ~/.ssh/config), to stdout: LocalCommand lines (a program the client runs on every
+# connection) are commented out and PermitLocalCommand yes becomes no; ProxyCommand / KnownHostsCommand lines whose
+# program no package installed are commented out (a ProxyCommand to a packaged ssh/nc stays).
+ssh_client_stream() {
+  local l k p
+  while IFS= read -r l || [[ -n $l ]]; do
+    k=$(sed -E 's/^[[:space:]]*([A-Za-z]+).*/\1/' <<<"$l"); k=${k,,}
+    if [[ $l =~ ^[[:space:]]*# ]]; then printf '%s\n' "$l"; continue; fi
+    case $k in
+      localcommand) printf '# disabled by cp scripts (runs a program on every connection): %s\n' "$l"; continue ;;
+      permitlocalcommand)
+        if grep -qiE '(=|[[:space:]])[[:space:]]*yes[[:space:]]*$' <<<"$l"; then printf '%sPermitLocalCommand no\n' "$(sed -E 's/[^[:space:]].*//' <<<"$l")"; continue; fi ;;
+      proxycommand|knownhostscommand)
+        p=$(grep -oE '/[^[:space:]"'\'';|&]+' <<<"$l" | head -1)
+        if [[ -n $p && -e $p ]] && ! is_pkg_file "$p"; then printf '# disabled by cp scripts (program from no package): %s\n' "$l"; continue; fi ;;
+    esac
+    printf '%s\n' "$l"
+  done <"$1"
+}
+
+# An APT preferences file, to stdout: a stanza with a negative Pin-Priority (the packages it names never install or
+# update) is commented out whole, unless every package it names is in the list $2 (the README's own pins, APT_PIN_KEEP).
+apt_pref_stream() {
+  awk -v keep=" $2 " '
+    function flush(   i, neg, pk, n, a, all) {
+      if (!nl) return
+      neg = 0; pk = ""
+      for (i = 1; i <= nl; i++) {
+        if (L[i] ~ /^[ \t]*Pin-Priority:[ \t]*-[0-9]/) neg = 1
+        if (L[i] ~ /^[ \t]*Package:/) { pk = L[i]; sub(/^[ \t]*Package:[ \t]*/, "", pk) }
+      }
+      all = 0
+      if (neg && pk != "") { n = split(pk, a, /[ \t]+/); all = 1; for (i = 1; i <= n; i++) if (a[i] != "" && index(keep, " " a[i] " ") == 0) all = 0 }
+      for (i = 1; i <= nl; i++) print ((neg && !all && L[i] !~ /^[ \t]*#/) ? "# disabled by cp scripts (blocks updates): " L[i] : L[i])
+      nl = 0
+    }
+    /^[ \t]*$/ { flush(); print; next }
+    { L[++nl] = $0 }
+    END { flush() }' "$1"
+}
+
+# Radicale's config (INI), to stdout. $2 = the htpasswd file to use when [auth] has none ("" = never switch auth),
+# $3 = the rights type to use ("" leaves [rights]).
+#  [auth] type none/denyall -> htpasswd (with htpasswd_filename when missing); [rights] type none/authenticated -> $3;
+#  [storage] hook = <command> commented out; [logging] mask_passwords off -> True; [headers] Access-Control-Allow-*
+#  lines commented out (they let web pages on other sites read the calendars).
+radicale_stream() {
+  awk -v users="$2" -v rights="$3" '
+    function low(x) { return tolower(x) }
+    function sec_end() {
+      if (s == "auth" && users != "" && fix_auth && !seen_hf) print "htpasswd_filename = " users
+      if (s == "logging" && !seen_mp) print "mask_passwords = True"
+      fix_auth = 0; seen_hf = 0; seen_mp = 0
+    }
+    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; print; next }
+    /^[ \t]*[#;]/ || !/=/ { print; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); kl = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v) }
+    s == "auth" && kl == "type" && users != "" && low(v) ~ /^(none|denyall)$/ { print "type = htpasswd"; fix_auth = 1; next }
+    s == "auth" && kl == "htpasswd_filename" { seen_hf = 1 }
+    s == "rights" && kl == "type" && rights != "" && low(v) ~ /^(none|authenticated)$/ { print "type = " rights; next }
+    s == "storage" && kl == "hook" && v != "" { print "# disabled by cp scripts (runs a command after every change): " $0; next }
+    s == "logging" && kl == "mask_passwords" { seen_mp = 1; if (low(v) ~ /^(false|no|0|off)$/) { print "mask_passwords = True"; next } }
+    s == "headers" && kl ~ /^access-control-allow-/ { print "# disabled by cp scripts (other sites may read the calendars): " $0; next }
+    { print }
+    END { sec_end() }' "$1"
 }
 
 # minidlna.conf, to stdout: wide_links=yes -> no (it follows links out of the media folders); user=root (or a

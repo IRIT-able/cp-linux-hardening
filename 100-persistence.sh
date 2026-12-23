@@ -383,6 +383,33 @@ done
 for f in /etc/vim/vimrc /etc/vim/vimrc.local /etc/vim/vimrc.tiny /etc/vimrc /usr/share/vim/vimrc /etc/xdg/nvim/sysinit.vim; do
   [[ -f $f ]] && hook_case "vim start-up command" "$f" '(^|[[:space:]|])(silent!?[[:space:]]*)?!|system[[:space:]]*\(|systemlist[[:space:]]*\(|job_start|jobstart|call[[:space:]]+term_start'
 done
+# environment.d sets the environment of every systemd user session, desktop logins included: a PROMPT_COMMAND there
+# runs at every shell prompt of that session. A prompt is a shell's own business, so the line is commented out in any
+# environment.d file (system, vendor or a user's own) and in /etc/environment.
+for f in /etc/environment /etc/environment.d/*.conf /usr/lib/environment.d/*.conf /usr/local/lib/environment.d/*.conf \
+         /home/*/.config/environment.d/*.conf /root/.config/environment.d/*.conf; do
+  [[ -f $f ]] || continue
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND=' "$f" || continue
+  report "$f sets PROMPT_COMMAND (runs at every shell prompt): $(grep -E '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND=' "$f" | head -1)"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out PROMPT_COMMAND"
+  elif forensics_gate "edit $f"; then fix "$f: comment out PROMPT_COMMAND" comment_matching "$f" '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND='; fi
+done
+# git runs core.fsmonitor as a program at nearly every command when it names one ("true" means git's own daemon), and
+# core.sshCommand in place of ssh. System and per-user git config: an fsmonitor program is commented out, an
+# sshCommand only when its program is from no package.
+FSMON_PROG_RE='^[[:space:]]*[Ff][Ss][Mm][Oo][Nn][Ii][Tt][Oo][Rr][[:space:]]*=[[:space:]]*(["'"'"']|[^[:space:]]*[/.]|[^[:space:]]+[[:space:]]+[^[:space:]#;])'
+for f in /etc/gitconfig /home/*/.gitconfig /home/*/.config/git/config /root/.gitconfig /root/.config/git/config; do
+  [[ -f $f ]] || continue
+  if grep -Eq "$FSMON_PROG_RE" "$f"; then
+    report "$f: core.fsmonitor runs a program at every git command: $(grep -Ei '^[[:space:]]*fsmonitor[[:space:]]*=' "$f" | head -1)"
+    if [[ ${HOOK_FIX,,} != no ]]; then
+      if ! is_apply; then would "$f: comment out core.fsmonitor"
+      elif forensics_gate "edit $f"; then fix "$f: comment out core.fsmonitor" comment_matching "$f" "$FSMON_PROG_RE"; fi
+    fi
+  fi
+  hook_case "git sshCommand" "$f" '^[[:space:]]*[Ss][Ss][Hh][Cc][Oo][Mm][Mm][Aa][Nn][Dd][[:space:]]*='
+done
 # LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
 # commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout \
@@ -434,7 +461,8 @@ for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/
   if ! is_apply; then would "remove polkit rule $f"
   elif forensics_gate "remove $f"; then fix "remove polkit rule $f (every user, no password; copy in the backup folder)" hook_remove "$f"; fi
 done
-for f in /etc/polkit-1/rules.d/*.rules; do
+# The vendor folders (/usr/share, /usr/local/share) are read the same way: a rule no package installed there is planted.
+for f in /etc/polkit-1/rules.d/*.rules /usr/share/polkit-1/rules.d/*.rules /usr/local/share/polkit-1/rules.d/*.rules; do
   [[ -f $f ]] || continue; owned "$f" && continue
   grep -q 'polkit.Result.YES' "$f" || continue
   report "polkit JavaScript rule from no package returns YES: $f"

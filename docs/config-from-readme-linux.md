@@ -150,6 +150,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
+| `RADICALE_FIX` | `"yes"` | Radicale: htpasswd sign-in when a users file exists, per-owner rights, no storage hook, passwords masked, no Access-Control headers |
+| `RADICALE_RIGHTS` | `"owner_only"` | README names the rights type: `owner_only`, `owner_write` or `from_file` |
+| `SSH_CLIENT_FIX` | `"yes"` | ssh client configs: LocalCommand off, ProxyCommand from no package commented out |
+| `APT_PIN_FIX`, `APT_PIN_KEEP` | `"yes"`, `()` | APT pins that block updates are commented out; README keeps a pin for some packages: list them |
 | `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
 | `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
 | `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |

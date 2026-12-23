@@ -152,4 +152,18 @@ if (( RELOAD )); then
     err "sshd -t fails - sshd NOT reloaded. Restore with: cp -a $CP_BACKUP/etc/ssh/. /etc/ssh/"
   fi
 fi
+section "SSH client settings (ssh_config, users' ~/.ssh/config)"
+# A LocalCommand runs a program each time someone connects out with ssh; a ProxyCommand from no package runs one in
+# its place. Both are how a practice image keeps code running; ssh_client_stream (lib/common.sh) has the rules.
+cf=(); for f in /etc/ssh/ssh_config /etc/ssh/ssh_config.d/*.conf; do [[ -f $f ]] && cf+=("$f"); done
+for h in $(awk -F: '$6 ~ "^/(home|root)" {print $6}' /etc/passwd | sort -u) /root; do [[ -f $h/.ssh/config ]] && cf+=("$h/.ssh/config"); done
+nc=0
+for f in "${cf[@]}"; do
+  cmp -s <(ssh_client_stream "$f") "$f" && continue
+  nc=$((nc+1))
+  diff <(ssh_client_stream "$f") "$f" | grep '^>' | sed "s|^> |      $f: |" | tee -a "$CP_LOG"
+  if [[ ${SSH_CLIENT_FIX:-yes} == [Nn][Oo] ]]; then report "$f: LocalCommand/ProxyCommand left (SSH_CLIENT_FIX=no)"
+  elif forensics_gate "edit $f"; then fix "$f: LocalCommand off, ProxyCommand from no package commented out" edit_file_with "$f" ssh_client_stream "$f"; fi
+done
+(( nc )) || ok "no ssh client config runs a LocalCommand or a ProxyCommand from no package"
 cp_done

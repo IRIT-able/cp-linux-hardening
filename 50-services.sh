@@ -141,6 +141,40 @@ if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
   m=$(stat -c %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
 fi
 
+section "Radicale settings (RADICALE_FIX)"
+# radicale_stream in lib/common.sh has the rules. The password file stays readable by root and the radicale group only.
+# Radicale is restarted; if it does not come back, the old config is put back.
+rcf=/etc/radicale/config
+if [[ -f $rcf ]]; then
+  rusers=$(awk -F= 'tolower($1) ~ /^[ \t]*htpasswd_filename[ \t]*$/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$rcf")
+  [[ -z $rusers && -f /etc/radicale/users ]] && rusers=/etc/radicale/users
+  [[ -n $rusers && ! -f $rusers ]] && rusers=""
+  if cmp -s <(radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}") "$rcf"; then ok "radicale: passwords asked, per-owner rights, no hook, passwords masked, no cross-site header"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$rcf") <(radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "radicale: ${l#< }"; done
+    rad_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$rcf" "$b"
+      edit_file_with "$rcf" radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}" || { rm -f "$b"; return 1; }
+      systemctl try-restart radicale 2>/dev/null || true; sleep 2
+      if systemctl is-enabled radicale >/dev/null 2>&1 && ! systemctl is-active --quiet radicale; then
+        cp -a "$b" "$rcf"; rm -f "$b"; systemctl restart radicale 2>/dev/null
+        echo "radicale did not start with the new settings - old config put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${RADICALE_FIX:-yes} == [Nn][Oo] ]]; then report "radicale settings left (RADICALE_FIX=no)"
+    elif forensics_gate "edit $rcf"; then fix "radicale settings in $rcf (restarted; put back if it does not start)" rad_fix; fi
+  fi
+  if [[ -n $rusers ]]; then
+    m=$(stat -c %a "$rusers")
+    if (( 8#$m & 8#037 )); then
+      grp=root; getent group radicale >/dev/null && grp=radicale
+      rad_users_mode() { chown "root:$2" "$1" && chmod 640 "$1"; }
+      fix "chmod 640 $rusers, group $grp (was $m: passwords readable by others)" rad_users_mode "$rusers" "$grp"
+    fi
+  fi
+fi
+
 section "MiniDLNA settings (MINIDLNA_FIX)"
 # minidlna_stream in lib/common.sh has the rules: no wide_links, never root, only the README's media folders
 # (MINIDLNA_MEDIA_DIRS). The service is restarted; if it does not come back, the old file is put back.

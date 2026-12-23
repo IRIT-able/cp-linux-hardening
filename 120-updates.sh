@@ -78,6 +78,20 @@ for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
   fix "$f: comment out the apt setting that turns signature checks off ($(grep -Eio 'Allow[A-Za-z]+' <(grep -Ei "$APT_UNSAFE_RE" "$f") | sort -u | tr '\n' ' '))" aconf_off "$f"
 done
 
+# APT pins with a negative Pin-Priority keep a package from ever being installed or updated, which is how a practice
+# image (or an attacker) stops security fixes. Such stanzas are commented out unless the README keeps the pin for
+# every package it names (APT_PIN_KEEP). apt-mark holds do the same and are reported.
+for f in /etc/apt/preferences /etc/apt/preferences.d/*; do
+  [[ -f $f ]] || continue
+  cmp -s <(apt_pref_stream "$f" "${APT_PIN_KEEP[*]}") "$f" && continue
+  report "$f blocks updates (negative Pin-Priority): $(grep -E '^[[:space:]]*Package:' "$f" | head -3 | tr '\n' ' ')"
+  if [[ ${APT_PIN_FIX:-yes} == [Nn][Oo] ]]; then continue; fi
+  if ! is_apply; then would "$f: comment out the negative pins"
+  else fix "$f: comment out the pins that block updates" edit_file_with "$f" apt_pref_stream "$f" "${APT_PIN_KEEP[*]}"; fi
+done
+h=$(apt-mark showhold 2>/dev/null | tr '\n' ' ')
+[[ -n ${h// /} ]] && report "packages on hold (apt-mark showhold), not updated: $h - if the README does not keep them: apt-mark unhold $h"
+
 section "Install updates (UPGRADE_MODE=${UPGRADE_MODE:-targeted})"
 # targeted (default): only the packages a README or scoring asks about - the security-sensitive programs below, the
 #   README's REQUIRED_PACKAGES and UPGRADE_PACKAGES - with apt-get install --only-upgrade. Minutes, not an hour.

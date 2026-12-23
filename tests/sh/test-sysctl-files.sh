@@ -18,6 +18,9 @@ eq "early /etc file now holds the right value" 1 "$(grep -c '^net.ipv4.tcp_synco
 eq "early /usr/lib file now holds the right value" 1 "$(grep -c '^net.ipv4.conf.all.secure_redirects = 0$' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "other lines kept" 1 "$(grep -c '^# note' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "mmap_min_addr written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_min_addr[[:space:]]*=[[:space:]]*65536' /etc/sysctl.conf)"
+for k in route_localnet proxy_arp accept_local; do
+  eq "$k written to sysctl.conf" 1 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.all\.$k[[:space:]]*=[[:space:]]*0" /etc/sysctl.conf)"
+done
 eq "sysrq written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 sed -i 's/^SYSCTL_SYSRQ=.*/SYSCTL_SYSRQ=""/' "$W/config.conf"; sed -i '/kernel\.sysrq/d' /etc/sysctl.conf
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out2" 2>&1)

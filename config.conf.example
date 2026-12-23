@@ -152,6 +152,11 @@ ACNG_PASSTHROUGH_KEEP="no"       # "yes" only if the README lets apt-cacher-ng t
 ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides debian.org, e.g. (mirror.example.ac.uk)
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
+RADICALE_FIX="yes"               # /etc/radicale/config: htpasswd sign-in, RADICALE_RIGHTS, no storage hook, masked passwords, no CORS header
+RADICALE_RIGHTS="owner_only"     # rights type for "none"/"authenticated": owner_only, owner_write or from_file ("" leaves it)
+SSH_CLIENT_FIX="yes"             # ssh_config and ~/.ssh/config: LocalCommand off, ProxyCommand from no package commented out
+APT_PIN_FIX="yes"                # APT preferences stanzas with a negative Pin-Priority (they block updates) commented out
+APT_PIN_KEEP=()                  # packages whose negative pin the README keeps, e.g. (snapd)
 RSYSLOG_FIX="yes"                # rsyslog: $FileCreateMode 0640, $DirCreateMode 0755 (when weaker), control characters escaped on receive
 RSYSLOG_ALLOWED_SENDERS=""       # the README's $AllowedSender value, e.g. "TCP, 127.0.0.1, 10.0.0.0/24"
 XRDP_FIX="yes"                   # xrdp: TLS, crypt_level high, TLS 1.2/1.3 only, sesman on loopback, no root login, MaxLoginRetry 3, disconnected sessions end within an hour
