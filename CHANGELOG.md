@@ -4,6 +4,10 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SNMP (SNMP_HARDEN, SNMP_WRITE; Linux and FreeBSD net-snmp): rw community/user lines made read-only, extend/exec/pass lines that run a program from no package commented out, files 600; snmpd restarted, rolled back if it does not come back. Firewall: a required snmpd gets 161/udp.
+- Shell start-up files (bashrc, profile, bash_logout, skel, profile.d) that start a program from no package kept in a system folder: those lines are commented out (HOOK_FIX).
+- Screen lock: disable-lock-screen=false locked too (GNOME, Cinnamon).
+- Forensics: tr-encoded (ROT13 and other tr maps) history commands, the SNMP community of a decoded command, the host of a URL when a host is asked, an outside address in one program's system-log lines, browser titles kept only in the WAL file.
 - Fix: MEDIA_AUTORUN_FIX, AUTOLOGIN_OTHERS_FIX and FIREFOX_PASSWORD_MANAGER had no default, so 110-apps-desktop.sh stopped (set -u) with a config written before them and skipped every later section. tests/sh/test-option-defaults.sh checks every option a module reads.
 - An account in NEW_USERS is authorized even when the config left it out of the lists (it was not created).
 - FreeBSD: LightDM auto-login for another account commented out (AUTOLOGIN_OTHERS_FIX); Firefox policy saves no passwords (FIREFOX_PASSWORD_MANAGER).

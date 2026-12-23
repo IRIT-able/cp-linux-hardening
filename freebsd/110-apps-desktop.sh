@@ -206,6 +206,45 @@ done < <(find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) -pat
 
 # ---------- application servers ----------
 CP_CAT="APP-CONFIG"
+section "SNMP agent (net-snmp snmpd)"
+# As on Linux (lib/common.sh helpers): rw community/user lines read-only, extend/exec/pass lines that run a program
+# from no package commented out, mode 600; snmpd restarted and must still run, or the old files come back.
+# Options SNMP_HARDEN, SNMP_WRITE.
+SNF=(); for f in "$LE"/snmp/snmpd.conf "$LE"/snmpd.conf; do [[ -f $f ]] && SNF+=("$f"); done
+if (( ${#SNF[@]} == 0 )); then info "no net-snmp snmpd.conf - skipped"
+else
+  sn_todo=()
+  for f in "${SNF[@]}"; do
+    is_protected_path "$f" && continue
+    [[ ${SNMP_WRITE,,} != yes ]] && grep -Eq '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" && { sn_todo+=("rw:$f"); report "$f gives write access"; }
+    nl=()
+    while IFS=$'\t' read -r n prog; do
+      is_pkg_file "$prog" && continue
+      nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
+    done < <(snmp_prog_lines "$f")
+    (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
+    (( 8#$(stat -f %Lp "$f") & 8#077 )) && sn_todo+=("mode:$f")
+  done
+  snmp_apply() {
+    local t k f rest
+    for t in "${sn_todo[@]}"; do
+      k=${t%%:*}; rest=${t#*:}; f=${rest%%:*}
+      case $k in
+        rw) edit_with "$f" snmp_rw_to_ro_stream "$f" || return 1 ;;
+        prog) # shellcheck disable=SC2086
+              edit_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
+        mode) chmod 600 "$f" || return 1 ;;
+      esac
+    done
+    svc_restart_ok snmpd && return 0
+    for t in "${sn_todo[@]}"; do rest=${t#*:}; restore "${rest%%:*}"; done
+    service snmpd restart; echo "snmpd did not come back; the old files were put back"; return 1
+  }
+  if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
+  elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
+  else fix "snmpd: write access read-only, programs from no package off, files mode 600 (restart; rolled back if it does not come back)" snmp_apply; fi
+fi
+
 section "apache24"
 A=$LE/apache24
 if [[ -f $A/httpd.conf ]] && reviewed apache24 apache24; then

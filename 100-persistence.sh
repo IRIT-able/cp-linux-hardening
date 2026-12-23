@@ -157,7 +157,7 @@ for f in /home/*/.config/autostart/* /root/.config/autostart/*; do
   report "user autostart entry $f : $(grep -m1 '^Exec=' "$f" 2>/dev/null)"
 done
 
-section "Shell start-up files (report only)"
+section "Shell start-up files (report only, except listeners and hijacks)"
 RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout)
 for f in /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do [[ -f $f ]] && RC+=("$f"); done
 for f in "${RC[@]}"; do
@@ -230,6 +230,17 @@ hook_comment() { # file ERE-for-lines
 hook_remove() { backup_file "$1"; rm -f -- "$1"; }
 ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
 HOOKS_CHANGED=0
+# startup_progs FILE: programs from no package, in a system folder, that active lines of a shell start-up file run.
+startup_progs() {
+  local l p seen=" "
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*# ]] && continue
+    p=$(unowned_prog "$l") || continue
+    case $p in /home/*|/root/*) continue ;; esac
+    [[ $seen == *" $p "* ]] || { seen+="$p "; echo "$p"; }
+  done < <(grep -E '(^|[[:space:]"(;&|=])/(usr/local|opt|srv|var|tmp|dev/shm|etc|usr/lib|usr/share)/' "$1")
+}
+startup_progs_re() { printf '%s\n' "$@" | sed 's/[][\.*^$/+?(){}|]/\\&/g' | paste -sd'|'; }   # paths -> one ERE
 hook_case() { # label file ERE
   local label=$1 f=$2 re=$3 hits=() l p
   while IFS= read -r l; do
@@ -254,6 +265,21 @@ for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/
     if ! is_apply; then would "remove systemd generator $f"
     elif forensics_gate "remove $f"; then fix "remove systemd generator $f (copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
   done
+done
+# Shell start-up files (the list RC from the section above) that start a program from no package.
+for f in "${RC[@]}"; do
+  [[ -f $f ]] || continue
+  is_protected_path "$f" && continue
+  # A line that starts a program no package installed, kept in a system folder (/usr/local, /opt, /var, /tmp...):
+  # every login (or logout, for .bash_logout) runs it. Programs inside a home folder are the user's own and stay.
+  mapfile -t sp < <(startup_progs "$f")
+  if (( ${#sp[@]} )); then
+    re=$(startup_progs_re "${sp[@]}")
+    report "$f starts a program from no package: ${sp[*]}"
+    if [[ ${HOOK_FIX,,} == no ]]; then :
+    elif ! is_apply; then would "$f: comment out the lines that start ${sp[*]}"
+    elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${sp[*]} (from no package)" comment_matching "$f" "$re"; fi
+  fi
 done
 for f in /etc/udev/rules.d/*.rules; do [[ -f $f ]] && hook_case "udev rule" "$f" '(RUN|PROGRAM|IMPORT\{program\})[[:space:]]*\+?='; done
 for f in /etc/apt/apt.conf.d/*; do [[ -f $f ]] && hook_case "APT hook" "$f" '(Pre|Post)-Invoke|Post-Invoke-Success|Pre-Install-Pkgs'; done
