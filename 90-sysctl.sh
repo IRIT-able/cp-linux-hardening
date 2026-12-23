@@ -57,6 +57,7 @@ want() { # key value source [explicit]
 section "Settings scored in the answer keys"
 want net.ipv4.tcp_syncookies 1 "answer keys" explicit
 want kernel.randomize_va_space 2 "answer key" explicit
+want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS; scored on a practice image (bogus ICMP error replies ignored)" explicit
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"

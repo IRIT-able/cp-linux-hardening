@@ -254,6 +254,113 @@ app_conf_apply() { # file: rewrite with app_conf_fix_stream, then no access for 
   rm -f "$t"; chmod g-w,o-rwx "$1"
 }
 
+# MariaDB/MySQL option files (110-apps-desktop.sh). MY_ETC and MY_PRINT_DEFAULTS are for the offline tests.
+my_cnf_files() { find "${MY_ETC:-/etc/mysql}" -name '*.cnf' -type f 2>/dev/null | sort; }
+my_eff() { ${MY_PRINT_DEFAULTS:-my_print_defaults} --mysqld 2>/dev/null | awk -F= -v k="$1" '{n=$1; sub(/^--/,"",n); gsub(/_/,"-",n)} n==k {v=(index($0,"=")?substr($0,index($0,"=")+1):"ON")} END{print v}'; }
+my_unit() { local u; for u in mariadb mysql; do systemctl cat "$u.service" >/dev/null 2>&1 && { echo "$u"; return; }; done; }
+my_last_file() { # the option file the server reads last, for settings that are in none
+  local d=${MY_ETC:-/etc/mysql}
+  if [[ -d $d/mariadb.conf.d ]]; then echo "$d/mariadb.conf.d/99-cp-hardening.cnf"
+  else echo "$d/mysql.conf.d/99-cp-hardening.cnf"; fi
+}
+my_set() { # key value : in every file that sets it under [mysqld]-like sections, else in the cp file
+  local k=$1 v=$2 f hit=0 rx
+  rx="^[[:space:]]*${k//-/[-_]}[[:space:]]*(=|$)"
+  while read -r f; do
+    grep -Eq "$rx" "$f" || continue
+    backup_file "$f"; sed -Ei "s/${rx}.*/${k} = ${v}/" "$f"; hit=1
+  done < <(my_cnf_files)
+  (( hit )) && return 0
+  f=$(my_last_file); mkdir -p "$(dirname "$f")"
+  [[ -f $f ]] || printf '# cp-linux-hardening: database settings the README asks for\n[mysqld]\n' >"$f"
+  printf '%s = %s\n' "$k" "$v" >>"$f"
+}
+my_apply() { # key=value ...
+  local kv u bak; bak=$(mktemp -d) || return 1; u=$(my_unit)
+  tar -C / -cf "$bak/etc-mysql.tar" etc/mysql 2>/dev/null
+  for kv in "$@"; do my_set "${kv%%=*}" "${kv#*=}"; done
+  [[ -n $u ]] && systemctl restart "$u"; sleep 2
+  if [[ -n $u ]] && ! systemctl is-active --quiet "$u"; then
+    echo "$u did not start with the new settings; restoring /etc/mysql"
+    rm -rf /etc/mysql; tar -C / -xf "$bak/etc-mysql.tar"; systemctl restart "$u"; rm -rf "$bak"; return 1
+  fi
+  rm -rf "$bak"
+}
+
+# php_only_phpinfo FILE: true when a small PHP file does nothing but call phpinfo() (comments and tags aside).
+php_only_phpinfo() {
+  local code
+  (( $(stat -c %s "$1" 2>/dev/null || echo 99999) <= 2048 )) || return 1
+  grep -Eqi 'phpinfo[[:space:]]*\(' "$1" || return 1
+  code=$(sed -E 's#//.*$##; s/#.*$//' "$1" | tr -d ' \t\r\n' | sed -E 's#/\*.*\*/##g; s/<\?(php)?//Ig; s/\?>//g; s/phpinfo\([^)]*\);?//Ig')
+  [[ -z $code ]]
+}
+# secure_path_bad "DIR:DIR:...": the directories in a PATH list that someone other than root could write to, or that
+# are relative, in a temp directory or in a home (printed space-separated; nothing when the list is safe).
+secure_path_bad() {
+  local d out=() st
+  local IFS=:
+  for d in $1; do
+    [[ -z $d ]] && continue
+    case $d in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/home/*|/usr/home/*|/root/*|/run/user/*) out+=("$d"); continue ;; esac
+    [[ $d == /* ]] || { out+=("$d"); continue; }
+    [[ -e $d ]] || continue
+    st=$(stat -Lc '%u %a' "$d" 2>/dev/null) || continue
+    # world-writable, or not root's (group-writable alone is allowed: older Debian ships /usr/local/* root:staff 2775)
+    if [[ ${st%% *} != 0 ]] || (( 8#${st#* } & 8#002 )); then out+=("$d"); fi
+  done
+  IFS=' '; echo "${out[*]}"
+}
+
+# hosts_bad_lines FILE "OWN ADDRESSES": "lineno<TAB>reason<TAB>line" for hosts entries that pin a name to a public
+# address, or any address for a well-known update/security site.
+hosts_bad_lines() {
+  awk -v own=" $2 " '
+    /^[[:space:]]*(#|$)/ { next }
+    { ip = $1; names = ""; for (i = 2; i <= NF && $i !~ /^#/; i++) names = names " " tolower($i)
+      known = (names ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|cloudflare|github|uscyberpatriot)\.(com|org|net)( |$)/)
+      local = (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ ||
+               ip ~ /^(::1?|fe80:|fe00::|ff0[0-9]::|fc|fd)/ || index(own, " " ip " "))
+      if (known && ip !~ /^0\.0\.0\.0$/) print NR "\twell-known site" "\t" $0
+      else if (!local) print NR "\tpublic address" "\t" $0 }' "$1" 2>/dev/null
+}
+
+# PostgreSQL (110-apps-desktop.sh). pg_conf_get FILE KEY: the last active value, quotes removed.
+pg_conf_get() { awk -v k="$2" '{l=$0; sub(/#.*/,"",l)} l ~ "^[ \t]*" k "[ \t]*=" {v=l; sub(/^[^=]*=[ \t]*/,"",v); gsub(/^[ \t'"'"']+|[ \t'"'"']+$/,"",v)} END{print v}' "$1" 2>/dev/null; }
+# pg_conf_set FILE KEY VALUE: every active line for KEY set; added at the end when there is none.
+pg_conf_set() {
+  if grep -Eq "^[[:space:]]*$2[[:space:]]*=" "$1"; then sed -Ei "s|^[[:space:]]*$2[[:space:]]*=.*|$2 = $3|" "$1"
+  else printf '%s = %s\t# cp-linux-hardening\n' "$2" "$3" >>"$1"; fi
+}
+# pg_cmd_program LINE: the program an archive_command/restore_command line runs ("" for an empty or shell-only one).
+pg_cmd_program() {
+  local v; v=$(sed -E "s/^[^=]*=[[:space:]]*//; s/^'//; s/'[[:space:]]*(#.*)?$//" <<<"$1")
+  v=${v%%[[:space:]]*}; [[ $v == /* ]] && echo "$v"
+}
+# pg_comment_cmd FILE PROG: comment out the archive_command/restore_command lines that run PROG.
+pg_comment_cmd() {
+  local t; t=$(mktemp) || return 1
+  awk -v p="$2" '/^[ \t]*(archive|restore)_command[ \t]*=/ && index($0, p) {print "# " $0 "   # cp-linux-hardening"; next} {print}' "$1" >"$t" &&
+    cat "$t" >"$1"; rm -f "$t"
+}
+# pg_hba_trust_lines FILE: active host/hostssl/hostnossl lines with "trust" (network clients let in without a password).
+pg_hba_trust_lines() { awk '/^[ \t]*#/ || NF < 5 {next} $1 ~ /^host(ssl|nossl|gssenc|nogssenc)?$/ && $NF == "trust" {print}' "$1" 2>/dev/null; }
+pg_hba_fix_stream() { awk '/^[ \t]*#/ || NF < 5 {print; next} $1 ~ /^host(ssl|nossl|gssenc|nogssenc)?$/ && $NF == "trust" {sub(/trust[ \t]*$/, "scram-sha-256")} {print}' "$1"; }
+pg_apply() { # version cluster key=value ...
+  local ver=$1 clu=$2 kv d=/etc/postgresql/$1/$2 bak t; shift 2
+  bak=$(mktemp -d) || return 1; cp -a "$d/postgresql.conf" "$d/pg_hba.conf" "$bak/"
+  backup_file "$d/postgresql.conf"; backup_file "$d/pg_hba.conf"
+  for kv in "$@"; do pg_conf_set "$d/postgresql.conf" "${kv%%=*}" "${kv#*=}"; done
+  t=$(mktemp) && pg_hba_fix_stream "$d/pg_hba.conf" >"$t" && cat "$t" >"$d/pg_hba.conf"; rm -f "$t"
+  pg_ctlcluster "$ver" "$clu" restart 2>/dev/null || systemctl restart "postgresql@$ver-$clu" 2>/dev/null
+  sleep 2
+  if ! pg_lsclusters -h 2>/dev/null | awk -v v="$ver" -v c="$clu" '$1==v && $2==c {print $4}' | grep -q online; then
+    echo "PostgreSQL $ver/$clu did not come back up; restoring its files"
+    cp -a "$bak/postgresql.conf" "$bak/pg_hba.conf" "$d/"; pg_ctlcluster "$ver" "$clu" restart 2>/dev/null; rm -rf "$bak"; return 1
+  fi
+  rm -rf "$bak"
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')

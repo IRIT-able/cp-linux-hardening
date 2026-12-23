@@ -277,7 +277,8 @@ for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
          /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
          /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
-         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc; do
+         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc \
+         /etc/X11/Xsession.d/* /etc/X11/xinit/xinitrc.d/* /etc/lightdm/lightdm.conf.d/*.sh; do
   [[ -f $f ]] || continue
   owned "$f" && continue
   is_protected_path "$f" && continue
@@ -436,6 +437,21 @@ for d in /lib/x86_64-linux-gnu/security /usr/lib/x86_64-linux-gnu/security; do
   [[ -d $d && ! -L $d ]] || continue
   for f in "$d"/*.so; do [[ -f $f ]] && ! owned "$f" && report "PAM module that belongs to no package: $f"; done
 done
-while IFS= read -r l; do report "/etc/hosts redirects a well-known site: $l"; done < <(
-  grep -Ev '^[[:space:]]*(#|$)' /etc/hosts | grep -Ei 'ubuntu\.com|linuxmint\.com|mozilla|google|microsoft|uscyberpatriot')
+section "/etc/hosts"
+# A name pinned to an outside address sends this machine's traffic for it somewhere else (a business portal, an update
+# or security site). Lines for public addresses, and any line for a well-known site, are commented out. Loopback,
+# private and link-local addresses, 0.0.0.0 blocks and this machine's own addresses stay. Option HOSTS_FIX.
+hb=()
+while IFS=$'\t' read -r n why l; do
+  [[ -n $n ]] || continue
+  hb+=("$n"); report "/etc/hosts line $n ($why): $l"
+done < <(hosts_bad_lines /etc/hosts "$(hostname -I 2>/dev/null)")
+if (( ${#hb[@]} )); then
+  hosts_fix() {
+    local n; backup_file /etc/hosts
+    for n in "${hb[@]}"; do sed -i "${n}s/^/# disabled by cp scripts (name sent to an outside address): /" /etc/hosts; done
+  }
+  if [[ ${HOSTS_FIX:-yes} == [Nn][Oo] ]]; then report "${#hb[@]} /etc/hosts line(s) left (HOSTS_FIX=no)"
+  else fix "comment out ${#hb[@]} /etc/hosts line(s) that send names to outside addresses" hosts_fix; fi
+else ok "/etc/hosts sends no name to an outside address"; fi
 cp_done

@@ -119,7 +119,7 @@ section "Screen lock (GNOME and Cinnamon)"
 # in a user's database was scored), and dconf/gsettings read as that user then return true. No session bus needed.
 # Option SCREEN_LOCK_FIX.
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
-         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay)
+         /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -127,7 +127,8 @@ screen_lock() {
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
-    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' >/etc/dconf/db/local.d/00-cp-screenlock
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
   dconf update
 }
@@ -182,7 +183,8 @@ done
 # A practice image scored "Firefox policy PopupBlocking.Default is true".
 if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || [[ -d /usr/lib/firefox || -d /usr/lib/firefox-esr ]]; then
   P=/etc/firefox/policies/policies.json
-  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true}'
+  # OfferToSaveLogins: a README "Firefox must not offer to save passwords" was scored (and it is CIS).
+  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -203,7 +205,8 @@ json.dump(d, open(f, "w"), indent=2)
 PY
     else printf '{\n  "policies": %s\n}\n' "$WANT_POL" >"$P" && chmod 644 "$P"; fi
   }
-  if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P"; then
+  if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
+     grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
@@ -321,8 +324,23 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
     fi
     if (( ${#todo[@]} )); then fix "vsftpd anonymous-only: ${todo[*]} in $F, then restart vsftpd [README; untested for score]" vs_apply "${todo[@]}"
     else ok "vsftpd is anonymous-only with anonymous uploads off"; fi
+  elif [[ ${FTP_MODE,,} == local ]]; then
+    # README: users sign in with their own local accounts, no anonymous FTP, each locked into their home, every transfer
+    # logged. chroot_list_enable is turned off because with chroot_local_user=YES the list names users NOT locked in.
+    # allow_writeable_chroot: vsftpd 3 refuses a chrooted login into a home the user can write to. write_enable is
+    # left as it is (the README says whether uploads are needed). local_umask 000 makes uploads world-writable.
+    todo=()
+    [[ $(vs_get anonymous_enable) == NO ]] || todo+=("anonymous_enable=NO")
+    [[ $(vs_get local_enable) == YES ]] || todo+=("local_enable=YES")
+    [[ $(vs_get chroot_local_user) == YES ]] || todo+=("chroot_local_user=YES")
+    [[ $(vs_get chroot_list_enable) == YES ]] && todo+=("chroot_list_enable=NO")
+    [[ $(vs_get allow_writeable_chroot) == YES ]] || todo+=("allow_writeable_chroot=YES")
+    [[ $(vs_get xferlog_enable) == YES ]] || todo+=("xferlog_enable=YES")
+    [[ $(vs_get local_umask) == 000 || $(vs_get local_umask) == 0000 ]] && todo+=("local_umask=022")
+    if (( ${#todo[@]} )); then fix "vsftpd local accounts only: ${todo[*]} in $F, then restart vsftpd [README]" vs_apply "${todo[@]}"
+    else ok "vsftpd: local accounts only, chrooted, transfers logged"; fi
   else
-    info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or edit $F by hand"
+    info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or \"local\", or edit $F by hand"
     report "vsftpd: anonymous_enable=$(vs_get anonymous_enable) local_enable=$(vs_get local_enable) anon_upload_enable=$(vs_get anon_upload_enable) anon_mkdir_write_enable=$(vs_get anon_mkdir_write_enable)"
   fi
   report "vsftpd, decide by hand: write_enable=$(vs_get write_enable) (NO if nobody uploads), ssl_enable=$(vs_get ssl_enable), xferlog_enable=$(vs_get xferlog_enable), anon_umask=$(vs_get anon_umask) and local_umask=$(vs_get local_umask) (077 or 022 is usual; 000 makes uploads world-writable)"
@@ -480,6 +498,8 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
         if (s == "global" && k == "map to guest" && low(v) != "never" && keep == "  ") { print ind "map to guest = never"; next }
+        # Shares users make themselves (net usershare) open to guests: off unless the README keeps a guest share.
+        if (s == "global" && k == "usershare allow guests" && low(v) ~ /^(yes|true|1)$/ && keep == "  ") { print ind "usershare allow guests = no"; next }
         if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
@@ -515,6 +535,80 @@ for f in "${APP_CONF_FILES[@]}"; do
   fix "$f: ${d:+set $d }mode ${m} -> no access for others [README]" app_conf_apply "$f"
 done
 (( ${#APP_CONF_FILES[@]} )) || info "APP_CONF_FILES is empty (list the settings files the README names for an app)"
+
+section "MariaDB / MySQL server"
+# README: "the database is used only by the application on this machine" - listen on localhost only, no LOAD DATA LOCAL
+# from clients, no anonymous accounts, root only from this machine. The option files are edited where the setting is
+# (a scorer reads that file); a setting that is nowhere goes into a cp file read last. my_print_defaults shows the
+# value the server will use. The server is restarted and the files are put back if it does not come up.
+# Options MYSQL_HARDEN (default yes) and MYSQL_NETWORK ("yes" when the README says other hosts use the database).
+my_sql() { local c; c=$(command -v mariadb || command -v mysql) || return 1; "$c" --protocol=socket -uroot -N -B -e "$1" 2>/dev/null; }
+if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protected_service mysql; then
+  if [[ ${MYSQL_HARDEN:-yes} == [Nn][Oo] ]]; then report "MariaDB/MySQL settings not reviewed (MYSQL_HARDEN=no)"
+  else
+    todo=()
+    ba=$(my_eff bind-address); sn=$(my_eff skip-networking)
+    if [[ ${MYSQL_NETWORK:-no} != [Yy][Ee][Ss] && $sn != ON && $sn != 1 ]]; then
+      case $ba in 127.0.0.1|localhost|::1) ;; *) todo+=("bind-address=127.0.0.1") ;; esac
+    fi
+    li=$(my_eff local-infile)
+    case ${li^^} in 0|OFF) ;; *) todo+=("local-infile=0") ;; esac
+    if (( ${#todo[@]} )); then fix "MariaDB/MySQL: ${todo[*]} (was bind-address=${ba:-default all addresses}, local-infile=${li:-default}), then restart [README]" my_apply "${todo[@]}"
+    else ok "MariaDB/MySQL listens on localhost only and refuses LOAD DATA LOCAL"; fi
+    # Accounts: anonymous ones and root from other hosts. Read through the root socket login (Debian's default).
+    if accts=$(my_sql "SELECT CONCAT(QUOTE(User),'@',QUOTE(Host)) FROM mysql.user WHERE User='' OR (User='root' AND Host NOT IN ('localhost','127.0.0.1','::1'))"); then
+      if [[ -z $accts ]]; then ok "no anonymous database accounts and no remote root"
+      else
+        while read -r a; do
+          [[ -n $a ]] && fix "drop database account $a (anonymous or remote root) [README]" my_sql "DROP USER $a"
+        done <<<"$accts"
+        is_apply && my_sql "FLUSH PRIVILEGES" >/dev/null
+      fi
+    else report "could not read the database accounts as root through the socket: check anonymous and remote root accounts by hand"; fi
+  fi
+fi
+
+section "PostgreSQL server"
+# README: "the database is used only by the program on this machine": listen on localhost, SCRAM-SHA-256 passwords,
+# every connection logged, and no network client let in without a password (pg_hba "trust" on host lines becomes
+# scram-sha-256; local peer lines stay). postgresql.conf is edited where the setting is; the cluster is restarted and
+# the files are put back if it does not come up. Options PG_HARDEN (default yes), PG_NETWORK ("yes" keeps
+# listen_addresses for a README whose clients are on other machines).
+if command -v pg_lsclusters >/dev/null && is_protected_service postgresql; then
+  if [[ ${PG_HARDEN:-yes} == [Nn][Oo] ]]; then report "PostgreSQL settings not reviewed (PG_HARDEN=no)"
+  else
+    while read -r ver clu _; do
+      conf=/etc/postgresql/$ver/$clu/postgresql.conf; hba=/etc/postgresql/$ver/$clu/pg_hba.conf
+      [[ -f $conf ]] || continue
+      todo=()
+      la=$(pg_conf_get "$conf" listen_addresses); pe=$(pg_conf_get "$conf" password_encryption); lc=$(pg_conf_get "$conf" log_connections)
+      [[ ${PG_NETWORK:-no} == [Yy][Ee][Ss] || $la == localhost || $la == 127.0.0.1 || -z $la ]] || todo+=("listen_addresses='localhost'")
+      [[ ${pe,,} == scram-sha-256 || -z $pe ]] || todo+=("password_encryption='scram-sha-256'")
+      [[ ${lc,,} =~ ^(on|true|yes|1)$ ]] || todo+=("log_connections=on")
+      trust=$(pg_hba_trust_lines "$hba")
+      # pg_hba.conf decides who may sign in: no more than 640 (it is planted world-writable).
+      if [[ -f $hba ]] && (( 8#$(stat -c %a "$hba") & 8#037 )); then
+        fix "chmod 640 $hba (was $(stat -c %a "$hba"))" chmod 640 "$hba"
+      fi
+      # archive_command / restore_command hand every write-ahead log to a program: one no package installed is a
+      # copy of the whole database leaving the machine. Commented out (in postgresql.conf and conf.d/*.conf).
+      for f in "$conf" /etc/postgresql/$ver/$clu/conf.d/*.conf; do
+        [[ -f $f ]] || continue
+        while IFS= read -r line; do
+          prog=$(pg_cmd_program "$line")
+          [[ -n $prog ]] || continue
+          [[ -e $prog ]] && is_pkg_file "$prog" && continue
+          fix "$f: comment out '$line' (runs $prog, which no package installed)" pg_comment_cmd "$f" "$prog" && pg_reload=1
+        done < <(grep -E "^[[:space:]]*(archive|restore)_command[[:space:]]*=" "$f")
+      done
+      (( ${pg_reload:-0} )) && { pg_ctlcluster "$ver" "$clu" reload 2>/dev/null; pg_reload=0; }
+      if (( ${#todo[@]} )) || [[ -n $trust ]]; then
+        [[ -n $trust ]] && report "$hba lets network clients in without a password: $(tr '\n' ';' <<<"$trust")"
+        fix "PostgreSQL $ver/$clu: ${todo[*]}${trust:+ pg_hba trust->scram-sha-256 on host lines}, then restart [README]" pg_apply "$ver" "$clu" "${todo[@]}"
+      else ok "PostgreSQL $ver/$clu: localhost only, SCRAM passwords, connections logged, no trust for network clients"; fi
+    done < <(pg_lsclusters -h 2>/dev/null)
+  fi
+fi
 
 section "LibreOffice macro security (every user)"
 # MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.

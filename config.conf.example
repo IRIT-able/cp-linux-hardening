@@ -118,6 +118,7 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
 SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
@@ -160,6 +161,10 @@ CHROMIUM_CLOSE="yes"
 # ---- Application servers (only those in REQUIRED_SERVICES are changed) ----
 # Apache: ServerTokens Prod, ServerSignature Off, TraceEnable Off; configtest and a site check, rolled back on failure.
 APACHE_HARDEN="yes"
+MYSQL_HARDEN="yes"               # required MariaDB/MySQL: bind-address 127.0.0.1, local-infile 0, drop anonymous and remote root accounts
+MYSQL_NETWORK="no"               # "yes" only when the README says other machines use the database (bind-address is then left alone)
+PG_HARDEN="yes"                  # required PostgreSQL: listen on localhost, scram-sha-256, log_connections, no pg_hba trust for network clients
+PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL
 # Postfix: an open mynetworks (0.0.0.0/0 and the like) is replaced with this list. Add the README's LAN if it says
 # local machines send mail through this server, e.g. "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128 10.0.0.0/24".
 POSTFIX_MYNETWORKS="127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
@@ -170,6 +175,7 @@ PURGE_GAMES_SECTION="yes"
 # "anonymous-only" when the README says users may log in to FTP only as anonymous. Otherwise leave empty.
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
 FTP_MODE=""
+FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.
                                  # The CP19 Mint image scored only with /var/ftp. Set equal to FTP_ROOT to skip the link.

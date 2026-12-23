@@ -49,7 +49,8 @@ n=0
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   n=$((n+1))
-  fix "chmod o-w $f (was $(stat -c %a "$f"), world-writable)" chmod o-w "$f"
+  # group write goes too: a config file left 664 still failed a "no more than 644" check on a practice image
+  fix "chmod go-w $f (was $(stat -c %a "$f"), world-writable)" chmod go-w "$f"
 done < <(find /etc /usr /boot -xdev -type f -perm -0002 -print0 2>/dev/null)
 (( n )) || ok "no world-writable files under /etc, /usr, /boot"
 while IFS= read -r -d '' f; do
