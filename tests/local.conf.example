@@ -1,0 +1,4 @@
+# Copy to tests/local.conf (git-ignored) so that `bash tests/run-tests.sh` needs no options. A plain shell file.
+# LINUX="user@linux-host"       # has podman or docker, bats, shellcheck, python3
+# PWSH="user@powershell-host"   # has pwsh 7 (Linux or Windows with bash)
+# PSMODULES="/path/to/psmodules"   # on that host: the folder that holds Pester/5.7.1, when Pester is not installed

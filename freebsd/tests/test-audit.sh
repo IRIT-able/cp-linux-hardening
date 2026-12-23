@@ -16,6 +16,9 @@ eq "logcat plain" one "$(logcat "$T/auth.log")"
 command -v bzip2 >/dev/null && eq "logcat bz2" old "$(logcat "$T/auth.log.1.bz2")"
 fam=$(log_family "$T" auth.log | xargs -n1 basename | tr '\n' ' ')
 command -v bzip2 >/dev/null && eq "log_family oldest first" "auth.log.1.bz2 auth.log.0.gz auth.log " "$fam"
+mkdir -p "$T/a.b.c"; for f in auth.log auth.log.0.gz auth.log.10.gz auth.log.2.bz2 messages messages.0.bz2 messages.1.bz2 messages.12.bz2; do : >"$T/a.b.c/$f"; done
+eq "log_family by number, dots in the folder" "auth.log.10.gz auth.log.2.bz2 auth.log.0.gz auth.log " "$(log_family "$T/a.b.c" auth.log | xargs -n1 basename | tr '\n' ' ')"
+eq "log_family by number, no dot in the name" "messages.12.bz2 messages.1.bz2 messages.0.bz2 messages " "$(log_family "$T/a.b.c" messages | xargs -n1 basename | tr '\n' ' ')"
 
 # ---------- freebsd-update IDS ----------
 ids='Looking up update.FreeBSD.org mirrors... 3 mirrors found.

@@ -172,7 +172,8 @@ cp_init() { # category "$@"
     shift
   done
   if (( EUID != 0 )); then echo "Run as root:  sudo $0 --$MODE"; exit 1; fi
-  mkdir -p "$CP_STATE_DIR/cp-backup"; touch "$CP_LOG"; chmod 600 "$CP_LOG"
+  is_apply && mkdir -p "$CP_STATE_DIR/cp-backup"   # an audit leaves nothing but its log
+  touch "$CP_LOG"; chmod 600 "$CP_LOG"
   detect_os
   INVOKER="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
   UID_MIN=$(awk '$1=="UID_MIN"{print $2}' /etc/login.defs 2>/dev/null); UID_MIN=${UID_MIN:-1000}
