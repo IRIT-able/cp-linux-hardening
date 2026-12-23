@@ -113,6 +113,32 @@ eq "doas setenv with only LD_PRELOAD: block dropped" "permit :wheel" "$(sed -n 1
 eq "doas setenv: loader variables dropped, others kept" "permit setenv { -ENV PATH=/bin } corin" "$(sed -n 2p <<<"$out")"
 eq "doas setenv: PYTHONPATH dropped, cmd kept" "permit wren cmd /usr/local/bin/backup" "$(sed -n 3p <<<"$out")"
 
+# ---------- pure-ftpd.conf ----------
+cat >"$T/pf.conf" <<'EOF'
+# Pure-FTPd
+ChrootEveryone              no
+NoAnonymous                 no
+MinUID                      0
+AllowUserFXP                yes
+Umask                       000:000
+MaxClientsNumber            20
+AntiWarez                   no
+EOF
+out=$(pureftpd_conf_stream "$T/pf.conf")
+g() { awk -v k="$1" '$1 == k { print $2 }' <<<"$out"; }
+eq "pure-ftpd ChrootEveryone" yes "$(g ChrootEveryone)"
+eq "pure-ftpd NoAnonymous" yes "$(g NoAnonymous)"
+eq "pure-ftpd MinUID raised" 1000 "$(g MinUID)"
+eq "pure-ftpd AllowUserFXP" no "$(g AllowUserFXP)"
+eq "pure-ftpd Umask" 133:022 "$(g Umask)"
+eq "pure-ftpd other line kept" 20 "$(g MaxClientsNumber)"
+eq "pure-ftpd missing keys added" "yes yes no" "$(g ProhibitDotFilesWrite) $(g CustomerProof) $(g AllowAnonymousFXP)"
+eq "pure-ftpd comment kept" "# Pure-FTPd" "$(sed -n 1p <<<"$out")"
+eq "pure-ftpd anonymous kept when the README keeps it" no "$(pureftpd_conf_stream "$T/pf.conf" yes | awk '$1 == "NoAnonymous" { print $2 }')"
+printf 'Umask 177:077\nMinUID 1001\n' >"$T/pf2.conf"
+eq "pure-ftpd tighter umask and higher MinUID stay" "Umask 177:077|MinUID 1001" "$(pureftpd_conf_stream "$T/pf2.conf" | sed -n '1p;2p' | paste -sd'|')"
+eq "pure-ftpd second pass changes nothing" "$out" "$(printf '%s\n' "$out" >"$T/pf3.conf"; pureftpd_conf_stream "$T/pf3.conf")"
+
 # ---------- cupsd.conf Browsing ----------
 printf 'LogLevel warn\nbrowsing On\nListen localhost:631\n' >"$T/cupsd1"
 eq "cups Browsing replaced (any case)" $'LogLevel warn\nBrowsing No\nListen localhost:631' "$(cups_browsing_stream "$T/cupsd1" No)"

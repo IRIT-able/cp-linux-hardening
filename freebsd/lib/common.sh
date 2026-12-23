@@ -321,6 +321,26 @@ kv_eq_set() { # file key value
 
 # ---------- login.conf capability database ----------
 # logincap_get file class cap -> value of cap in that class ("" if absent; "true" for a bare boolean)
+# pure-ftpd.conf ("Key value" lines), to stdout. $1 the file, $2 "yes" when the README keeps anonymous FTP.
+# NoAnonymous yes (unless $2), ChrootEveryone, ProhibitDotFilesWrite, AntiWarez and CustomerProof yes, AllowUserFXP and
+# AllowAnonymousFXP no, MinUID at least 1000, and an Umask that lets group or others write becomes 133:022. A key no
+# active line sets is added at the end. Other lines stay as they are.
+pureftpd_conf_stream() {
+  awk -v anon="${2:-no}" '
+    BEGIN { want["ChrootEveryone"] = "yes"; want["ProhibitDotFilesWrite"] = "yes"; want["AntiWarez"] = "yes"
+            want["CustomerProof"] = "yes"; want["AllowUserFXP"] = "no"; want["AllowAnonymousFXP"] = "no"
+            if (anon != "yes") want["NoAnonymous"] = "yes"; n = split("NoAnonymous ChrootEveryone ProhibitDotFilesWrite AntiWarez CustomerProof AllowUserFXP AllowAnonymousFXP MinUID Umask", order, " ") }
+    function wr(u,   d) { if (u !~ /^[0-7][0-7][0-7]$/) return 1; d = substr(u, 2, 1) + 0; if (int(d / 2) % 2 == 0) return 1
+                          d = substr(u, 3, 1) + 0; return int(d / 2) % 2 == 0 }
+    /^[ \t]*(#|$)/ { print; next }
+    { k = $1; v = $2
+      if (k in want) { seen[k] = 1; if (tolower(v) != want[k]) { print k "    " want[k]; next } }
+      else if (k == "MinUID") { seen[k] = 1; if (v !~ /^[0-9]+$/ || v + 0 < 1000) { print "MinUID    1000"; next } }
+      else if (k == "Umask") { seen[k] = 1; split(v, um, ":"); if (wr(um[1]) || wr(um[2])) { print "Umask    133:022"; next } }
+      print }
+    END { for (i = 1; i <= n; i++) { k = order[i]; if (k in seen) continue
+            if (k in want) print k "    " want[k]; else if (k == "MinUID") print "MinUID    1000" } }' "$1"
+}
 logincap_get() {
   awk -v cls="$2" -v cap="$3" '
     # getcap(3): the FIRST occurrence of a capability in a record wins (a planted ":umask=000:" above the stock

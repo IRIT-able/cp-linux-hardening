@@ -177,6 +177,26 @@ if [[ -f /etc/ftpchroot ]]; then
   m=$(file_mode /etc/ftpchroot); (( 8#$m & 8#022 )) && fix "chmod go-w /etc/ftpchroot (was $m)" chmod go-w /etc/ftpchroot
 fi
 
+section "Pure-FTPd settings (PUREFTPD_FIX)"
+# pureftpd_conf_stream in lib/common.sh. PUREFTPD_ANONYMOUS="yes" when the README keeps anonymous FTP. The file goes
+# to root and no more than 644; pure-ftpd is restarted only when it runs.
+PF_CONF=/usr/local/etc/pure-ftpd.conf
+if [[ ! -f $PF_CONF ]]; then ok "no $PF_CONF"
+else
+  pf_mode=$(file_mode "$PF_CONF"); pf_new=$(pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}")
+  if [[ $pf_new == "$(cat "$PF_CONF")" ]] && (( (8#${pf_mode:-644} & 8#133) == 0 )); then ok "Pure-FTPd: no anonymous, chroot, no FXP, MinUID 1000, safe umask, $PF_CONF ${pf_mode}"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$PF_CONF") <(grep -Ev '^[[:space:]]*(#|$)' <<<"$pf_new") | grep -E '^[<>]' | while IFS= read -r l; do report "Pure-FTPd: $l"; done
+    pf_fix() {
+      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}" >"$PF_CONF.cp-new" && cat "$PF_CONF.cp-new" >"$PF_CONF"; rm -f "$PF_CONF.cp-new"
+      chown root "$PF_CONF"; chmod go-w,a-x "$PF_CONF"
+      service pure-ftpd status >/dev/null 2>&1 && service pure-ftpd restart >/dev/null 2>&1; return 0
+    }
+    if [[ ${PUREFTPD_FIX:-yes} == [Nn][Oo] ]]; then report "Pure-FTPd settings left (PUREFTPD_FIX=no)"
+    else fix "Pure-FTPd: $PF_CONF hardened (no anonymous unless PUREFTPD_ANONYMOUS, chroot, no FXP, MinUID 1000, umask 133:022, mode no more than 644)" pf_fix; fi
+  fi
+fi
+
 section "Network services that are not in REQUIRED_SERVICES"
 KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
        ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
