@@ -16,6 +16,8 @@ flc_set deny 4; flc_set unlock_time 900
 eq "deny set" "4" "$(flc_get deny)"
 eq "unlock set" "900" "$(flc_get unlock_time)"
 eq "commented line replaced, not appended" "1" "$(grep -c 'deny' "$FLC")"
+printf '# unlock_time = 600\nunlock_time = 120\n' >>"$FLC"; flc_set unlock_time 1800
+eq "active line after a commented one is the one changed" "1800" "$(flc_get unlock_time)"
 flc_set fail_interval 900
 eq "missing key appended" "fail_interval = 900" "$(tail -1 "$FLC")"
 PWQ=$T/pwquality.conf

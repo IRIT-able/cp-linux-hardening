@@ -70,6 +70,7 @@ PASS_DIFOK=5                     # pwquality difok: characters a new password mu
 PASS_MAXREPEAT=3                 # pwquality maxrepeat: no character more than this many times in a row (lowered only)
 LOGIN_RETRIES_MAX=3              # login.defs LOGIN_RETRIES: wrong passwords before login gives up (lowered only)
 LOCKOUT_DENY=5                   # faillock.conf deny (lowered only) with unlock_time 900; set the README's number
+LOCKOUT_UNLOCK=900               # faillock unlock_time in seconds (raised only; 0 = until an admin unlocks): "stay locked 30 minutes" = 1800
 PASS_CLASSES="yes"               # pam_pwquality ucredit/lcredit/dcredit/ocredit=-1 (at least one of each class)
 ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a snapshot first)
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf

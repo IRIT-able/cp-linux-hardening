@@ -55,15 +55,18 @@ fi
 FLC=/etc/security/faillock.conf
 if [[ -f $FLC ]]; then
   flc_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$FLC"; }
-  flc_set() { backup_file "$FLC"
-    if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
+  flc_set() { backup_file "$FLC"  # every active line (the last one counts); else the first commented one; else appended
+    if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "s/^[[:space:]]*$1[[:space:]]*=.*/$1 = $2/" "$FLC"
+    elif grep -Eq "^[[:space:]]*#[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
     else printf '%s = %s\n' "$1" "$2" >>"$FLC"; fi; }
   cur=$(flc_get deny)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= LOCKOUT_DENY )); then ok "$FLC: deny = $cur"
   else fix "$FLC: deny = $LOCKOUT_DENY (was ${cur:-unset})" flc_set deny "$LOCKOUT_DENY"; fi
+  # unlock_time: LOCKOUT_UNLOCK seconds (900 unless the README asks for longer); 0 (an admin must unlock) is kept.
+  ul=${LOCKOUT_UNLOCK:-900}; [[ $ul =~ ^[0-9]+$ ]] || ul=900
   cur=$(flc_get unlock_time)
-  if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= 900 )); then ok "$FLC: unlock_time = $cur"
-  else fix "$FLC: unlock_time = 900 (was ${cur:-unset})" flc_set unlock_time 900; fi
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= ul )); then ok "$FLC: unlock_time = $cur"
+  else fix "$FLC: unlock_time = $ul (was ${cur:-unset})" flc_set unlock_time "$ul"; fi
 fi
 # deny= on a pam_faillock.so line wins over faillock.conf: one larger than LOCKOUT_DENY is lowered.
 for f in "$CA" /etc/pam.d/common-account; do
@@ -71,6 +74,11 @@ for f in "$CA" /etc/pam.d/common-account; do
   cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^deny=/) v=substr($i,6)} END{print v}' "$f")
   [[ $cur =~ ^[0-9]+$ ]] && (( cur > LOCKOUT_DENY || cur == 0 )) &&
     fix "$f: deny=$LOCKOUT_DENY on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/deny=[0-9]+/deny=$LOCKOUT_DENY/"
+  # unlock_time= on the line wins over faillock.conf too: a shorter lock is raised to LOCKOUT_UNLOCK.
+  ul=${LOCKOUT_UNLOCK:-900}; [[ $ul =~ ^[0-9]+$ ]] || ul=900
+  cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^unlock_time=/) v=substr($i,13)} END{print v}' "$f")
+  [[ $cur =~ ^[0-9]+$ ]] && (( cur != 0 && cur < ul )) &&
+    fix "$f: unlock_time=$ul on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/unlock_time=[0-9]+/unlock_time=$ul/"
 done
 
 # ---------- null passwords ----------

@@ -84,6 +84,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
+| `LOCKOUT_DENY` / `LOCKOUT_UNLOCK` | `5` / `900` | README gives the failures before a lock, or how long accounts stay locked (seconds: "at least 30 minutes" = `1800`; only raised, `0` kept) |
 | `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
 | `SYSCTL_SYSRQ` | `"0"` | README needs the magic SysRq key (another value), or `""` to leave it |
