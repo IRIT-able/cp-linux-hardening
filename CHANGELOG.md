@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Kernel: vm.mmap_min_addr is set to 65536 (KSPP), so a kernel NULL-pointer bug cannot run code mapped at address zero.
 - Fix: files in /etc/logrotate.d and /etc/rsyslog.d that no package installed were removed as hook scripts, which took a site's own log setup with them. They are settings files: they now stay, and only a logrotate script line or an rsyslog action that runs a program from no package is commented out. On FreeBSD a newsyslog.conf.d file that runs such a program now loses only those lines, not the whole file.
 - Forensics: new solvers for an IP or account in a rotated, compressed log (night-time lines first when asked), the oldest Received header of a saved email, the host a git alias sends to, the program rsyslog hands messages to (omprog or ^/path), a login-banner script from no package (update-motd.d), a saved Remmina connection's server, the host a menu entry (.desktop) sends a file to, a network document in LibreOffice's recent list, a program xrdp's session scripts start, and a PolicyKit .pkla that grants every action to every user. A zero-padded EXAMPLE ("0000") now gives the answer's width.
 - sudo: a rule that gives logrotate, tcpdump, nohup, install, cpio, 7z or unzip to every user or to a non-admin group is now treated as a root shell escape like the others (logrotate and tcpdump -z run commands as root; the rest write any file).

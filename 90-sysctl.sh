@@ -98,6 +98,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
   want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
+  want vm.mmap_min_addr 65536 "$K (KSPP: no mapping page zero, so a kernel NULL dereference cannot run user code)" explicit
   want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
   want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit
   want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
