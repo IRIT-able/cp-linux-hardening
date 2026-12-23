@@ -49,17 +49,18 @@ Describe 'Software the README requires or forbids' {
         $W.Uninstalled | Should -BeNullOrEmpty
     }
     It 'protects a required program whose name contains a wildcard character (W-S5, W-R2)' {
-        Assert-Known 'F-WIN-REQWILD' 'Test-Required uses -like, so [ ] * ? in a RequiredApps entry are wildcards, not text' {
-            Add-FakeProgram 'Wireshark [Portable]'
-            $Cfg.RequiredApps = @('Wireshark [Portable]')
-            Test-Required 'Wireshark [Portable]' | Should -BeTrue
-        }
+        Add-FakeProgram 'Wireshark [Portable]'
+        $Cfg.RequiredApps = @('Wireshark [Portable]')
+        Test-Required 'Wireshark [Portable]' | Should -BeTrue
+        $Cfg.RequiredApps = @('Tool*')
+        Test-Required 'Toolbox Pro' | Should -BeFalse -Because 'a * in a required name is the character, not "anything"'
+        $Cfg.RemoveSoftware = @('Game?')
+        Test-RemoveListed 'Games Hub' | Should -BeFalse
+        Test-RemoveListed 'Game? Deluxe' | Should -BeTrue
     }
     It 'does not treat ordinary business software as prohibited (<Name>)' -ForEach @(
         @{ Name = 'Hydraulic Calculator Pro' }, @{ Name = 'Steamship Billing Suite' }, @{ Name = 'Concatenate Studio' }, @{ Name = 'Burpee Tracker' }) {
-        Assert-Known 'F-WIN-SWFP' 'unanchored substrings in the prohibited-software pattern (hydra, steam, ncat, burp) match business software' {
-            Get-ProgramVerdict $Name | Should -Not -Be 'REMOVE'
-        }
+        Get-ProgramVerdict $Name | Should -Not -Be 'REMOVE'
     }
     It 'flags every well-known prohibited tool (<Name>)' -ForEach (@(
         'Wireshark', 'Npcap', 'Nmap', 'Zenmap', 'uTorrent', 'qBittorrent', 'Tor Browser', 'CCleaner', 'TeamViewer', 'AnyDesk', 'TightVNC', 'RealVNC', 'Steam', 'Epic Games Launcher',

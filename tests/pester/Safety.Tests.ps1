@@ -70,11 +70,9 @@ Describe 'README contract: accounts' {
         $W.Calls | Where-Object { $_ -match '^Remove-LocalUser' } | Should -BeNullOrEmpty
     }
     It 'the built-in Administrator stays enabled when the README lists it as an authorized administrator (W-S1)' {
-        Assert-Known 'F-WIN-ADMINDIS' 'Invoke-UserAudit disables every built-in account except the current user, even one the README lists' {
-            $Cfg.Admins = @('alice', 'Administrator')
-            Invoke-UserAudit $Cfg.Admins $Cfg.Users
-            $W.Users['Administrator'].Enabled | Should -BeTrue -Because 'the README says Administrator is an authorized administrator'
-        }
+        $Cfg.Admins = @('alice', 'Administrator')
+        Invoke-UserAudit $Cfg.Admins $Cfg.Users
+        $W.Users['Administrator'].Enabled | Should -BeTrue -Because 'the README says Administrator is an authorized administrator'
     }
     It 'running twice changes nothing the second time (W-I1)' {
         Invoke-UserAudit $Cfg.Admins $Cfg.Users

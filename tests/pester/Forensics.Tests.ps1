@@ -154,10 +154,8 @@ Describe 'Get-AutoAnswer: hash and decode questions' {
         Get-AutoAnswer (Get-QuestionText $q) | Should -Be $want
     }
     It 'reads a Windows 8.3 short path (RUNNER~1, PROGRA~1) as a path, not as ~user/path (W-R2)' {
-        Assert-Known 'F-WIN-83PATH' 'Resolve-QuestionPath tests the ~user/path form first, so C:\Users\RUNNER~1\x.txt becomes C:\Users\1\x.txt; found because the existing Test-AuditPreview.ps1 fails on a CI runner whose TEMP is a short path' {
-            Resolve-QuestionPath 'What is the SHA-256 hash of C:\Users\RUNNER~1\AppData\Local\Temp\cp-fq\r.txt ?' | Should -Be 'C:\Users\RUNNER~1\AppData\Local\Temp\cp-fq\r.txt'
-            Resolve-QuestionPath 'What is the SHA-256 hash of C:\PROGRA~1\Vendor\f.txt ?' | Should -Be 'C:\PROGRA~1\Vendor\f.txt'
-        }
+        Resolve-QuestionPath 'What is the SHA-256 hash of C:\Users\RUNNER~1\AppData\Local\Temp\cp-fq\r.txt ?' | Should -Be 'C:\Users\RUNNER~1\AppData\Local\Temp\cp-fq\r.txt'
+        Resolve-QuestionPath 'What is the SHA-256 hash of C:\PROGRA~1\Vendor\f.txt ?' | Should -Be 'C:\PROGRA~1\Vendor\f.txt'
     }
     It 'still reads the ~user/path form the README uses' {
         (Resolve-QuestionPath 'What is the hash of ~alice/Documents/a.txt ?') | Should -Be (Join-Path "$env:SystemDrive\Users\alice" 'Documents\a.txt')
