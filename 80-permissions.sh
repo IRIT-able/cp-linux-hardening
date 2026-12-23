@@ -116,11 +116,16 @@ while IFS= read -r f; do
   esac
 done < <(find /etc /home /opt /srv /var /usr/local -xdev \( -nouser -o -nogroup \) -print -prune 2>/dev/null | head -40)
 
-section "Home directories (report only)"
+# A home directory others can read, enter or write: CIS and the practice images want 750 or stricter. Only the
+# group-write and "other" bits are removed, so a stricter mode (700) stays. Option HOME_PERM_FIX.
+section "Home directories"
 for h in /home/*; do
-  [[ -d $h ]] || continue
+  [[ -d $h && ! -L $h ]] || continue
   u=$(basename "$h"); own=$(stat -c %U "$h"); m=$(stat -c %a "$h")
   [[ $own == "$u" || $own == root || $own == UNKNOWN ]] || report "$h is owned by $own"
-  (( 8#$m & 8#002 )) && report "$h is world-writable ($m)"
+  (( 8#$m & 8#027 )) || continue
+  if [[ ${HOME_PERM_FIX,,} == no ]]; then report "$h is mode $m (others can get in; 750 or stricter expected)"
+  elif ! is_apply; then would "chmod g-w,o-rwx $h (was $m)"
+  else fix "chmod g-w,o-rwx $h (was $m)" chmod g-w,o-rwx "$h"; fi
 done
 cp_done
