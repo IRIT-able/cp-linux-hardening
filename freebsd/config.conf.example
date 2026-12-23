@@ -144,6 +144,9 @@ PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, displa
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE, runs as redis
+REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
+REDIS_PW_MIN=16                  # shortest Redis password kept
 MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless the README says remote access
 CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
 CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)

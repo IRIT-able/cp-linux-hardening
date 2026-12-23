@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD Redis (REDIS_HARDEN, REDIS_PASSWORD, REDIS_PW_MIN): loopback bind, protected-mode, a password of 16+ characters (generated and saved when none is given), no DEBUG/MODULE commands, redis_user=redis, config 640 root:redis; restart, PING check, rollback. Shared helpers in lib/common.sh.
 - Python .pth files from no package that run code at start-up removed (HOOK_FIX; Linux and FreeBSD). Forensics: SASL sign-in after failures, alias piped to a program, folders named before a full stop, examples with spaced digit groups, a doctored tool not named in the question.
 - PASS_DIFOK (pwquality difok, raised only) and LOCKOUT_DENY (faillock.conf deny lowered only, unlock_time 900, deny= on pam_faillock lines) for README password policies.
 - Forensics: DNS tunnelling domain from query logs, host a shell history uploaded to, port named in a mail attachment, address an unpackaged BIND zone sends a name to, last part of a history address whose title matches.

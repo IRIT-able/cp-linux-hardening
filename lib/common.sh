@@ -300,6 +300,32 @@ sudo_drop_default_stream() {
 # start executes those lines; stock .pth files only add paths or import a package's own hook).
 pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
 
+# Redis (110-apps-desktop.sh on Linux and FreeBSD). redis_conf_get FILE KEY: the last active value (quotes removed).
+redis_conf_get() { awk -v k="$2" '$0 !~ /^[ \t]*#/ && tolower($1) == k { $1 = ""; sub(/^[ \t]+/, ""); v = $0 } END { gsub(/^"|"$/, "", v); print v }' "$1" 2>/dev/null; }
+# redis_conf_set_stream FILE KEY VALUE: the first active KEY line becomes "KEY VALUE", later ones are dropped; the
+# line is appended when there is none.
+redis_conf_set_stream() {
+  awk -v k="$2" -v v="$3" '
+    $0 !~ /^[ \t]*#/ && tolower($1) == k { if (!done) print k " " v; done = 1; next } { print }
+    END { if (!done) print k " " v }' "$1"
+}
+# redis_todo FILE MINLEN: "key<TAB>value<TAB>why" for each setting the README rules want changed (bind on the
+# loopback, protected-mode yes, a password of MINLEN or more, no DEBUG/MODULE commands). requirepass is left to the
+# caller ("" value = generate one).
+redis_todo() {
+  local f=$1 min=$2 v
+  v=$(redis_conf_get "$f" bind)
+  if [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); then
+    printf 'bind\t127.0.0.1 -::1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
+  fi
+  [[ $(redis_conf_get "$f" protected-mode) == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
+  v=$(redis_conf_get "$f" requirepass); (( ${#v} < min )) && printf 'requirepass\t\tpassword %s\n' "$([[ -z $v ]] && echo unset || echo "shorter than $min")"
+  for k in enable-debug-command enable-module-command; do
+    v=$(redis_conf_get "$f" "$k"); [[ -n $v && $v != no ]] && printf '%s\tno\t%s is %s\n' "$k" "$k" "$v"
+  done
+  return 0
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
