@@ -89,6 +89,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 | `AdDescription` | A domain account description that contains a password (the description is cleared) |
+| `AdProfilePath` | A domain account whose roaming profile or home folder is a share on another computer (an IP address, or a server outside the domain): the path is cleared and the old value logged |
 | `TimeProvider` | A Windows Time provider DLL that is not the Windows time DLL (the provider is removed) |
 | `DsrmLogon` | The Directory Services Restore Mode administrator can sign in over the network (turned off) |
 | `DnsBlockList` | The DNS global query block list is off (turned on) |
@@ -253,6 +254,7 @@ A real question file starts with an instructions block that shows an example que
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 | `AdDescription` | A domain account description that contains a password (the description is cleared) |
+| `AdProfilePath` | A domain account whose roaming profile or home folder is a share on another computer (an IP address, or a server outside the domain): the path is cleared and the old value logged |
 | `TimeProvider` | A Windows Time provider DLL that is not the Windows time DLL (the provider is removed) |
 | `DsrmLogon` | The Directory Services Restore Mode administrator can sign in over the network (turned off) |
 | `DnsBlockList` | The DNS global query block list is off (turned on) |

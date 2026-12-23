@@ -343,16 +343,36 @@ Get-LocalGroup | ForEach-Object {
 }
 W 'Shares:'
 Get-SmbShare | ForEach-Object { W ("  {0,-14} {1,-30} {2}" -f $_.Name, $_.Path, ((Get-SmbShareAccess -Name $_.Name | ForEach-Object { "$($_.AccountName)=$($_.AccessRight)" }) -join '; ')) }
+# A script that a task, Run key or service starts from outside Windows is printed (up to 40 lines of a file up to 16 KB):
+# questions ask what it does ("on which port does it listen", "which host does it contact"). -EncodedCommand is decoded.
+function Get-StartedScripts([string]$CommandLine) {
+    foreach ($m in [regex]::Matches($CommandLine, '(?i)(?:"([^"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py))"|([A-Za-z]:\\[^\s"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py)))')) {
+        $f = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        if ($f -notmatch '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|Bluefire)\\') { $f }
+    }
+}
+function Show-StartedScript([string]$CommandLine) {
+    if ($CommandLine -match '(?i)-e(nc(odedcommand)?)?\s+([A-Za-z0-9+/=]{16,})') {
+        try { W "      encoded command: $([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($matches[3])))" } catch { } }
+    foreach ($f in @(Get-StartedScripts $CommandLine) | Select-Object -Unique) {
+        $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        if (-not $i) { W "      script $f (not found)"; continue }
+        if ($i.Length -gt 16KB) { W "      script $f ($($i.Length) bytes, too long to print)"; continue }
+        W "      script $f ($($i.Length) bytes):"
+        foreach ($l in @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue) | Select-Object -First 40) { W "        $l" }
+    }
+}
 W 'Scheduled tasks outside \Microsoft\:'
 Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object {
     # Questions ask "runs as SYSTEM at every logon": show who it runs as and what starts it.
     $trig = ($_.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace '^MSFT_Task|Trigger$', '' }) -join ','
     W "  $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)   [runs as $($_.Principal.UserId) $($_.Principal.RunLevel); trigger $trig]"
+    foreach ($a in @($_.Actions)) { Show-StartedScript "$($a.Execute) $($a.Arguments)" }
 }
 W 'Run keys:'
 foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
-    (Get-ItemProperty $k).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W "  $($_.Name) = $($_.Value)" }
+    (Get-ItemProperty $k).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W "  $($_.Name) = $($_.Value)"; Show-StartedScript "$($_.Value)" }
 }
 # Questions ask for "the script in the all-users Startup folder" and "the name of the WMI event filter".
 W 'Startup folders (all users and each user):'
@@ -380,7 +400,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
     $d = Get-ADDomain
     W "DOMAIN $($d.DNSRoot) ($($d.NetBIOSName))  level $($d.DomainMode)"
     W 'Domain users (name, enabled, last logon, password set, flags, description):'
-    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, altSecurityIdentities, info, comment |
+    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, profilePath, homeDirectory, altSecurityIdentities, info, comment |
         Sort-Object SamAccountName | ForEach-Object {
             $u = $_.userAccountControl; $fl = @()
             if ($u -band 0x400000) { $fl += 'NO-PREAUTH (AS-REP roastable)' }; if ($u -band 0x20) { $fl += 'PASSWORD-NOT-REQUIRED' }
@@ -390,6 +410,9 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
             if ($_.adminCount -eq 1) { $fl += 'adminCount=1' }
             W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, ($fl -join ' '), $_.Description)
             if ($_.scriptPath) { W "      logon script: $($_.scriptPath)" }
+            # a roaming profile or home folder on another computer receives the user's sign-in there
+            if ($_.profilePath) { W "      roaming profile: $($_.profilePath)" }
+            if ($_.homeDirectory) { W "      home folder: $($_.homeDirectory)" }
             foreach ($m in @($_.altSecurityIdentities)) { if ($m) { W "      certificate mapping (altSecurityIdentities): $m" } }
             if ($_.info) { W "      notes (info): $($_.info)" }
             if ($_.comment) { W "      comment: $($_.comment)" }

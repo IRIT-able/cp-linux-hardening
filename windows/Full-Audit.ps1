@@ -33,7 +33,17 @@ $t0 = Get-Date
 # ------------------------------------------------------------------------------------------------
 Sec 'ACCOUNTS'
 if ($IsDC -and (Get-Command Get-ADUser)) {
-    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo', altSecurityIdentities, info, comment
+    # A UNC path to an IP address, or to a server that is neither this one nor in this domain
+    function Test-ForeignUncPath([string]$Path, [string]$Me = $env:COMPUTERNAME, [string]$Domain = $env:USERDNSDOMAIN) {
+        if ($Path -notmatch '^\\\\([^\\]+)\\') { return $false }
+        $h = $matches[1].ToLower()
+        if ($h -match '^\d{1,3}(\.\d{1,3}){3}$' -or $h -match '^\[?[0-9a-f]*:[0-9a-f:]*\]?$') { return $true }
+        $short = ($h -split '\.')[0]
+        if ($short -eq "$Me".ToLower() -or $h -eq 'localhost') { return $false }
+        if ($h -like '*.*') { return -not ($Domain -and $h.EndsWith(".$("$Domain".ToLower())")) }
+        $false   # a short name: a computer of this network
+    }
+    $users = Get-ADUser -Filter * -Properties ProfilePath, HomeDirectory, Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo', altSecurityIdentities, info, comment
     T ($users | Select-Object SamAccountName, Enabled, PasswordLastSet, LastLogonDate, whenCreated, AdminCount, Description)
     Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { F "Resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
     foreach ($u in $users) {
@@ -57,6 +67,11 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
         if ($u.CannotChangePassword) { F "$n : user cannot change password" }
         if ($u.Description -match 'pass|pwd|key|secret|temp|\d{4,}') { F "$n : description '$($u.Description)'" }
         if ($u.ScriptPath) { W "  $n logon script: $($u.ScriptPath)" }
+        foreach ($pp in @(@('roaming profile', $u.ProfilePath), @('home folder', $u.HomeDirectory))) {
+            if (-not $pp[1]) { continue }
+            W "  $n $($pp[0]): $($pp[1])"
+            if (Test-ForeignUncPath $pp[1]) { F "$n : $($pp[0]) on another computer: $($pp[1]) (every sign-in connects there)" }
+        }
         if ($u.LockedOut) { W "  $n is locked out" }
     }
     Sec 'AD GROUPS (every group with members, nested shown)'
@@ -86,6 +101,15 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
     W "  Domain password policy: min $($pol.MinPasswordLength) complex $($pol.ComplexityEnabled) history $($pol.PasswordHistoryCount) max $($pol.MaxPasswordAge) min-age $($pol.MinPasswordAge) lockout $($pol.LockoutThreshold)/$($pol.LockoutDuration)/$($pol.LockoutObservationWindow) reversible $($pol.ReversibleEncryptionEnabled)"
     if ($pol.MinPasswordLength -lt 10 -or -not $pol.ComplexityEnabled -or $pol.ReversibleEncryptionEnabled -or $pol.LockoutThreshold -eq 0 -or $pol.PasswordHistoryCount -lt 5) { F 'Weak domain password/lockout policy' }
     Get-ADFineGrainedPasswordPolicy -Filter * | ForEach-Object { F "Fine-grained policy $($_.Name): min $($_.MinPasswordLength) complex $($_.ComplexityEnabled) applies to $($_.AppliesTo -join '; ')" }
+    # Windows' own grants: Print Operators create and delete printer objects, Account Operators create and delete users,
+    # groups, computers and inetOrgPerson objects (who is IN Account Operators is the README question, listed elsewhere).
+    $AdClassNames = @{ 'bf967aa8-0de6-11d0-a285-00aa003049e2' = 'printQueue'; 'bf967aba-0de6-11d0-a285-00aa003049e2' = 'user'
+                       'bf967a9c-0de6-11d0-a285-00aa003049e2' = 'group'; 'bf967a86-0de6-11d0-a285-00aa003049e2' = 'computer'; '4828cc14-1437-45bc-9b07-ad6f015e5f28' = 'inetOrgPerson' }
+    function Test-StockAdAce([string]$Who, [string]$Rights, [string]$ObjectType) {
+        if ($Rights -notmatch '^(CreateChild, DeleteChild|CreateChild|DeleteChild)$') { return $false }
+        $c = $AdClassNames[$ObjectType]
+        ($Who -match '\\Print Operators$' -and $c -eq 'printQueue') -or ($Who -match '\\Account Operators$' -and $c -in 'user', 'group', 'computer', 'inetOrgPerson')
+    }
     # Who can DCSync / control the domain object and AdminSDHolder
     Import-Module ActiveDirectory
     $okRe = 'Domain Admins|Enterprise Admins|Administrators|Domain Controllers|ENTERPRISE DOMAIN CONTROLLERS|SYSTEM|Enterprise Read-only Domain Controllers|Read-only Domain Controllers|Key Admins|Enterprise Key Admins|Cert Publishers|Exchange|Account Operators|Pre-Windows 2000|Authenticated Users|Everyone|ENTERPRISE DOMAIN|Terminal Server License|Windows Authorization|RAS and IAS|CREATOR OWNER|SELF|Principal Self|BUILTIN\\Administrators|Incoming Forest|Cloneable'
@@ -96,7 +120,8 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
             $who = "$($a.IdentityReference)"; if ($who -match $okRe) { continue }
             $r = "$($a.ActiveDirectoryRights)"; $ot = "$($a.ObjectType)"
             if ($repl.ContainsKey($ot)) { F "$obj : $who has $($repl[$ot]) (DCSync)"; continue }
-            if ($r -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|WriteProperty|ExtendedRight|CreateChild') { F "$obj : $who has $r $(if ($ot -ne '00000000-0000-0000-0000-000000000000') { $ot })" }
+            if (Test-StockAdAce $who $r $ot) { continue }
+            if ($r -match 'GenericAll|GenericWrite|WriteDacl|WriteOwner|WriteProperty|ExtendedRight|CreateChild') { F "$obj : $who has $r $(if ($ot -ne '00000000-0000-0000-0000-000000000000') { if ($AdClassNames[$ot]) { "$($AdClassNames[$ot]) objects ($ot)" } else { $ot } })" }
         }
     }
     Sec 'GROUP POLICY'
@@ -174,6 +199,8 @@ Chk $lsa DisableDomainCreds { param($v) $true } 'Disable stored domain creds (in
 Chk $lsa SCENoApplyLegacyAuditPolicy 1 'Advanced audit policy overrides legacy'
 Chk $lsa RestrictRemoteSAM { param($v) $IsDC -or "$v" -eq 'O:BAG:BAD:(A;;RC;;;BA)' } 'Restrict remote SAM calls to administrators (member/workstation)'
 Chk 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' DisableServerHeader { param($v) "$v" -in '1', '2' } 'HTTP.sys sends no Server header'
+Chk 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Folder\Hidden\SHOWALL' CheckedValue 1 'File Explorer can show hidden files (SHOWALL CheckedValue)'
+foreach ($lg in 'Security', 'System', 'Application') { Chk "HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\$lg" RestrictGuestAccess { param($v) "$v" -in '', '1' } "Guests cannot read the $lg log" }
 foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue) {
     $c = (Get-ItemProperty $k.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
     if ($c -and "$c".Trim() -notmatch '(?i)^(customScript\.cmd|not used)$') { F "Service $($k.PSChildName) runs a command when it fails: $c" } }

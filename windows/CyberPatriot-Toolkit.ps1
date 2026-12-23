@@ -185,10 +185,31 @@ function Wait-Wmi {
 }
 
 # Edits one section of the local security policy: [System Access] (password/lockout/guest/anon) or [Privilege Rights].
+# Security-option registry values (as secedit writes them) with their safe value and a test for "weakened".
+$SecRegSafe = @{
+    'MACHINE\System\CurrentControlSet\Services\LanmanWorkstation\Parameters\EnablePlainTextPassword' = @('0', { param($v) $v -ne '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\NoLMHash'                                            = @('1', { param($v) $v -ne '1' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel'                                = @('5', { param($v) [int]$v -lt 3 })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous'                                   = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM'                                = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\EveryoneIncludesAnonymous'                           = @('0', { param($v) $v -ne '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature'      = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanWorkstation\Parameters\RequireSecuritySignature' = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RestrictNullSessAccess'        = @('1', { param($v) $v -eq '0' })
+    'MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA'                     = @('1', { param($v) $v -eq '0' })
+}
 function Set-SecPolicy([hashtable]$Settings, $Section = 'System Access') {
     $inf = Join-Path $env:TEMP 'cp-secpol.inf'; $sdb = Join-Path $env:TEMP 'cp-secpol.sdb'
     secedit /export /cfg $inf /areas SECURITYPOLICY USER_RIGHTS /quiet | Out-Null
     $lines = [Collections.Generic.List[string]](Get-Content $inf)
+    # The export carries the security options' registry values too; a weakened one there (planted with secedit) would be
+    # written back over the toolkit's registry setting by this import, so those lines get their safe value first.
+    for ($j = 0; $j -lt $lines.Count; $j++) {
+        if ($lines[$j] -match '^(MACHINE\\[^=]+?)\s*=\s*(\d+),(.*)$' -and $SecRegSafe.ContainsKey($matches[1])) {
+            $safe = $SecRegSafe[$matches[1]]
+            if (& $safe[1] $matches[3]) { $lines[$j] = "$($matches[1])=$($matches[2]),$($safe[0])" }
+        }
+    }
     $at = $lines.IndexOf("[$Section]")
     if ($at -lt 0) { $lines.Add("[$Section]"); $at = $lines.Count - 1 }
     foreach ($k in $Settings.Keys) {
@@ -458,6 +479,10 @@ function Set-SecurityOptions {
         @($srv, 'SMB1', 0, 'SMBv1 server off'),
         @($wks, 'RequireSecuritySignature', 1, 'SMB client: always sign'),
         @($wks, 'EnablePlainTextPassword', 0, 'No unencrypted passwords to SMB servers'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Folder\Hidden\SHOWALL', 'CheckedValue', 1, 'File Explorer can show hidden files again (SHOWALL)'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Security', 'RestrictGuestAccess', 1, 'Guests cannot read the Security log'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\System', 'RestrictGuestAccess', 1, 'Guests cannot read the System log'),
+        @('HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application', 'RestrictGuestAccess', 1, 'Guests cannot read the Application log'),
         @($wks, 'AllowInsecureGuestAuth', 0, 'SMB client: insecure guest logons blocked'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation', 'AllowInsecureGuestAuth', 0, 'SMB client policy: insecure guest logons blocked'),
         @($sys, 'EnableLUA', 1, 'UAC on'),
@@ -717,6 +742,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows\\Installer$', '^AlwaysInstallElevated$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^(AllowUnencryptedTraffic|AllowBasic)$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
+        # each Remote Desktop session's temporary folder kept after sign-out, or shared between sessions
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^(DeleteTempDirsOnExit|PerSessionTempDir)$', 'eq', 0, 1),
         # Shadow 2 / 4: take over or watch someone's Remote Desktop session without asking them; 1 / 3 ask first
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 2, 1),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 4, 3),
@@ -756,6 +783,10 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Associations$' -and $e.Name -match '(?i)^LowRiskFileTypes$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)\.(exe|bat|cmd|com|ps1|vbs|js|scr|msi|hta)\b') {
             $e   # programs and scripts treated as low-risk downloads: no warning before they run (no safe value: absent is the default)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\PowerShell$' -and $e.Name -match '(?i)^ExecutionPolicy$' -and
+                [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)^(Unrestricted|Bypass)$') {
+            $e   # every script runs unchecked (removed: the toolkit's own execution policy then applies)
         }
         elseif ('Security' -in $Area -and $null -ne $dw) {
             foreach ($r in $security) {
@@ -2040,6 +2071,9 @@ function Test-CpConfig {
 # ==============================================================================
 # 21. Groups the README asks for
 # ==============================================================================
+# Built-in groups whose members the README names exactly (never Administrators, Users or Guests), and on a DC the domain's
+# Group Policy Creator Owners (RID 520).
+function Test-ReadmeExactGroup([string]$Sid) { $Sid -match '^S-1-5-32-(555|551|580|562|573|578|556|547|548|549|550)$' -or $Sid -match '^S-1-5-21-[\d-]+-520$' }
 function Set-ReadmeGroups {
     if ($IsDC) {
         # Domain controller: README groups are domain security groups (global, as dsa.msc creates them)
@@ -2055,6 +2089,14 @@ function Set-ReadmeGroups {
                 if ($m -in $have) { Say "  [=] $m already in $g" DarkGreen; continue }
                 try { Add-ADGroupMember $ad -Members $m -ErrorAction Stop; Ok "Added $m to domain group $g" } catch { Warn "Could not add $m to $g (does the account exist?): $($_.Exception.Message)" }
             }
+            # As on a member server: a built-in group (Remote Management Users, Backup Operators...) or Group Policy Creator Owners
+            # in the config is the README's exact list, so anyone else leaves it.
+            if (Test-ReadmeExactGroup "$($ad.SID)") {
+                foreach ($x in @($have | Where-Object { $_ -and $_ -notin @($Cfg.Groups[$g]) })) {
+                    try { Remove-ADGroupMember $ad -Members $x -Confirm:$false -ErrorAction Stop; Ok "Removed $x from $g (the README lists who may be in it)" }
+                    catch { Warn "Could not remove $x from $g : $($_.Exception.Message)" }
+                }
+            }
         }
         return
     }
@@ -2065,7 +2107,7 @@ function Set-ReadmeGroups {
         $lg = Get-LocalGroup -Name $g -ErrorAction SilentlyContinue
         # (Remote Desktop Users, Backup Operators, Remote Management Users, DCOM Users, Event Log Readers, Hyper-V Admins,
         #  Network Configuration Operators, Power Users, Account/Server/Print Operators; never Administrators, Users or Guests)
-        if ($lg -and "$($lg.SID)" -match '^S-1-5-32-(555|551|580|562|573|578|556|547|548|549|550)$') {
+        if ($lg -and (Test-ReadmeExactGroup "$($lg.SID)")) {
             foreach ($x in @($have | Where-Object { $_ -notin @($Cfg.Groups[$g]) })) {
                 net localgroup "$g" "$x" /delete 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "Removed $x from $g (the README lists who may be in it)" } else { Warn "Could not remove $x from $g" }

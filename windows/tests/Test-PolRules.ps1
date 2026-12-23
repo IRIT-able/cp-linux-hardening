@@ -10,6 +10,8 @@ foreach ($n in 'Read-PolFile', 'Get-BadPolEntries') {
 $u = [Text.Encoding]::Unicode
 function E($k, $n, [int]$v) { $d = [BitConverter]::GetBytes([uint32]$v)
     [byte[]]($u.GetBytes("[$k`0;$n`0;") + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + $d + $u.GetBytes(']')) }
+function S($k, $n, [string]$v) { $d = $u.GetBytes("$v`0")
+    [byte[]]($u.GetBytes("[$k`0;$n`0;") + [BitConverter]::GetBytes([uint32]1) + $u.GetBytes(';') + [BitConverter]::GetBytes([uint32]$d.Length) + $u.GetBytes(';') + $d + $u.GetBytes(']')) }
 $ts = 'Software\Policies\Microsoft\Windows NT\Terminal Services'
 $pol = Join-Path ([IO.Path]::GetTempPath()) "cp-polrules-$PID.pol"
 try {
@@ -18,11 +20,14 @@ try {
         @{ e = (E $ts 'Shadow' 1); want = '' }, @{ e = (E $ts 'Shadow' 3); want = '' },
         @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 1); want = 'HideZoneInfoOnProperties=0' },
         @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 0); want = '' },
-        @{ e = (E 'Software\Policies\Microsoft\Windows\LanmanWorkstation' 'AllowInsecureGuestAuth' 1); want = 'AllowInsecureGuestAuth=0' })
+        @{ e = (E 'Software\Policies\Microsoft\Windows\LanmanWorkstation' 'AllowInsecureGuestAuth' 1); want = 'AllowInsecureGuestAuth=0' },
+        @{ e = (E $ts 'DeleteTempDirsOnExit' 0); want = 'DeleteTempDirsOnExit=1' }, @{ e = (E $ts 'DeleteTempDirsOnExit' 1); want = '' },
+        @{ e = (S 'Software\Policies\Microsoft\Windows\PowerShell' 'ExecutionPolicy' 'Unrestricted'); want = 'ExecutionPolicy=' },
+        @{ e = (S 'Software\Policies\Microsoft\Windows\PowerShell' 'ExecutionPolicy' 'RemoteSigned'); want = '' })
     foreach ($c in $cases) {
         [IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + $c.e))
         $got = (@(Get-BadPolEntries 'Security' $pol) | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ','
         if ($got -ne $c.want) { throw "policy rules: expected '$($c.want)', got '$got'" }
     }
-    'Registry.pol security rules: Shadow without consent, hidden zone information and insecure guest logons found; safe values left'
+    'Registry.pol security rules: Shadow without consent, hidden zone information, insecure guest logons, kept RDP temp folders and a forced Unrestricted execution policy found; safe values left'
 } finally { Remove-Item -LiteralPath $pol -Force -ErrorAction SilentlyContinue }
