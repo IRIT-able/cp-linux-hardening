@@ -719,6 +719,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^EnableLUA$', 'eq', 0, 1),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),
+        # where a downloaded file came from is hidden on its Properties page
+        @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^HideZoneInfoOnProperties$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\System$', '^EnableSmartScreen$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1),
         # Point and Print without a warning or elevation (PrintNightmare), and drivers any user may install
@@ -1089,7 +1091,9 @@ $SuspectName = 'pass(word|wd)?s?|cred|secret|hack|crack|keygen|backdoor|payload|
 
 # Auto mode deletes media + files named like hacking tools (never inside AppData); everything else is only listed.
 $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john|ophcrack|\bcain\b|hydra|aircrack|metasploit|burp|nessus|keygen|crack|backdoor|payload|exploit|\.torrent$' +
-    '|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|\bhfs\b|winpeas|seatbelt|kerbrute|chisel|ngrok'
+    '|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|\bhfs\b|winpeas|seatbelt|kerbrute|chisel|ngrok' +
+    # NirSoft-style password recovery tools (mail, browser, network, Wi-Fi passwords): password-cracking tools to a README
+    '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.

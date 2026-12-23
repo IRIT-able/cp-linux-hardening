@@ -851,6 +851,9 @@ function Get-ExtraDefaultProfile($Root) {
             [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\$rk"; Name = $v.Name; Value = "$($v.Value)"; Kind = 'run' }
         }
     }
+    # the legacy Load and Run values start a program at every sign-in (Windows sets none)
+    $lw = Get-ItemProperty "$Root\Software\Microsoft\Windows NT\CurrentVersion\Windows" -ErrorAction SilentlyContinue
+    foreach ($n in 'Load', 'Run') { if ("$($lw.$n)".Trim()) { [pscustomobject]@{ Key = 'Software\Microsoft\Windows NT\CurrentVersion\Windows'; Name = $n; Value = "$($lw.$n)"; Kind = 'run' } } }
     # a script in every Command Prompt a new account opens (Windows sets none)
     $ca = (Get-ItemProperty "$Root\Software\Microsoft\Command Processor" -ErrorAction SilentlyContinue).AutoRun
     if ($ca) { [pscustomobject]@{ Key = 'Software\Microsoft\Command Processor'; Name = 'AutoRun'; Value = "$ca"; Kind = 'run' } }
