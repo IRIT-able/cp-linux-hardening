@@ -157,6 +157,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
 | `JOURNALD_FIX` | `"yes"` | journald.conf or a drop-in with `Storage=none` goes to `persistent`; `"no"` if the README wants the journal off |
+| `COCKPIT_FIX` | `"yes"` | Cockpit: AllowUnencrypted and LoginTo false, Origins, ProtocolHeader and ForwardedForHeader commented out, IdleTimeout 0 or above COCKPIT_IDLE lowered, cockpit.socket drop-in ports other than 9090 commented out |
+| `COCKPIT_PROXY` | `"no"` | `"yes"` when the README says Cockpit sits behind a proxy that sets the forwarded headers |
+| `COCKPIT_IDLE` | `15` | the README's idle logout limit in minutes |
 | `NSD_FIX` | `"yes"` | nsd: `username: root` back to nsd, hide-version, hide-identity and refuse-any `yes` (added when unset), provide-xfr and allow-notify for every address with NOKEY commented out (keyed or single-address lines stay), files with a `secret:` root:nsd 640; nsd-checkconf must accept the result |
 | `MUNIN_FIX` | `"yes"` | munin-node: an allow line or cidr_allow for every address commented out (host, port and the other allow lines stay), `user root` in a plugin-conf.d `[*]` section commented out, plugins in /etc/munin/plugins from no package removed (backed up), plugin-conf.d root:munin 640; restarted and put back if it does not start |
 | `EXIM_FIX` | `"yes"` | Exim (exim4): dc_relay_nets without 0.0.0.0/0, dc_relay_domains without `*`, CFILEMODE 644, no AUTH_SERVER_ALLOW_NOTLS_PASSWORDS, no MAIN_LOG_SELECTOR -all, no SYSTEM_FILTER from no package, passwd.client 640; `exim4 -bV` must accept the result or it is put back. The internet set-up and dc_other_hostnames stay |

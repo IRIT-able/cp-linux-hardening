@@ -157,6 +157,9 @@ ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides de
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
 JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
+COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no extra Origins or trusted proxy headers, LoginTo false, idle limit, port 9090 only
+COCKPIT_PROXY="no"               # "yes" when the README puts Cockpit behind a proxy (Origins and ProtocolHeader then stay)
+COCKPIT_IDLE=15                  # minutes before Cockpit logs an idle user out (0 or a longer limit is lowered to this)
 NSD_FIX="yes"                    # nsd: username nsd, hide-version/hide-identity/refuse-any yes, no provide-xfr/allow-notify for every address without a key, key files 640
 MUNIN_FIX="yes"                  # munin-node: no allow for every address, no [*] user root, plugins from no package removed, plugin-conf.d 640
 EXIM_FIX="yes"                   # exim4: no relaying for every address or domain, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640

@@ -198,6 +198,34 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "Cockpit settings (COCKPIT_FIX)"
+# cockpit_conf_stream and cockpit_socket_stream in lib/common.sh: HTTPS only, no extra Origins or trusted proxy
+# headers (unless COCKPIT_PROXY), no LoginTo, an idle limit, no port but 9090. A pam_exec line in /etc/pam.d/cockpit
+# that runs a program from no package is handled in 100-persistence.sh with the other PAM files.
+ck_files=(); ck_sock=()
+if [[ -f /etc/cockpit/cockpit.conf ]]; then cmp -s <(cockpit_conf_stream /etc/cockpit/cockpit.conf) /etc/cockpit/cockpit.conf || ck_files+=(/etc/cockpit/cockpit.conf); fi
+for f in /etc/systemd/system/cockpit.socket.d/*.conf; do
+  [[ -f $f ]] && ! cmp -s <(cockpit_socket_stream "$f") "$f" && ck_sock+=("$f")
+done
+for f in "${ck_files[@]}" "${ck_sock[@]}"; do
+  st=cockpit_conf_stream; [[ $f == */cockpit.socket.d/* ]] && st=cockpit_socket_stream
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($st "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+    while IFS= read -r l; do report "Cockpit $f: $l"; done
+done
+if (( ${#ck_files[@]} + ${#ck_sock[@]} == 0 )); then
+  [[ -d /etc/cockpit ]] && ok "Cockpit: HTTPS only, no extra origins or trusted headers, no LoginTo, idle limit, port 9090 only"
+elif [[ ${COCKPIT_FIX:-yes} == [Nn][Oo] ]]; then report "Cockpit settings left (COCKPIT_FIX=no)"
+else
+  ck_fix() {
+    local f
+    for f in "${ck_files[@]}"; do edit_file_with "$f" cockpit_conf_stream "$f" || return 1; done
+    for f in "${ck_sock[@]}"; do edit_file_with "$f" cockpit_socket_stream "$f" || return 1; done
+    if (( ${#ck_sock[@]} )); then systemctl daemon-reload 2>/dev/null || true; systemctl try-restart cockpit.socket 2>/dev/null || true; fi
+    systemctl try-restart cockpit.service 2>/dev/null || true
+  }
+  if forensics_gate "edit the Cockpit settings"; then fix "Cockpit: ${ck_files[*]} ${ck_sock[*]}" ck_fix; fi
+fi
+
 section "nsd settings (NSD_FIX)"
 # nsd_conf_stream in lib/common.sh: its own account, no version or identity given out, no ANY answers, no zone transfer
 # or notify for every address without a key. A file holding a TSIG secret is root:nsd 640. hide-version, hide-identity

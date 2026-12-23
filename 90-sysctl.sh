@@ -119,6 +119,8 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   for k in all default; do
     want net.ipv4.conf.$k.arp_ignore 1 "ARP only for the interface's own address" explicit
     want net.ipv4.conf.$k.arp_announce 2 "ARP announces the best local address" explicit
+    # Unsolicited (gratuitous) ARP replies can rewrite this machine's neighbour table (ARP spoofing).
+    want net.ipv4.conf.$k.drop_gratuitous_arp 1 "drop gratuitous ARP" explicit
   done
   # IPv6 router advertisements (CIS 3.3.9): a host that is not told to use them takes no route or address from any
   # router on the link. SYSCTL_ACCEPT_RA="yes" when the README says the machine gets its IPv6 set-up that way.
