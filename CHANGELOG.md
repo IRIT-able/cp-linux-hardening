@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- BIND (BIND_HARDEN, BIND_ZONES_KEEP): named runs as bind, key files not readable by others, no zone transfers to any, a master zone from no package that points names at public addresses commented out; named-checkconf, restart, rollback.
 - squid (SQUID_HARDEN): http_access allow all commented out (allow localnet when that acl exists) and helper programs from no package; squid -k parse, reload, rollback. profile.d, LightDM *-script and GDM login scripts that run a program from no package (HOOK_FIX). FIREFOX_PROXY_REQUIRED and FIREFOX_BLOCK_ABOUT_CONFIG for READMEs that ask.
 - sudo (Linux and FreeBSD): a rule that gives a shell-escape program (pager, editor, interpreter, shell, find/tar ...) to ALL or to a non-admin group is commented out; a negative timestamp_timeout and visiblepw are taken out of Defaults lines (visudo-checked). Scripts in /etc/cron.hourly|daily|weekly|monthly and bash completion files from no package that start a program from no package (HOOK_FIX). fs.protected_fifos=1, net.ipv4.icmp_echo_ignore_broadcasts=1, FreeBSD net.inet.icmp.bmcastecho=0.
 - Forensics: the host a client uploaded to through squid (native log, epoch times), the program a display manager runs at login, and history sites that explain a bypass.

@@ -573,6 +573,74 @@ if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protecte
   fi
 fi
 
+section "BIND DNS server"
+# When bind9/named is installed: it runs as the bind account (OPTIONS -u bind in /etc/default/named), its key files
+# are not readable by others (640, group bind), zone transfers are not offered to everyone, and a master zone from no
+# package whose records point names at public addresses is commented out (a local server answering for an outside
+# name sends its clients elsewhere). BIND_ZONES_KEEP lists zones the README says this server serves. named-checkconf
+# checks every edit, then a restart; /etc/bind and /etc/default/named are restored if named does not come back.
+# Option BIND_HARDEN.
+BIND_UNIT=""; for u in named bind9; do systemctl cat "$u.service" >/dev/null 2>&1 && { BIND_UNIT=$u; break; }; done
+if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
+  bind_todo=()
+  DEFN=/etc/default/named; [[ -f $DEFN ]] || DEFN=/etc/default/bind9
+  if [[ -f $DEFN ]] && id bind >/dev/null 2>&1; then
+    ol=$(grep -E '^[[:space:]]*OPTIONS[[:space:]]*=' "$DEFN" | tail -1)
+    if [[ -n $ol && ! $ol =~ -u[[:space:]]+bind([[:space:]\"]|$) ]]; then report "$DEFN: named does not run as bind: $ol"; bind_todo+=("opts")
+    else ok "named runs as the bind account ($DEFN)"; fi
+  fi
+  for k in /etc/bind/*.key /etc/bind/rndc.conf; do
+    [[ -f $k ]] || continue
+    m=$(stat -c %a "$k"); (( 8#$m & 8#007 )) && { report "$k is readable by others (mode $m)"; bind_todo+=("key:$k"); }
+  done
+  for c in /etc/bind/named.conf /etc/bind/named.conf.options /etc/bind/named.conf.local; do
+    [[ -f $c ]] && grep -Eq '^[[:space:]]*allow-transfer[[:space:]]*\{[[:space:]]*any[[:space:]]*;' "$c" && { report "$c offers zone transfers to anyone"; bind_todo+=("xfer:$c"); }
+  done
+  for c in /etc/bind/named.conf.local /etc/bind/named.conf; do
+    [[ -f $c ]] || continue
+    while IFS=$'\t' read -r a b zn zt zf; do
+      [[ $zt == master || $zt == primary ]] || continue
+      in_list "$zn" "${BIND_ZONES_KEEP[@]}" && continue
+      [[ $zf == /* ]] || zf=/var/cache/bind/$zf
+      [[ -f $zf ]] || continue
+      is_pkg_file "$zf" && continue
+      pub=$(bind_zone_public "$zf" | tr '\n' ' ')
+      [[ -n $pub ]] || continue
+      report "$c: zone \"$zn\" ($zf, from no package) points names at public addresses: $pub"
+      bind_todo+=("zone:$c:$a:$b")
+    done < <(bind_zone_blocks "$c")
+  done
+  bind_apply() {
+    local bak t x f a b; bak=$(mktemp -d) || return 1
+    tar -C / -cf "$bak/etc.tar" etc/bind "${DEFN#/}" 2>/dev/null
+    for x in "$@"; do
+      case $x in
+        opts) backup_file "$DEFN"; t=$(mktemp); while IFS= read -r l; do
+                if [[ $l =~ ^[[:space:]]*OPTIONS[[:space:]]*= ]]; then bind_opts_user_fix "$l"; else printf '%s\n' "$l"; fi
+              done <"$DEFN" >"$t" && cat "$t" >"$DEFN"; rm -f "$t" ;;
+        key:*) f=${x#key:}; chgrp bind "$f" 2>/dev/null; chmod o-rwx,g-w "$f" ;;
+        xfer:*) f=${x#xfer:}; backup_file "$f"; sed -Ei 's/^([[:space:]]*allow-transfer[[:space:]]*\{)[[:space:]]*any[[:space:]]*;/\1 none;/' "$f" ;;
+      esac
+    done
+    # zones last, bottom-up per file, so earlier line numbers stay right
+    for x in $(printf '%s\n' "$@" | grep '^zone:' | sort -t: -k3,3nr); do
+      IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
+      bind_comment_range "$f" "$a" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    if command -v named-checkconf >/dev/null && ! named-checkconf >/dev/null 2>&1; then
+      echo "named-checkconf rejects the edits; restoring"; tar -C / -xf "$bak/etc.tar"; rm -rf "$bak"; return 1
+    fi
+    systemctl restart "$BIND_UNIT"; sleep 2
+    if ! systemctl is-active --quiet "$BIND_UNIT"; then
+      echo "$BIND_UNIT did not start; restoring"; tar -C / -xf "$bak/etc.tar"; systemctl restart "$BIND_UNIT"; rm -rf "$bak"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#bind_todo[@]} == 0 )); then ok "bind: runs as bind, keys private, no open transfers, no outside zones"
+  elif [[ ${BIND_HARDEN:-yes} == [Nn][Oo] ]]; then :
+  else fix "bind: ${bind_todo[*]} (named-checkconf, restart, rollback on failure)" bind_apply "${bind_todo[@]}"; fi
+fi
+
 section "squid proxy"
 # A required proxy must not let every client through ("http_access allow all") or hand requests to a program no
 # package installed (url_rewrite_program and friends see every URL). Those lines are commented out; "allow all"

@@ -429,6 +429,38 @@ sudo_drop_default_stream() {
     { print }' "$1"
 }
 
+# BIND (110-apps-desktop.sh). bind_zone_blocks FILE: "start<TAB>end<TAB>name<TAB>type<TAB>zonefile" for each active
+# zone statement (one line or many).
+bind_zone_blocks() {
+  awk '
+    function flush() { if (st) print st "\t" NR "\t" nm "\t" ty "\t" fl; st = 0 }
+    /^[ \t]*(\/\/|#)/ { next }
+    !st && /^[ \t]*zone[ \t]+"/ { st = NR; nm = $0; sub(/^[ \t]*zone[ \t]+"/, "", nm); sub(/".*/, "", nm); ty = ""; fl = ""; depth = 0 }
+    st {
+      l = $0
+      if (match(l, /type[ \t]+[a-z]+/)) { ty = substr(l, RSTART, RLENGTH); sub(/type[ \t]+/, "", ty) }
+      if (match(l, /file[ \t]+"[^"]+"/)) { fl = substr(l, RSTART, RLENGTH); sub(/file[ \t]+"/, "", fl); sub(/"$/, "", fl) }
+      o = gsub(/\{/, "{", l); c = gsub(/\}/, "}", l); depth += o - c
+      if (depth <= 0 && $0 ~ /\}[ \t]*;/) flush()
+    }' "$1" 2>/dev/null
+}
+# bind_zone_public ZONEFILE: the public addresses its A/AAAA records name (a local server's own zones hold local ones).
+bind_zone_public() {
+  awk '
+    /^[ \t]*;/ { next }
+    { for (i = 1; i < NF; i++) if ($i == "A" || $i == "AAAA") { ip = $(i + 1)
+        if (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ || ip ~ /^(::1?$|fe80:|fc|fd)/) continue
+        print ip } }' "$1" 2>/dev/null | sort -u
+}
+# bind_comment_range FILE START END: those lines commented out with //.
+bind_comment_range() { awk -v a="$2" -v b="$3" 'NR >= a && NR <= b { print "// disabled by cp scripts: " $0; next } { print }' "$1"; }
+# bind_opts_user_fix LINE: an OPTIONS= line of /etc/default/named with "-u bind" (in place of -u root, or added).
+bind_opts_user_fix() {
+  local l=$1
+  if [[ $l =~ -u[[:space:]]+[A-Za-z0-9_]+ ]]; then sed -E 's/-u[[:space:]]+[A-Za-z0-9_]+/-u bind/' <<<"$l"
+  else sed -E 's/^([[:space:]]*OPTIONS[[:space:]]*=[[:space:]]*"?)/\1-u bind /' <<<"$l"; fi
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
