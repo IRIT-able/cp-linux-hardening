@@ -150,6 +150,8 @@ systemctl list-timers --all --no-legend 2>/dev/null | sed 's/^/      /' | tee -a
 for u in $(systemctl list-unit-files --type=service,timer --no-legend 2>/dev/null | awk '{print $1}'); do
   p=$(systemctl show -p FragmentPath --value "$u" 2>/dev/null); [[ -n $p && -f $p ]] || continue
   is_protected_path "$p" && continue
+  # Transient units (systemd-run: this audit's own job runner among them) live in /run and vanish at reboot.
+  if [[ $p == /run/systemd/transient/* ]]; then line "transient unit: $u ($p)"; continue; fi
   is_pkg_file "$p" || flag 2 "systemd unit from no package: $u ($p): $(grep -m1 '^ExecStart' "$p")"
 done
 atq 2>/dev/null | while read -r j _; do flag 1 "at job $j: $(at -c "$j" 2>/dev/null | tail -2 | tr '\n' ' ')"; done
@@ -230,7 +232,24 @@ if [[ -f /etc/ssh/sshd_config ]]; then
   ma=$(sv maxauthtries); [[ $ma =~ ^[0-9]+$ ]] && (( ma > 6 )) && flag 3 "sshd (effective): MaxAuthTries $ma"
   [[ $(sv authorizedkeysfile) =~ (^|[[:space:]])/(tmp|var/tmp|dev/shm)/ ]] && flag 1 "sshd (effective): AuthorizedKeysFile in a temp directory: $(sv authorizedkeysfile)"
 fi
-[[ -f /etc/vsftpd.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/vsftpd.conf | sed 's/^/      vsftpd: /' | tee -a "$CP_LOG"
+if [[ -f /etc/vsftpd.conf ]]; then
+  grep -Ev '^[[:space:]]*(#|$)' /etc/vsftpd.conf | sed 's/^/      vsftpd: /' | tee -a "$CP_LOG"
+  vg() { awk -F= -v k="$1" '$1==k {v=toupper($2)} END{print v}' /etc/vsftpd.conf; }
+  [[ $(vg anonymous_enable) == YES ]] && flag 2 "vsftpd anonymous_enable=YES (anonymous FTP: check the README; FTP_MODE)"
+  [[ $(vg anon_upload_enable) == YES ]] && flag 1 "vsftpd anon_upload_enable=YES (anyone can upload)"
+  [[ $(vg local_enable) == YES && $(vg chroot_local_user) != YES ]] && flag 2 "vsftpd: local users are not locked into their home (chroot_local_user=$(vg chroot_local_user))"
+  [[ $(vg xferlog_enable) == YES ]] || flag 3 "vsftpd: transfers are not logged (xferlog_enable=$(vg xferlog_enable))"
+  [[ $(vg local_umask) =~ ^0*0$ ]] && flag 2 "vsftpd local_umask=000 (uploads are world-writable)"
+fi
+# Firewall: an allow rule for 22 while sshd listens only elsewhere (the README moved SSH and wanted 22 closed).
+if command -v ufw >/dev/null; then
+  ufw show added 2>/dev/null | grep '^ufw allow' | sed 's/^/      ufw: /' | tee -a "$CP_LOG"
+  sp=$(awk '$1=="port"{print $2}' "$TMPD/sshd-T" 2>/dev/null | tr '\n' ' ')
+  if [[ -n $sp && " $sp " != *" 22 "* ]]; then
+    ufw show added 2>/dev/null | grep -Ei '^ufw allow (22(/tcp)?|ssh|openssh)$' | while IFS= read -r r; do
+      flag 1 "firewall still allows port 22 ($r) but sshd listens on: $sp"; done
+  fi
+fi
 if command -v testparm >/dev/null && [[ -f /etc/samba/smb.conf ]]; then
   testparm -s 2>/dev/null >"$TMPD/smb"
   grep -Ei 'guest|map to|min protocol|restrict anonymous|writ|path|\[' "$TMPD/smb" | sed 's/^/      samba: /' | tee -a "$CP_LOG"
@@ -248,7 +267,44 @@ for f in /etc/cups/cupsd.conf; do
   [[ ${b,,} =~ ^(no|off)$ ]] || flag 2 "CUPS Browsing ${b:-unset (Yes)} in $f: printers are advertised on the network (check the README; CUPS_BROWSING)"
   grep -qiE '^[[:space:]]*Listen[[:space:]]+(\*|0\.0\.0\.0|\[::\])?:631' "$f" && line "cups listens on every interface (Listen *:631 or Port 631)"
 done
-for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/mysql.conf.d/mysqld.cnf; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(bind-address|skip-grant|local-infile|skip-networking)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
+for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/mysql.conf.d/mysqld.cnf; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(bind-address|skip-grant|local[-_]infile|skip-networking)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
+# MariaDB/MySQL: the values the server will use (my_print_defaults: last one wins), and its risky accounts.
+if command -v my_print_defaults >/dev/null; then
+  me() { my_print_defaults --mysqld 2>/dev/null | awk -F= -v k="$1" '{n=$1; sub(/^--/,"",n); gsub(/_/,"-",n)} n==k {v=(index($0,"=")?substr($0,index($0,"=")+1):"ON")} END{print v}'; }
+  ba=$(me bind-address); li=$(me local-infile); sn=$(me skip-networking)
+  line "mariadb/mysql effective: bind-address=${ba:-unset (all addresses)} local-infile=${li:-unset} skip-networking=${sn:-unset}"
+  [[ $sn == ON || $sn == 1 || $ba =~ ^(127\.0\.0\.1|localhost|::1)$ ]] || flag 2 "database listens on the network (bind-address=${ba:-unset}): check the README"
+  [[ ${li^^} =~ ^(0|OFF)$ ]] || flag 2 "database lets clients load local files (local-infile=${li:-default})"
+  [[ -n $(me skip-grant-tables) ]] && flag 1 "database runs with skip-grant-tables (no passwords checked)"
+  c=$(command -v mariadb || command -v mysql)
+  if [[ -n $c ]]; then
+    "$c" --protocol=socket -uroot -N -B -e "SELECT CONCAT(User,'@',Host) FROM mysql.user WHERE User='' OR (User='root' AND Host NOT IN ('localhost','127.0.0.1','::1'))" 2>/dev/null |
+      while IFS= read -r a; do flag 1 "database account ${a:-?}: anonymous or root from other hosts"; done
+  fi
+fi
+# A page that shows phpinfo() in a web root.
+while IFS= read -r -d '' f; do
+  grep -Eqi 'phpinfo[[:space:]]*\(' "$f" 2>/dev/null && flag 1 "web page calls phpinfo(): $f"
+done < <(find /var/www /srv/www /srv/http /usr/share/nginx/html -xdev -type f \( -iname '*.php' -o -iname '*.phtml' \) -size -64k -print0 2>/dev/null)
+# sudo secure_path: a directory others can write to, a temp or home directory, or a relative one.
+grep -hE '^[[:space:]]*Defaults.*secure_path' /etc/sudoers /etc/sudoers.d/* 2>/dev/null | while IFS= read -r l; do
+  sp=$(sed -nE 's/.*secure_path[[:space:]]*=[[:space:]]*"?([^"]*)"?.*/\1/p' <<<"$l"); IFS=: read -ra dirs <<<"$sp"
+  for d in "${dirs[@]}"; do
+    [[ -z $d ]] && continue
+    if [[ $d != /* || $d =~ ^/(tmp|var/tmp|dev/shm|home|usr/home|root|run/user)(/|$) ]] ||
+       { [[ -d $d ]] && st=$(stat -Lc '%u %a' "$d") && { [[ ${st%% *} != 0 ]] || (( 8#${st#* } & 8#002 )); }; }; then
+      flag 1 "sudo secure_path searches $d (writable by others, temp, home or relative): $l"
+    fi
+  done
+done
+# /etc/hosts: names pinned to public addresses, and any line for a well-known site.
+awk '/^[[:space:]]*(#|$)/{next} {ip=$1; n=""; for(i=2;i<=NF && $i !~ /^#/;i++) n=n" "tolower($i)
+  if (n ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|github|uscyberpatriot)\.(com|org|net)( |$)/ && ip !~ /^0\.0\.0\.0$/) print "1\t" $0
+  else if (ip !~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$|::1?$|fe80:|fe00::|ff0[0-9]::|f[cd])/ && ip !~ /^172\.(1[6-9]|2[0-9]|3[01])\./) print "2\t" $0}' /etc/hosts 2>/dev/null |
+  while IFS=$'\t' read -r pr l; do
+    [[ $pr == 2 ]] && hostname -I 2>/dev/null | tr ' ' '\n' | grep -qxF "${l%%[[:space:]]*}" && continue
+    flag "$pr" "/etc/hosts sends a name to an outside address: $l"
+  done
 for f in /etc/php/*/*/php.ini; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(expose_php|display_errors|allow_url_include|allow_url_fopen|disable_functions)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -361,7 +417,10 @@ done
 sec "R16 Shell start-up files and MOTD scripts"
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.bashrc /root/.profile /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_logout /home/*/.zshrc; do
   [[ -f $f ]] || continue
-  grep -nE "$SUSP|alias (sudo|cd|su|ls)=|PROMPT_COMMAND=|trap .* DEBUG" "$f" | grep -vE "^[0-9]+:[[:space:]]*#|alias ls='ls --color=auto'|^[0-9]+:[[:space:]]*if \[\[ .*PROMPT_COMMAND" | while IFS= read -r l; do flag 1 "$f: $l"; done
+  # PROMPT_COMMAND in a packaged script (vte-2.91.sh sets it on every system) is stock; an edited packaged file shows
+  # up in R2 as an edited config, and a hand-made one keeps the check.
+  pc='|PROMPT_COMMAND='; is_pkg_file "$f" && pc=''
+  grep -nE "$SUSP|alias (sudo|cd|su|ls)=${pc}|trap .* DEBUG" "$f" | grep -vE "^[0-9]+:[[:space:]]*#|alias ls='ls --color=auto'|^[0-9]+:[[:space:]]*if \[\[ .*PROMPT_COMMAND" | while IFS= read -r l; do flag 1 "$f: $l"; done
   [[ $f == /etc/profile.d/* ]] && ! is_pkg_file "$f" && flag 2 "profile.d script from no package: $f"
 done
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
