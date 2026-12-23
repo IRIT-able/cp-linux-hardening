@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeRADIUS (RADIUS_FIX): passwords are no longer written to the log, every attempt is, a wrong password waits at least 1 second, the attribute limit stays, EAP accepts TLS 1.2 or newer only, a DEFAULT entry that accepts anyone is commented out and clients.conf goes to root:freerad 640; freeradius -C must accept the result or the files are put back. Accounts with a password in the users list are reported with the password hidden.
 - Cockpit (COCKPIT_FIX): HTTPS only, LoginTo false, Origins and the forwarded-header settings commented out unless the new COCKPIT_PROXY is "yes", IdleTimeout 0 or longer than COCKPIT_IDLE (15) lowered, and cockpit.socket drop-ins lose ports other than 9090. Kernel: drop_gratuitous_arp 1 for all and new interfaces.
 - FreeBSD Pure-FTPd (PUREFTPD_FIX): /usr/local/etc/pure-ftpd.conf gets NoAnonymous (unless the new PUREFTPD_ANONYMOUS is "yes"), ChrootEveryone, ProhibitDotFilesWrite, AntiWarez and CustomerProof yes, no FXP, MinUID 1000 or more, an umask no wider than 133:022, root owner and no more than 644.
 - FreeBSD: login.conf warnpassword raised to PASS_WARN_AGE days (0 warns nobody); doas setenv blocks lose loader and interpreter variables (LD_*, PYTHONPATH, PERL5LIB, BASH_ENV and the like), an empty block goes; a planted hw.ibrs_disable=1 in loader.conf goes back to 0 (Spectre v2 protection); syslogd_enable=NO goes back to YES; ng_ubt (Bluetooth USB) joins KLD_REMOVE.

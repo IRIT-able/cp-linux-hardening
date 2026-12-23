@@ -157,6 +157,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
 | `JOURNALD_FIX` | `"yes"` | journald.conf or a drop-in with `Storage=none` goes to `persistent`; `"no"` if the README wants the journal off |
+| `RADIUS_FIX` | `"yes"` | FreeRADIUS: auth_badpass and auth_goodpass no, auth yes, reject_delay 0 to 1, max_attributes 0 to 200, EAP tls_min_version at least 1.2, a DEFAULT Auth-Type := Accept entry commented out, clients.conf root:freerad 640; freeradius -C must accept the result. Accounts with a password in the users list are only reported: remove those the README does not give out |
 | `COCKPIT_FIX` | `"yes"` | Cockpit: AllowUnencrypted and LoginTo false, Origins, ProtocolHeader and ForwardedForHeader commented out, IdleTimeout 0 or above COCKPIT_IDLE lowered, cockpit.socket drop-in ports other than 9090 commented out |
 | `COCKPIT_PROXY` | `"no"` | `"yes"` when the README says Cockpit sits behind a proxy that sets the forwarded headers |
 | `COCKPIT_IDLE` | `15` | the README's idle logout limit in minutes |

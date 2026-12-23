@@ -198,6 +198,50 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "FreeRADIUS settings (RADIUS_FIX)"
+# radiusd_conf_stream, radius_eap_stream and radius_users_stream in lib/common.sh. clients.conf (the access points'
+# shared secrets) goes to root:freerad 640. freeradius -C must accept the result, or every file is put back.
+RD=; for d in /etc/freeradius/3.0 /etc/freeradius /etc/raddb; do [[ -f $d/radiusd.conf ]] && { RD=$d; break; }; done
+if [[ -n $RD ]]; then
+  rd_files=(); rd_perm=()
+  cmp -s <(radiusd_conf_stream "$RD/radiusd.conf") "$RD/radiusd.conf" || rd_files+=("$RD/radiusd.conf")
+  for f in "$RD/mods-enabled/eap" "$RD/mods-available/eap"; do
+    [[ -f $f && ! -L $f ]] && ! cmp -s <(radius_eap_stream "$f") "$f" && rd_files+=("$f")
+  done
+  for f in "$RD/users" "$RD/mods-config/files/authorize"; do
+    [[ -f $f && ! -L $f ]] && ! cmp -s <(radius_users_stream "$f") "$f" && rd_files+=("$f")
+  done
+  [[ -f $RD/clients.conf ]] && (( 8#$(stat -c %a "$RD/clients.conf") & 8#027 )) && rd_perm+=("$RD/clients.conf")
+  mapfile -t rd_users < <(for f in "$RD/users" "$RD/mods-config/files/authorize"; do [[ -f $f ]] && readlink -f "$f"; done | sort -u)
+  (( ${#rd_users[@]} )) && grep -sHE '^[^#[:space:]][^[:space:]]*[[:space:]].*Cleartext-Password' "${rd_users[@]}" | sed -E 's/(Password[[:space:]]*:?=[[:space:]]*).*/\1(hidden)/' |
+    while IFS= read -r l; do report "FreeRADIUS account with a password in the users list (check it against the README): $l"; done
+  for f in "${rd_files[@]}"; do
+    case $f in */radiusd.conf) st=radiusd_conf_stream ;; */eap) st=radius_eap_stream ;; *) st=radius_users_stream ;; esac
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($st "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+      while IFS= read -r l; do report "FreeRADIUS $f: $l"; done
+  done
+  if (( ${#rd_files[@]} + ${#rd_perm[@]} == 0 )); then ok "FreeRADIUS: no passwords logged, attempts logged, reject delay, attribute limit, TLS 1.2, nobody let in by default, clients.conf 640"
+  elif [[ ${RADIUS_FIX:-yes} == [Nn][Oo] ]]; then report "FreeRADIUS settings left (RADIUS_FIX=no)"
+  else
+    rd_fix() {
+      local f st b i=0; b=$(mktemp -d) || return 1
+      for f in "${rd_files[@]}"; do cp -a "$f" "$b/$((i++))"; done
+      for f in "${rd_files[@]}"; do
+        case $f in */radiusd.conf) st=radiusd_conf_stream ;; */eap) st=radius_eap_stream ;; *) st=radius_users_stream ;; esac
+        edit_file_with "$f" "$st" "$f" || return 1
+      done
+      for f in "${rd_perm[@]}"; do chown root:freerad "$f" 2>/dev/null || true; chmod 640 "$f"; done
+      local bin; bin=$(command -v freeradius || command -v radiusd)
+      if [[ -n $bin ]] && ! "$bin" -C >/dev/null 2>&1; then
+        i=0; for f in "${rd_files[@]}"; do cp -a "$b/$((i++))" "$f"; done; rm -rf "$b"
+        echo "freeradius -C did not accept the new settings - old files put back"; return 1
+      fi
+      rm -rf "$b"; systemctl try-restart freeradius 2>/dev/null || true
+    }
+    if forensics_gate "edit the FreeRADIUS settings"; then fix "FreeRADIUS: ${rd_files[*]}${rd_perm[*]:+ 640 ${rd_perm[*]}} (freeradius -C must accept them)" rd_fix; fi
+  fi
+fi
+
 section "Cockpit settings (COCKPIT_FIX)"
 # cockpit_conf_stream and cockpit_socket_stream in lib/common.sh: HTTPS only, no extra Origins or trusted proxy
 # headers (unless COCKPIT_PROXY), no LoginTo, an idle limit, no port but 9090. A pam_exec line in /etc/pam.d/cockpit
