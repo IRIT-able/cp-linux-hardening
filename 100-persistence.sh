@@ -214,9 +214,18 @@ missing_prog() {
   return 1
 }
 unowned_prog() { # line -> first absolute path in it that is not from a package
-  local p; while read -r p; do
+  # A file that is not executable and looks like data (a pid file read with cat, a log, a lock, a socket: in /run,
+  # /var/run, /var/log, /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is not a program
+  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE").
+  local p q; while read -r p; do
     [[ -n $p ]] || continue
-    if [[ -f $p ]]; then ! owned "$p" && { echo "$p"; return 0; }
+    if [[ -f $p ]]; then
+      owned "$p" && continue
+      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
+        q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
+        grep -Eq "(^|[[:space:];&|(\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
+      fi
+      echo "$p"; return 0
     elif missing_prog "$p"; then echo "$p"; return 0
     fi
   done < <(progs_in "$1"); return 1

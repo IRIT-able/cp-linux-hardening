@@ -14,6 +14,18 @@ printf '[core]\n\tfsmonitor = /usr/local/libexec/.qa-watch\n\teditor = nano\n' >
 printf '[core]\n\tfsmonitor = true\n' >/root/.gitconfig
 printf 'polkit.addRule(function(action, subject) {\n  if (subject.isInGroup("qagit")) { return polkit.Result.YES; }\n});\n' >/usr/share/polkit-1/rules.d/49-qa.rules
 printf 'Package: openssl sudo\nPin: release *\nPin-Priority: -1\n' >/etc/apt/preferences.d/qa-hold
+mkdir -p /run/qad; echo 4242 >/run/qad/qad.pid; printf '#!/bin/sh\n' >/usr/local/sbin/.qa-rot; chmod 755 /usr/local/sbin/.qa-rot
+printf '#!/bin/sh\n' >/var/tmp/qa-rot.sh
+cat >/etc/logrotate.d/qa-svc <<'LR'
+/var/log/qa-svc.log {
+    weekly
+    postrotate
+        kill -HUP $(cat /run/qad/qad.pid 2>/dev/null) 2>/dev/null || true
+        /usr/local/sbin/.qa-rot
+        sh /var/tmp/qa-rot.sh
+    endscript
+}
+LR
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nUPGRADE_MODE="none"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -29,5 +41,9 @@ eq "vendor-folder polkit rule from no package removed" 0 "$(ls /usr/share/polkit
 eq "negative pin commented" 3 "$(grep -c '^# disabled by cp scripts (blocks updates): ' /etc/apt/preferences.d/qa-hold)"
 eq "apt still reads the preferences" 0 "$(apt-cache policy openssl >/dev/null 2>"$W/err"; [[ -s $W/err ]] && echo "$(head -1 "$W/err")" || echo 0)"
 eq "openssl no longer pinned to -1" 0 "$(apt-cache policy openssl 2>/dev/null | grep -c -- '-1$')"
+eq "logrotate: a pid file read with cat is not a program" 1 "$(grep -c '^        kill -HUP \$(cat /run/qad/qad.pid' /etc/logrotate.d/qa-svc)"
+eq "logrotate: a program from no package is commented out" 1 "$(grep -c '^# disabled by cp scripts (runs a program from no package):         /usr/local/sbin/.qa-rot' /etc/logrotate.d/qa-svc)"
+eq "logrotate: a script run by sh is commented out" 1 "$(grep -c '^# disabled by cp scripts (runs a program from no package):         sh /var/tmp/qa-rot.sh' /etc/logrotate.d/qa-svc)"
+rm -f /etc/logrotate.d/qa-svc /usr/local/sbin/.qa-rot /var/tmp/qa-rot.sh
 rm -f /etc/environment.d/60-qa.conf /etc/apt/preferences.d/qa-hold /root/.gitconfig; userdel -r qagit >/dev/null 2>&1
 echo "persist-hooks: $pass passed, $fail failed"; (( fail == 0 ))
