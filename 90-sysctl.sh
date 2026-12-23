@@ -79,6 +79,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want net.ipv4.conf.all.accept_source_route 0 "$S"
   want net.ipv6.conf.all.accept_source_route 0 "$S"
   want net.ipv4.conf.all.log_martians 1 "$S"
+  want net.ipv4.icmp_echo_ignore_broadcasts 1 "$S (no smurf amplification)"
   # Kernel-side hardening (CIS / KSPP). Practice images plant the weak value in sysctl.conf, so these are explicit.
   K="CIS/KSPP kernel hardening; scored on a practice image"
   want kernel.kptr_restrict 2 "$K" explicit
@@ -87,6 +88,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_hardlinks 1 "$K"
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
+  want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
   if [[ -n $bpf ]]; then

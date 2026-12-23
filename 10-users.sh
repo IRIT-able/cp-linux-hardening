@@ -238,6 +238,11 @@ sudoers_secure_path() { # file line: the stock secure_path in place of that line
     '$0 == l && !d { print "# disabled by cp scripts: " $0; print n; d=1; next } {print}' "$f" >"$t"
   if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
+sudoers_drop_default() { # file: weak options out of its Defaults lines
+  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  sudo_drop_default_stream "$f" >"$t"
+  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
 if visudo -c >>"$CP_LOG" 2>&1; then ok "visudo -c: syntax is valid"; else err "visudo -c reports a syntax error - fix with visudo before anything else"; fi
 for f in /etc/sudoers /etc/sudoers.d/*; do
   [[ -f $f ]] || continue
@@ -249,6 +254,17 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
     if [[ ${SUDOERS_FIX,,} != no ]] && (( USER_CHANGES_OK )) && [[ $who != %* && $who != Defaults* && $who != *_Alias && $who != root && $who != @* && $who != '#'* ]] &&
        id "$who" >/dev/null 2>&1 && ! in_list "$who" "${AUTHORIZED_ADMINS[@]}" && ! is_self "$who" && ! is_pkg_file "$f"; then
       fix "$f: comment out the rule for non-administrator $who: $line" sudoers_comment "$f" "$line"
+      continue
+    fi
+    # A shell-escape command given to everyone or to a non-admin group is a root shell for each of them.
+    if esc=$(sudo_rule_escape "$line") && ! is_pkg_file "$f"; then
+      if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that gives $esc (it has a shell escape) to ${line%%[[:space:]]*}: $line" sudoers_comment "$f" "$line"
+      else report "$f: $esc (shell escape) for ${line%%[[:space:]]*}: $line"; fi
+      continue
+    fi
+    if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
+      if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
+      else report "$f: weakened default: $line"; fi
       continue
     fi
     case $line in
@@ -273,7 +289,7 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
         elif [[ $f == /etc/sudoers ]]; then
           fix "$f: secure_path without the writable directories ($bad)" sudoers_secure_path "$f" "$line"
         else fix "$f: comment out secure_path that searches writable directories first ($bad); /etc/sudoers keeps its own" sudoers_comment "$f" "$line"; fi ;;
-      *visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
+      *'!requiretty'*) report "$f: weakened default: $line" ;;
       Defaults*|root*|%sudo*|%admin*|@include*|'#include'*) ;;
       *)
         # A rule for one user or a group other than sudo/admin. When the user lists are known, a rule for someone who
