@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: the host a client uploaded to through squid (native log, epoch times), the program a display manager runs at login, and history sites that explain a bypass.
 - Forensics: the file a ../ request read (web access logs, rotated and percent-encoded), the host an interactive Python/Node/irb history sent data to, and "Which code?" picks the value after the noun.
 - FreeBSD: periodic scripts from no package that run a program from no package are deleted (asks); dhclient enter/exit hooks get the HOOK_FIX treatment; login.conf path= drops temp, relative and other-writable directories; kern.sugid_coredump=0; SSH_KEYS_FIX/SSH_KEYS_KEEP, WEB_BACKUP_FIX and PII_FILES_FIX as on Linux.
 - Forensics: the history of a named system account (postgres), a certificate's OU=, a note in a folder written in hex or base64, the database role an address signed in as after failing (PostgreSQL/MariaDB logs), and the history site a question describes (sale words weigh most).

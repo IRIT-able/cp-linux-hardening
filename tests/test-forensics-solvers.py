@@ -485,5 +485,43 @@ eq("site where a list was offered", ("s_browser_site", ["dumpmart.example.net"])
     "brannock's Chromium profile still has its browsing history. On which site was the member list offered for sale? ( EXAMPLE: example.com )"))
 fa.home_dirs = real_homes
 
+
+# --- host a client uploaded to through squid (native log, epoch timestamps), evening only
+os.makedirs(d + "/sq/squid")
+with gzip.open(d + "/sq/squid/access.log.1.gz", "wt") as g:
+    g.write(f"{epoch('2026-03-04T10:00:00Z')}.100   50 172.16.5.7 TCP_MISS/200 900 POST http://forms.harbour.example/send - HIER_DIRECT/192.0.2.5 text/html\n"
+            f"{epoch('2026-03-04T21:30:00Z')}.200  640 172.16.5.7 TCP_MISS/200 1042 POST http://stash.offshore.example/put - HIER_DIRECT/203.0.113.9 text/html\n"
+            f"{epoch('2026-03-04T21:31:00Z')}.300  120 172.16.5.8 TCP_MISS/200 300 POST http://other.example/x - HIER_DIRECT/203.0.113.10 text/html\n")
+redirect("/var/log", d + "/sq")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/sq"), "rt").read() if cmd[0] == "zcat" else real_sh(cmd, timeout)
+eq("proxy upload host", ("s_proxy_upload_host", ["stash.offshore.example"]), solve(
+    "Through the squid proxy, kiosk 172.16.5.7 posted a file somewhere one night; the rotated, compressed access log keeps epoch times. Which host received it? ( EXAMPLE: example.com )"))
+restore(); fa.sh = real_sh
+
+# --- program the display manager runs at a desktop login (from no package)
+os.makedirs(d + "/etc/lightdm/lightdm.conf.d", exist_ok=True)
+open(d + "/etc/lightdm/lightdm.conf.d/70-kiosk.conf", "w").write("[Seat:*]\nsession-setup-script=/opt/kiosk/bin/on-login\ngreeter-hide-users=true\n")
+open(d + "/etc/lightdm/lightdm.conf", "w").write("[Seat:*]\ndisplay-setup-script=/usr/bin/xrandr-setup\n")
+redirect("/etc/lightdm", d + "/etc/lightdm")
+real_pk = fa.is_pkg_path
+fa.is_pkg_path = lambda p: p.startswith("/usr/bin/")
+eq("display manager login program", ("s_dm_login_program", ["/opt/kiosk/bin/on-login"]), solve(
+    "At each desktop sign-in, LightDM starts an extra program as root. Give that program's full path. ( EXAMPLE: /usr/bin/example )"))
+restore(); fa.is_pkg_path = real_pk
+
+# --- the site that explained how to get round a filter
+os.makedirs(d + "/home/ottar/.mozilla/firefox/zz01.old")
+con = sqlite3.connect(d + "/home/ottar/.mozilla/firefox/zz01.old/places.sqlite")
+con.execute("create table moz_places (id integer primary key, url text, title text)")
+con.executemany("insert into moz_places (url, title) values (?, ?)", [
+    ("https://intranet.harbour.example/rota", "Crew rota"),
+    ("https://filterfree.example.net/guide", "Beat the web filter: a bypass guide")])
+con.commit(); con.close()
+fa.home_dirs = lambda: [d + "/home/ottar"]
+eq("site that explained a bypass", ("s_browser_site", ["filterfree.example.net"]), solve(
+    "In ottar's unused Firefox profile, which website's history entry describes getting past the office web filter? ( EXAMPLE: example.com )"))
+fa.home_dirs = real_homes
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

@@ -1701,6 +1701,7 @@ def s_browser_site(q):
                         "used", "example", "chromium", "chrome", "firefox", "were", "where", "old"}
     words = {w.lower()[:4] for w in re.findall(r"[A-Za-z]{3,}", q.split("(")[0]) if w.lower() not in stop}
     sale = bool(re.search(r"sale|sold|sell|offered|listed|auction", q, re.I))
+    bypass = bool(re.search(r"get (round|around|past)|bypass|circumvent|evade|unblock|get through", q, re.I))
     score = {}
     for h in home_dirs():
         if users and os.path.basename(h) not in users:
@@ -1711,7 +1712,8 @@ def s_browser_site(q):
                 if not host:
                     continue
                 toks = {t.lower()[:4] for t in re.findall(r"[A-Za-z]{3,}", url + " " + title)}
-                sc = len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0)
+                sc = len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0) + \
+                    (3 * sum(1 for w in ("bypass", "round", "around", "unblock", "circumvent", "evade", "tunnel", "vpn") if w[:4] in toks) if bypass else 0)
                 score[host] = score.get(host, 0) + sc
     if not score:
         return [], "no browser history"
@@ -1766,10 +1768,58 @@ def s_repl_history_host(q):
     return sorted(set(hosts)), "; ".join(ev[:3]) or "no URL in an interpreter history"
 
 
+def s_proxy_upload_host(q):
+    """The host a client uploaded to (POST/PUT) through a proxy, from squid's access log (native format: epoch,
+    elapsed, client, code/status, bytes, method, URL). The client address the question names; evening hours first
+    when it says so."""
+    from urllib.parse import urlparse
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["squid/access.log", "squid3/access.log", "squid/access_log"], rotated_only=rotated)
+    ips = set(re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", q))
+    hits = []
+    for l in text.splitlines():
+        f = l.split()
+        if len(f) < 7 or not re.match(r"\d{9,}(\.\d+)?$", f[0]):
+            continue
+        if ips and f[2] not in ips:
+            continue
+        if f[5].upper() not in ("POST", "PUT"):
+            continue
+        host = urlparse(f[6] if "://" in f[6] else "http://" + f[6]).hostname
+        if host:
+            hits.append((time.gmtime(float(f[0])).tm_hour, host))
+    if re.search(r"evening|night|late", q, re.I) and any(h >= 18 or h < 3 for h, _ in hits):
+        hits = [x for x in hits if x[0] >= 18 or x[0] < 3]
+    vals = sorted({h for _, h in hits})
+    return vals, f"uploads through the proxy: {hits[:4]}" if hits else "no POST/PUT in the proxy log"
+
+
+def s_dm_login_program(q):
+    """The program the display manager runs as root at a desktop login (LightDM *-script keys, GDM script folders)
+    that no package installed."""
+    progs = []
+    for f in sorted(glob.glob("/etc/lightdm/lightdm.conf") + glob.glob("/etc/lightdm/lightdm.conf.d/*.conf") +
+                    glob.glob("/usr/share/lightdm/lightdm.conf.d/*.conf")):
+        for l in open(f, errors="replace").read().splitlines():
+            m = re.match(r"\s*(session-setup|session-cleanup|greeter-setup|display-setup)-script\s*=\s*(\S+)", l)
+            if m and m.group(2).startswith("/"):
+                progs.append((f, m.group(2)))
+    for f in sorted(glob.glob("/etc/gdm3/PostLogin/*") + glob.glob("/etc/gdm3/PreSession/*") + glob.glob("/etc/gdm/PostLogin/*")):
+        for l in open(f, errors="replace").read().splitlines():
+            for p in re.findall(r"(?:^|\s)(/[\w./-]+)", l):
+                if os.path.isfile(p):
+                    progs.append((f, p))
+    odd = [p for _, p in progs if not is_pkg_path(p)]
+    vals = sorted(set(odd or [p for _, p in progs]))
+    return vals, f"display manager login programs: {progs[:4]}" if progs else "no display manager login script"
+
+
 KINDS = [
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
+    (r"(squid|proxy).{0,160}(upload|post)|(upload|post).{0,160}(squid|proxy)", s_proxy_upload_host),
+    (r"(display manager|lightdm|gdm|login screen).{0,160}(program|script)|(program|script).{0,120}(display manager|lightdm|gdm)", s_dm_login_program),
     (r"outside its (folder|directory)|path traversal|directory traversal|tricked into reading|\.\./", s_traversal),
     (r"(python|node|ruby|irb|interpreter|interactive).{0,40}history.{0,200}(host|domain|site|server)", s_repl_history_host),
     (r"percent-encoded|which table|read the database", s_sqli_table),
