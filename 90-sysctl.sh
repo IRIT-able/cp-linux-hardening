@@ -82,9 +82,11 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want net.ipv4.conf.all.accept_redirects 0 "$S"
   want net.ipv4.conf.default.accept_redirects 0 "$S"
   want net.ipv6.conf.all.accept_redirects 0 "$S"
+  want net.ipv6.conf.default.accept_redirects 0 "$S (CIS: new interfaces too)"
   want net.ipv4.conf.all.send_redirects 0 "$S"
   want net.ipv4.conf.all.accept_source_route 0 "$S"
   want net.ipv6.conf.all.accept_source_route 0 "$S"
+  want net.ipv6.conf.default.accept_source_route 0 "$S (CIS: new interfaces too)"
   want net.ipv4.conf.all.log_martians 1 "$S"
   want net.ipv4.icmp_echo_ignore_broadcasts 1 "$S (no smurf amplification)"
   # Kernel-side hardening (CIS / KSPP). Practice images plant the weak value in sysctl.conf, so these are explicit.
