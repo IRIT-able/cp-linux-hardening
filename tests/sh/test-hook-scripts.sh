@@ -33,4 +33,10 @@ eq "other keys untouched" "2" "$(grep -cE '^(greeter-hide-users|user-session)=' 
 printf '#!/bin/sh\n%s --rotate\n' "$T/pkg/tool" >"$T/daily-ok"; : >"$LOG"
 hook_case "run-parts cron script" "$T/daily-ok" '/'
 eq "packaged-only script untouched" "0" "$(wc -l <"$LOG" | tr -d ' ')"
+# a dpkg.cfg.d file that runs an unknown program after every package operation; a packaged hook is kept
+printf '# local dpkg options\nno-debsig\npost-invoke=%s || true\npre-invoke=%s --check\n' "$T/opt/beacon" "$T/pkg/tool" >"$T/zz-quay"
+hook_case "dpkg hook" "$T/zz-quay" '^[[:space:]]*(pre|post)-invoke[[:space:]]*='
+eq "dpkg post-invoke commented" "1" "$(grep -c '^# disabled by cp scripts: post-invoke=' "$T/zz-quay")"
+eq "dpkg packaged pre-invoke kept" "1" "$(grep -c "^pre-invoke=$T/pkg/tool" "$T/zz-quay")"
+eq "dpkg option kept" "1" "$(grep -cx 'no-debsig' "$T/zz-quay")"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

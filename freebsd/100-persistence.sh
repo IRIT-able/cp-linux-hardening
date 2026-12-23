@@ -258,7 +258,7 @@ done
 etc_status /etc/profile; [[ $ES == modified || $ES == newer ]] && info "/etc/profile differs from stock ($ES); compare: diff $STOCK/etc/profile /etc/profile"
 
 # ---------- keys, preloads, hosts, temp ----------
-section "Programs from no package run by cron.d files, dhclient hooks, mail aliases and the console (HOOK_FIX)"
+section "Programs from no package run by cron.d files, dhclient hooks, sleep/wake scripts, skeleton files, mail aliases and mailer.conf (HOOK_FIX)"
 # A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
 # that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
 # by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
@@ -272,7 +272,8 @@ hook_comment() { # file prefix: comment out active lines that run a program from
 }
 nhk=0
 # dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
-for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks; do
+# rc.resume/rc.suspend run as root on every sleep and wake; the skeleton dot files are copied into every new account.
+for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.*; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   while IFS= read -r l; do
@@ -293,7 +294,20 @@ for f in /etc/mail/aliases /etc/aliases; do
     elif forensics_gate "edit $f"; then fix "$f: comment out '$l' (pipes mail into $p, from no package)" hook_comment "$f" && fix "rebuild the aliases database (newaliases)" newaliases; fi
   done < <(grep -E '^[^#]*:[^#]*"?[|]' "$f")
 done
-(( nhk )) || ok "no cron.d line or mail alias runs a program from no package"
+# mailer.conf maps sendmail/mailq/newaliases to a mail program: one from no package gets every message sent from
+# this machine. Its line is commented out; the stock dma/sendmail line below it then applies.
+if [[ -f /etc/mail/mailer.conf ]]; then
+  while IFS= read -r l; do
+    p=$(awk '{print $2}' <<<"$l"); [[ $p == /* && -e $p ]] || continue
+    is_pkg_file "$p" && continue
+    case $p in /usr/libexec/dma|/usr/libexec/sendmail/sendmail|/usr/sbin/mailwrapper|/usr/bin/true) continue ;; esac   # stock, even without pkgbase
+    nhk=$((nhk+1))
+    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/mail/mailer.conf hands mail to $p (from no package): $l"
+    elif ! is_apply; then would "comment out in /etc/mail/mailer.conf: $l"
+    elif forensics_gate "edit /etc/mail/mailer.conf"; then fix "/etc/mail/mailer.conf: comment out '$l' ($p is from no package)" hook_comment /etc/mail/mailer.conf; fi
+  done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf)
+fi
+(( nhk )) || ok "no cron.d line, sleep/wake script, skeleton file, mail alias or mailer.conf entry runs a program from no package"
 
 section "Single-user mode asks for the root password (/etc/ttys console insecure)"
 # "console ... secure" lets anyone at the console boot to single-user mode as root without a password.

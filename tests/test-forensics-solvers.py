@@ -635,5 +635,64 @@ eq("hidden port, tool not named", ("s_hidden_port", ["41777"]), solve(
     "One of the stock commands was swapped for a tampered script that hides one listening port. Give that port."))
 fa.which = real_which
 
+
+# --- an outside client in a service's own rotated log
+os.makedirs(d + "/vl/keyvault")
+with gzip.open(d + "/vl/keyvault/keyvault.log.1.gz", "wt") as g:
+    g.write("901:M 04 Mar 2026 06:00:00.100 - Accepted 127.0.0.1:40100\n"
+            "901:M 04 Mar 2026 22:40:11.200 - Accepted 203.0.113.141:51234\n"
+            "901:M 04 Mar 2026 22:41:00.300 - Client closed connection addr=203.0.113.141:51234\n")
+redirect("/var/log", d + "/vl")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/vl"), "rt").read() if isinstance(cmd, list) and cmd[0] == "zcat" else ("" if isinstance(cmd, str) else real_sh(cmd, timeout))
+eq("service log outside client", ("s_service_log_client", ["203.0.113.141"]), solve(
+    "The keyvault log, in its archived compressed copy, records a client from outside this machine connecting. Give the IP. ( EXAMPLE: 192.0.2.1 )"))
+restore(); fa.sh = real_sh
+
+# --- the key a redis-cli history stored a planted SSH key under
+os.makedirs(d + "/home/morwen")
+open(d + "/home/morwen/.rediscli_history", "w").write(
+    "KEYS tide:*\nSET tide:next 0600\nCONFIG SET dir /root/.ssh\nCONFIG SET dbfilename authorized_keys\n"
+    "SET zz_quay \"\\n\\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQuay pier\\n\\n\"\nSAVE\n")
+fa.home_dirs = lambda: [d + "/home/morwen"]
+eq("redis history key", ("s_redis_history_key", ["zz_quay"]), solve(
+    "morwen's redis-cli history points the database file at root's .ssh folder. What key held the public key that was written there?"))
+fa.home_dirs = real_homes
+
+
+# --- the part of a decoded command the question asks for (an MQTT topic), not the whole command
+real_h = fa.history_lines
+cmd = base64.b64encode(b"mosquitto_pub -h 127.0.0.1 -t mill/loom4/speed -m 0 -r").decode()
+fa.history_lines = lambda: [("/home/hestia/.bash_history", "ls /etc/mosquitto"),
+                            ("/home/hestia/.bash_history", f"echo '{cmd}' | base64 -d | sh")]
+eq("decoded command topic", ("s_history_decode", ["mill/loom4/speed"]), solve(
+    "hestia's bash history decodes a base64 string and runs it. Which MQTT topic did it publish to? ( EXAMPLE: a/b/c )"))
+eq("decoded command whole", ("s_history_decode", ["mosquitto_pub -h 127.0.0.1 -t mill/loom4/speed -m 0 -r"]), solve(
+    "hestia's bash history decodes a base64 string and runs it. What command was decoded?"))
+fa.history_lines = real_h
+
+# --- the client ID of an anonymous outside client in a rotated Mosquitto log; the bridge a broker copies to
+os.makedirs(d + "/ml/mosquitto")
+with gzip.open(d + "/ml/mosquitto/mosquitto.log.2.gz", "wt") as g:
+    g.write("1760000000: New client connected from 10.20.30.11:40112 as loom-01 (p2, c1, k60, u'loom-01').\n"
+            "1760000004: New client connected from 10.20.30.12:38820 as loom-02 (p2, c1, k60, u'loom-02').\n"
+            "1760060000: New client connected from 10.20.30.13:38821 as spare-03 (p2, c1, k60).\n"
+            "1760086337: New connection from 198.51.100.77:51884 on port 1883.\n"
+            "1760086337: New client connected from 198.51.100.77:51884 as ghostly-cap (p2, c1, k30).\n")
+redirect("/var/log", d + "/ml")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/ml"), "rt").read() if isinstance(cmd, list) and cmd[0] == "zcat" else ("" if isinstance(cmd, str) else real_sh(cmd, timeout))
+eq("mqtt anonymous outside client id", ("s_mqtt_client_id", ["ghostly-cap"]), solve(
+    "In an archived gzip copy of the Mosquitto broker log, an anonymous device from a foreign address shows up. Report its client ID."))
+restore(); fa.sh = real_sh
+os.makedirs(d + "/mq/conf.d")
+open(d + "/mq/mosquitto.conf", "w").write("include_dir /etc/mosquitto/conf.d\n")
+open(d + "/mq/conf.d/10-local.conf", "w").write("listener 1883 127.0.0.1\nallow_anonymous false\n")
+open(d + "/mq/conf.d/80-copy.conf", "w").write("connection loom-copy\naddress 203.0.113.58:1883\ntopic # out 0\n")
+redirect("/etc/mosquitto", d + "/mq")
+eq("mqtt bridge address", ("s_mqtt_bridge_address", ["203.0.113.58"]), solve(
+    "The broker forwards each message to a broker outside the mill. Give that broker's IP address. ( EXAMPLE: 192.0.2.1 )"))
+restore()
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

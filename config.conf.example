@@ -105,10 +105,16 @@ SHADOW_COPY_FIX="yes"
 UFW_PRUNE="yes"
 # Firefox system policy /etc/firefox/policies/policies.json: pop-ups blocked, telemetry and studies off.
 FIREFOX_POLICY="yes"
+# Firefox saves no site passwords (policy PasswordManagerEnabled false). "yes" when the README lets users keep them.
+FIREFOX_PASSWORD_MANAGER="no"
 # nginx: server_tokens off and autoindex off in every loaded config file (nginx -t checked, restored on failure).
 NGINX_HARDEN="yes"
 # Screen lock on, lock delay 0, idle 5 min for every user, locked in a system dconf db (GNOME and Cinnamon).
 SCREEN_LOCK_FIX="yes"
+# Removable media never autoruns (autorun-never=true, locked for every user). "no" leaves it.
+MEDIA_AUTORUN_FIX="yes"
+# Auto-login for any account other than CURRENT_USER is switched off (LightDM and GDM). "no" only reports it.
+AUTOLOGIN_OTHERS_FIX="yes"
 # Delete database dumps and backup archives under the web roots (/var/www, /srv/www, /usr/share/nginx/html).
 WEB_BACKUP_FIX="yes"
 # Move aside authorized_keys files of users (and root) the README does not say use SSH keys (copy kept in the backup).

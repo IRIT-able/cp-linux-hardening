@@ -18,12 +18,18 @@ show() { # label file key recommended
 }
 
 section "Display manager"
+# autologin_other USER: auto-login for an account that is not the README's own (CURRENT_USER) - a planted way into a
+# desktop session without a password. The image's own auto-login for CURRENT_USER is deliberate and left alone.
+autologin_other() { [[ -n $1 && -n ${CURRENT_USER:-} && $1 != "$CURRENT_USER" && ${AUTOLOGIN_OTHERS_FIX,,} != no ]]; }
 dm=$(basename "$(cat /etc/X11/default-display-manager 2>/dev/null)" 2>/dev/null)
 info "display manager: ${dm:-unknown} (the README may say it must stay as it is)"
 for G in /etc/gdm3/custom.conf /etc/gdm3/daemon.conf; do   # Ubuntu uses custom.conf, Debian daemon.conf
   [[ -f $G ]] || continue
   if grep -Eiq '^[[:space:]]*AutomaticLoginEnable[[:space:]]*=[[:space:]]*true' "$G"; then
-    report "GDM auto-login is on for '$(val "$G" AutomaticLogin)' in $G. CyberPatriot images log you in automatically on purpose - do not change this unless the README says so"
+    al=$(val "$G" AutomaticLogin)
+    if autologin_other "$al"; then
+      fix "$G: auto-login for '$al' switched off (only the README's own account, $CURRENT_USER, logs in on its own; AUTOLOGIN_OTHERS_FIX)" safe_sed "$G" true 's/^[[:space:]]*AutomaticLoginEnable[[:space:]]*=.*/AutomaticLoginEnable=false/I'
+    else report "GDM auto-login is on for '$al' in $G. CyberPatriot images log you in automatically on purpose - do not change this unless the README says so"; fi
   else ok "GDM auto-login is off in $G"; fi
 done
 # GDM (Debian keeps it in daemon.conf, Ubuntu in custom.conf): no root at the greeter, no XDMCP. The pam_succeed_if
@@ -92,7 +98,10 @@ if [[ -d /etc/lightdm ]]; then
     [[ -f $f ]] || continue
     grep -Eiq '^[[:space:]]*allow-guest[[:space:]]*=[[:space:]]*false' "$f" && guest_off=1
     grep -Eiq '^[[:space:]]*allow-guest[[:space:]]*=[[:space:]]*true' "$f" && report "$f switches the guest session ON - edit that line to allow-guest=false"
-    al=$(val "$f" autologin-user); [[ -n $al ]] && report "$f: LightDM auto-login for '$al' - images do this on purpose; leave unless the README says otherwise"
+    al=$(val "$f" autologin-user)
+    if [[ -n $al ]] && autologin_other "$al"; then
+      fix "$f: LightDM auto-login for '$al' commented out (only the README's own account, $CURRENT_USER, logs in on its own; AUTOLOGIN_OTHERS_FIX)" safe_sed "$f" true 's/^[[:space:]]*autologin-user[[:space:]]*=.*/# disabled by cp scripts: &/I'
+    elif [[ -n $al ]]; then report "$f: LightDM auto-login for '$al' - images do this on purpose; leave unless the README says otherwise"; fi
     [[ $(val "$f" greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
   done
   # Seat settings. A scorer usually reads lightdm.conf itself, so each key is set there in [Seat:*] (any active
@@ -145,6 +154,26 @@ else
   else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
 
+section "Removable media never runs programs on its own (GNOME and Cinnamon)"
+# autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
+# Locked in the system dconf database like the screen lock. Option MEDIA_AUTORUN_FIX.
+MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never)
+media_autorun_off() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' '' \
+    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' >/etc/dconf/db/local.d/00-cp-media
+  printf '%s\n' "${MA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-media
+  dconf update
+}
+if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-media ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
+     cmp -s <(printf '%s\n' "${MA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-media; then ok "removable media autorun is off and locked for every user"
+elif [[ ${MEDIA_AUTORUN_FIX,,} == no ]]; then report "removable media autorun not switched off (MEDIA_AUTORUN_FIX=no)"
+else fix "removable media never autoruns for any user: autorun-never=true, locked in a system dconf db (dconf update)" media_autorun_off; fi
+
 CP_CAT="BROWSER"
 section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
@@ -189,6 +218,9 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
   # README "about:config must stay blocked": FIREFOX_BLOCK_ABOUT_CONFIG="yes" adds BlockAboutConfig.
   [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} == [Yy][Ee][Ss] ]] && WANT_POL=${WANT_POL%\}}', "BlockAboutConfig": true}'
+  # PasswordManagerEnabled false: saved site passwords sit in each profile, readable by anyone who gets the account
+  # (scored on a practice image). FIREFOX_PASSWORD_MANAGER="yes" when the README says users keep saved passwords.
+  [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -211,10 +243,11 @@ PY
   }
   if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
      grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
+     { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
      { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; }; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
-  else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
+  else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
 fi
 report "Firefox settings are per user and are done in the browser: Settings > Privacy & Security (block pop-ups, warn on add-on installs, block dangerous downloads, HTTPS-only). No key has scored these yet."
 snap list firefox >/dev/null 2>&1 && report "Firefox is installed as a snap. The CP17 README required the Mozilla PPA version instead - read the README before changing anything"
