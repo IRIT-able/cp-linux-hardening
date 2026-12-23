@@ -1450,6 +1450,30 @@ def s_mail_link(q):
     return best, why
 
 
+# The part of a decoded command a question asks for: "which topic" -> the -t value, "which port" -> -p, and so on.
+CMD_PARTS = [
+    (r"\btopic\b", r"(?:^|\s)(?:-t|--topic)[=\s]+['\"]?([^\s'\"]+)"),
+    (r"\bport\b", r"(?:^|\s)(?:-p|--port|-P)[=\s]+(\d{1,5})\b|:(\d{2,5})\b"),
+    (r"\b(IP|address)\b", r"\b((?:\d{1,3}\.){3}\d{1,3})\b"),
+    (r"\b(user ?name|account|login)\b", r"(?:^|\s)(?:-u|--user(?:name)?|-l)[=\s]+['\"]?([^\s'\"]+)"),
+    (r"\b(file|path)\b", r"(?:^|[\s=>])(/[A-Za-z0-9._/-]+)"),
+]
+
+
+def command_part(q, d):
+    """The piece of command text d that question q asks for, or None when q asks for the whole thing."""
+    if re.search(r"\bwhat (whole |full )?command\b|\bwhich command\b", q, re.I):
+        return None
+    for ask, pat in CMD_PARTS:
+        if not re.search(ask, q, re.I):
+            continue
+        for m in re.finditer(pat, d):
+            v = next((g for g in m.groups() if g), None)
+            if v and not v.startswith("127."):
+                return v
+    return None
+
+
 def s_history_decode(q):
     """A value decoded from hex/base64/base32 in a shell history (`echo '70617373' | xxd -r -p`): the decoded text."""
     users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
@@ -1466,7 +1490,8 @@ def s_history_decode(q):
                     found.append((p, k, d.strip()))
         for x in re.findall(r"((?:\\x[0-9a-fA-F]{2}){3,})", l):
             found.append((p, "hex", bytes.fromhex(x.replace("\\x", "")).decode(errors="replace")))
-    vals = sorted({d for _, _, d in found})
+    parts = [command_part(q, d) for _, _, d in found]
+    vals = sorted({v for v in parts if v}) or sorted({d for _, _, d in found})
     return vals, "; ".join(f"{p}: {k} -> {d[:40]}" for p, k, d in found[:4]) or f"nothing decoded in {len(hist)} history line(s)"
 
 
@@ -2038,6 +2063,48 @@ def s_redis_history_key(q):
     return keys, "; ".join(ev[:3]) or "no SET of a key or cron line in a redis-cli history"
 
 
+def s_mqtt_client_id(q):
+    """The client ID in a Mosquitto log of a client that connected from outside / without a user name. Mosquitto logs
+    'New client connected from IP:port as ID (p2, c1, k60, u'user')'; the u'...' part is missing for anonymous ones."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    globs = ["/var/log/mosquitto/*.gz", "/var/log/mosquitto/*.[0-9]*"] if rotated else ["/var/log/mosquitto/*"]
+    text = logs(globs)
+    own = set(re.findall(r"inet6?\s+([0-9a-f.:]+)", sh("ip -o addr 2>/dev/null || ifconfig -a 2>/dev/null")))
+    rows = []
+    for m in re.finditer(r"New client connected from \[?([0-9a-fA-F.:]+?)\]?:(\d+) as (\S+) \(([^)]*)\)", text):
+        ip, cid, flags = m.group(1), m.group(3), m.group(4)
+        rows.append((ip, cid, "u'" not in flags))
+    if not rows:
+        return [], "no 'New client connected' line in the Mosquitto logs"
+    nets = {".".join(ip.split(".")[:3]) for ip, _, _ in rows if ip.count(".") == 3}
+    common = max(nets, key=lambda n: sum(1 for ip, _, _ in rows if ip.startswith(n + "."))) if nets else ""
+    def outside(ip):
+        return not ip.startswith("127.") and ip not in own and not (common and ip.startswith(common + ".") and len(nets) > 1)
+    pick = [r for r in rows if r[2] and outside(r[0])] if re.search(r"without a user|no user|anonymous", q, re.I) else []
+    pick = pick or [r for r in rows if outside(r[0]) and r[2]] or [r for r in rows if r[2]]
+    ids = list(dict.fromkeys(c for _, c, _ in pick))
+    return ids, f"{len(rows)} client connection(s); picked {[(i, c) for i, c, _ in pick[:3]]}"
+
+
+def s_mqtt_bridge_address(q):
+    """The address a Mosquitto bridge ("connection NAME" ... "address HOST:PORT") copies messages to."""
+    addrs = []
+    for f in ["/etc/mosquitto/mosquitto.conf"] + sorted(glob.glob("/etc/mosquitto/conf.d/*")):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        if not re.search(r"^\s*connection\s+\S", t, re.M):
+            continue
+        for m in re.finditer(r"^\s*address(?:es)?\s+(.+)$", t, re.M):
+            for a in re.split(r"[\s,]+", m.group(1).strip()):
+                host = a.rsplit(":", 1)[0] if a.count(":") == 1 else a
+                if host and not host.startswith("127.") and host != "localhost":
+                    addrs.append(host)
+    addrs = list(dict.fromkeys(addrs))
+    return addrs, f"bridge addresses in the Mosquitto config: {addrs}" if addrs else "no bridge (connection/address) in the Mosquitto config"
+
+
 KINDS = [
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
     (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
@@ -2046,6 +2113,8 @@ KINDS = [
     (r"\bsasl\b|mail log.{0,200}(fail\w*|sign\w*).{0,200}(mailbox|user)", s_sasl_after_fail),
     (r"(mail|messages?) (sent|addressed) to .{0,80}(program|command|script)|alias.{0,120}(program|pipe|command)|(program|pipe).{0,120}alias", s_alias_pipe),
     (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
+    (r"(mosquitto|mqtt).{0,40}log.{0,200}client id|client id.{0,200}(mosquitto|mqtt).{0,40}log", s_mqtt_client_id),
+    (r"broker.{0,120}(copies|bridge|forwards|mirrors|sends).{0,200}(IP|address|host)|bridge.{0,120}(IP|address|host)", s_mqtt_bridge_address),
     (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)", s_service_log_client),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
