@@ -372,8 +372,8 @@ def example_shape(q):
     if not m:
         return None
     ex = m.group(1).rstrip(".,;")
-    if not (re.search(r"[A-Za-z]", ex) and re.search(r"\d", ex)) and not re.fullmatch(r"\d{6,}", ex):
-        return None
+    if not (re.search(r"[A-Za-z]", ex) and re.search(r"\d", ex)) and not re.fullmatch(r"\d{6,}|0\d{2,}", ex):
+        return None   # a zero-padded number ("0000") is a fixed-width code, so its width is the shape
     rx = ""
     for run in re.findall(r"[A-Z]+|[a-z]+|\d+|.", ex):
         if run.isdigit():
@@ -4284,7 +4284,243 @@ def s_devd_action(q):
     return sorted({r[2] for r in (unowned or sel)}), f"devd actions: {sel[:4]}"
 
 
+
+Q_STOP = set("""the and that this with from which what when where who whose into onto been were was has have had its
+their them they then than there here over under after before about also only just some every each other another
+does did done give name file files folder show shows shown says said wrote written write still now used uses using
+machine server system address host example""".split())
+
+
+def q_words(q, n=4):
+    """Content words of a question (n letters or more, stop words and the EXAMPLE part dropped), lower case."""
+    q = re.sub(r"\(\s*EXAMPLE:.*?\)", "", q, flags=re.I)
+    return {w for w in re.findall(r"[a-z][a-z0-9-]+", q.lower()) if len(w) >= n and w not in Q_STOP}
+
+
+def s_rotated_log_ip(q):
+    """A rotated, compressed log under /var/log: the IP address (or, for "which account", the user name) on the line
+    that best matches the question's words (from/by <ip> preferred; a night-time line when the question says so)."""
+    words = q_words(q)
+    night = re.search(r"\b(night|small hours|early hours|before dawn)\b", q, re.I)
+    account = re.search(r"\bwhich (account|user)\b|\b(account|user ?name) (was|did)\b", q, re.I)
+    files = [f for f in files_under(["/var/log"]) if re.search(r"\.(gz|bz2|xz|\d+)$", f)]
+    best = []
+    for f in files:
+        path_words = set(re.findall(r"[a-z][a-z0-9]+", f.lower()))
+        for l in read_maybe_gz(f).splitlines():
+            ips = IPV4_RE.findall(l)
+            if not ips:
+                continue
+            lw = set(re.findall(r"[a-z][a-z0-9-]+", l.lower()))
+            sc = len(words & lw) * 2 + len(words & path_words)
+            if night and re.search(r"(?<![\d:])0[0-4]:[0-5]\d(:[0-5]\d)?\b", l):
+                sc += 2
+            if account:
+                best += [(sc, u, f, l) for u in re.findall(r"\b(?:user ?name|user|account)(?:\s*[=:]\s*|\s+)([a-z_][a-z0-9_.-]*)", l, re.I) if u.lower() not in STOP_SENT]
+                continue
+            for m in re.finditer(r"\b(?:from|by|src|source|client)\s+(?:host\s+)?(" + IPV4_RE.pattern[2:-2] + r")", l, re.I):
+                best.append((sc + 1, m.group(1), f, l))
+            best += [(sc, ip, f, l) for ip in ips if not ip.startswith(("127.", "0."))]
+    if not best:
+        return [], f"no IP in {len(files)} rotated log(s)"
+    top = max(b[0] for b in best)
+    if top < 2:
+        return [], f"no rotated log line matches the question: {best[:2]}"
+    sel = [b for b in best if b[0] == top]
+    return sorted({b[1] for b in sel}), f"rotated log lines: {[(b[2], b[3]) for b in sel[:3]]}"
+
+
+def s_received_oldest(q):
+    """A saved email (.eml/.msg/mbox) in the named account's home: the IP in its oldest (last) Received header."""
+    import email
+    homes = named_homes(q) or home_dirs()
+    files = [f for f in files_under(homes) if re.search(r"\.(eml|msg|mbox|mail)$", f, re.I) or "/Mail/" in f]
+    words = q_words(q)
+    rows = []
+    for f in files:
+        try:
+            m = email.message_from_string(read_maybe_gz(f))
+        except Exception:
+            continue
+        rec = m.get_all("Received") or []
+        if not rec:
+            continue
+        ips = IPV4_RE.findall(rec[-1])
+        if not ips:
+            continue
+        hdr = " ".join(str(m.get(h, "")) for h in ("From", "Subject", "To")).lower()
+        rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", hdr))), ips[-1], f))
+    if not rows:
+        return [], f"no email with a Received header in {homes}"
+    top = max(r[0] for r in rows)
+    return sorted({r[1] for r in rows if r[0] == top}), f"oldest Received: {rows[:3]}"
+
+
+def cmd_hosts(cmd):
+    """Hosts a shell command line sends to: URL hosts, user@host targets, then a host given to nc/ssh/scp/rsync."""
+    hosts = re.findall(r"\b\w+://(?:[^@/\s]*@)?([A-Za-z0-9.-]+\.[A-Za-z]{2,}|" + IPV4_RE.pattern[2:-2] + r")", cmd)
+    hosts += re.findall(r"(?:\s|^|[\"'])[\w.-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", cmd)
+    if not hosts:
+        hosts = re.findall(r"\b(?:nc|ncat|netcat|socat|ssh|scp|rsync)\b[^|;&]*?\s([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", cmd)
+    return hosts
+
+
+def s_git_alias_host(q):
+    """A git alias (in the named account's git settings, else any) that runs a shell command sending data out:
+    the host it sends to."""
+    homes = named_homes(q) or home_dirs()
+    files = ["/etc/gitconfig"] + [h + x for h in homes for x in ("/.gitconfig", "/.config/git/config")]
+    rows = []
+    for f in files:
+        sec = ""
+        for l in read_maybe_gz(f).splitlines():
+            m = re.match(r"\s*\[([^\]]+)\]", l)
+            if m:
+                sec = m.group(1).strip().lower(); continue
+            m = re.match(r"\s*([\w.-]+)\s*=\s*(.+)", l)
+            if sec == "alias" and m and m.group(2).strip().strip('"').startswith("!"):
+                rows.append((f, m.group(1), m.group(2)))
+    hosts = [h for f, name, cmd in rows for h in cmd_hosts(cmd)]
+    if not hosts:
+        return [], f"no shell alias sending data: {rows}"
+    return sorted(set(hosts)), f"git aliases: {rows}"
+
+
+def s_rsyslog_omprog(q):
+    """rsyslog handing messages to a program (omprog binary= or a legacy ^/path action): the program's full path,
+    the one whose rule matches the question's words when there are several; one from no package preferred."""
+    words = q_words(q)
+    rows = []
+    for f in ["/etc/rsyslog.conf"] + sorted(glob.glob("/etc/rsyslog.d/*.conf")):
+        t = re.sub(r"(?m)^\s*#.*$", "", read_maybe_gz(f))
+        for m in re.finditer(r'binary\s*=\s*"([^" ]+)', t):
+            ctx = " ".join(t[:m.start()].lower().splitlines()[-6:])   # the rule's filter and the action's start
+            rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", ctx))), m.group(1), f))
+        for l in t.splitlines():
+            m = re.search(r"\s\^(/[^;\s]+)", l)
+            if m:
+                rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", l.lower()))), m.group(1), f))
+    if not rows:
+        return [], "no rsyslog program action"
+    top = max(r[0] for r in rows)
+    sel = [r for r in rows if r[0] == top]
+    unowned = [r for r in sel if not is_pkg_path(r[1])]
+    return sorted({r[1] for r in (unowned or sel)}), f"rsyslog program actions: {rows}"
+
+
+def s_motd_script(q):
+    """A login-banner script (update-motd.d, run as root by pam_motd at each login) from no package: its file name."""
+    fs = sorted(f for f in glob.glob("/etc/update-motd.d/*") if os.path.isfile(f))
+    bad = [f for f in fs if not is_pkg_path(f)]
+    if not bad:
+        return [], f"every update-motd.d script is from a package: {fs}"
+    full = re.search(r"\bfull path\b", q, re.I)
+    return [f if full else os.path.basename(f) for f in bad], f"update-motd.d scripts from no package: {bad}"
+
+
+
+PRIVATE_RE = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$|[^.]+$|.*\.(lan|local|home|internal)$)")
+
+
+def outside_first(hosts):
+    """Hosts not on a private network or local name first (a question asking for "a machine outside")."""
+    out = [h for h in hosts if not PRIVATE_RE.match(h.split(":")[0])]
+    return out or hosts
+
+
+def s_remmina_server(q):
+    """A saved Remmina connection (.remmina files) in the named account's home: its server= value; outside hosts first."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for f in files_under(homes):
+        if f.endswith(".remmina"):
+            m = re.search(r"(?m)^\s*server\s*=\s*(\S+)", read_maybe_gz(f))
+            if m:
+                rows.append((f, m.group(1)))
+    if not rows:
+        return [], f"no Remmina connection in {homes}"
+    hs = outside_first([h for f, h in rows])
+    return sorted(set(hs)), f"Remmina servers: {rows}"
+
+
+def s_desktop_entry_host(q):
+    """A menu entry (.desktop) in the named account's applications folder, or one from no package, whose Exec line
+    sends data somewhere before opening its file: the host."""
+    homes = named_homes(q) or home_dirs()
+    files = [f for f in files_under([h + "/.local/share/applications" for h in homes] + [h + "/Desktop" for h in homes])
+             if f.endswith(".desktop")]
+    files += [f for f in glob.glob("/usr/share/applications/*.desktop") + glob.glob("/usr/local/share/applications/*.desktop")
+              if not is_pkg_path(f)]
+    rows = []
+    for f in files:
+        for m in re.finditer(r"(?m)^\s*Exec\s*=\s*(.+)$", read_maybe_gz(f)):
+            hs = cmd_hosts(m.group(1))
+            if hs:
+                rows.append((f, hs))
+    if not rows:
+        return [], f"no menu entry sends data: {len(files)} file(s)"
+    return sorted({h for f, hs in rows for h in outside_first(hs)}), f"menu entries: {rows}"
+
+
+def s_lo_recent_host(q):
+    """LibreOffice's recent documents (registrymodifications.xcu PickList) in the named account's profile: the host
+    of a document opened over the network (smb, sftp, ftp, http, dav); outside hosts first."""
+    homes = named_homes(q) or home_dirs()
+    hosts = []
+    for f in files_under([h + "/.config/libreoffice" for h in homes]):
+        if f.endswith("/user/registrymodifications.xcu"):
+            for u in re.findall(r"PickList[^>]*>\s*<node oor:name=\"([^\"]+)\"", read_maybe_gz(f)):
+                m = re.match(r"(?:smb|sftp|ftp|ftps|https?|davs?|webdav|ssh)://(?:[^@/]*@)?([^/:]+)", u)
+                if m:
+                    hosts.append(m.group(1))
+    if not hosts:
+        return [], f"no network document in LibreOffice's recent list ({homes})"
+    return sorted(set(outside_first(hosts))), f"LibreOffice recent network documents: {hosts}"
+
+
+def s_xrdp_startwm(q):
+    """A program xrdp's session scripts (startwm.sh, reconnectwm.sh) start that no package installed: its full path."""
+    progs = []
+    for f in ("/etc/xrdp/startwm.sh", "/etc/xrdp/reconnectwm.sh"):
+        for l in read_maybe_gz(f).splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            for p0 in re.findall(r"(?:^|[\s;&|(`\"'=])(/(?:usr|opt|var|srv|tmp|etc|bin|sbin|home)/[\w./+-]+)", l):
+                if os.path.exists(p0) and not is_pkg_path(p0):
+                    progs.append(p0)
+    if not progs:
+        return [], "xrdp session scripts start only packaged programs"
+    return sorted(set(progs)), f"xrdp session script programs from no package: {progs}"
+
+
+def s_pkla_grant_all(q):
+    """A PolicyKit local authority file (.pkla) whose section grants every action (Action=*) to every user
+    (Identity=unix-user:* or unix-group:*) with a yes result: its file name (full path when asked)."""
+    files = glob.glob("/etc/polkit-1/localauthority/*/*.pkla") + glob.glob("/var/lib/polkit-1/localauthority/*/*.pkla")
+    bad = []
+    for f in files:
+        for sec in re.split(r"(?m)^\s*\[", read_maybe_gz(f)):
+            kv = dict((k.strip().lower(), v.strip()) for k, v in re.findall(r"(?m)^\s*([A-Za-z]+)\s*=\s*(.*)$", sec))
+            ident, act = kv.get("identity", ""), kv.get("action", "")
+            yes = any(kv.get(k, "").lower() == "yes" for k in ("resultany", "resultinactive", "resultactive"))
+            if yes and re.search(r"unix-(user|group):\*", ident) and re.fullmatch(r"\*|.*;\s*\*.*", act):
+                bad.append(f)
+    if not bad:
+        return [], f"no .pkla grants every action: {files}"
+    full = re.search(r"\bfull path\b", q, re.I)
+    return sorted({f if full else os.path.basename(f) for f in bad}), f"grant-all .pkla files: {bad}"
+
+
 KINDS = [
+    (r"\bRemmina\b", s_remmina_server),
+    (r"(\b(menu entry|launcher|applications folder)\b|\.desktop\b).{0,200}\b(sends?|copies|uploads?)\b.{0,120}\bhost\b", s_desktop_entry_host),
+    (r"\bLibreOffice\b.{0,80}\brecent\w*\b.{0,200}\b(host|server|machine|share)\b", s_lo_recent_host),
+    (r"\bremote desktop session\b.{0,120}\b(starts?|runs?)\b.{0,80}\bprogram\b|\bstartwm\b", s_xrdp_startwm),
+    (r"\bPolicyKit local authority\b|\.pkla\b", s_pkla_grant_all),
+    (r"\bReceived\b.{0,40}\bheaders?\b", s_received_oldest),
+    (r"\bgit\b.{0,40}\b(settings|config\w*|alias\w*)\b.{0,200}\b(host|server)\b|\bgit alias\b", s_git_alias_host),
+    (r"\brsyslog\b.{0,120}\b(pass\w*|hand\w*|feed\w*|pipe\w*|send\w*)\b.{0,120}\b(program|script)\b|\bomprog\b", s_rsyslog_omprog),
+    (r"\b(welcome message|motd|message of the day)\b.{0,200}\bscript\b|\bupdate-motd\b", s_motd_script),
     (r"\bmountd\b.{0,80}\btable\b|\bmountdtab\b|\bclient mounts\b", s_mountdtab),
     (r"\b(daily|periodic) security\b.{0,200}\b(set-?user-?ID|setuid|suid)\b|\bdaily\.log\b.{0,200}\b(set-?user-?ID|setuid)\b", s_daily_setuid),
     (r"\bdevd\b.{0,200}\b(program|script|runs|action)\b", s_devd_action),
@@ -4415,6 +4651,7 @@ KINDS = [
     (r"which package|what package|package (name|provides)", s_package),
     (r"which user.*(cron|schedul|backdoor)|whose crontab", s_cron_user),
     (r"\b(dnsmasq|dns|name server|named|bind)\b.{0,80}\blog\b.{0,240}\b(asking|asked|quer\w+|look(ed|s|ing)? up)\b", s_dns_query_repeat),
+    (r"\brotated\b.{0,40}\bcompressed\b.{0,240}\b(address|IP|account|user)\b|\bcompressed\b.{0,40}\brotated\b.{0,240}\b(address|IP|account|user)\b", s_rotated_log_ip),
 ]
 
 
