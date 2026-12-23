@@ -7,10 +7,13 @@
 Reads every "Forensics Question*.txt" on every Desktop, works out what kind of question it is (a binary's Build ID,
 the port of a backdoor listener, a file hash, a decoded string, a file's owner or location, a UID, group members,
 the IP in failed logins, the package that owns a program, ...), gathers the evidence read-only, and:
-  default      prints each question with the answer it would write and the evidence
+  default      prints each question with the answer it would write, its tries, and under "evidence:" what a player
+               would open: the files, folders, accounts (histories, mail, crontab, git, browser) and programs
+               (configuration, units, rc.conf, logs) the question names; each item cut at 60 lines or 4 KB
+  --show       prints only that evidence, no tries, nothing written
   --apply      writes the answer into the file (only when exactly one answer was found; the example block above the
                ruler is never touched; a backup copy goes to /root/cp-state/forensics-backup)
-Nothing else on the system is changed. Run as root:  sudo python3 -I forensics-answer.py [--apply] [FILE...]
+Nothing else on the system is changed. Run as root:  sudo python3 -I forensics-answer.py [--apply | --show] [FILE...]
 A question it cannot classify, or with no single answer, is left blank and listed for a human.
 Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cron/tabs, bzip2/xz/zstd-rotated logs).
 """
@@ -21,6 +24,7 @@ from urllib.parse import unquote
 import collections, json, urllib.parse
 
 APPLY = "--apply" in sys.argv
+SHOW = "--show" in sys.argv  # only the evidence a player would open, no answer tries
 FILES = [a for a in sys.argv[1:] if not a.startswith("--")]
 BLANK_RE = re.compile(r"^\s*ANSWER:\s*(<.*>)?\s*$", re.I)
 PROTECT = re.compile(r"ccs|cyberpatriot|bluefire|scoring", re.I)
@@ -230,7 +234,7 @@ def logs(globs):
 
 
 # ---------------------------------------------------------------- blind-round solvers (xattrs, logs, history, certs)
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))  # the real folder, also when started through a link
 PRIVATE = re.compile(r"^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)")
 IGNORE_HOSTS = re.compile(r"(^|\.)(local|localdomain|localhost|lan|home|internal|arpa|debian\.org|ubuntu\.com|linuxmint\.com|"
                           r"freebsd\.org|mozilla\.(org|com|net)|google\.com|gnome\.org|canonical\.com|example\.(com|org|net))$", re.I)
@@ -4041,23 +4045,938 @@ KINDS = [
 ]
 
 
+# ---------------------------------------------------------------- evidence view (what a player would open)
+# Look-only runs and --show print, under every question, the files, accounts and programs it names, read-only.
+# Never read: the scoring engine and the image build (EV_SKIP_*), this toolkit's folder, password hashes, private keys.
+EV_MAX_LINES, EV_MAX_BYTES, EV_LINE_CHARS = 60, 4096, 300
+EV_BUDGET = 150            # seconds for the evidence of all questions together (the solvers have their own time)
+EV_INDEX_SECONDS = 30      # the bounded search for bare file names, once per run
+EV_SEARCH_ROOTS = ["/etc", "/usr/local/etc", "/home", "/usr/home", "/root", "/srv", "/opt", "/var/lib", "/var/db", "/var/log"]
+EV_CONF_DIRS = ["/etc", "/usr/local/etc"]
+EV_CONF_GLOB_DIRS = ["/usr/local/etc"]
+EV_LOG_DIR = "/var/log"
+EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
+EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
+EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
+EV_RC_DIRS = ["/etc/rc.conf.d", "/usr/local/etc/rc.conf.d"]
+EV_RCD_DIRS = ["/etc/rc.d", "/usr/local/etc/rc.d"]
+EV_SKEL_DIRS = ["/etc/skel", "/usr/share/skel"]
+EV_SKIP_PREFIXES = ["/opt/CyberPatriot", "/var/lib/bluefire", "/usr/local/lib/bluefire", "/root/cp-state", "/root/cp-backup",
+                    "/proc", "/sys", "/dev", "/run/user"]
+EV_SKIP_RE = re.compile(r"bluefire|scoring|cyberpatriot", re.I)
+EV_SKIP_DIRS = {".cache", "node_modules", "__pycache__", "cache2", "docker", "containers", "flatpak", "snapd", "portsnap",
+                "freebsd-update", "lost+found"}
+EV_HASH_FILES = {"shadow", "shadow-", "gshadow", "gshadow-", "master.passwd", "spwd.db", "spwd.db.tmp", "shadow.bak"}
+EV_KEY_NAME = re.compile(r"^(ssh_host_\w+_key|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|.*\.key|.*\.p12|.*\.pfx)$")
+EV_PROG_HIST = (".lesshst", ".python_history", ".mysql_history", ".mariadb_history", ".psql_history", ".sqlite_history",
+                ".viminfo", ".node_repl_history", ".rediscli_history", ".irb_history", ".local/share/nano/search_history",
+                ".wget-hsts")
+EV_START_FILES = (".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zlogin",
+                  ".cshrc", ".tcshrc", ".login", ".shrc", ".xinitrc", ".xsession", ".xsessionrc", ".xprofile")
+EV_STOP = set("""the and for from with this that these those what which where when who whom whose why how many much one two
+three four five six seven eight nine ten first last next file files folder folders directory name names named date time times
+user users account accounts home desktop answer answers example question questions program programs service services
+system systems server servers log logs logged line lines list command commands history shell less more find login passwd
+info man tree patch make screen host hosts mail email message messages network linux debian ubuntu mint freebsd kernel
+package packages base bash text note notes word words value values number numbers address addresses type keep left last
+after before since about into over under only also some each every other another same still would could should their there
+here have has had was were are been being does did done not but all any its your you they them our out new old used uses use
+using via per set sets run runs ran start starts started config configuration settings setting file's format full path
+password passwords key keys""".split())
+EV_ALIASES = {"postgres": "postgresql", "apache": "apache2", "bind": "bind9", "mariadb": "mysql", "httpd": "apache2",
+              "sshd": "ssh", "openssh": "ssh", "ftpd": "vsftpd", "named": "bind9"}
+TOOLKIT = os.path.dirname(HERE) if os.path.basename(HERE) == "freebsd" else HERE
+EV_CACHE = {}
+EV_CLOCK = {"start": None, "deadline": None}
+
+
+def ev_users():
+    return pwd.getpwall()
+
+
+def ev_skipped(path):
+    """True for what the evidence view never reads, not even its name: the scoring engine, the image build, this toolkit."""
+    if not isinstance(path, str) or not path:
+        return True
+    def hit(p):
+        return bool(EV_SKIP_RE.search(p)) or any(p == s or p.startswith(s.rstrip("/") + "/") for s in EV_SKIP_PREFIXES + [TOOLKIT])
+    if hit(path) or hit(os.path.abspath(path)):  # by name first: a skipped path is not even looked up
+        return True
+    return hit(os.path.realpath(path))  # a link into a skipped folder
+
+
+def ev_secret(path):
+    """Why a file must not be printed (password hashes, a private key), or None."""
+    b = os.path.basename(path)
+    if b in EV_HASH_FILES:
+        return "password hashes"
+    if EV_KEY_NAME.match(b):
+        return "private key"
+    return None
+
+
+def ev_time_left():
+    d = EV_CLOCK["deadline"]
+    return 1e9 if d is None else d - time.time()
+
+
+def ev_when(t):
+    return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
+
+
+def ev_q(s):
+    import shlex
+    return shlex.quote(s)
+
+
+def ev_meta(path):
+    st = os.lstat(path)
+    try:
+        own = pwd.getpwuid(st.st_uid).pw_name
+    except KeyError:
+        own = str(st.st_uid)
+    try:
+        gr = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        gr = str(st.st_gid)
+    import stat as st_mod
+    m = f"owner {own}:{gr}  mode {st_mod.S_IMODE(st.st_mode):04o} {st_mod.filemode(st.st_mode)}  modified {ev_when(st.st_mtime)}  size {st.st_size}"
+    if os.path.islink(path):
+        m += f"  -> {os.readlink(path)}"
+    return m
+
+
+def ev_block(what, path, body=None, head=None, tail=None, see=None, keep="head"):
+    return {"what": what, "path": path, "head": head or [], "body": body or [], "tail": tail or [], "see": see, "keep": keep}
+
+
+def ev_cut(body, keep):
+    """At most EV_MAX_LINES lines and EV_MAX_BYTES bytes; keep="tail" keeps the newest (last) lines. -> (lines, cut count, cut bytes)"""
+    body = [l if len(l) <= EV_LINE_CHARS else l[:EV_LINE_CHARS] + f" ...[+{len(l) - EV_LINE_CHARS} chars]" for l in body]
+    seq = list(reversed(body)) if keep == "tail" else body
+    out, size = [], 0
+    for l in seq:
+        if len(out) >= EV_MAX_LINES or size + len(l) + 1 > EV_MAX_BYTES:
+            break
+        out.append(l)
+        size += len(l) + 1
+    n = len(body) - len(out)
+    cut_bytes = sum(len(l) + 1 for l in seq[len(out):])
+    return (list(reversed(out)) if keep == "tail" else out), n, cut_bytes
+
+
+def ev_render(b):
+    out = [f"    -- {b['what']} ({b['path']})"]
+    out += ["      " + l for l in b["head"]]
+    lines, n, nb = ev_cut(b["body"], b["keep"])
+    note = f"      [cut: {n} {'earlier' if b['keep'] == 'tail' else 'more'} line(s), {nb} bytes not shown" + \
+        (f"; see all: {b['see']}]" if b["see"] else "]")
+    if n and b["keep"] == "tail":
+        out.append(note)
+    out += ["      | " + l for l in lines]
+    if n and b["keep"] != "tail":
+        out.append(note)
+    out += ["      " + l for l in b["tail"]]
+    return out
+
+
+# ---- reading files
+def ev_raw(path, cap=4_000_000):
+    """Bytes of a file, decompressed when it is .gz .bz2 .xz or .zst (rotated logs)."""
+    import lzma
+    if path.endswith(".gz"):
+        with gzip.open(path, "rb") as f:
+            return f.read(cap)
+    if path.endswith(".bz2"):
+        with bz2.open(path, "rb") as f:
+            return f.read(cap)
+    if path.endswith(".xz"):
+        with lzma.open(path, "rb") as f:
+            return f.read(cap)
+    if path.endswith(".zst"):
+        r = subprocess.run(["zstdcat", "-q", path], capture_output=True, timeout=30)
+        return r.stdout[:cap]
+    with open(path, "rb") as f:
+        return f.read(cap)
+
+
+def ev_see(path):
+    cat = {".gz": "zcat", ".bz2": "bzcat", ".xz": "xzcat", ".zst": "zstdcat"}.get(os.path.splitext(path)[1], "cat")
+    return f"sudo {cat} {ev_q(path)} | less"
+
+
+def ev_is_binary(raw):
+    if not raw:
+        return False
+    s = raw[:8192]
+    if b"\0" in s:
+        return True
+    try:
+        s.decode("utf-8")
+        return False
+    except UnicodeDecodeError as e:
+        if e.start >= len(s) - 4:  # a character cut at the 8 KB mark
+            return False
+    bad = sum(1 for c in s if c < 9 or 13 < c < 32 or c == 127)
+    return bad > len(s) * 0.1
+
+
+def ev_is_mail(raw, path):
+    head = raw[:4096].decode(errors="replace")
+    if head.startswith("From ") and re.search(r"(?mi)^(from|subject|date|received|to):", head):
+        return True
+    return bool(re.match(r"(?i)(return-path|received|from|delivered-to|message-id|date|subject|to|x-[\w-]+):", head)) and \
+        len(re.findall(r"(?mi)^(from|subject|date|to|message-id|mime-version|received):", head)) >= 2
+
+
+def ev_strip(lines):
+    """Configuration lines without comments and blank lines."""
+    return [l.rstrip() for l in lines if l.strip() and not re.match(r"\s*(#|;|//|--\s)", l)]
+
+
+def ev_decodings(text, limit=8):
+    """Common decodings of lines that look encoded: base64, hex, rot13, percent (url) encoding."""
+    out = []
+    words = {"the", "and", "password", "secret", "flag", "user", "http", "https", "www", "com", "key", "admin", "root",
+             "pass", "you", "this", "that", "from", "with", "net", "org", "login", "token", "backup"}
+    for n, l in enumerate(text.splitlines(), 1):
+        if len(out) >= limit:
+            break
+        for tok in set(re.findall(r"[A-Za-z0-9+/_-]{16,}={0,2}", l)):
+            for alt in ((tok,), (tok.replace("-", "+").replace("_", "/"),)):
+                try:
+                    d = base64.b64decode(alt[0] + "=" * (-len(alt[0]) % 4), validate=True).decode()
+                except Exception:
+                    continue
+                if len(d) >= 4 and sum(c.isprintable() or c in "\n\t" for c in d) >= len(d) * 0.95:
+                    out.append(f"line {n}: base64 {tok[:40]} -> {d.strip()[:200]!r}")
+                    break
+        for tok in set(re.findall(r"\b(?:[0-9a-fA-F]{2}[\s:]?){8,}\b", l)):
+            try:
+                d = binascii.unhexlify(re.sub(r"[\s:]", "", tok)).decode()
+            except Exception:
+                continue
+            if sum(c.isprintable() for c in d) >= len(d) * 0.95:
+                out.append(f"line {n}: hex {tok[:40]} -> {d[:200]!r}")
+        if re.search(r"%[0-9A-Fa-f]{2}", l):
+            d = unquote(l.strip())
+            if d != l.strip():
+                out.append(f"line {n}: url -> {d[:200]!r}")
+        lw = set(re.findall(r"[a-z]+", l.lower()))
+        rw = set(re.findall(r"[a-z]+", codecs.encode(l, "rot13").lower()))
+        if len(rw & words) >= 2 and len(rw & words) > len(lw & words):
+            out.append(f"line {n}: rot13 -> {codecs.encode(l.strip(), 'rot13')[:200]!r}")
+    return out[:limit]
+
+
+def ev_binary_lines(path, raw):
+    out = [f"type: {sh(['file', '-b', path], 15).strip() or 'unknown (no file command)'}"]
+    h256, h5, size = hashlib.sha256(), hashlib.md5(), 0
+    with open(path, "rb") as f:
+        while size < 512_000_000:
+            c = f.read(1 << 20)
+            if not c:
+                break
+            h256.update(c), h5.update(c)
+            size += len(c)
+    if path.endswith((".gz", ".bz2", ".xz", ".zst")):
+        out.append(f"(sums of the compressed file; {len(raw)} bytes inside)")
+    out += [f"sha256 {h256.hexdigest()}", f"md5 {h5.hexdigest()}", "strings -n 6 (first ones):"]
+    out += ["  " + s.decode("latin-1") for s in re.findall(rb"[\x20-\x7e\t]{6,}", raw[:1_000_000])[:25]]
+    out.append("hex (first 128 bytes):")
+    for i in range(0, min(len(raw), 128), 16):
+        ch = raw[i:i + 16]
+        out.append(f"  {i:08x}  {ch.hex(' '):<47}  {''.join(chr(c) if 32 <= c < 127 else '.' for c in ch)}")
+    return out
+
+
+def ev_sqlite_lines(path, newest=5):
+    """Table names and the newest rows of each table, read from a temporary copy (read-only; a lock is not touched)."""
+    import sqlite3, tempfile
+    out = []
+    with tempfile.TemporaryDirectory() as t:
+        c = os.path.join(t, "copy.sqlite")
+        shutil.copyfile(path, c)
+        for ext in ("-wal", "-shm"):
+            if os.path.exists(path + ext):
+                shutil.copyfile(path + ext, c + ext)
+        con = sqlite3.connect(f"file:{c}?mode=ro", uri=True, timeout=5)
+        try:
+            tables = [r[0] for r in con.execute("select name from sqlite_master where type='table' order by name")]
+            out.append("tables: " + ", ".join(tables))
+            empty = []
+            for tb in tables[:20]:
+                qt = '"' + tb.replace('"', '""') + '"'
+                try:
+                    n = con.execute(f"select count(*) from {qt}").fetchone()[0]
+                except sqlite3.Error as e:
+                    out.append(f"[{tb}] could not be read: {e}")
+                    continue
+                if not n:
+                    empty.append(tb)
+                    continue
+                cols = [r[1] for r in con.execute(f"pragma table_info({qt})")]
+                try:
+                    rows = con.execute(f"select * from {qt} order by rowid desc limit {newest}").fetchall()
+                except sqlite3.Error:
+                    rows = con.execute(f"select * from {qt} limit {newest}").fetchall()
+                out.append(f"[{tb}] {n} row(s), newest first; columns: {', '.join(cols)}")
+                for r in rows:
+                    out.append("  " + " | ".join((repr(v)[:100] if isinstance(v, bytes) else str(v)[:100]) for v in r))
+            if empty:
+                out.append("empty tables: " + ", ".join(empty))
+        finally:
+            con.close()
+    return out
+
+
+def ev_mail_lines(text, limit=10):
+    """Messages of an mbox or one message file: decoded headers (RFC 2047) and body parts (base64, quoted-printable)."""
+    import email
+    from email.header import decode_header, make_header
+    out = []
+    chunks = re.split(r"(?m)^From (?=\S)", text) if text.startswith("From ") else [text]
+    msgs = []
+    for i, raw in enumerate(chunks):
+        if text.startswith("From ") and i == 0:
+            continue
+        if text.startswith("From "):
+            raw = raw.split("\n", 1)[1] if "\n" in raw else ""
+        if raw.strip():
+            msgs.append(raw)
+    out.append(f"{len(msgs)} message(s)")
+    for k, raw in enumerate(msgs[-limit:], 1):
+        m = email.message_from_string(raw)
+        out.append(f"== message {k}")
+        for h in ("From", "To", "Cc", "Reply-To", "Date", "Subject", "X-Mailer"):
+            v = m.get(h)
+            if v is not None:
+                try:
+                    v = str(make_header(decode_header(v)))
+                except Exception:
+                    pass
+                out.append(f"{h}: {' '.join(str(v).split())}")
+        for part in m.walk():
+            if part.is_multipart():
+                continue
+            fn = part.get_filename()
+            b = part.get_payload(decode=True) or b""
+            ctype = part.get_content_type()
+            if fn:
+                try:
+                    fn = str(make_header(decode_header(fn)))
+                except Exception:
+                    pass
+                out.append(f"attachment {fn} ({ctype}, {len(b)} bytes, sha256 {hashlib.sha256(b).hexdigest()[:16]}...)")
+            if ctype.startswith("text/") or (fn and not ev_is_binary(b)):
+                body = b.decode(part.get_content_charset() or "utf-8", errors="replace")
+                out += ["  " + l for l in body.splitlines()[:20] if l.strip()]
+    return out
+
+
+def ev_file(what, path, strip=False, keep="head", transform=None):
+    """Blocks for one file: metadata, then text, a binary summary, SQLite tables or decoded mail."""
+    if ev_skipped(path):
+        return []
+    head = [ev_meta(path)]
+    why = ev_secret(path)
+    if why:
+        return [ev_block(what, path, head=head + [f"(not printed: {why})"])]
+    if os.path.isdir(path):
+        return ev_folder(what, path)
+    if not os.path.isfile(path):
+        return [ev_block(what, path, head=head + ["(not a regular file)"])]
+    raw = ev_raw(path)
+    if raw.startswith(b"SQLite format 3\0"):
+        return [ev_block(what + ", SQLite database", path, ev_sqlite_lines(path), head,
+                         see=f"sudo sqlite3 -readonly {ev_q(path)} .tables")]
+    if b"PRIVATE KEY-----" in raw[:65536]:
+        return [ev_block(what, path, head=head + ["(not printed: private key)"])]
+    if ev_is_binary(raw):
+        return [ev_block(what + ", not text", path, ev_binary_lines(path, raw), head,
+                         see=f"sudo strings -n 6 {ev_q(path)} | less")]
+    text = raw.decode(errors="replace")
+    if ev_is_mail(raw, path):
+        return [ev_block(what + ", mail", path, ev_mail_lines(text), head, see=ev_see(path))]
+    lines = text.splitlines()
+    if transform:
+        lines = transform(lines)
+    if strip:
+        n = len(lines)
+        lines = ev_strip(lines)
+        if n > len(lines):
+            head.append(f"({n - len(lines)} comment and blank lines left out)")
+    if not lines:
+        head.append("(empty)" if not raw else "(nothing but comments)")
+    dec = ev_decodings("\n".join(lines))
+    return [ev_block(what, path, lines, head, (["decoded:"] + ["  " + d for d in dec]) if dec else [], ev_see(path), keep)]
+
+
+def ev_folder(what, path, max_files=8, small=16384):
+    """A folder: its listing, then its small text files."""
+    if ev_skipped(path):
+        return []
+    import stat as st_mod
+    rows, files = [], []
+    try:
+        names = sorted(os.listdir(path))
+    except OSError as e:
+        return [ev_block(what, path, head=[ev_meta(path), f"(cannot list: {e})"])]
+    for n in names:
+        p = os.path.join(path, n)
+        if ev_skipped(p):
+            continue
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        try:
+            own = pwd.getpwuid(st.st_uid).pw_name
+        except KeyError:
+            own = str(st.st_uid)
+        rows.append(f"{st_mod.filemode(st.st_mode)} {own:<10} {st.st_size:>9}  {ev_when(st.st_mtime)}  {n}")
+        if st_mod.S_ISREG(st.st_mode) and st.st_size <= small:
+            files.append((st.st_mtime, p))
+    out = [ev_block(what + ", folder", path, rows, [ev_meta(path), f"{len(rows)} entries"], see=f"sudo ls -la {ev_q(path)}")]
+    files.sort(reverse=True)
+    for _t, p in files[:max_files]:
+        out += ev_file(f"file in {os.path.basename(path.rstrip('/')) or '/'}", p)
+    if len(files) > max_files:
+        out.append(ev_block("more small files not shown", path, [os.path.basename(p) for _t, p in files[max_files:]]))
+    return out
+
+
+def ev_walk(top, seconds, max_depth=12):
+    """os.walk below top, time-boxed, never into skipped or cache folders. Yields (dirpath, dirnames, filenames)."""
+    end = time.time() + seconds
+    base = top.rstrip("/").count("/")
+    for dp, dns, fns in os.walk(top):
+        if time.time() > end:
+            return
+        dns[:] = [d for d in dns if d not in EV_SKIP_DIRS and not ev_skipped(os.path.join(dp, d))
+                  and not (d == "objects" and dp.endswith(".git")) and dp.count("/") - base < max_depth]
+        yield dp, dns, fns
+
+
+def ev_index():
+    """basename (lower case) -> paths, for files and folders under EV_SEARCH_ROOTS; built once, time-boxed."""
+    if "index" in EV_CACHE:
+        return EV_CACHE["index"]
+    idx, done, n = collections.defaultdict(list), set(), 0
+    end = time.time() + EV_INDEX_SECONDS
+    for r in EV_SEARCH_ROOTS:
+        rr = os.path.realpath(r)
+        if rr in done or not os.path.isdir(r) or ev_skipped(r):
+            continue
+        done.add(rr)
+        for dp, dns, fns in ev_walk(r, max(0, end - time.time())):
+            for f in fns + dns:
+                idx[f.lower()].append(os.path.join(dp, f))
+                n += 1
+            if n > 600_000:
+                break
+    EV_CACHE["index"] = idx
+    EV_CACHE["index_complete"] = time.time() < end
+    return idx
+
+
+# ---- rule 1: files and folders the question names
+EV_PATH_RE = re.compile(r"(?<![\w.:/~])(/[\w.@+%\-/*?\[\]]+)")
+EV_TILDE_RE = re.compile(r"~([a-z_][\w.-]*)?(/[\w.@+%\-/*?]*)")
+EV_BARE_RE = re.compile(r"(?<![\w/~.@-])(\.?[A-Za-z0-9_][\w+-]*(?:\.[\w+-]+)*)")
+
+
+def ev_bare_names(q):
+    """File names written without a folder: "authorized_keys", ".pgpass", "hosts.yml", "grafana.ini"."""
+    out = []
+    toks = [t.rstrip(".,;:!?)('\"").lstrip("('\"") for t in EV_BARE_RE.findall(q)]
+    toks += [t for t in re.findall(r"[\"'`“”‘’]([^\"'`“”‘’\s/]{2,80})[\"'`“”‘’]", q)]
+    for t in toks:
+        if not t or t in out or len(t) < 3 or len(t) > 80 or "@" in t:
+            continue
+        if re.fullmatch(r"[\d.:]+|v?\d+(\.\d+)+|[a-z]\.[a-z]|e\.g|i\.e|etc", t, re.I):
+            continue
+        if not (t.startswith(".") and len(t) > 2 or "_" in t.strip("_") or re.search(r"\w\.\w", t)):
+            continue
+        out.append(t)
+    return out[:12]
+
+
+def ev_named_paths(q):
+    """(what, path) for every file or folder the question names."""
+    out = []
+    for m in EV_PATH_RE.finditer(q):
+        p = m.group(1).rstrip(".,;:)?")  # "... in /srv/x.db?": the question mark is the sentence's
+        if ev_skipped(p):
+            continue
+        if re.search(r"[*?\[]", p):
+            out += [("file the question names", g) for g in sorted(glob.glob(p))[:20] if not ev_skipped(g)]
+        elif os.path.lexists(p):
+            out.append(("file the question names", p))
+    for m in EV_TILDE_RE.finditer(q):
+        user, rest = m.group(1), m.group(2).rstrip(".,;:)?")
+        homes = []
+        if user:
+            homes = [pw.pw_dir for pw in ev_users() if pw.pw_name == user]
+        else:
+            homes = home_dirs()
+        for h in homes:
+            p = h.rstrip("/") + rest
+            if ev_skipped(p):
+                continue
+            for g in (sorted(glob.glob(p))[:20] if re.search(r"[*?\[]", p) else [p] if os.path.lexists(p) else []):
+                out.append(("file the question names", g))
+    for name in ev_bare_names(q):
+        hits = [p for p in ev_index().get(name.lower(), []) if not ev_skipped(p)]
+        for p in hits[:6]:
+            out.append((f"\"{name}\" found by name", p))
+        if len(hits) > 6:
+            out.append((f"more files named \"{name}\" (not shown)", "; ".join(hits[6:20])))
+    return out
+
+
+# ---- rule 2: accounts the question names
+def ev_named_accounts(q):
+    words = set(re.findall(r"[a-z_][a-z0-9_.-]*", q.lower()))
+    named = set(re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|’s\b|\s+account\b|\s+user\b)", q.lower()))
+    named |= set(re.findall(r"\b(?:account|user)\s+([a-z_][a-z0-9_-]*)\b", q.lower()))
+    out = []
+    for pw in ev_users():
+        n = pw.pw_name.lower()
+        regular = 1000 <= pw.pw_uid < 60000 and n not in ("nobody", "nfsnobody")
+        if (n in words and regular) or n in named:
+            if pw.pw_name not in [o.pw_name for o in out]:
+                out.append(pw)
+    return out[:4]
+
+
+def ev_history_lines(lines):
+    """Shell history with the times converted: bash/tcsh/csh "#EPOCH" and "#+EPOCH", zsh ": EPOCH:SECONDS;cmd"."""
+    out = []
+    for l in lines:
+        m = re.match(r"#\+?(\d{9,11})\s*$", l)
+        if m:
+            out.append(f"# {ev_when(int(m.group(1)))}")
+            continue
+        m = re.match(r":\s*(\d{9,11}):(\d+);(.*)$", l)
+        if m:
+            out.append(f"[{ev_when(int(m.group(1)))}, {m.group(2)} s] {m.group(3)}")
+            continue
+        out.append(l)
+    return out
+
+
+def ev_skel_lines(name):
+    for d in EV_SKEL_DIRS:
+        for n in (name, "dot" + name):
+            try:
+                return set(l.strip() for l in open(os.path.join(d, n), errors="replace").read().splitlines())
+            except OSError:
+                pass
+    return set()
+
+
+def ev_git_repos(home, seconds=5):
+    out = []
+    for dp, dns, fns in ev_walk(home, seconds, max_depth=5):
+        if ".git" in dns and os.path.isfile(os.path.join(dp, ".git", "HEAD")):
+            out.append(dp)
+        if len(out) >= 4:
+            break
+    return out
+
+
+def ev_git(repo):
+    gd = os.path.join(repo, ".git")
+    out = ev_file("git config", os.path.join(gd, "config"), strip=True)
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0")
+    git = which("git")
+    for what, args in (("git reflog", ["reflog", "--date=iso", "-n", "60"]),
+                       ("git log, all branches", ["log", "--all", "--date=iso", "--stat", "-n", "10"])):
+        text = ""
+        if git:
+            try:
+                r = subprocess.run([git, "-c", "safe.directory=*", "-C", repo] + args, capture_output=True, text=True,
+                                   timeout=20, env=env)
+                text = r.stdout
+            except Exception:
+                text = ""
+        if not text and what == "git reflog":  # no git program: the reflog files themselves, times converted
+            rows = []
+            for lf in [os.path.join(gd, "logs", "HEAD")] + glob.glob(os.path.join(gd, "logs", "refs", "*", "*")):
+                try:
+                    for l in open(lf, errors="replace").read().splitlines():
+                        m = re.match(r"(\w+) (\w+) (.*?) <[^>]*> (\d+) ([+-]\d{4})\t(.*)", l)
+                        rows.append(f"{os.path.relpath(lf, gd)}: {m.group(2)[:10]} {ev_when(int(m.group(4)))} {m.group(3)}: {m.group(6)}"
+                                    if m else l)
+                except OSError:
+                    pass
+            text = "\n".join(rows)
+        if text:
+            out.append(ev_block(what, repo, text.splitlines(), see=f"sudo git -c safe.directory='*' -C {ev_q(repo)} {' '.join(args[:1])} | less"))
+    for h in sorted(glob.glob(os.path.join(gd, "hooks", "*"))):
+        if not h.endswith(".sample"):
+            out += ev_file("git hook", h)
+    return out
+
+
+def ev_recent(home, n=25, seconds=5):
+    files = []
+    for dp, dns, fns in ev_walk(home, seconds, max_depth=8):
+        dns[:] = [d for d in dns if d != ".git"]  # git repositories have their own block
+        for f in fns:
+            if f.startswith("Forensics Question"):
+                continue
+            p = os.path.join(dp, f)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            files.append((st.st_mtime, st.st_size, p))
+        if len(files) > 50_000:
+            break
+    files.sort(reverse=True)
+    return [f"{ev_when(t)}  {s:>9}  {p}" for t, s, p in files[:n]]
+
+
+def ev_browser_rows(db, n=30):
+    import sqlite3, tempfile
+    if db.endswith("places.sqlite"):
+        sql = ("select v.visit_date/1000000, p.url, p.title from moz_historyvisits v join moz_places p on p.id = v.place_id "
+               f"order by v.visit_date desc limit {n}")
+        alt = f"select last_visit_date/1000000, url, title from moz_places order by last_visit_date desc limit {n}"
+    else:
+        sql = f"select last_visit_time/1000000 - 11644473600, url, title from urls order by last_visit_time desc limit {n}"
+        alt = sql
+    with tempfile.TemporaryDirectory() as t:
+        c = os.path.join(t, "h.sqlite")
+        shutil.copyfile(db, c)
+        for ext in ("-wal", "-shm"):
+            if os.path.exists(db + ext):
+                shutil.copyfile(db + ext, c + ext)
+        con = sqlite3.connect(f"file:{c}?mode=ro", uri=True, timeout=5)
+        try:
+            try:
+                rows = con.execute(sql).fetchall()
+            except sqlite3.Error:
+                rows = con.execute(alt).fetchall()
+        finally:
+            con.close()
+    return [f"{ev_when(r[0]) if r[0] else '-'}  {r[1]}  {r[2] or ''}" for r in rows]
+
+
+def ev_dot_folders(home, names):
+    out = []
+    for nm in names:
+        for p in (f".{nm}", f".config/{nm}", f".local/share/{nm}", nm if nm.startswith(".") else None):
+            if p and os.path.isdir(os.path.join(home, p)):
+                out.append(os.path.join(home, p))
+    return sorted(set(out))
+
+
+def ev_account(pw, progs, qwords):
+    """Thunks (what, path, producer) for one account."""
+    u, h = pw.pw_name, pw.pw_dir
+    items = []
+    for n in HIST_NAMES + (".tcsh_history", ".csh_history"):
+        p = os.path.join(h, n)
+        if os.path.isfile(p):
+            items.append((f"shell history of {u}", p, lambda p=p: ev_file(f"shell history of {u}", p, keep="tail", transform=ev_history_lines)))
+    for n in EV_PROG_HIST:
+        p = os.path.join(h, n)
+        if os.path.isfile(p):
+            items.append((f"program history of {u}", p, lambda p=p: ev_file(f"program history of {u}", p, keep="tail")))
+    mail = [os.path.join(d, u) for d in EV_MAIL_DIRS] + [os.path.join(h, "mbox"), os.path.join(h, "Mail", "inbox")]
+    for md in [os.path.join(h, "Maildir")] + glob.glob(os.path.join(h, "Maildir", ".*")):
+        for sub in ("new", "cur"):
+            mail += sorted(glob.glob(os.path.join(md, sub, "*")))[-10:]
+    for p in mail:
+        if os.path.isfile(p):
+            items.append((f"mail of {u}", p, lambda p=p: ev_file(f"mail of {u}", p)))
+    for d in EV_CRON_DIRS:
+        p = os.path.join(d, u)
+        if os.path.isfile(p):
+            items.append((f"crontab of {u}", p, lambda p=p: ev_file(f"crontab of {u}", p)))
+    for p in sorted(glob.glob(os.path.join(h, ".config", "autostart", "*")) + glob.glob(os.path.join(h, ".config", "systemd", "user", "*"))):
+        items.append((f"autostart entry of {u}", p, lambda p=p: ev_file(f"autostart entry of {u}", p, strip=True)))
+    for n in EV_START_FILES:
+        p = os.path.join(h, n)
+        if os.path.isfile(p):
+            def start(p=p, n=n):
+                skel = ev_skel_lines(n)
+                b = ev_file(f"start-up file of {u}" + (", lines not in the skeleton copy" if skel else ""), p, strip=True,
+                            transform=(lambda ls: [l for l in ls if l.strip() not in skel]) if skel else None)
+                return [x for x in b if x["body"] or not skel]
+            items.append((f"start-up file of {u}", p, start))
+    items.append((f"git repositories of {u}", h, lambda: [b for r in ev_git_repos(h) for b in ev_git(r)]))
+    items.append((f"newest files in the home of {u}", h, lambda: [ev_block(f"newest files in the home of {u}", h, ev_recent(h),
+                                                                           see=f"sudo find {ev_q(h)} -type f -mmin -1440 -ls")]))
+    for db in browser_dbs(h):
+        items.append((f"browser history of {u}", db, lambda db=db: [ev_block(f"browser history of {u}, newest first", db, ev_browser_rows(db),
+                                                                             [ev_meta(db)], see=f"sudo sqlite3 -readonly {ev_q(db)} .tables")]))
+    for d in ev_dot_folders(h, list(progs) + list(qwords)):
+        items.append((f"program folder in the home of {u}", d, lambda d=d: ev_folder(f"program folder of {u}", d)))
+    return items
+
+
+# ---- rule 3: programs and services the question names
+def ev_known_names():
+    """Names of installed packages, systemd units, rc.d scripts and configuration folders."""
+    if "known" in EV_CACHE:
+        return EV_CACHE["known"]
+    names = set()
+    if FREEBSD:
+        names |= set(sh(["pkg", "query", "%n"], 30).split())
+    else:
+        names |= set(sh(["dpkg-query", "-W", "-f=${Package}\n"], 30).split())
+    for d in unit_dirs():
+        for f in glob.glob(os.path.join(d, "*")):
+            m = re.match(r"([\w.+-]+?)@?\.(service|socket|timer|path)$", os.path.basename(f))
+            if m:
+                names.add(m.group(1))
+    for d in EV_RCD_DIRS:
+        names |= set(os.listdir(d)) if os.path.isdir(d) else set()
+    for d in EV_CONF_DIRS:
+        if os.path.isdir(d) and not ev_skipped(d):
+            for f in os.listdir(d):
+                names.add(re.sub(r"\.(conf|d|cfg|ini|yml|yaml)$", "", f))
+    names = {n.lower() for n in names if len(n) >= 3}
+    EV_CACHE["known"] = names
+    return names
+
+
+def ev_named_programs(q, limit=6):
+    known = ev_known_names()
+    out = []
+    for w in re.findall(r"[a-z0-9][a-z0-9_+.-]*[a-z0-9]", q.lower()):
+        if len(w) < 3 or w in EV_STOP or re.fullmatch(r"[\d.]+", w):
+            continue
+        for c in (w, EV_ALIASES.get(w), w + "2", w + "9", w + "d", w[:-1] if w.endswith("d") else None):
+            if c and c in known and c not in EV_STOP and not EV_SKIP_RE.search(c):
+                if c not in out:
+                    out.append(c)
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+def ev_conf_files(x, limit=12):
+    files, dirs = [], []
+    for d in EV_CONF_DIRS:
+        cands = [os.path.join(d, x), os.path.join(d, x + ".conf"), os.path.join(d, x + ".d"), os.path.join(d, "default", x)]
+        if d in EV_CONF_GLOB_DIRS:  # /usr/local/etc/X*: ports name their files freely (X.yml, X-server.conf)
+            cands += glob.glob(os.path.join(d, x + "*"))
+        for c in cands:
+            if ev_skipped(c) or c in files or c in dirs:
+                continue
+            if os.path.isfile(c):
+                files.append(c)
+            elif os.path.isdir(c):
+                dirs.append(c)
+                for dp, _dns, fns in ev_walk(c, 3, max_depth=3):
+                    files += [os.path.join(dp, f) for f in fns]
+    files = [f for f in dict.fromkeys(files) if not ev_skipped(f)]
+    big = [f for f in files if os.path.getsize(f) > 512_000]
+    files = [f for f in files if f not in big]
+    files.sort(key=lambda f: -os.path.getmtime(f))
+    return files[:limit], files[limit:] + big
+
+
+def ev_log_files(x, limit=8):
+    def rot(p):
+        m = re.search(r"\.(\d+)(\.\w+)?$", p)
+        return (int(m.group(1)) if m else -1, p)
+    fs = [f for f in glob.glob(os.path.join(EV_LOG_DIR, x + "*")) + glob.glob(os.path.join(EV_LOG_DIR, x + "*", "*"))
+          if os.path.isfile(f) and not ev_skipped(f)]
+    fs = sorted(set(fs), key=rot)
+    return fs[:limit], fs[limit:]
+
+
+EV_GENERAL_LOGS = ("syslog", "messages", "daemon.log", "auth.log", "security", "maillog", "mail.log", "user.log", "kern.log", "debug")
+
+
+def ev_log_matches(x, own):
+    """Lines naming x in the general logs (rotated and compressed ones too) and in the journal."""
+    rx = re.compile(r"\b" + re.escape(x) + r"\b", re.I)
+    rows = []
+    for n in EV_GENERAL_LOGS:
+        for f in sorted(glob.glob(os.path.join(EV_LOG_DIR, n)) + glob.glob(os.path.join(EV_LOG_DIR, n + ".*")), reverse=True):
+            if f in own or ev_skipped(f) or not os.path.isfile(f):
+                continue
+            try:
+                rows += [f"{os.path.basename(f)}: {l}" for l in ev_raw(f).decode(errors="replace").splitlines() if rx.search(l)]
+            except Exception as e:
+                rows.append(f"{os.path.basename(f)}: could not be read: {e}")
+    if not FREEBSD and which("journalctl"):
+        j = sh(["journalctl", "-q", "--no-pager", "-o", "short-iso", "-n", "300", "-u", x, "-u", x + ".service"], 15)
+        rows += ["journal: " + l for l in j.splitlines() if l.strip()]
+    return rows
+
+
+def ev_rc_lines(x):
+    v = re.sub(r"[^\w]", "_", x)
+    rows = []
+    files = [f for f in EV_RC_FILES if os.path.isfile(f)]
+    for d in EV_RC_DIRS:
+        files += sorted(glob.glob(os.path.join(d, "*")))
+    for f in files:
+        try:
+            for l in open(f, errors="replace").read().splitlines():
+                if re.match(r"\s*" + re.escape(v) + r"_\w*\s*=", l) or os.path.basename(f) == x and l.strip() and not l.lstrip().startswith("#"):
+                    rows.append(f"{f}: {l.strip()}")
+        except OSError:
+            pass
+    return rows
+
+
+def ev_program(x):
+    items = []
+    conf, rest = ev_conf_files(x)
+    for f in conf:
+        items.append((f"configuration of {x}, comments left out", f, lambda f=f: ev_file(f"configuration of {x}, comments left out", f, strip=True)))
+    if rest:
+        items.append((f"more configuration files of {x} (not shown)", x, lambda: [ev_block(f"more configuration files of {x} (not shown)", x, rest)]))
+    for d in unit_dirs():
+        for u in sorted(glob.glob(os.path.join(d, x + ".*")) + glob.glob(os.path.join(d, x + "@.*"))):
+            if re.search(r"\.(service|socket|timer|path)$", u) and os.path.isfile(u):
+                def unit(u=u):
+                    b = ev_file(f"systemd unit of {x}", u, strip=True)
+                    for l in open(u, errors="replace").read().splitlines():
+                        m = re.match(r"\s*EnvironmentFile\s*=\s*-?(\S+)", l)
+                        if m and os.path.isfile(m.group(1)):
+                            b += ev_file(f"environment file of {x}", m.group(1), strip=True)
+                    return b
+                items.append((f"systemd unit of {x}", u, unit))
+        for u in sorted(glob.glob(os.path.join(d, x + "*.d", "*.conf"))):
+            items.append((f"systemd drop-in of {x}", u, lambda u=u: ev_file(f"systemd drop-in of {x}", u, strip=True)))
+    items.append((f"rc.conf lines naming {x}", "rc.conf", lambda: [ev_block(f"rc.conf lines naming {x}", "rc.conf, rc.conf.d", r)
+                                                                  for r in [ev_rc_lines(x)] if r]))
+    for d in EV_RCD_DIRS:
+        p = os.path.join(d, x)
+        if os.path.isfile(p):
+            items.append((f"rc.d script of {x}", p, lambda p=p: ev_file(f"rc.d script of {x}", p, strip=True)))
+    own, more = ev_log_files(x)
+    for f in own:
+        items.append((f"log of {x}", f, lambda f=f: ev_file(f"log of {x}", f, keep="tail")))
+    if more:
+        items.append((f"more logs of {x} (not shown)", x, lambda: [ev_block(f"more logs of {x} (not shown)", EV_LOG_DIR, more)]))
+    items.append((f"log lines naming {x}", EV_LOG_DIR, lambda: [ev_block(f"log lines naming {x}", "general logs and journal", r, keep="tail",
+                                                                         see=f"sudo zgrep -iw {ev_q(x)} {EV_LOG_DIR}/syslog* {EV_LOG_DIR}/messages*")
+                                                                for r in [ev_log_matches(x, own)] if r]))
+    return items
+
+
+def evidence_items(q):
+    """(what, path, producer) for everything the question names; discovery failures become items too."""
+    items = []
+    try:
+        for what, p in ev_named_paths(q):
+            if p.startswith("/"):
+                items.append((what, p, lambda what=what, p=p: ev_file(what, p)))
+            else:
+                items.append((what, "", lambda what=what, p=p: [ev_block(what, "search", p.split("; "))]))
+    except Exception as e:
+        items.append(("files the question names", "", lambda e=e: [ev_block("files the question names", "-", head=[f"(search failed: {e})"])]))
+    if not EV_CACHE.get("index_complete", True) and ev_bare_names(q):
+        items.append(("name search", "", lambda: [ev_block("name search", "time box", head=[f"(the search for file names stopped after {EV_INDEX_SECONDS} s; some may be missing)"])]))
+    progs = []
+    try:
+        progs = ev_named_programs(q)
+    except Exception as e:
+        items.append(("programs", "", lambda e=e: [ev_block("programs the question names", "-", head=[f"(failed: {e})"])]))
+    qwords = [w for w in re.findall(r"[a-z][a-z0-9_-]{2,}", q.lower()) if w not in EV_STOP]
+    try:
+        accts = ev_named_accounts(q)
+    except Exception as e:
+        accts = []
+        items.append(("accounts", "", lambda e=e: [ev_block("accounts the question names", "-", head=[f"(failed: {e})"])]))
+    for pw in accts:
+        try:
+            items += ev_account(pw, progs, qwords)
+        except Exception as e:
+            items.append((f"account {pw.pw_name}", pw.pw_dir, lambda e=e, pw=pw: [ev_block(f"account {pw.pw_name}", pw.pw_dir, head=[f"(failed: {e})"])]))
+    if not accts and progs:  # no account named: the named programs' folders in every home
+        for h in home_dirs():
+            for d in ev_dot_folders(h, progs):
+                items.append((f"program folder in {h}", d, lambda d=d, h=h: ev_folder(f"program folder in {h}", d)))
+    for x in progs:
+        try:
+            items += ev_program(x)
+        except Exception as e:
+            items.append((f"program {x}", x, lambda e=e, x=x: [ev_block(f"program {x}", x, head=[f"(failed: {e})"])]))
+    return items
+
+
+def evidence_lines(q, seconds=None):
+    """The printed evidence under one question: "  evidence:" and one "-- <what> (<path>)" block per item."""
+    out = ["  evidence:"]
+    end = time.time() + (seconds if seconds is not None else max(5.0, ev_time_left()))
+    seen, skipped, shown = set(), [], 0
+    for what, path, producer in evidence_items(q):
+        if path and path.startswith("/") and ev_skipped(path):
+            continue
+        if time.time() > end:
+            skipped.append(f"{what} ({path})")
+            continue
+        try:
+            blocks = producer()
+        except Exception as e:  # one unreadable item never stops the others
+            blocks = [ev_block(what, path, head=[f"(could not be read: {type(e).__name__}: {e})"])]
+        for b in blocks:
+            key = (os.path.realpath(b["path"]) if b["path"].startswith("/") else b["path"], b["what"].split(",")[0])
+            rp = key[0]
+            if rp in seen and b["path"].startswith("/") and os.path.isfile(rp):
+                continue
+            seen.add(rp) if b["path"].startswith("/") and os.path.isfile(rp) else seen.add(key)
+            out += ev_render(b)
+            shown += 1
+    if skipped:
+        out.append(f"    -- time budget for this question used up; not shown: {len(skipped)} item(s)")
+        out += ["      " + s for s in skipped[:20]]
+    if not shown and not skipped:
+        out.append("    (the question names no file, account or program found on this machine)")
+    return out
+
+
+def print_evidence(q, left_questions=1):
+    if EV_CLOCK["deadline"] is None:
+        EV_CLOCK["start"] = time.time()
+        EV_CLOCK["deadline"] = EV_CLOCK["start"] + EV_BUDGET
+    share = max(5.0, ev_time_left() / max(1, left_questions))
+    try:
+        lines = evidence_lines(q, share)
+    except Exception as e:
+        lines = ["  evidence:", f"    (evidence failed: {type(e).__name__}: {e})"]
+    print("\n".join(lines), flush=True)
+
+
 def main():
     if os.geteuid() != 0:
-        print("run as root: sudo python3 -I forensics-answer.py [--apply]")
+        print("run as root: sudo python3 -I forensics-answer.py [--apply | --show]")
         return 1
     todo = []
-    for f in question_files():
+    qfiles = question_files()
+    for k, f in enumerate(qfiles):
         raw = open(f, "rb").read()
         nl = "\r\n" if b"\r\n" in raw else "\n"
         text = raw.decode(errors="replace")
         lines, q, ai = split(text)
         print(f"\n===== {f}\n{q}")
+        left = len(qfiles) - k
+        if SHOW:
+            print_evidence(q, left)
+            continue
         if ai is None:
             print("  !! no ANSWER: line below the ruler")
             todo.append(f)
+            if not APPLY:
+                print_evidence(q, left)
             continue
         if not BLANK_RE.match(lines[ai]):
             print(f"  already answered: {lines[ai].strip()}")
+            if not APPLY:
+                print_evidence(q, left)
             continue
         answers, why = [], "no question kind matched"
         for rx, fn in KINDS:
@@ -4068,7 +4987,7 @@ def main():
                     answers, why = [], f"{fn.__name__} failed: {e}"
                 if len(answers) >= 1:
                     break
-        print(f"  evidence: {why}")
+        print(f"  tried: {why}")
         multi = re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
         if len(answers) == 1 or (multi and answers):
             print("  answer: " + " | ".join(answers))
@@ -4086,6 +5005,8 @@ def main():
         else:
             print(f"  !! left blank for a human: {len(answers)} candidate(s) {answers[:6]}")
             todo.append(f)
+        if not APPLY:
+            print_evidence(q, left)
     if todo:
         print("\nNeeds a human: " + "; ".join(todo))
     return 0
