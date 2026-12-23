@@ -369,8 +369,9 @@ for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /r
   [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
 done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
-# ~/.xinitrc). A line there that starts a program from no package outside /home (a practice image hid one in a
-# user's ~/.xsessionrc) is commented out, or the file removed when that is all it does. A user's own ~/bin is left.
+# ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
+# desktop login, a quiet way to persist (MITRE ATT&CK T1546.004), so it is commented out, or the file removed when that
+# is all it does. A user's own ~/bin is left.
 for f in /etc/xprofile /home/*/.xsessionrc /home/*/.xprofile /home/*/.xinitrc /home/*/.xsession /root/.xsessionrc /root/.xprofile /root/.xinitrc; do
   [[ -f $f ]] && hook_case "desktop login file" "$f" '(^|[[:space:];&|(`"=])/(usr|opt|var|srv|tmp|etc|bin|sbin|lib|dev/shm)/'
 done

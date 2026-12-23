@@ -165,7 +165,7 @@ cups_kv_stream() {
 }
 # cups_backend_stock FILE: true when a CUPS backend came with the system. Debian ships backends in backend-available/ and
 # its install script hard-links them into backend/ (dpkg does not list them there), so a same-named file with the same
-# content there counts too. (A test round found every stock backend reported as "from no package" before this.)
+# content there counts too (otherwise every stock backend looks like one from no package).
 # cups_alias_stream FILE ALL -> FILE with "ServerAlias *" lines commented out (every ServerAlias line when ALL is "no").
 cups_alias_stream() {
   awk -v all="${2,,}" 'tolower($1)=="serveralias" && $1 !~ /^#/ && ($2 == "*" || all == "no") { print "# disabled by cp scripts: " $0; next } { print }' "$1"

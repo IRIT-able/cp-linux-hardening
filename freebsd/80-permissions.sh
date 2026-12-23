@@ -99,7 +99,7 @@ while IFS= read -r -d '' f; do
   if [[ -n $owner ]] || from_base "$f"; then
     [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue
     # A base-system program outside the usual list whose inode changed after the install (chmod sets the ctime,
-    # not the mtime) had the bit added: a practice image gave /usr/bin/head the set-UID bit.
+    # not the mtime) had the bit added after the install, which turns a harmless tool into a way to read any file.
     if [[ ${owner:-FreeBSD-} == FreeBSD-* && ${SUID_FIX,,} != no ]] && (( $(stat -f %c "$f") > REF + 86400 )); then
       fix "remove SUID/SGID from $f ($mode; a base program that does not ship with it, mode changed $(stat -f %Sc "$f"))" chmod u-s,g-s "$f"
       continue

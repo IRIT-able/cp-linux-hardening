@@ -102,8 +102,8 @@ is_protected_service ftpd && grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf 2>/de
 if (( inetd_needed )); then
   info "inetd is needed by a required service - left on"
   # INETD_KEEP (the README's inetd services, e.g. (tftp)): every other active line of inetd.conf is commented out.
-  # A line that runs a program from no package goes whatever its name (a practice image hid a root program on the
-  # POP3 port). A kept tftp line loses -w/-c (phones never create files), gets -l (log every request) and -s with
+  # A line that runs a program from no package goes whatever its name: inetd starts it as the user the line names,
+  # usually root, for anyone who connects (inetd.conf(5)). A kept tftp line loses -w/-c (phones never create files), gets -l (log every request) and -s with
   # INETD_TFTP_DIR when it is not locked into a folder below /. inetd.conf and that folder lose others-write.
   inetd_bad=$(inetd_unowned /etc/inetd.conf)
   inetd_stream() { inetd_rewrite /etc/inetd.conf "$inetd_bad"; }

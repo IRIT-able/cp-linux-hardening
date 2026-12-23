@@ -12,8 +12,8 @@ NEED_LOAD=0
 # /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
 # planted zz-*.conf). Lines in such files from no package are commented out (backup first).
 # A file from no package that sets the key to another value counts too, whatever its name: sysctl.conf wins at boot,
-# but the wrong line stays where a reader (or a scorer) of that file finds it (a practice image planted one in
-# /usr/lib/sysctl.d with an early name).
+# but the wrong line stays where anyone who reads that file finds it, and a later package update or a sysctl --system
+# run with another order can bring it back (sysctl.d(5)).
 late_files() { # key -> files that set it: any whose name sorts after 99-sysctl.conf, and any from no package
   local k=$1 f
   for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
@@ -29,7 +29,7 @@ late_fix() { # key value
     if is_pkg_file "$f"; then report "$f (package $(pkg_owner "$f")) sets $k after sysctl.conf - check it by hand"; continue; fi
     backup_file "$f"; t=$(mktemp) || return 1
     # The old line is kept as a comment and the right value follows it, so the file itself says the right thing to
-    # anyone (or any scorer) who reads it, not only the running kernel (a practice image checked the file).
+    # anyone who reads it, not only the running kernel (and a reordered sysctl --system still gives the right value).
     sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
     echo "set $k = $v in $f (old line commented; the file was applied after sysctl.conf or is from no package)"
   done < <(late_files "$k")
@@ -62,10 +62,10 @@ want() { # key value source [explicit]
 section "Settings scored in the answer keys"
 want net.ipv4.tcp_syncookies 1 "answer keys" explicit
 want kernel.randomize_va_space 2 "answer key" explicit
-want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS; scored on a practice image (bogus ICMP error replies ignored)" explicit
+want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS (bogus ICMP error replies ignored)" explicit
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
-# SYSCTL_SYSRQ: the magic SysRq key ("0" = off, scored on a practice image; "" leaves it; a README may name a mask).
-[[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ); scored on a practice image" explicit
+# SYSCTL_SYSRQ: the magic SysRq key ("0" = off: a console user cannot kill processes or reboot; "" leaves it; a README may name a mask).
+[[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else
@@ -105,7 +105,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   if [[ $cpat == '|'* && -n $cprog ]] && ! is_pkg_file "$cprog"; then
     want kernel.core_pattern core "$K (crash handler $cprog is from no package)" explicit
   fi
-  # kexec_load_disabled cannot be switched back off until a reboot: nothing on a practice image loads a new kernel.
+  # kexec_load_disabled cannot be switched back off until a reboot (KSPP): a desktop or small server loads no new kernel.
   want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)

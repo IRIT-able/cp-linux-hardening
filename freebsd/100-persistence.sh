@@ -247,7 +247,7 @@ for f in "${SHELL_RC[@]}"; do
     elif forensics_gate "edit $f"; then fix "remove listener/reverse-shell line(s) from $f" rewrite_stripped "$f"; fi
   fi
   # System-wide and root's start-up files: a line that runs an executable from no package (not under /etc or /home)
-  # starts it in every login shell (a practice image hid one in /etc/csh.cshrc). Users' own files are left alone.
+  # starts it in every login shell, as root for root's files (MITRE ATT&CK T1546.004). Users' own files are left alone.
   if [[ $f == /etc/* || $f == /usr/local/etc/* || $f == /usr/share/skel/* || $f == /root/* ]]; then
     while IFS= read -r l; do
       p=$(rc_unowned_exec "$l") || continue

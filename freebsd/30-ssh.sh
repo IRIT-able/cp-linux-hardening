@@ -46,7 +46,7 @@ want() { # Key value source
 }
 
 # want_at_most Key max source: set Key to max only when the value in effect is unset, 0 (no limit) or larger, so a
-# stricter value the README or the image already has is kept (LoginGraceTime 30 stays; a practice image scored <= 60).
+# stricter value the README or the image already has is kept (LoginGraceTime 30 stays; CIS asks for 60 or less).
 want_at_most() {
   local k=$1 m=$2 src=$3 ev; ev=$(effective "$k")
   if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
@@ -73,11 +73,11 @@ if on SSH_EXTRA; then
   want PermitUserEnvironment no "OpenSSH default"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
-  want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
-  want_at_most LoginGraceTime 60 "CIS; scored on a practice image (at most 60)"
-  want_at_most MaxSessions 4 "sessions per connection; CIS says 10, a practice README asked for at most 4"
+  want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
+  want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
+  want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
-  want_loglevel "failed logins must stay in the log; scored on a practice image"
+  want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
@@ -87,7 +87,7 @@ if [[ ${SSH_FORWARDING:-no} == [Nn][Oo] ]]; then
   want PermitTunnel no "tun devices over SSH: a VPN into the network"
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
-  want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+); scored on a practice image"
+  want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+, sshd_config(5))"
 fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
@@ -117,7 +117,7 @@ ak=$(effective authorizedkeysfile)
 for k in /etc/ssh/ssh_host_*_key; do [[ -f $k ]] || continue; m=$(file_mode "$k"); (( 8#$m & 8#077 )) && report "$k is mode $m (80-permissions.sh sets 600)"; done
 
 # sshd_flags in rc.conf (or rc.conf.d/sshd, rc.conf.local) with -o options override sshd_config on the command line,
-# where neither sshd -T on the file nor a reader of sshd_config sees them (a practice image scored "no extra options").
+# where neither sshd -T on the file nor a reader of sshd_config sees them (sshd(8): -o on the command line wins).
 RESTART=0
 for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/sshd; do
   [[ -f $f ]] || continue

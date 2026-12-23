@@ -718,7 +718,8 @@ section "rsync daemon (RSYNC_HARDEN)"
 # (uid/gid = root becomes the owner/group of the module's path, nobody/nogroup when that is root); use chroot,
 # strict modes and transfer logging are yes in every module; RSYNC_HOSTS_ALLOW (the README's network) sets
 # "hosts allow" in every module. The secrets files become 600 root, the config not writable by others. The daemon is
-# restarted and rolled back if it does not come back. A practice image scored all of these.
+# restarted and rolled back if it does not come back. See rsyncd.conf(5): uid root, no chroot and no host list let
+# any client read or write the module's folder as root.
 RSYNCD=""; for f in /etc/rsyncd.conf /etc/rsync/rsyncd.conf; do [[ -f $f ]] && { RSYNCD=$f; break; }; done
 if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
   rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }

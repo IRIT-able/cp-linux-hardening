@@ -24,8 +24,8 @@ for k in "${PERIODIC_WANT[@]}"; do
   fix "$k=YES in /etc/periodic.conf (was ${cur:-unset})" periodic_set "$k" YES
 done
 # daily_local / weekly_local / monthly_local: extra scripts periodic runs as root. Stock is /etc/<period>.local only;
-# an entry that is not that and comes from no package (a practice image added a hidden script) is dropped from the
-# list. The script itself stays for 100-persistence.sh's checks and the forensics.
+# an entry that is not that and comes from no package runs as root every night (periodic.conf(5)), so it is dropped
+# from the list. The script itself stays for 100-persistence.sh's checks and the forensics.
 for per in daily weekly monthly; do
   k=${per}_local; cur=$(periodic_get "$k" 2>/dev/null); keep=""; drop=""
   for e in $cur; do

@@ -177,7 +177,7 @@ if [[ -f $CUPSD ]]; then
 fi
 
 section "CUPS settings (CUPS_HARDEN, CUPS_WEB_INTERFACE, CUPS_BACKEND_FIX)"
-# A practice image scored: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, WebInterface No,
+# cupsd.conf(5) and the CIS CUPS items: ServerTokens ProductOnly, LogLevel warn or more, DefaultEncryption not Never, WebInterface No,
 # SystemGroup only lpadmin, FileDevice No, cups-browsed without the old CUPS protocol, no backend from no package.
 cups_set() { # FILE KEY VALUE
   edit_file_with "$1" cups_kv_stream "$1" "$2" "$3"
