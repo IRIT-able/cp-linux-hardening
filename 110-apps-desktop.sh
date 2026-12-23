@@ -764,6 +764,40 @@ if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; t
   elif [[ ${MOSQUITTO_HARDEN:-yes} != [Nn][Oo] ]]; then fix "mosquitto: ${mq_todo[*]} (restart, rollback on failure)" mq_apply "${mq_todo[@]}"; fi
 fi
 
+section "Redis"
+# REDIS_HARDEN: listen on this machine alone, protected mode on, a password of REDIS_PW_MIN or more characters
+# (REDIS_PASSWORD, or a generated one written to the generated-passwords file for the README's program), no DEBUG
+# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. systemctl restart redis-server and a
+# PING with the password; the old config and rc.conf value come back on failure.
+RC=/etc/redis/redis.conf
+if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
+  rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
+  ru=$(systemctl show -p User --value redis-server 2>/dev/null)
+  [[ -n $ru && $ru != redis ]] && report "redis-server runs as $ru (a systemd drop-in sets User=) - put it back to redis"
+  (( 8#$(stat -c %a "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -c %a "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
+  redis_apply() {
+    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=""
+    for l in "$@"; do
+      IFS=$'\t' read -r k v _ <<<"$l"
+      case $k in
+        user) : ;;
+        perm) : ;;
+        requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
+                     redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$pw" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" ) ;;
+        *) redis_conf_set_stream "$RC" "$k" "$v" >"$t" && cat "$t" >"$RC" ;;
+      esac
+    done
+    chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"
+    systemctl restart redis-server; sleep 2
+    pw=${pw:-$(redis_conf_get "$RC" requirepass)}
+    if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
+    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"
+    systemctl restart redis-server; rm -f "$t" "$t.bak"; return 1
+  }
+  if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
+  elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
+fi
+
 section "squid proxy"
 # A required proxy must not let every client through ("http_access allow all") or hand requests to a program no
 # package installed (url_rewrite_program and friends see every URL). Those lines are commented out; "allow all"
