@@ -7,13 +7,14 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 cp -a /etc/login.defs /root/qa-login.defs; cp -a /etc/adduser.conf /root/qa-adduser.conf 2>/dev/null
-sed -i -E '/^#?[[:space:]]*HOME_MODE/d; s/^PASS_WARN_AGE.*/PASS_WARN_AGE\t7/' /etc/login.defs; printf 'HOME_MODE\t0755\n' >>/etc/login.defs
+sed -i -E '/^#?[[:space:]]*HOME_MODE/d; s/^PASS_WARN_AGE.*/PASS_WARN_AGE\t7/; /^#?[[:space:]]*PASS_MIN_LEN/d' /etc/login.defs; printf 'PASS_MIN_LEN\t5\n' >>/etc/login.defs; printf 'HOME_MODE\t0755\n' >>/etc/login.defs
 sed -i -E 's/^#?[[:space:]]*DIR_MODE=.*/DIR_MODE=0755/' /etc/adduser.conf; grep -q '^DIR_MODE=' /etc/adduser.conf || echo 'DIR_MODE=0755' >>/etc/adduser.conf
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nPASS_WARN_AGE=14\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 (cd "$W" && yes | timeout 900 bash ./20-passwords-pam.sh --apply >"$W/out" 2>&1)
 eq "PASS_WARN_AGE raised to the README's 14" 14 "$(awk '$1=="PASS_WARN_AGE"{print $2}' /etc/login.defs)"
+eq "PASS_MIN_LEN raised to PASS_MINLEN" 12 "$(awk '$1=="PASS_MIN_LEN"{print $2}' /etc/login.defs)"
 eq "HOME_MODE 0750" 0750 "$(awk '$1=="HOME_MODE"{print $2}' /etc/login.defs)"
 eq "DIR_MODE 0750" 0750 "$(sed -n 's/^DIR_MODE=//p' /etc/adduser.conf)"
 adduser --disabled-password --gecos '' qahome >/dev/null 2>&1

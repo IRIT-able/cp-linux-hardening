@@ -22,6 +22,7 @@ mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x 
 rd() { HOME=$W XDG_RUNTIME_DIR=$W DCONF_PROFILE=user dconf read "$1"; }
 eq "Cinnamon lock-on-suspend" true "$(rd /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend)"
 eq "GNOME ubuntu-lock-on-suspend" true "$(rd /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend)"
+eq "Cinnamon lock screen takes no keyboard shortcuts" false "$(rd /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts)"
 eq "lock-enabled still set" true "$(rd /org/gnome/desktop/screensaver/lock-enabled)"
 eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
@@ -30,6 +31,10 @@ for k in extensions.blocklist.enabled security.enterprise_roots.enabled security
   media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
+eq "Firefox policy turns tracking protection on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
+mkdir -p /etc/firefox/policies; printf '{"policies": {"DisableTelemetry": true, "EnableTrackingProtection": {"Value": false, "Locked": true}}}\n' >/etc/firefox/policies/policies.json
+(cd "$W" && CP_TS=qa2 yes | bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)
+eq "a planted policy turning it off ends with it on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
 eq "sideloaded add-ons enabled (0): commented; 15 kept" "1 1" "$(grep -c '^// disabled.*autoDisableScopes", 0' $P/qa-site.js) $(grep -c '^pref("extensions.autoDisableScopes", 15)' $P/qa-site.js)"
 eq "camera allowed (1): commented; blocked (2) kept" "1 1" "$(grep -c '^// disabled.*default.camera", 1' $P/qa-site.js) $(grep -c '^pref("permissions.default.camera", 2)' $P/qa-site.js)"

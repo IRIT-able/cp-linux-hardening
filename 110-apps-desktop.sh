@@ -151,7 +151,8 @@ section "Screen lock (GNOME and Cinnamon)"
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
          /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay
          /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen
-         /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend)
+         /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend
+         /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -159,7 +160,7 @@ screen_lock() {
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
-    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' '' \
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
@@ -291,7 +292,7 @@ done
 if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || [[ -d /usr/lib/firefox || -d /usr/lib/firefox-esr ]]; then
   P=/etc/firefox/policies/policies.json
   # OfferToSaveLogins: a README "Firefox must not offer to save passwords" was scored (and it is CIS).
-  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
+  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false, "EnableTrackingProtection": {"Value": true}}'
   # README "about:config must stay blocked": FIREFOX_BLOCK_ABOUT_CONFIG="yes" adds BlockAboutConfig.
   [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} == [Yy][Ee][Ss] ]] && WANT_POL=${WANT_POL%\}}', "BlockAboutConfig": true}'
   # PasswordManagerEnabled false: saved site passwords sit in each profile, readable by anyone who gets the account
@@ -328,7 +329,8 @@ PY
      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
      { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; } &&
      { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; } &&
-     grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P"; then
+     grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P" &&
+     grep -Eq '"EnableTrackingProtection"[^}]*"Value"[[:space:]]*:[[:space:]]*true' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi

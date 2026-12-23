@@ -201,6 +201,10 @@ fi
 CP_CAT="PASSWORDS"
 section "Password ageing defaults (/etc/login.defs)"
 LD=/etc/login.defs
+# PASS_MIN_LEN: read by useradd-era tools and scored on practice images; the same minimum as pam_pwquality.
+cur=$(kv_space_get $LD PASS_MIN_LEN)
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_MINLEN )); then ok "PASS_MIN_LEN $cur"
+else fix "PASS_MIN_LEN $PASS_MINLEN (was ${cur:-unset})" kv_space_set $LD PASS_MIN_LEN "$PASS_MINLEN"; fi
 cur=$(kv_space_get $LD PASS_MAX_DAYS)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= PASS_MAX_DAYS )); then ok "PASS_MAX_DAYS $cur"
 else fix "PASS_MAX_DAYS $PASS_MAX_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MAX_DAYS "$PASS_MAX_DAYS"; fi
