@@ -91,6 +91,9 @@ REQUIRED_SERVICES_START="yes"    # required services: <rcvar>=YES and service st
 SYSLOGD_NO_NETWORK="yes"         # syslogd_flags="-ss" (no network socket)
 SENDMAIL_DISABLE="yes"           # sendmail_enable=NONE and the submit/outbound/msp_queue daemons off (unless required)
 INETD_DISABLE="yes"              # inetd_enable=NO (telnetd, ftpd and friends run from it) unless required
+NFS_FIX="yes"                    # NFS server: mountd and nfsd only from reserved ports, /etc/exports without -maproot=root lines (mountd reloaded)
+NFS_EXPORTS=()                   # the README's exported folders, e.g. (/var/data/share): other export lines are commented out
+NFS_MAPROOT_KEEP="no"            # "yes" only when the README wants a client's root to keep root rights on an export
 INETD_KEEP=()                    # when inetd is required: the README's inetd services, e.g. (tftp); every other line is commented out
 INETD_FLAGS=()                   # the README's exact options for a kept service, e.g. ("ftp=-l -l -h"); the program name stays
 INETD_TFTP_DIR="/tftpboot"       # the folder a kept tftp line is locked into (-s) when it serves / today
@@ -123,6 +126,7 @@ SYSTEM_SHELL_FIX="yes"           # a service account with a login shell (and not
 # =====================================================================================================================
 SYSCTL_FIX="yes"                 # security.bsd.* and net.inet.* hardening in /etc/sysctl.conf, applied now
 SYSCTL_EXTRA="yes"               # also the ASLR sysctls (kern.elf64.aslr.*) and kern.randompid
+SYSCTL_WX="yes"                  # kern.elf64/elf32.allow_wx=0 (W^X); "no" if the README needs a program whose JIT writes and runs one mapping
 LOADER_FIX="yes"                 # /boot/loader.conf: security.bsd.allow_destructive_dtrace=0 and friends
 RC_HARDEN="yes"                  # rc.conf: clear_tmp_enable, icmp_drop_redirect, icmp_log_redirect ... (sysrc)
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic

@@ -168,6 +168,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
 | `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
 | `INETD_FLAGS` | `()` | README gives a kept inetd service's exact options: `("ftp=-l -l -h")` |
+| `NFS_FIX` | `"yes"` | README wants the NFS settings left alone: `"no"` |
+| `NFS_EXPORTS` | `()` | README names the exported folders: `(/var/data/share)` (other export lines go) |
+| `NFS_MAPROOT_KEEP` | `"no"` | README wants a client's root to keep root rights on an export: `"yes"` |
+| `SYSCTL_WX` | `"yes"` | README needs a program whose JIT maps memory both writable and executable: `"no"` |
 
 ## Output
 

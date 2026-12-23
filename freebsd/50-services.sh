@@ -136,6 +136,30 @@ elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
 else ok "inetd is off"; fi
 
 # ---------- other network daemons ----------
+section "NFS server (/etc/exports, mountd and nfsd options; NFS_FIX)"
+# exports(5), mountd(8), nfsd(8): mountd answers mount requests only from reserved ports (weak_mountd_authentication
+# off, no -n in mountd_flags) and nfsd only serves requests from reserved ports (nfs_reserved_port_only), so an
+# ordinary user on a client cannot forge them; export lines that keep the client's root as root go, and with
+# NFS_EXPORTS only the README's folders stay exported. mountd re-reads /etc/exports on a HUP.
+if [[ -f /etc/exports ]] && { [[ $(rc_get nfs_server_enable) == [Yy][Ee][Ss] ]] || grep -Eq '^[[:space:]]*/' /etc/exports; }; then
+  if [[ ${NFS_FIX:-yes} == [Nn][Oo] ]]; then report "NFS settings left (NFS_FIX=no)"
+  else
+    if [[ -n $(diff <(exports_stream /etc/exports) /etc/exports) ]]; then
+      diff <(exports_stream /etc/exports) /etc/exports | grep '^>' | sed 's/^> /      /' | tee -a "$CP_LOG"
+      if forensics_gate "edit /etc/exports"; then
+        fix "/etc/exports: comment out the export line(s) above (root kept as root, or a folder the README does not export)" \
+          edit_file_with /etc/exports exports_stream /etc/exports && { service mountd reload >/dev/null 2>&1 || pkill -HUP -x mountd; }
+      fi
+    else ok "/etc/exports keeps no client root as root$( (( ${#NFS_EXPORTS[@]} )) && echo " and exports only ${NFS_EXPORTS[*]}")"; fi
+    awk '!/^[ \t]*#/ && /^[ \t]*\// && !/-network|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]/' /etc/exports |
+      while IFS= read -r l; do report "/etc/exports exports to every host (no -network or host list): $l"; done
+    [[ $(rc_get weak_mountd_authentication) == [Yy][Ee][Ss] ]] && fix "rc.conf: weak_mountd_authentication=NO (mount requests only from reserved ports)" rc_set weak_mountd_authentication NO
+    mf=$(rc_get mountd_flags); [[ " $mf " == *" -n "* ]] && fix "rc.conf: mountd_flags without -n (was '$mf')" rc_set mountd_flags "$(sed -E 's/(^| )-n( |$)/ /g; s/^ +| +$//g' <<<"$mf")"
+    [[ $(rc_get nfs_reserved_port_only) == [Yy][Ee][Ss] ]] || fix "rc.conf: nfs_reserved_port_only=YES (nfsd serves only reserved ports)" rc_set nfs_reserved_port_only YES
+    [[ $(sysctl -n vfs.nfsd.nfs_privport 2>/dev/null) == 0 ]] && fix "sysctl vfs.nfsd.nfs_privport=1 now (rc.conf applies it at boot)" sysctl vfs.nfsd.nfs_privport=1
+  fi
+fi
+
 section "ftpd chroot list (/etc/ftpchroot)"
 if [[ -f /etc/ftpchroot ]]; then
   if [[ -n $(diff <(ftpchroot_stream /etc/ftpchroot) /etc/ftpchroot) ]]; then

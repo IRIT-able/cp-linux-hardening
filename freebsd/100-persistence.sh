@@ -267,7 +267,7 @@ done
 etc_status /etc/profile; [[ $ES == modified || $ES == newer ]] && info "/etc/profile differs from stock ($ES); compare: diff $STOCK/etc/profile /etc/profile"
 
 # ---------- keys, preloads, hosts, temp ----------
-section "Programs from no package run by cron.d files, dhclient hooks, sleep/wake scripts, skeleton files, mail aliases and mailer.conf (HOOK_FIX)"
+section "Programs from no package run by cron.d files, dhclient hooks, devd rules, sleep/wake scripts, skeleton files, mail aliases and mailer.conf (HOOK_FIX)"
 # A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
 # that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
 # by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
@@ -282,7 +282,9 @@ hook_comment() { # file prefix: comment out active lines that run a program from
 nhk=0
 # dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
 # rc.resume/rc.suspend run as root on every sleep and wake; the skeleton dot files are copied into every new account.
-for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.*; do
+# devd rules run their action as root on every matching device or network event (a link coming up, a USB stick).
+for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.* \
+         /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   while IFS= read -r l; do

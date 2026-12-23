@@ -76,6 +76,8 @@ if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   # kern.randompid: writing 1 makes the kernel pick a random modulus, so the running value reads back as that number.
   want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
   want net.inet.ip.random_id 1 "random IP ids"
+  # W^X: no mapping both writable and executable (a JIT that needs one fails; SYSCTL_WX="no" keeps the default 1).
+  [[ ${SYSCTL_WX:-yes} == [Nn][Oo] ]] || { want kern.elf64.allow_wx 0 "W^X (HardenedBSD, OpenBSD default)"; want kern.elf32.allow_wx 0 "W^X"; }
 else
   skip "ASLR/randompid not changed (SYSCTL_EXTRA is not yes)"
 fi
@@ -94,7 +96,8 @@ ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loade
 bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
 # A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
 for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
-          security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1; do
+          security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 \
+          kern.elf64.nxstack=1 kern.elf32.nxstack=1; do
   k=${kv%%=*}; v=${kv#*=}
   cur=$(loader_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
 done
