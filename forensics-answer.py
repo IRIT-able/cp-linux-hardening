@@ -44,12 +44,12 @@ def question_files():
 
 
 def split(text):
-    """-> (head lines incl. ruler, question text, index of the last ANSWER line)"""
+    """-> (lines, question text, indexes of the ANSWER lines below the ruler)"""
     lines = text.splitlines()
     ruler = max((i for i, l in enumerate(lines) if re.fullmatch(r"\s*={20,}\s*", l)), default=-1)
     ans = [i for i, l in enumerate(lines) if i > ruler and l.strip().upper().startswith("ANSWER:")]
     q = "\n".join(l for i, l in enumerate(lines) if i > ruler and i not in ans).strip()
-    return lines, q, (ans[-1] if ans else None)
+    return lines, q, ans
 
 
 # ---------------------------------------------------------------- evidence helpers
@@ -77,11 +77,27 @@ def quoted_tokens(q):
     return [t.strip() for t in toks if t.strip()]
 
 
+def spaced_paths(q, words=6):
+    """Absolute paths that may run on through spaces, longest first: from each "/" that starts a path, the text up to
+    1..words further words, trailing punctuation cut. Only names that exist are worth anything to the caller."""
+    out = []
+    for m in re.finditer(r"(?<![\w/])/[^\s\"'`]", q):
+        parts = q[m.start():].split("\n")[0].split(" ")
+        for n in range(min(len(parts), words + 1), 1, -1):
+            t = " ".join(parts[:n]).rstrip("?.,;:)!")
+            if t not in out:
+                out.append(t)
+    return out
+
+
 def path_in(q):
     for t in quoted_tokens(q):
         if t.startswith("/") and os.path.exists(t):
             return t
     for t in re.findall(r"(/[\w.\-/]+[\w])", q):  # an absolute path written in the sentence, not quoted
+        if os.path.isfile(t):
+            return t
+    for t in spaced_paths(q):  # an unquoted path with spaces in it ("/srv/x/My Report.dat")
         if os.path.isfile(t):
             return t
     for user, name in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+(\.?[\w.-]+)\s+file\b", q, re.I):  # "tamsyn's .plan file"
@@ -4330,14 +4346,15 @@ def main():
         raw = open(f, "rb").read()
         nl = "\r\n" if b"\r\n" in raw else "\n"
         text = raw.decode(errors="replace")
-        lines, q, ai = split(text)
+        lines, q, ans = split(text)
         print(f"\n===== {f}\n{q}")
-        if ai is None:
+        if not ans:
             print("  !! no ANSWER: line below the ruler")
             todo.append(f)
             continue
-        if not BLANK_RE.match(lines[ai]):
-            print(f"  already answered: {lines[ai].strip()}")
+        done = [lines[i].strip() for i in ans if not BLANK_RE.match(lines[i])]
+        if done:
+            print(f"  already answered: {' | '.join(done)}")
             continue
         answers, why = [], "no question kind matched"
         for rx, fn in KINDS:
@@ -4349,7 +4366,8 @@ def main():
                 if len(answers) >= 1:
                     break
         print(f"  evidence: {why}")
-        multi = re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
+        # Two or more blank ANSWER lines also say the question has more than one answer.
+        multi = len(ans) > 1 or re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
         if len(answers) == 1 or (multi and answers):
             print("  answer: " + " | ".join(answers))
             if APPLY:
@@ -4357,7 +4375,9 @@ def main():
                 os.makedirs(bdir, exist_ok=True)
                 b = os.path.join(bdir, os.path.basename(f) + "." + time.strftime("%Y%m%d-%H%M%S"))
                 shutil.copy2(f, b)
-                new = lines[:ai] + [f"ANSWER: {a}" for a in answers] + lines[ai + 1:]
+                # Every blank ANSWER line goes; the answers take the place of the first one, one per line.
+                new = [l for i, l in enumerate(lines[:ans[0]])] + [f"ANSWER: {a}" for a in answers] + \
+                      [l for i, l in enumerate(lines) if i > ans[0] and i not in ans]
                 st = os.stat(f)
                 with open(f, "w", newline="") as fh:
                     fh.write(nl.join(new) + nl)
