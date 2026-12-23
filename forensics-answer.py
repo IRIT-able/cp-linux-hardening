@@ -3763,7 +3763,169 @@ def s_dnsmasq_script(q):
     return sorted(set(unowned or progs)), f"dnsmasq scripts: {progs}"
 
 
+
+def ftpd_sessions():
+    """FreeBSD ftpd -ll logs (xferlog, messages): {pid: {"ip": address, "user": login, "ops": [(op, path)]}}."""
+    files = []
+    for g in ["/var/log/xferlog*", "/var/log/messages*", "/var/log/ftpd*", "/var/log/ftp.log*"]:
+        files += glob.glob(g)
+    ses = {}
+    for f in sorted(set(files)):
+        for l in read_maybe_gz(f).splitlines():
+            m = re.search(r"\bftpd\[(\d+)\]:\s+(.*)$", l)
+            if not m:
+                continue
+            pid, msg = m.group(1), m.group(2)
+            d = ses.setdefault(f + ":" + pid, {"ip": "", "user": "", "ops": []})
+            mm = re.match(r"connection from \S+ \(([0-9a-fA-F.:]+)\)", msg)
+            if mm:
+                d["ip"] = mm.group(1); continue
+            mm = re.match(r"(?:ANONYMOUS )?FTP LOGIN FROM ([0-9a-fA-F.:]+)(?: \[[^\]]*\])?(?:,| as) (\S+)", msg)
+            if mm:
+                d["ip"] = d["ip"] or mm.group(1); d["user"] = mm.group(2); continue
+            mm = re.match(r"(get|put|append|delete|rmdir|mkdir|rename)\s+(\S+)(?:\s+(\S+))?", msg)
+            if mm:
+                d["ops"].append((mm.group(1), mm.group(3) if mm.group(1) == "rename" and mm.group(3) else mm.group(2)))
+    return ses
+
+
+def s_ftpd_session_op(q):
+    """ftpd's file-operation log: the file a session from an outside address deleted (or put, got, renamed)."""
+    op = "delete"
+    for w, o in (("delet|remov|erase", "delete"), ("upload|put|stor", "put"), ("download|fetch|got\\b|retriev", "get"), ("renam", "rename")):
+        if re.search(r"\b(" + w + r")", q, re.I):
+            op = o; break
+    ses = ftpd_sessions()
+    rows = [(d["ip"], p) for d in ses.values() for o, p in d["ops"] if o == op or (op == "delete" and o == "rmdir")]
+    if not rows:
+        return [], f"no ftpd {op} lines"
+    outside = [r for r in rows if r[0] and not PRIVATE.match(r[0])]
+    if re.search(r"\boutside\b|\bforeign\b|\bunknown address\b", q, re.I) and outside:
+        rows = outside
+    full = re.search(r"\bfull path\b|\bpath\b", q, re.I)
+    return sorted({p if full else os.path.basename(p) for _ip, p in rows}), f"ftpd {op}: {rows[:4]}"
+
+
+def decoded_dest_host(cmd):
+    """The host a decoded shell command sends to or fetches from (nc, curl/wget URL, scp/rsync/ssh target)."""
+    m = re.search(r"\b(?:nc|ncat|netcat|socat)\b(?:\s+-\S+)*\s+([A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})\b", cmd) or \
+        re.search(r"\b(?:https?|ftp|sftp)://(?:[^@/\s]*@)?([^/:\s]+)", cmd) or \
+        re.search(r"\b(?:scp|rsync|sftp)\b[^|;]*?\s(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):", cmd) or \
+        re.search(r"\bssh\b(?:\s+-\S+(?:\s+\S+)?)*\s+(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})\b", cmd) or \
+        re.search(r"/dev/tcp/([^/\s]+)/", cmd)
+    return m.group(1) if m else ""
+
+
+def s_spool_decoded(q):
+    """at(1) and cron spool jobs that decode base64 and run it: the host the decoded command talks to (or the
+    command itself when the question asks for the command)."""
+    dirs = [p.rstrip(".,;:)") for p in re.findall(r"(/[\w./-]+)", q) if os.path.isdir(p.rstrip(".,;:)"))]
+    dirs += ["/var/at/jobs", "/var/spool/cron/atjobs", "/var/spool/at", "/var/cron/tabs", "/var/spool/cron/crontabs"]
+    rows = []
+    for dd in dict.fromkeys(dirs):
+        for f in glob.glob(dd + "/*"):
+            if not os.path.isfile(f):
+                continue
+            for l in read_maybe_gz(f).splitlines():
+                if not re.search(r"base64|b64decode|openssl\s+(enc\s+)?-?base64", l):
+                    continue
+                for t in sorted(re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", l), key=len, reverse=True):
+                    try:
+                        dec = base64.b64decode(t + "=" * (-len(t) % 4)).decode()
+                    except (binascii.Error, UnicodeDecodeError, ValueError):
+                        continue
+                    if dec.isprintable() or "\n" in dec:
+                        rows.append((f, dec.strip()))
+                        break
+    if not rows:
+        return [], "no base64 command in the at/cron spool"
+    if re.search(r"\bwhich command\b|\bwhat command\b|\bdecoded command\b(?!.{0,40}\bhost\b)", q, re.I) and not re.search(r"\bhost\b|\bserver\b|\baddress\b", q, re.I):
+        return sorted({r[1] for r in rows}), f"decoded: {rows[:3]}"
+    hosts = [decoded_dest_host(c) for _f, c in rows]
+    hosts = [h for h in hosts if h]
+    if re.search(r"\bport\b", q, re.I):
+        ports = [m.group(1) for _f, c in rows for m in [re.search(r"\b(?:nc|ncat|netcat)\b.*?\s(\d{2,5})\b", c)] if m]
+        return sorted(set(ports)), f"decoded: {rows[:3]}"
+    return sorted(set(hosts)), f"decoded: {rows[:3]}"
+
+
+def s_host_trust(q):
+    """Host-based trust files (~/.shosts, ~/.rhosts, /etc/hosts.equiv, /etc/shosts.equiv): the outside host trusted."""
+    homes = named_homes(q) or home_dirs()
+    files = [h + "/" + n for h in homes for n in (".shosts", ".rhosts")] + ["/etc/hosts.equiv", "/etc/shosts.equiv"]
+    rows = []
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split("#")[0].split()
+            if p and p[0] not in ("+", "-") and not p[0].startswith(("-", "@")):
+                rows.append((f, p[0].lstrip("+"), p[1] if len(p) > 1 else ""))
+            elif p and p[0] == "+":
+                rows.append((f, "+", p[1] if len(p) > 1 else ""))
+    if not rows:
+        return [], "no host trust entries"
+    if re.search(r"\b(which|what) (user|account)\b", q, re.I):
+        return sorted({r[2] for r in rows if r[2]}), f"trust entries: {rows[:4]}"
+    doms = local_domains()
+    outside = [r for r in rows if r[1] != "+" and not is_local_name(r[1], doms) and not PRIVATE.match(r[1])]
+    return sorted({r[1] for r in (outside or rows)}), f"trust entries: {rows[:4]}"
+
+
+SYSTEM_BIN = {"/sbin", "/bin", "/usr/sbin", "/usr/bin", "/usr/local/sbin", "/usr/local/bin", "/usr/games", "/usr/local/games",
+              "~/bin", "/usr/X11R6/bin", "/snap/bin"}
+
+
+def s_login_class_path(q):
+    """A login class's command search path (FreeBSD /etc/login.conf, ~/.login_conf; Linux login.defs ENV_PATH /
+    ENV_SUPATH): the folder put in front of (or among) the system's own."""
+    cls = "root" if re.search(r"\broot'?s\b|\bsuper ?user\b|\badministrator", q, re.I) else None
+    m = re.search(r"(?<!['\w])([a-z][\w-]+)\s+(?:login )?class\b|\bclass\s+([a-z][\w-]+)\b", q, re.I)
+    if m and (m.group(1) or m.group(2)).lower() not in ("login", "the", "a", "its", "one", "this", "that", "his", "her", "their", "puts", "searches"):
+        cls = (m.group(1) or m.group(2)).lower()
+    paths = []
+    t = read_maybe_gz("/etc/login.conf")
+    t = re.sub(r"\\\n\s*", "", t)
+    for l in t.splitlines():
+        if l.startswith("#") or ":" not in l:
+            continue
+        names = l.split(":")[0].split("|")
+        if cls and cls not in names and not (cls == "root" and "root" in names):
+            continue
+        if not cls and "default" not in names and "root" not in names:
+            continue
+        mm = re.search(r":path=([^:]*)", l)
+        if mm:
+            paths.append((names[0], mm.group(1).split()))
+    for l in read_maybe_gz("/etc/login.defs").splitlines():
+        mm = re.match(r"\s*ENV_(SU)?PATH\s+(?:PATH=)?(\S+)", l)
+        if mm and (bool(mm.group(1)) == (cls == "root") or not cls):
+            paths.append(("login.defs", mm.group(2).split(":")))
+    if not paths:
+        return [], "no login class path"
+    out = [d for _c, ds in paths for d in ds if d.rstrip("/") not in SYSTEM_BIN and d]
+    return sorted(set(out[:1])) if out else [], f"class paths: {paths[:3]}"
+
+
+def s_periodic_local(q):
+    """periodic.conf daily_local / weekly_local / monthly_local: the extra local script besides /etc/<period>.local."""
+    per = next((p for p in ("daily", "weekly", "monthly") if re.search(r"\b" + p + r"\b", q, re.I)), None)
+    vals = []
+    for f in ["/etc/periodic.conf", "/etc/periodic.conf.local"]:
+        for l in read_maybe_gz(f).splitlines():
+            mm = re.match(r"\s*(daily|weekly|monthly)_local\s*=\s*[\"']?([^\"'#]*)", l)
+            if mm and (not per or mm.group(1) == per):
+                vals += [(mm.group(1), v) for v in mm.group(2).split()]
+    extra = [v for p_, v in vals if v != f"/etc/{p_}.local"]
+    if not extra:
+        return [], f"periodic local scripts: {vals}"
+    return sorted(set(extra)), f"periodic local scripts: {vals}"
+
+
 KINDS = [
+    (r"\bperiodic\b.{0,160}\b(local script|_local|\.local)\b|\b(daily|weekly|monthly)_local\b", s_periodic_local),
+    (r"\blogin class\b.{0,200}\b(folder|director\w+|path)\b|\blogin\.conf\b.{0,120}\bpath\b|\bENV_(SU)?PATH\b", s_login_class_path),
+    (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b", s_host_trust),
+    (r"\bat\s*\(1\)|\b(at|cron) (spool|job|queue)\b.{0,200}\b(base64|decod\w*|encoded)\b|\bspool\b.{0,120}\bjob\b.{0,160}\b(base64|decod\w*)\b", s_spool_decoded),
+    (r"\bftpd\b.{0,240}\b(deleted|removed|renamed|uploaded|downloaded|erased)\b|-l given twice\b.{0,240}\b(deleted|removed|uploaded)\b", s_ftpd_session_op),
     (r"\brclone\b", s_rclone),
     (r"\barpwatch\b|\bhardware address(es)?\b.{0,160}\b(seen|using|claimed)\b|\barp\b.{0,40}\b(table|cache|database)\b", s_arp_duplicate),
     (r"\bpdf\b.{0,160}\b(author|creator|producer|title|properties|metadata)\b|\b(author|creator|producer)\b.{0,80}\bpdf\b", s_pdf_meta),
