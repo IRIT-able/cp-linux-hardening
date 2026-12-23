@@ -151,6 +151,7 @@ def backdoor_ports():
     texts = []
     for f in glob.glob("/etc/cron*/*") + ["/etc/crontab", "/etc/rc.local"] + glob.glob("/var/spool/cron/crontabs/*") + \
             glob.glob("/etc/systemd/system/*.service") + glob.glob("/home/*/.config/autostart/*") + glob.glob("/etc/profile.d/*") + \
+            ["/etc/profile", "/etc/bash.bashrc", "/etc/zsh/zprofile", "/etc/zsh/zshrc", "/etc/csh.cshrc", "/etc/csh.login"] + \
             (BSD_STARTUP() if FREEBSD else []):
         try:
             texts += [(f, l) for l in open(f, errors="replace") if not l.lstrip().startswith("#")]
@@ -159,7 +160,8 @@ def backdoor_ports():
     found = set()
     for f, l in texts:
         if re.search(r"\b(nc|ncat|netcat|socat)\b|socket|bind\(|/dev/tcp", l) and not PROTECT.search(l):
-            for m in PORT_IN_CMD.finditer(l):
+            # "nc -lk 127.0.0.1 7215": the address first goes, or its first octet would be read as the port
+            for m in PORT_IN_CMD.finditer(re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", " ", l)):
                 if 1 <= int(m.group(1)) <= 65535:
                     found.add(m.group(1))
     return found, "from start-up files: " + ", ".join(sorted(found))
@@ -533,7 +535,9 @@ def s_cert(q):
     # "ambrose downloaded a certificate..." - that user's own folders come first; the stock CA bundle never answers.
     users = set(re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+(?:downloaded|saved|received|was sent|installed))", q))
     homes = [h for h in home_dirs() if os.path.basename(h) in users and h != "/root"]
-    dirs = [d for d in folders_in(q)] or homes or ["/usr/local/share/ca-certificates", "/usr/local/share/certs",
+    app = [d for w in sorted({w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9-]{2,}", q)})
+           for d in (f"/etc/{w}/ssl", f"/etc/{w}/certs", f"/usr/local/etc/{w}/ssl", f"/usr/local/etc/{w}/certs") if os.path.isdir(d)]
+    dirs = [d for d in folders_in(q)] or homes or app or ["/usr/local/share/ca-certificates", "/usr/local/share/certs",
                                                     "/usr/local/etc/ssl/certs", "/etc/ssl/certs", "/usr/share/ca-certificates"]
     vals = {}
     for d in dirs:
@@ -550,6 +554,18 @@ def s_cert(q):
                 m = re.search(r"(?:^|[,/=\s])" + field + r"=((?:\\,|[^,/])+)", subj.replace("subject=", ","))
                 if m:
                     vals[p] = m.group(1).replace("\\,", ",").strip()
+    if len(set(vals.values())) > 1 and re.search(r"one of them|belongs to no|does not belong|not (one )?of (ours|the)", q, re.I):
+        # The odd one out: a certificate whose name is not this machine's (CN of the others = the host name).
+        me = {socket.gethostname().lower(), socket.getfqdn().lower(), socket.gethostname().split(".")[0].lower()}
+        odd = {}
+        for p, v in vals.items():
+            subj = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p])
+            m = re.search(r"CN=((?:\\,|[^,/])+)", subj)
+            cn = m.group(1).strip() if m else ""
+            if cn.lower() not in me and cn.lower().split(".")[0] not in me:
+                odd[p] = v
+        if odd and len(set(odd.values())) < len(set(vals.values())):
+            vals = odd
     out = sorted(set(vals.values()))
     return out, f"{field}= of certificates in {dirs[:3]}: {list(vals.items())[:4]}" if vals else "no certificate found"
 
@@ -1283,6 +1299,10 @@ def s_syslog_tag(q):
         return [], f"no log line tagged {tag}"
     if wants_full_text(q):
         return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
+    if re.search(r"\b(IP|IP address|address)\b", q) and not re.search(r"e-?mail|MAC address", q, re.I):
+        ips = sorted({ip for t in msgs for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", t) if not ip.startswith(("127.", "0."))})
+        if ips:
+            return ips, f"tagged {tag}: {msgs[:3]}"
     vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
     return vals, f"tagged {tag}: {msgs[:3]}"
 
@@ -2332,7 +2352,92 @@ def s_inetd_program(q):
     return list(dict.fromkeys(out)), "inetd lines: " + "; ".join(f"{l[0]} {l[3]} {l[4]}" for l in mine[:3])
 
 
+def s_trash_name(q):
+    """A desktop Trash entry (.trashinfo Path=) of a named user: the deleted file's name, from the folder or share the
+    question names when there are several."""
+    users = [os.path.basename(h) for h in named_homes(q)]
+    infos = []
+    for h in home_dirs():
+        if not users or os.path.basename(h) in users:
+            infos += glob.glob(os.path.join(h, ".local/share/Trash/info/*.trashinfo"))
+    paths = []
+    for f in infos:
+        m = re.search(r"(?m)^Path=(.*)$", open(f, errors="replace").read())
+        if m:
+            paths.append(unquote(m.group(1).strip()))
+    if not paths:
+        return [], "no Trash entries"
+    where = folders_in(q) + [x for x in (s_samba_path(q)[0] or [])]
+    inside = [p for p in paths if any(p.startswith(w.rstrip("/") + "/") for w in where)]
+    pick = inside or paths
+    return sorted({os.path.basename(p) for p in pick}), f"Trash Path= entries: {paths[:4]}"
+
+
+def s_xmp_creator(q):
+    """An XMP sidecar (.xmp next to a photo): its creator (dc:creator, else Artist/Creator/Credit). With several
+    sidecars, the one whose path shares the most words with the question."""
+    files = []
+    for d in folders_in(q) or ["/srv", "/home", "/var/www", "/opt", "/usr/home"]:
+        for dp, dns, fns in os.walk(d):
+            dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".git")]
+            files += [os.path.join(dp, f) for f in fns if f.lower().endswith(".xmp")]
+    files = list(dict.fromkeys(files))
+    words = {w.lower()[:5] for w in re.findall(r"[A-Za-z0-9]{4,}", q)} - {"sidec", "file", "kept", "next", "recor", "whose", "name", "give", "creat", "photo", "really", "which", "what"}
+    vals = {}
+    for f in files:
+        t = open(f, errors="replace").read()
+        m = re.search(r"<dc:creator>.*?<rdf:li[^>]*>\s*([^<]+?)\s*</rdf:li>", t, re.S) \
+            or re.search(r"(?:tiff:Artist|exif:Artist|xmp:Creator|photoshop:Credit|dc:creator)\s*=\s*\"([^\"]+)\"", t) \
+            or re.search(r"<(?:tiff:Artist|photoshop:Credit)>\s*([^<]+?)\s*<", t)
+        if m:
+            vals[f] = m.group(1)
+    if not vals:
+        return [], f"no XMP creator in {len(files)} sidecar(s)"
+    score = {f: sum(1 for w in words if w in f.lower()) for f in vals}
+    top = max(score.values())
+    return sorted({v for f, v in vals.items() if score[f] == top}), f"sidecars: {list(vals.items())[:3]}"
+
+
+PAGE_LOG_RE = re.compile(r"^(\S+) (\S+) (\d+) \[([^\]]+)\] (\S+) (\S+) (\S+) (\S+) (.+?)(?: (\S+) (\S+))?$")
+
+
+def s_cups_page_log(q):
+    """CUPS page_log (printer user job [time] page copies billing host job-name media sides): the host, user or
+    printer of the job the question describes (job-name words; "late"/"night" prefer jobs from 22:00 to 05:59)."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = logs(["/var/log/cups/page_log.*"] if rotated else ["/var/log/cups/page_log", "/var/log/cups/page_log.*"])
+    jobs = [m for m in (PAGE_LOG_RE.match(l.strip()) for l in text.splitlines()) if m]
+    if not jobs:
+        return [], "no CUPS page_log lines"
+    words = {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", q)} - {"older", "compr", "cups", "page", "shows", "being", "print", "which", "from", "sent", "late", "night", "name", "host", "what", "user", "accou"}
+    def score(m):
+        name = m.group(9).lower()
+        hit = sum(1 for w in words if w in name)
+        h = re.search(r":(\d\d):\d\d:\d\d", m.group(4))
+        late = bool(h and (int(h.group(1)) >= 22 or int(h.group(1)) < 6) and re.search(r"\blate\b|night|small hours|after midnight|overnight", q, re.I))
+        return (hit, late)
+    best = max(score(m) for m in jobs)
+    pick = [m for m in jobs if score(m) == best]
+    col = 2 if re.search(r"\b(which|what) (user|account)\b", q, re.I) else 1 if re.search(r"\b(which|what) printer\b", q, re.I) else 8
+    return sorted({m.group(col) for m in pick}), f"page_log jobs: {[m.group(9) for m in pick][:3]}"
+
+
+def s_cups_backend(q):
+    """A CUPS backend that no package installed (backends run as root when not world-readable): its file name."""
+    out, ev = [], []
+    for d in ("/usr/lib/cups/backend", "/usr/libexec/cups/backend", "/usr/local/libexec/cups/backend"):
+        for f in sorted(glob.glob(d + "/*")):
+            if os.path.isfile(f) and not os.path.islink(f) and not is_pkg_path(f):
+                out.append(os.path.basename(f))
+                ev.append(f)
+    return out, "; ".join(ev[:4]) or "every CUPS backend belongs to a package"
+
+
 KINDS = [
+    (r"\b(rubbish bin|trash|recycle bin|wastebasket|waste ?bin)\b.{0,200}\b(name|file name|filename|called)\b", s_trash_name),
+    (r"\bsidecars?\b|\.xmp\b|\bxmp\b", s_xmp_creator),
+    (r"\bpage[ _]?log\b|cups.{0,60}\blog\b.{0,200}(printed|print job|job)", s_cups_page_log),
+    (r"\bcups\b.{0,80}\bbackend\b|\bbackend\b.{0,80}\bcups\b", s_cups_backend),
     (r"\binetd\b.{0,200}\bport\b|\bport\b.{0,120}\binetd\b", s_inetd_port),
     (r"(fingerd|inetd).{0,200}(run|start|call)s? (something|a program|another)|instead of the (normal|usual|stock) \w+ (program|server).{0,120}(inetd|fingerd)", s_inetd_program),
     (r"\b(vim|vi|viminfo|editor)\b.{0,200}\b(host|server|domain|sent|send)\b", s_editor_history_host),

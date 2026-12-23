@@ -808,5 +808,76 @@ eq("inetd port by number, odd program", ("s_inetd_port", ["31337"]), solve(
 restore()
 fa.pwd.getpwnam, fa.pwd.getpwall = real_pwd_nam, real_pwd_all
 
+# --- desktop trash: the deleted file's name, from the folder the question names
+ACCTS2 = {n: _Pw(n, d + "/home/" + n) for n in ("maelor",)}
+fa.pwd.getpwnam = lambda n: ACCTS2[n] if n in ACCTS2 else (_ for _ in ()).throw(KeyError(n))
+os.makedirs(d + "/home/maelor/.local/share/Trash/info", exist_ok=True)
+os.makedirs(d + "/srv/depot/manifests", exist_ok=True)
+open(d + "/home/maelor/.local/share/Trash/info/a.trashinfo", "w").write(
+    f"[Trash Info]\nPath={d}/srv/depot/manifests/cargo%20list%20week%209.ods\nDeletionDate=2026-04-02T21:10:00\n")
+open(d + "/home/maelor/.local/share/Trash/info/b.trashinfo", "w").write(
+    f"[Trash Info]\nPath={d}/home/maelor/Documents/old-notes.txt\nDeletionDate=2026-04-01T09:00:00\n")
+fa.home_dirs = lambda: [d + "/home/maelor"]
+eq("trash name in a named folder", ("s_trash_name", ["cargo list week 9.ods"]), solve(
+    f"maelor's desktop trash still records the original location of a file removed from {d}/srv/depot/manifests. What was it called? ( EXAMPLE: report two.ods )"))
+fa.home_dirs = real_homes
+fa.pwd.getpwnam = real_pwd_nam
+
+# --- an XMP sidecar's creator, the sidecar whose path matches the question
+for sub, who in (("2025-autumn/stag-in-mist.NEF.xmp", "Bryony Tal"), ("2024-summer/gull.ORF.xmp", "Cai Penrhyn")):
+    os.makedirs(os.path.dirname(d + "/srv/gallery/" + sub), exist_ok=True)
+    open(d + "/srv/gallery/" + sub, "w").write(
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:creator><rdf:Seq><rdf:li>{who}</rdf:li></rdf:Seq></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>\n')
+eq("xmp sidecar creator", ("s_xmp_creator", ["Bryony Tal"]), solve(
+    f"Among the photo sidecars under {d}/srv/gallery, which creator is listed for the autumn stag shot?"))
+
+# --- CUPS page_log: the host of the job the question describes, small hours first
+real_logs = fa.logs
+fa.logs = lambda globs: (
+    "Office_Laser kit 41 [02/Apr/2026:14:00:10 +0000] total 2 - 10.1.1.2 payroll-feb.pdf A4 one-sided\n"
+    "Office_Laser kit 52 [03/Apr/2026:02:10:44 +0000] total 9 - 192.0.2.50 payroll-march.pdf A4 one-sided\n"
+    "Office_Laser una 53 [03/Apr/2026:09:01:00 +0000] total 1 - 10.1.1.3 rota.pdf A4 one-sided\n")
+eq("cups page log host", ("s_cups_page_log", ["192.0.2.50"]), solve(
+    "In the rotated CUPS page log, a payroll report was printed in the small hours. Which host sent the job?"))
+fa.logs = real_logs
+
+# --- a CUPS backend no package installed
+os.makedirs(d + "/backend", exist_ok=True)
+for b in ("ipp", "usb", "relaycopy"):
+    open(d + "/backend/" + b, "w").write("#!/bin/sh\n")
+real_pkg = fa.is_pkg_path
+fa.is_pkg_path = lambda p: os.path.basename(p) in ("ipp", "usb")
+redirect("/usr/lib/cups/backend", d + "/backend")
+eq("cups backend from no package", ("s_cups_backend", ["relaycopy"]), solve(
+    "Which CUPS backend did nobody install from a package?"))
+restore(); fa.is_pkg_path = real_pkg
+
+# --- a tagged log message: the IP the question asks for
+real_all, real_j = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: "Apr  1 22:02:09 deck avahi-daemon[55]: service announced by 203.0.113.61 on eth0, queue made\n"
+fa.journal = lambda args="": ""
+eq("tagged message IP", ("s_syslog_tag", ["203.0.113.61"]), solve(
+    "Lines tagged avahi-daemon record a stranger announcing a service. Which IP address did it come from?"))
+fa.all_logs, fa.journal = real_all, real_j
+
+# --- the certificate that belongs to no machine here: its OU
+os.makedirs(d + "/certs", exist_ok=True)
+for name, subj in (("own", f"/CN={fa.socket.gethostname()}/OU=Ops"), ("odd", "/CN=relay.elsewhere.example/OU=Night Shift")):
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", subj,
+                    "-keyout", d + f"/certs/{name}.key", "-out", d + f"/certs/{name}.crt"], capture_output=True)
+eq("certificate odd one out", ("s_cert", ["Night Shift"]), solve(
+    f"List the OU= values for {d}/certs: a certificate kept there does not belong to this host. Which OU does it carry?"))
+
+# --- a listener started from /etc/profile; the address before the port is not the port
+real_listeners = fa.listeners
+fa.listeners = lambda: []
+open(d + "/profile", "w").write("export PATH\n(nc -lk 127.0.0.1 7310 >/dev/null 2>&1 &) 2>/dev/null\n")
+redirect("/etc/profile", d + "/profile")
+eq("listener in /etc/profile", ("s_port", ["7310"]), solve(
+    "Something in the shell profile reopens a netcat socket at each sign-in; give its port number."))
+restore(); fa.listeners = real_listeners
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
