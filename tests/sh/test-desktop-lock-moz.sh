@@ -9,7 +9,10 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 P=/usr/lib/firefox/defaults/pref; mkdir -p $P; had_pref=0; [[ -e $P/qa-site.js ]] && had_pref=1
 printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lockPref("security.enterprise_roots.enabled", true);' \
-  'pref("security.cert_pinning.enforcement_level", 0);' 'pref("browser.startup.homepage", "about:blank");' >$P/qa-site.js
+  'pref("security.cert_pinning.enforcement_level", 0);' 'pref("browser.startup.homepage", "about:blank");' \
+  'lockPref("signon.management.page.breach-alerts.enabled", false);' 'pref("security.ssl.enable_ocsp_stapling", false);' \
+  'pref("dom.block_download_insecure", false);' 'pref("extensions.autoDisableScopes", 0);' 'pref("extensions.autoDisableScopes", 15);' \
+  'pref("media.navigator.permission.disabled", true);' 'pref("permissions.default.camera", 1);' 'pref("permissions.default.camera", 2);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -21,9 +24,13 @@ eq "GNOME ubuntu-lock-on-suspend" true "$(rd /org/gnome/desktop/screensaver/ubun
 eq "lock-enabled still set" true "$(rd /org/gnome/desktop/screensaver/lock-enabled)"
 eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
-for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level; do
+for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \
+  signon.management.page.breach-alerts.enabled security.ssl.enable_ocsp_stapling dom.block_download_insecure \
+  media.navigator.permission.disabled; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
+eq "sideloaded add-ons enabled (0): commented; 15 kept" "1 1" "$(grep -c '^// disabled.*autoDisableScopes", 0' $P/qa-site.js) $(grep -c '^pref("extensions.autoDisableScopes", 15)' $P/qa-site.js)"
+eq "camera allowed (1): commented; blocked (2) kept" "1 1" "$(grep -c '^// disabled.*default.camera", 1' $P/qa-site.js) $(grep -c '^pref("permissions.default.camera", 2)' $P/qa-site.js)"
 (( had_pref )) || rm -f $P/qa-site.js
 echo "desktop-lock-moz: $pass passed, $fail failed"; (( fail == 0 ))

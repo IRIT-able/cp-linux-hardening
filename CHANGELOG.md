@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Firefox prefs in defaults/pref and mozilla.cfg: breach alerts off, OCSP stapling off, insecure downloads allowed, sideloaded add-ons enabled (autoDisableScopes 0), media without a prompt, and camera, microphone, location or notifications allowed for every site are commented out like the other weakened prefs.
 - sudo: a secure_path that names a hidden folder (/var/lib/x/.bin) is treated like one others can write to, whoever owns it: commented out in a drop-in, taken out of /etc/sudoers.
 - journald: Storage=none in journald.conf or a journald.conf.d drop-in (every log thrown away) goes to persistent (JOURNALD_FIX); other values stay.
 - Exim (exim4): dc_relay_nets loses 0.0.0.0/0 (the office networks stay), dc_relay_domains loses *, CFILEMODE goes to 644, AUTH_SERVER_ALLOW_NOTLS_PASSWORDS and a MAIN_LOG_SELECTOR with -all are commented out, a SYSTEM_FILTER from no package is commented out, passwd.client 640; update-exim4.conf and exim4 -bV must accept the result or every file is put back (EXIM_FIX).
