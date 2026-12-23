@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: a question about a service listening on an extra port reads that service's own socket and service overrides in /etc/systemd/system, before the general backdoor-port search.
 - login.defs PASS_MIN_LEN raised to PASS_MINLEN; the Cinnamon lock screen takes no keyboard shortcuts (locked dconf key); the Firefox policy turns tracking protection on (EnableTrackingProtection); whatweb, wapiti, skipfish, wpscan and joomscan (web scanners) join the hacking-tool list.
 - A systemd service from no package whose command starts a network listener or shell is removed with its timer even when nothing listens at the time; sshd MaxStartups looser than 10:30:100 goes back to it; Firefox prefs turning off the data: URL block or turning on Mozilla studies are commented out; IPv6 forwarding 0 on new interfaces too.
 - FreeRADIUS (RADIUS_FIX): passwords are no longer written to the log, every attempt is, a wrong password waits at least 1 second, the attribute limit stays, EAP accepts TLS 1.2 or newer only, a DEFAULT entry that accepts anyone is commented out and clients.conf goes to root:freerad 640; freeradius -C must accept the result or the files are put back. Accounts with a password in the users list are reported with the password hidden.

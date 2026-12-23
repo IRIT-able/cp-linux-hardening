@@ -1922,3 +1922,17 @@ fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs, fa.journal, fa.is_pkg_path =
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
+
+# ---------- a service's extra listen port from its unit override ----------
+d = tempfile.mkdtemp()
+os.makedirs(d + "/lib"); os.makedirs(d + "/etc/gatekeeper.socket.d"); os.makedirs(d + "/etc/other.socket.d")
+open(d + "/lib/gatekeeper.socket", "w").write("[Socket]\nListenStream=4410\n")
+open(d + "/lib/other.socket", "w").write("[Socket]\nListenStream=5500\n")
+open(d + "/etc/gatekeeper.socket.d/extra.conf", "w").write("[Socket]\nListenStream=\nListenStream=4410\nListenStream=[::]:6021\n")
+open(d + "/etc/other.socket.d/x.conf", "w").write("[Socket]\nListenStream=7001\n")
+real_ud, real_eu = fa.UNIT_DIRS, fa.ETC_UNITS; fa.UNIT_DIRS = (d + "/lib",); fa.ETC_UNITS = d + "/etc"
+q = "The gatekeeper daemon now also waits for clients on another port. Give that port. ( EXAMPLE: 1234 )"
+eq("unit extra port: only the named service's override, the stock port left out", ("s_unit_extra_port", ["6021"]), solve(q))
+eq("unit extra port: nothing when the override only repeats the stock port", [], fa.s_unit_extra_port("An unknown widget listens on one more port?")[0])
+fa.UNIT_DIRS, fa.ETC_UNITS = real_ud, real_eu
+shutil.rmtree(d)

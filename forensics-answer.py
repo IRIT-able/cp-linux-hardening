@@ -751,6 +751,49 @@ def s_buildid(q):
     return [], "no binary named in the question was found"
 
 
+UNIT_DIRS = ("/lib/systemd/system", "/usr/lib/systemd/system")
+ETC_UNITS = "/etc/systemd/system"
+
+
+def unit_ports(text):
+    """Ports in ListenStream/ListenDatagram/ListenSequentialPacket lines (an empty line resets the list)."""
+    ports = []
+    for l in text.splitlines():
+        m = re.match(r"\s*Listen(?:Stream|Datagram|SequentialPacket)\s*=\s*(\S*)", l)
+        if m:
+            v = m.group(1)
+            if not v:
+                ports = []
+            elif re.search(r"(?:^|:)(\d{1,5})$", v):
+                ports.append(re.search(r"(\d{1,5})$", v).group(1))
+    return ports
+
+
+def s_unit_extra_port(q):
+    """A question about a service listening on an extra port: that service's socket or service overrides under
+    /etc/systemd/system (drop-ins or a full copy) name a port its packaged unit does not."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z][\w.-]{2,}", q)}
+    found, seen = set(), []
+    for d in UNIT_DIRS:
+        for f in glob.glob(f"{d}/*.socket") + glob.glob(f"{d}/*.service"):
+            name = os.path.basename(f).rsplit(".", 1)[0]
+            if name.lower() not in words:
+                continue
+            stock = set(unit_ports(open(f, errors="replace").read()))
+            over = sorted(glob.glob(f"{ETC_UNITS}/{os.path.basename(f)}.d/*.conf"))
+            if os.path.isfile(f"{ETC_UNITS}/{os.path.basename(f)}"):
+                over.insert(0, f"{ETC_UNITS}/{os.path.basename(f)}")
+            for o in over:
+                try:
+                    extra = set(unit_ports(open(o, errors="replace").read())) - stock
+                except OSError:
+                    continue
+                if extra:
+                    found |= extra
+                    seen.append(o)
+    return sorted(found), "extra listen port in " + ", ".join(seen) if seen else "no unit override with another port"
+
+
 def s_port(q):
     ports, ev = backdoor_ports()
     return sorted(ports), ev
@@ -5968,6 +6011,7 @@ KINDS = [
     (r"mail.{0,60}(folder|box).{0,120}(name|who)|names? the .{0,40}source", s_mail_name),
     (r"(system ?log|syslog|log message|logged).{0,200}(host ?name|server|domain)|(host ?name|server).{0,120}(system ?log|logged)", s_log_host),
     (r"build[\s-]*id", s_buildid),
+    (r"(answer|listen)s? on (one more|another|a second|an extra|an additional) port|(one more|another|a second|an extra) port", s_unit_extra_port),
     (r"\bport\b", s_port),
     (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
     (r"decod|base64|base32|\bhex\b|binary string|rot-?13|cipher|encoded", s_decode),
