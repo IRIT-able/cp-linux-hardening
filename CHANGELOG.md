@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: Set-SecPolicy no longer writes a weakened security-option registry value (planted in the local security template, e.g. EnablePlainTextPassword=4,1) back over the toolkit's setting; Registry.pol rules for a forced Unrestricted or Bypass PowerShell execution policy and for kept Remote Desktop temp folders; File Explorer's SHOWALL CheckedValue and the event logs' RestrictGuestAccess are set, and Full-Audit checks them. New offline test windows/tests/Test-SecPolicyRegValues.ps1; Test-PolRules.ps1 extended.
+
 - Windows DC: a built-in group in the config's Groups (Remote Management Users, Backup Operators...) and Group Policy Creator Owners is the README's exact list on a domain controller too, so other members are removed (before, the DC only added members). New offline test windows/tests/Test-DcReadmeGroups.ps1.
 
 - Windows DC: domain users' roaming profile and home folder paths are in the forensics report; Full-Audit flags one on another computer (an IP address or a server outside the domain), and the new AdProfilePath fix clears it, logging the old value. New offline test windows/tests/Test-ForeignUncPath.ps1.
