@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Samba (Linux): null passwords = no and allow insecure wide links = no always; admin users lines in shares commented out (SAMBA_ADMIN_USERS_KEEP="yes" keeps them); smb.conf loses others-write. From the README: SAMBA_ENCRYPT (smb encrypt), SAMBA_USERSHARES="no" (usershare max shares = 0), SAMBA_VALID_USERS ("share=@group"). A real testparm accepted the result.
 - FreeBSD: in system-wide and root's shell start-up files (csh.cshrc, csh.login, profile, skel, ...) a line that runs an executable from no package (not under /etc or /home) is commented out (SHELL_RC_FIX); security.bsd.unprivileged_chroot goes back to 0; process accounting is turned on (ACCOUNTING="yes": accounting_enable=YES and started). progs_in and the new helpers moved to freebsd/lib/persist.sh with offline tests.
 - SSH (Linux and FreeBSD): with SSH_FORWARDING="no" (the default) sshd also gets DisableForwarding yes, the one switch that covers every kind of forwarding.
 - FreeBSD inetd: when inetd is required, INETD_KEEP lists the README's inetd services and every other active line of /etc/inetd.conf is commented out; a line that runs a program from no package goes whatever its name. A kept tftp line loses -w and -c (TFTP_UPLOADS="yes" keeps them), gets -l and is locked into INETD_TFTP_DIR when it serves / or has no -s. inetd.conf and the TFTP folder lose others-write. Rewrite in freebsd/lib/inetd.sh with offline tests.

@@ -50,4 +50,34 @@ out=$(smb_fix_stream "$T/smb.conf")
 hasnt "with a guest share, no restrict anonymous" "restrict anonymous"
 has "signing left alone when SAMBA_SIGNING is empty" "   server signing = disabled"
 has "README guest share keeps guests" "   guest ok = yes"
+
+# null passwords, insecure wide links, admin users, smb encrypt, usershares, valid users
+cat >"$T/smb2.conf" <<C
+[global]
+   null passwords = yes
+   allow insecure wide links = yes
+[boats]
+   path = /srv/boats
+   admin users = bosun
+   valid users = everyone
+[logs]
+   path = /srv/logs
+C
+SAMBA_GUEST_SHARES=(); SAMBA_SIGNING=""; SAMBA_ENCRYPT="required"; SAMBA_USERSHARES="no"; SAMBA_VALID_USERS=("boats=@crew" "logs=@clerks")
+out=$(smb_fix_stream "$T/smb2.conf")
+has "null passwords off" "   null passwords = no"
+has "insecure wide links off" "   allow insecure wide links = no"
+has "admin users commented" "# disabled by cp scripts (admin users act as root on the share):    admin users = bosun"
+has "smb encrypt added" "   smb encrypt = required"
+has "usershares off" "   usershare max shares = 0"
+has "valid users replaced" "   valid users = @crew"
+eq "valid users added at the end of a share with none" "   valid users = @clerks" "$(tail -1 <<<"$out")"
+hasnt "old valid users gone" "valid users = everyone"
+SAMBA_ADMIN_USERS_KEEP=yes; out=$(smb_fix_stream "$T/smb2.conf")
+has "admin users kept when asked" "   admin users = bosun"
+SAMBA_ADMIN_USERS_KEEP=no; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=()
+out=$(smb_fix_stream "$T/smb.conf")
+hasnt "no encrypt line unless asked" "smb encrypt"
+eq "null passwords added once to global" 1 "$(grep -c 'null passwords = no' <<<"$out")"
+
 echo "samba-conf: $pass passed, $fail failed"; (( fail == 0 ))

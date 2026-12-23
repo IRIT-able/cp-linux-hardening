@@ -621,6 +621,9 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   # Also: lines that make smbd run a program from no package (root preexec, preexec, postexec, exec, username map
   # script, ...) are commented out; "wide links = yes" -> no; LanMan and NTLMv1 passwords off; with no guest share,
   # "restrict anonymous = 2" in [global]; "server signing" as SAMBA_SIGNING says (the README's value, "" leaves it).
+  # Always: "null passwords = no", "allow insecure wide links = no", "admin users" lines in shares commented out
+  # (SAMBA_ADMIN_USERS_KEEP=yes keeps them). From the README: SAMBA_ENCRYPT ("smb encrypt", e.g. required),
+  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users).
   smb_bad_progs() { # programs named on smbd exec lines that no package installed, one per line
     awk 'BEGIN{IGNORECASE=1} /^[ \t]*[#;]/ {next}
          { k = tolower($0); sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k) }
@@ -630,12 +633,18 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   }
   smb_fix_stream() { # file "guest shares" -> stdout
     local bad; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "
-    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" '
+    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" -v encrypt="${SAMBA_ENCRYPT:-}" \
+        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" '
+      BEGIN { nv = split(vusers, va, "\n"); for (i = 1; i <= nv; i++) { j = index(va[i], "="); if (j) vu[tolower(substr(va[i], 1, j - 1))] = substr(va[i], j + 1) } }
       function low(x) { return tolower(x) }
       function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra) print "   restrict anonymous = 2"
                                                                if (signing != "" && !seen_sg) print "   server signing = " signing
+                                                               if (encrypt != "" && !seen_en) print "   smb encrypt = " encrypt
+                                                               if (!seen_np) print "   null passwords = no"
+                                                               if (low(ushares) == "no" && !seen_us) print "   usershare max shares = 0"
                                                                done_g = 1 } }
-      /^[ \t]*\[/ { global_end(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
+      function sec_end() { global_end(); if (s != "" && s != "global" && (s in vu) && !seen_vu) print "   valid users = " vu[s]; seen_vu = 0 }
+      /^[ \t]*\[/ { sec_end(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
       /^[ \t]*[#;]/ || !/=/ { print; next }
       { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); k = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
         ind = $0; sub(/[^ \t].*$/, "", ind)
@@ -644,6 +653,12 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if (k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/) {
           p = v; if (match(p, /\/[^ \t;"\047%]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { print "# disabled by cp scripts (program from no package): " $0; next } }
         if (k == "wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "wide links = no"; next }
+        if (k == "allow insecure wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "allow insecure wide links = no"; next }
+        if (s == "global" && k == "null passwords") { seen_np = 1; if (low(v) ~ /^(yes|true|1)$/) { print ind "null passwords = no"; next } }
+        if (s == "global" && (k == "smb encrypt" || k == "server smb encrypt")) { seen_en = 1; if (encrypt != "" && low(v) != low(encrypt)) { print ind k " = " encrypt; next } }
+        if (s == "global" && k == "usershare max shares") { seen_us = 1; if (low(ushares) == "no" && v + 0 != 0) { print ind "usershare max shares = 0"; next } }
+        if (s != "global" && k == "admin users" && low(keepadm) != "yes") { print "# disabled by cp scripts (admin users act as root on the share): " $0; next }
+        if (s != "global" && k == "valid users" && (s in vu)) { seen_vu = 1; if (v != vu[s]) { print ind "valid users = " vu[s]; next } }
         if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
         if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
         if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
@@ -657,13 +672,13 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
         print }
-      END { global_end() }' "$1"
+      END { sec_end() }' "$1"
   }
   smb_fix() {
     local t; t=$(mktemp) || return 1
     smb_fix_stream "$F" >"$t" || { rm -f "$t"; return 1; }
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb.conf; left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"
+    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"; chmod go-w "$F"
     systemctl reload smbd 2>/dev/null || systemctl restart smbd
   }
   ch=$(diff <(smb_fix_stream "$F") "$F" | grep -c '^<')
@@ -673,6 +688,7 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
     if [[ ${SAMBA_FIX,,} == no ]]; then report "samba: $ch line(s) would change (SAMBA_FIX=no)"
     else fix "samba: $ch line(s): SMB1 off, guest access off except ${SAMBA_GUEST_SHARES[*]:-none}, masks without others-write; testparm-checked" smb_fix; fi
   fi
+  m=$(stat -c %a "$F"); (( 8#$m & 8#022 )) && fix "chmod go-w $F (was $m)" chmod go-w "$F"
   (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
 fi
 

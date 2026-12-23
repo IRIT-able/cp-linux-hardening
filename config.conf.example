@@ -156,6 +156,10 @@ SSH_KEYS_KEEP=()
 SAMBA_GUEST_SHARES=()
 SAMBA_FIX="yes"
 SAMBA_SIGNING=""                 # the README's "server signing" value (e.g. "mandatory"); "" leaves it
+SAMBA_ENCRYPT=""                 # the README's "smb encrypt" value (e.g. "required"); "" leaves it
+SAMBA_USERSHARES=""              # "no" when the README says users may not create shares (usershare max shares = 0)
+SAMBA_VALID_USERS=()             # e.g. ("crews=@coaches"): the README's valid users line for a share
+SAMBA_ADMIN_USERS_KEEP="no"      # "yes" only when the README keeps an "admin users" line (they act as root on the share)
 RSYNC_HARDEN="yes"               # rsyncd.conf: no system-folder modules, no foreign exec, no root module, chroot/strict modes/logging
 RSYNC_HOSTS_ALLOW=""             # the README's network for every module's "hosts allow", e.g. "10.20.0.0/24"; "" leaves it
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
