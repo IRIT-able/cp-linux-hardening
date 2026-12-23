@@ -225,6 +225,22 @@ if command -v postconf >/dev/null; then
   for k in always_bcc sender_bcc_maps recipient_bcc_maps; do v=$(postconf -nh "$k" 2>/dev/null); [[ -n $v ]] && flag 1 "postfix $k = $v (a copy of mail goes there)"; done
   grep -nE '^[^#]*:[^#]*\|' /etc/aliases 2>/dev/null | while IFS= read -r l; do flag 2 "/etc/aliases pipes mail to a program: $l"; done
 fi
+if [[ -f /etc/redis/redis.conf ]]; then
+  grep -Ev '^[[:space:]]*(#|$)' /etc/redis/redis.conf | grep -Ei '^(bind|port|protected-mode|requirepass|enable-|rename-command|dir|dbfilename|loadmodule|user)' | sed -E 's/^(requirepass[[:space:]]+).*/\1(set)/; s/^/      redis: /' | tee -a "$CP_LOG"
+  redis_todo /etc/redis/redis.conf 16 | while IFS=$'\t' read -r k v why; do flag 2 "redis: $why"; done
+  u=$(systemctl show -p User --value redis-server 2>/dev/null); [[ $u == root ]] && flag 1 "redis-server runs as root"
+fi
+if [[ -d /etc/mosquitto ]]; then
+  for f in /etc/mosquitto/mosquitto.conf /etc/mosquitto/conf.d/*.conf; do [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      mosquitto $(basename "$f"): |" | tee -a "$CP_LOG"; done
+  mqa=$(cat /etc/mosquitto/mosquitto.conf /etc/mosquitto/conf.d/*.conf 2>/dev/null | grep -v '^[[:space:]]*#')
+  grep -Eq '^[[:space:]]*allow_anonymous[[:space:]]+true' <<<"$mqa" && flag 1 "mosquitto allow_anonymous true"
+  grep -Eq '^[[:space:]]*allow_zero_length_clientid[[:space:]]+true' <<<"$mqa" && flag 2 "mosquitto accepts clients with no ID"
+  grep -Eq '^[[:space:]]*connection_messages[[:space:]]+false' <<<"$mqa" && flag 2 "mosquitto does not log connections"
+  for f in /etc/mosquitto/mosquitto.conf /etc/mosquitto/conf.d/*.conf; do [[ -f $f ]] || continue
+    declare -F mqtt_bridges >/dev/null && mqtt_bridges "$f" | while IFS=$'\t' read -r a b nm ad; do mqtt_outside "$ad" && flag 1 "mosquitto bridge $nm copies messages to $ad ($f)"; done
+    (( 8#$(stat -c %a "$f") & 8#022 )) && flag 2 "$f is writable by group/others"
+  done
+fi
 if command -v doveconf >/dev/null; then
   doveconf -n 2>/dev/null | sed 's/^/      dovecot: /' | tee -a "$CP_LOG"
   for kv in disable_plaintext_auth=yes ssl=required auth_debug_passwords=no auth_verbose_passwords=no; do

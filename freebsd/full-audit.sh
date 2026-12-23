@@ -642,6 +642,19 @@ grep -Ev '^[[:space:]]*(#|$)' /etc/nsswitch.conf 2>/dev/null | while IFS= read -
 done
 grep -Ev '^[[:space:]]*(#|$)' /etc/hosts.allow 2>/dev/null | sed 's/^/hosts.allow: /' | show
 
+# Redis (the README's database or queue): its settings and who it runs as, read where rc.conf.d hides them.
+if [[ -f /usr/local/etc/redis.conf ]]; then
+  grep -Ev '^[[:space:]]*(#|$)' /usr/local/etc/redis.conf | grep -Ei '^(bind|port|protected-mode|requirepass|enable-|rename-command|dir|dbfilename|loadmodule|user)' | sed -E 's/^(requirepass[[:space:]]+).*/\1(set)/' | sed 's/^/redis: /' | show
+  redis_todo /usr/local/etc/redis.conf 16 | while IFS=$'\t' read -r k v why; do flag 2 "redis: $why"; done
+  for x in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/redis /usr/local/etc/rc.conf.d/redis; do
+    [[ -f $x ]] && grep -E '^[[:space:]]*redis_user=' "$x" | while IFS= read -r l; do line "$x: $l"; grep -q '"\?root"\?' <<<"$l" && flag 1 "redis runs as root ($x: $l)"; done
+  done
+  (( 8#$(stat -f %Lp /usr/local/etc/redis.conf) & 8#027 )) && flag 2 "/usr/local/etc/redis.conf is open to others (mode $(stat -f %Lp /usr/local/etc/redis.conf))"
+fi
+for x in /etc/rc.conf.d/* /usr/local/etc/rc.conf.d/*; do
+  [[ -f $x ]] && grep -Ev '^[[:space:]]*(#|$)' "$x" | sed "s|^|rc.conf.d $(basename "$x"): |" | show
+done
+
 # ===================================================================================================================
 sec "A9 Kernel: sysctl, loader.conf, modules"
 line "kernel $(uname -v)"
@@ -736,6 +749,10 @@ if command -v sshd >/dev/null; then
   [[ $(sv hostbasedauthentication) == yes ]] && flag 2 "sshd: HostbasedAuthentication yes"
   [[ $(sv ignorerhosts) == no ]] && flag 2 "sshd: IgnoreRhosts no"
   [[ $(sv x11forwarding) == yes ]] && flag 2 "sshd: X11Forwarding yes"
+  for k in allowagentforwarding allowtcpforwarding gatewayports permittunnel allowstreamlocalforwarding; do
+    v=$(sv "$k"); line "sshd $k = ${v:-unset}"
+    [[ -n $v && $v != no ]] && flag 3 "sshd: $k $v (forwarding; off unless the README needs it)"
+  done
   [[ $(sv strictmodes) == no ]] && flag 2 "sshd: StrictModes no (key and home permissions not checked)"
   [[ $(sv maxauthtries) =~ ^[0-9]+$ ]] && (( $(sv maxauthtries) > 6 )) && flag 3 "sshd: MaxAuthTries $(sv maxauthtries)"
   [[ $(sv usepam) == no ]] && flag 2 "sshd: UsePAM no"
