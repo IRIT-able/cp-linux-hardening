@@ -48,7 +48,13 @@ EOF
   for m in "${MODULES[@]}"; do
     num=${m%%-*}
     if (( $# )) && ! printf '%s\n' "$@" | grep -qx "$num"; then continue; fi
-    bash "$HERE/$m" "--$mode" || echo "${RED}module $m exited with an error${R}"
+    # A module that dies (an unbound variable under set -u, say) skips the rest of its fixes: put an [ERROR] in
+    # the log too, so a log read after the run (and the practice host's error count) shows it.
+    bash "$HERE/$m" "--$mode" || {
+      rc=$?
+      echo "${RED}module $m exited with an error (status $rc)${R}"
+      [[ -w ${CP_LOG:-/root/cp-log-$CP_TS.txt} ]] && printf '%s [RUN-ALL] [ERROR] module %s exited with status %s: its later steps did not run\n' "$(date +%T)" "$m" "$rc" >>"${CP_LOG:-/root/cp-log-$CP_TS.txt}"
+    }
   done
   echo
   echo "${B}Log: /root/cp-log-$CP_TS.txt${R}"
