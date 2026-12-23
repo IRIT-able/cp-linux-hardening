@@ -59,6 +59,7 @@ if on SSH_EXTRA; then
   want PermitUserEnvironment no "OpenSSH default"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
+  want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
 fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then

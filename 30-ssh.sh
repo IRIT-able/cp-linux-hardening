@@ -55,6 +55,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
+  want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
   want X11Forwarding no "CIS; scored on a practice image (README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
 fi
 
