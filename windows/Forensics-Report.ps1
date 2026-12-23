@@ -400,7 +400,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
     $d = Get-ADDomain
     W "DOMAIN $($d.DNSRoot) ($($d.NetBIOSName))  level $($d.DomainMode)"
     W 'Domain users (name, enabled, last logon, password set, flags, description):'
-    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, altSecurityIdentities, info, comment |
+    Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, profilePath, homeDirectory, altSecurityIdentities, info, comment |
         Sort-Object SamAccountName | ForEach-Object {
             $u = $_.userAccountControl; $fl = @()
             if ($u -band 0x400000) { $fl += 'NO-PREAUTH (AS-REP roastable)' }; if ($u -band 0x20) { $fl += 'PASSWORD-NOT-REQUIRED' }
@@ -410,6 +410,9 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
             if ($_.adminCount -eq 1) { $fl += 'adminCount=1' }
             W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, ($fl -join ' '), $_.Description)
             if ($_.scriptPath) { W "      logon script: $($_.scriptPath)" }
+            # a roaming profile or home folder on another computer receives the user's sign-in there
+            if ($_.profilePath) { W "      roaming profile: $($_.profilePath)" }
+            if ($_.homeDirectory) { W "      home folder: $($_.homeDirectory)" }
             foreach ($m in @($_.altSecurityIdentities)) { if ($m) { W "      certificate mapping (altSecurityIdentities): $m" } }
             if ($_.info) { W "      notes (info): $($_.info)" }
             if ($_.comment) { W "      comment: $($_.comment)" }

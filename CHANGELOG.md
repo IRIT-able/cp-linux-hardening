@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows DC: domain users' roaming profile and home folder paths are in the forensics report; Full-Audit flags one on another computer (an IP address or a server outside the domain), and the new AdProfilePath fix clears it, logging the old value. New offline test windows/tests/Test-ForeignUncPath.ps1.
+
 - Windows: the forensics report prints the script a scheduled task or Run key starts from outside Windows (up to 40 lines of a file up to 16 KB) and decodes an -EncodedCommand. New offline test windows/tests/Test-StartedScripts.ps1.
 
 - Windows: Full-Audit no longer flags Windows' own grants on CN=Users (Print Operators create and delete printer objects, Account Operators users, groups, computers and inetOrgPerson objects), and names the object class of a flagged grant. New offline test windows/tests/Test-AuditAdAces.ps1.

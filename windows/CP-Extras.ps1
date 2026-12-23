@@ -35,6 +35,15 @@ $AdPwRx = '(?i)pass|pwd|secret|temp|\d{4,}|\b\S*\d{2,}\S*[!#$%&*@]\S*\b|\b\S*[!#
 # "login = x"), or holds one password-like word: 8 or more characters with letters, digits and a symbol that is not
 # an e-mail address. Phone numbers, extensions, dates and badge numbers have no letters, so they never count.
 # Dashes, dots, slashes and colons are not enough: computer names, asset tags and links have them (LAPTOP-0042).
+# A UNC path to an IP address, or to a server that is neither this one nor in this domain (a short name is a computer of this network).
+function Test-ExtraForeignUncPath([string]$Path, [string]$Me = $env:COMPUTERNAME, [string]$Domain = $env:USERDNSDOMAIN) {
+    if ($Path -notmatch '^\\\\([^\\]+)\\') { return $false }
+    $h = $matches[1].ToLower()
+    if ($h -match '^\d{1,3}(\.\d{1,3}){3}$' -or $h -match '^\[?[0-9a-f]*:[0-9a-f:]*\]?$') { return $true }
+    if (($h -split '\.')[0] -eq "$Me".ToLower() -or $h -eq 'localhost') { return $false }
+    if ($h -like '*.*') { return -not ($Domain -and $h.EndsWith(".$("$Domain".ToLower())")) }
+    $false
+}
 function Test-AdTextPassword([string]$Text) {
     if (-not $Text) { return $false }
     if ($Text -match '(?i)\b(pass(word|wd|code)?|pwd|pw|secret|credentials?|login)\b\s*(:|=|\bis\b)\s*\S') { return $true }
@@ -463,6 +472,16 @@ $Extras = [ordered]@{
             foreach ($f in @(Get-ExtraLibreOfficeMacros | ForEach-Object File | Sort-Object -Unique)) {
                 $t = [regex]::Replace([IO.File]::ReadAllText($f), $LoMacroItem, { param($m) if ([int]$m.Groups[2].Value -lt 2) { $m.Groups[1].Value + '3' + $m.Groups[3].Value } else { $m.Value } })
                 [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
+    }
+    AdProfilePath = @{
+        Label  = 'A domain account whose roaming profile or home folder is a share on another computer (an IP address or a server outside this domain): every sign-in connects there'
+        Detect = { if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) {
+                Get-ADUser -Filter * -Properties profilePath, homeDirectory | ForEach-Object { $u = $_
+                    foreach ($a in 'profilePath', 'homeDirectory') { if (Test-ExtraForeignUncPath "$($u.$a)") { "$($u.SamAccountName) ${a}: $($u.$a)" } } } } }
+        Fix    = { Get-ADUser -Filter * -Properties profilePath, homeDirectory | ForEach-Object { $u = $_
+                foreach ($a in 'profilePath', 'homeDirectory') { $t = "$($u.$a)"; if (-not (Test-ExtraForeignUncPath $t)) { continue }
+                    if ($a -eq 'homeDirectory') { Set-ADUser $u -Clear homeDirectory, homeDrive } else { Set-ADUser $u -Clear profilePath }
+                    Ok "Cleared $a of $($u.SamAccountName) (a share on another computer). Old value, to put back if needed: '$t'" } } }
     }
     AdDescription = @{
         Label  = 'A domain account description, Notes (info) or comment that contains a password (any domain user can read them)'

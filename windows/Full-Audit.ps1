@@ -33,7 +33,17 @@ $t0 = Get-Date
 # ------------------------------------------------------------------------------------------------
 Sec 'ACCOUNTS'
 if ($IsDC -and (Get-Command Get-ADUser)) {
-    $users = Get-ADUser -Filter * -Properties Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo', altSecurityIdentities, info, comment
+    # A UNC path to an IP address, or to a server that is neither this one nor in this domain
+    function Test-ForeignUncPath([string]$Path, [string]$Me = $env:COMPUTERNAME, [string]$Domain = $env:USERDNSDOMAIN) {
+        if ($Path -notmatch '^\\\\([^\\]+)\\') { return $false }
+        $h = $matches[1].ToLower()
+        if ($h -match '^\d{1,3}(\.\d{1,3}){3}$' -or $h -match '^\[?[0-9a-f]*:[0-9a-f:]*\]?$') { return $true }
+        $short = ($h -split '\.')[0]
+        if ($short -eq "$Me".ToLower() -or $h -eq 'localhost') { return $false }
+        if ($h -like '*.*') { return -not ($Domain -and $h.EndsWith(".$("$Domain".ToLower())")) }
+        $false   # a short name: a computer of this network
+    }
+    $users = Get-ADUser -Filter * -Properties ProfilePath, HomeDirectory, Enabled, PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, TrustedToAuthForDelegation, ServicePrincipalName, AdminCount, Description, PasswordLastSet, LastLogonDate, whenCreated, CannotChangePassword, SIDHistory, PrimaryGroupID, 'msDS-SupportedEncryptionTypes', AccountNotDelegated, userAccountControl, LockedOut, ScriptPath, HomeDirectory, 'msDS-AllowedToDelegateTo', altSecurityIdentities, info, comment
     T ($users | Select-Object SamAccountName, Enabled, PasswordLastSet, LastLogonDate, whenCreated, AdminCount, Description)
     Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { F "Resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
     foreach ($u in $users) {
@@ -57,6 +67,11 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
         if ($u.CannotChangePassword) { F "$n : user cannot change password" }
         if ($u.Description -match 'pass|pwd|key|secret|temp|\d{4,}') { F "$n : description '$($u.Description)'" }
         if ($u.ScriptPath) { W "  $n logon script: $($u.ScriptPath)" }
+        foreach ($pp in @(@('roaming profile', $u.ProfilePath), @('home folder', $u.HomeDirectory))) {
+            if (-not $pp[1]) { continue }
+            W "  $n $($pp[0]): $($pp[1])"
+            if (Test-ForeignUncPath $pp[1]) { F "$n : $($pp[0]) on another computer: $($pp[1]) (every sign-in connects there)" }
+        }
         if ($u.LockedOut) { W "  $n is locked out" }
     }
     Sec 'AD GROUPS (every group with members, nested shown)'
