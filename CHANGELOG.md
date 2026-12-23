@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Fix: MEDIA_AUTORUN_FIX, AUTOLOGIN_OTHERS_FIX and FIREFOX_PASSWORD_MANAGER had no default, so 110-apps-desktop.sh stopped (set -u) with a config written before them and skipped every later section. tests/sh/test-option-defaults.sh checks every option a module reads.
+- An account in NEW_USERS is authorized even when the config left it out of the lists (it was not created).
 - FreeBSD: LightDM auto-login for another account commented out (AUTOLOGIN_OTHERS_FIX); Firefox policy saves no passwords (FIREFOX_PASSWORD_MANAGER).
 - Forensics: the asked-for part of a decoded history command (topic, port, address, user, file); a Mosquitto log client ID (anonymous, outside); a Mosquitto bridge address.
 - Linux: auto-login for an account other than CURRENT_USER is switched off (AUTOLOGIN_OTHERS_FIX); removable media autorun off and locked (MEDIA_AUTORUN_FIX); Firefox policy PasswordManagerEnabled false (FIREFOX_PASSWORD_MANAGER); dpkg.cfg pre/post-invoke hooks that run a program from no package (HOOK_FIX).

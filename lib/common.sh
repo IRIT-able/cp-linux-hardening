@@ -41,6 +41,8 @@ FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin)
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
+# Added after many configs were written: an older config.conf without them must still run (set -u).
+MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -123,6 +125,17 @@ detect_os() {
 
 valid_name() { [[ $1 =~ ^[a-z_][a-z0-9_.-]*\$?$ ]]; }
 
+# An account the README asks for (NEW_USERS) is authorized even when the lists were not given it as well: otherwise
+# the account was never created and its password never set (a practice config missed it). Called by load_config.
+authorize_new_users() {
+  local e u
+  for e in "${NEW_USERS[@]}"; do
+    u=${e%%:*}; [[ -n $u ]] || continue
+    if [[ ${e#*:} == admin ]]; then in_list "$u" "${AUTHORIZED_ADMINS[@]}" || AUTHORIZED_ADMINS+=("$u")
+    elif ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; then AUTHORIZED_USERS+=("$u"); fi
+  done
+}
+
 load_config() {
   if [[ ! -f "$CP_CONFIG" ]]; then
     if is_apply; then err "no config file at $CP_CONFIG - copy config.conf.example to config.conf and fill it in from the README"; exit 1; fi
@@ -145,6 +158,7 @@ load_config() {
   . "$CP_CONFIG"
   CONFIG_LOADED=1
   local n
+  authorize_new_users
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
     valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
   done
