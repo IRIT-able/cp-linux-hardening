@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Linux and FreeBSD: the pam.d structure check accepts an OpenPAM `include` line (FreeBSD's `auth include system`), so commenting an unpackaged pam_exec out of `/etc/pam.d/login` is no longer refused.
+- FreeBSD: a service account with a real login shell and nothing else suspicious gets nologin (`SYSTEM_SHELL_FIX`, as on Linux; toor is left alone). Non-administrators without a password in `SET_PASSWORDS` get a generated strong one, as on Linux. Both platforms set `StrictModes yes` with SSH_EXTRA.
+- forensics-answer.py answers the IP in a log the question names by path, a time of day (not only a date) from Unix timestamps, the directory a libmap file points to, and a letter-rotation note in a named dotfile.
 - Linux: SSH_EXTRA also sets `X11Forwarding no`. A home directory that others can read, enter or write, or that its group can write, is tightened (`chmod g-w,o-rwx`; option `HOME_PERM_FIX`) instead of only reported.
 - forensics-answer.py answers an e-mail address written in a note inside the folder the question names.
 - Linux: a generated password for a non-administrator is set by hash, as the config's passwords are. Plain chpasswd went through PAM, which refused it once pwquality required a symbol. It now has every character class and is recorded root-only in `/root/cp-state/generated-passwords.txt`.

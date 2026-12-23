@@ -75,6 +75,13 @@ def path_in(q):
     for t in quoted_tokens(q):
         if t.startswith("/") and os.path.exists(t):
             return t
+    for t in re.findall(r"(/[\w.\-/]+[\w])", q):  # an absolute path written in the sentence, not quoted
+        if os.path.isfile(t):
+            return t
+    for user, name in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+(\.?[\w.-]+)\s+file\b", q, re.I):  # "tamsyn's .plan file"
+        for h in ("/home/" + user, "/usr/home/" + user):
+            if os.path.isfile(os.path.join(h, name)):
+                return os.path.join(h, name)
     for t in re.findall(r"\b([\w.\-]+\.[A-Za-z0-9]{1,5})\b", q):
         hits = [h for h in find_files(t) if not PROTECT.search(h)]
         if len(hits) == 1:
@@ -955,6 +962,65 @@ def s_folder_email(q):
     return found, "e-mail addresses in the named folder " + ", ".join(found[:6])
 
 
+IPV4_RE = re.compile(r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b")
+
+
+def s_path_ip(q):
+    """IP address recorded in the one log file the question names by path."""
+    p = path_in(q)
+    if not p or not os.path.isfile(p):
+        return [], "no file path in the question"
+    ips = sorted({ip for ip in IPV4_RE.findall(read_maybe_gz(p)) if not ip.startswith(("127.", "0."))})
+    if len(ips) == 1:
+        return ips, "the IP address in " + p
+    return ips, "IP addresses in " + p
+
+
+def s_libmap_dir(q):
+    """Directory a libmap file sends a library to ("which directory does it name under /usr/local/lib")."""
+    files = glob.glob("/usr/local/etc/libmap.d/*") + glob.glob("/etc/libmap.conf") + glob.glob("/usr/local/etc/libmap.conf")
+    under = re.search(r"under\s+(/[\w./-]+)", q)
+    base = under.group(1).rstrip("/") if under else ""
+    found = []
+    for f in files:
+        for line in read_maybe_gz(f).splitlines():
+            line = line.split("#", 1)[0].split()
+            if len(line) < 2 or not line[-1].startswith("/"):
+                continue
+            target = line[-1]
+            if base and target.startswith(base + "/"):
+                found.append(target[len(base) + 1:].split("/")[0])
+            elif not base:
+                found.append(os.path.dirname(target))
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "directory named by a libmap file"
+    return found, "libmap directories " + ", ".join(found[:6])
+
+
+def s_rotation(q):
+    """Text in the named file scrambled by a letter rotation (ROT-n, Caesar): try every shift, keep the one that
+    reads as English, then take the word the question asks for."""
+    p = path_in(q)
+    if not p:
+        return [], "no file for the rotation cipher"
+    text = read_maybe_gz(p)
+    common = ("the ", " is ", " and ", " to ", " of ", "note", "word", "code", "password", "change")
+    best, score = None, 0
+    for n in range(1, 26):
+        d = "".join(chr((ord(c) - b + n) % 26 + b) if c.isascii() and c.isalpha() else c
+                    for c in text for b in [97 if c.islower() else 65])
+        sc = sum(d.lower().count(w) for w in common)
+        if sc > score:
+            best, score = d, sc
+    if not best:
+        return [], "no rotation reads as English"
+    m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\s+(?:is|was|:)\s*['\"]?([\w-]+)", best, re.I)
+    if m:
+        return [m.group(1)], "rotation-cipher text in " + p
+    return [best.strip()], "rotation-cipher text in " + p
+
+
 def s_unix_date(q):
     """UTC date of an event whose log records Unix timestamps. Only lines that share the most words with the question
     count, so a log with several events still gives one date."""
@@ -970,7 +1036,9 @@ def s_unix_date(q):
         elif os.path.isdir(p):
             files += [f for f in glob.glob(p + "/*") if os.path.isfile(f)]
     words = {w for w in re.findall(r"[a-z]{3,}", re.sub(r"\(.*?\)|/[\w./-]+", " ", q.lower())) if w not in UNIX_DATE_STOP}
-    hits = []  # (shared words, date)
+    # "At what time (UTC)... ( EXAMPLE: 14:05 )" wants the time of day, not the date
+    fmt = "%H:%M" if re.search(r"what time|which time|\b\d{1,2}:\d{2}\b", q, re.I) and not re.search(r"\d{4}-\d{2}-\d{2}|which date|what date|on which day", q, re.I) else "%Y-%m-%d"
+    hits = []  # (shared words, date or time)
     for f in files:
         for line in read_maybe_gz(f).splitlines():
             stamps = re.findall(r"\b(1[6-9]\d{8}|2\d{9})\b", line)
@@ -981,13 +1049,13 @@ def s_unix_date(q):
             shared = len(words & lw) + len({w[:5] for w in words if len(w) > 5} & {w[:5] for w in lw if len(w) > 5})
             for stamp in stamps:
                 try:
-                    hits.append((shared, time.strftime("%Y-%m-%d", time.gmtime(int(stamp)))))
+                    hits.append((shared, time.strftime(fmt, time.gmtime(int(stamp)))))
                 except (ValueError, OverflowError, OSError):
                     pass
     best = max((h[0] for h in hits), default=0)
     dates = sorted({d for n, d in hits if n == best}) if best else sorted({d for _, d in hits})
     if len(dates) == 1:
-        return dates, "UTC date of the Unix timestamp on the line that matches the question"
+        return dates, "UTC date/time of the Unix timestamp on the line that matches the question"
     return dates, "UTC dates " + ", ".join(dates[:6])
 
 
@@ -1060,6 +1128,9 @@ KINDS = [
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
     (r"percent-encoded|which table|read the database", s_sqli_table),
+    (r"letter-?rotation|rotation cipher|caesar|rot-?\d+", s_rotation),
+    (r"libmap", s_libmap_dir),
+    (r"log in /[\w./-]+.{0,80}\b(IP|address)\b|\b(IP|address)\b.{0,80}(in|from) /[\w./-]+\.log", s_path_ip),
     (r"unix timestamp", s_unix_date),
     (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
     (r"(which|what) (e-?mail )?address|mailbox|e-?mail address|name@", s_folder_email),
