@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # lib/inventory.sh - the whole-disk pass of recon.sh --deep, as functions that read lists and print findings, so they
 # can be tested without a disk. Read-only: nothing here changes a file.
 #
