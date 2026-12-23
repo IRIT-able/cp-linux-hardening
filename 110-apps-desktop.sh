@@ -506,21 +506,44 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous|create mask|create mode|directory mask|directory mode)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
   # SAMBA_FIX: SMB1 (NT1/LANMAN/CORE) off; "map to guest = never" when no share keeps guests; shares not named in SAMBA_GUEST_SHARES (a README drop box) lose guest
   # access; create/directory masks that let others write lose that bit. testparm checks it; rolled back otherwise.
+  # Also: lines that make smbd run a program from no package (root preexec, preexec, postexec, exec, username map
+  # script, ...) are commented out; "wide links = yes" -> no; LanMan and NTLMv1 passwords off; with no guest share,
+  # "restrict anonymous = 2" in [global]; "server signing" as SAMBA_SIGNING says (the README's value, "" leaves it).
+  smb_bad_progs() { # programs named on smbd exec lines that no package installed, one per line
+    awk 'BEGIN{IGNORECASE=1} /^[ \t]*[#;]/ {next}
+         { k = tolower($0); sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k) }
+         k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/ {
+           v = $0; sub(/^[^=]*=[ \t]*/, "", v); if (match(v, /\/[^ \t;"\047%]+/)) print substr(v, RSTART, RLENGTH) }' "$1" |
+    while IFS= read -r p; do [[ -e $p ]] || continue; is_pkg_file "$p" && continue; echo "$p"; done
+  }
   smb_fix_stream() { # file "guest shares" -> stdout
-    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " '
+    local bad; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "
+    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" '
       function low(x) { return tolower(x) }
-      /^[ \t]*\[/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
+      function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra) print "   restrict anonymous = 2"
+                                                               if (signing != "" && !seen_sg) print "   server signing = " signing
+                                                               done_g = 1 } }
+      /^[ \t]*\[/ { global_end(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
       /^[ \t]*[#;]/ || !/=/ { print; next }
       { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); k = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
         ind = $0; sub(/[^ \t].*$/, "", ind)
         if (s == "global" && k == "server min protocol" && v ~ /^(NT1|LANMAN1|LANMAN2|CORE|COREPLUS)$/) { print ind "server min protocol = SMB2"; next }
+        gsub(/[ \t]+/, " ", k)
+        if (k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/) {
+          p = v; if (match(p, /\/[^ \t;"\047%]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { print "# disabled by cp scripts (program from no package): " $0; next } }
+        if (k == "wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "wide links = no"; next }
+        if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
+        if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
+        if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
+        if (s == "global" && k == "server signing") { seen_sg = 1; if (signing != "" && low(v) != low(signing)) { print ind "server signing = " signing; next } }
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
         if (s == "global" && k == "map to guest" && low(v) != "never" && keep == "  ") { print ind "map to guest = never"; next }
         if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
-        print }' "$1"
+        print }
+      END { global_end() }' "$1"
   }
   smb_fix() {
     local t; t=$(mktemp) || return 1

@@ -149,6 +149,7 @@ SSH_KEYS_KEEP=()
 # share loses guest access; SMB1 and world-writable create/directory masks are fixed too (SAMBA_FIX).
 SAMBA_GUEST_SHARES=()
 SAMBA_FIX="yes"
+SAMBA_SIGNING=""                 # the README's "server signing" value (e.g. "mandatory"); "" leaves it
 # Updates: targeted (default) upgrades only security-sensitive programs (browser, mail, ssh, sudo, bash, openssl,
 # polkit, servers) plus REQUIRED_PACKAGES and UPGRADE_PACKAGES - minutes instead of the
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.
