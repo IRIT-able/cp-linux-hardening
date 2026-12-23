@@ -221,7 +221,29 @@ if command -v postconf >/dev/null; then
   mn=$(postconf -h mynetworks); grep -Eq '0\.0\.0\.0/0|::/0|\[::\]/0' <<<"$mn" && flag 1 "postfix mynetworks is open: $mn"
   [[ $(postconf -h smtpd_helo_required) == yes ]] || flag 3 "postfix smtpd_helo_required is not yes"
   (( 8#$(stat -L -c %a /etc/postfix/main.cf) & 8#022 )) && flag 1 "postfix main.cf is writable by others"
+  [[ $(postconf -h disable_vrfy_command) == yes ]] || flag 3 "postfix disable_vrfy_command is not yes (VRFY tells strangers which mailboxes exist)"
+  for k in always_bcc sender_bcc_maps recipient_bcc_maps; do v=$(postconf -nh "$k" 2>/dev/null); [[ -n $v ]] && flag 1 "postfix $k = $v (a copy of mail goes there)"; done
+  grep -nE '^[^#]*:[^#]*\|' /etc/aliases 2>/dev/null | while IFS= read -r l; do flag 2 "/etc/aliases pipes mail to a program: $l"; done
 fi
+if command -v doveconf >/dev/null; then
+  doveconf -n 2>/dev/null | sed 's/^/      dovecot: /' | tee -a "$CP_LOG"
+  for kv in disable_plaintext_auth=yes ssl=required auth_debug_passwords=no auth_verbose_passwords=no; do
+    k=${kv%%=*}; w=${kv#*=}; v=$(doveconf -h "$k" 2>/dev/null) || continue
+    [[ $k == auth_verbose_passwords && ( $v == no || -z $v ) ]] && continue
+    [[ $k == disable_plaintext_auth && -z $v ]] && continue   # 2.4 renamed it auth_allow_cleartext
+    [[ $v == "$w" ]] || flag 2 "dovecot $k = ${v:-unset} (want $w)"
+  done
+  v=$(doveconf -h auth_allow_cleartext 2>/dev/null) && [[ $v == yes ]] && flag 2 "dovecot auth_allow_cleartext = yes"
+fi
+# pwquality values a README sets, shown, and flagged when weaker than the toolkit's defaults
+if [[ -f /etc/security/pwquality.conf ]]; then
+  for kv in minlen=12 difok=5 minclass=3; do
+    k=${kv%%=*}; w=${kv#*=}; v=$(awk -F= -v k="$k" '{sub(/#.*/,"")} {gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2)} $1==k {x=$2} END{print x}' /etc/security/pwquality.conf)
+    line "pwquality $k = ${v:-unset}"
+    [[ $v =~ ^[0-9]+$ ]] && (( v >= w )) || flag 3 "pwquality $k = ${v:-unset} (want $w or the README's value)"
+  done
+fi
+[[ -f /etc/security/faillock.conf ]] && { v=$(awk -F= '{sub(/#.*/,"")} {gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2)} $1=="deny" {x=$2} END{print x}' /etc/security/faillock.conf); line "faillock deny = ${v:-unset}"; }
 if command -v apache2ctl >/dev/null; then
   apache2ctl -S 2>&1 | sed 's/^/      apache: /' | tee -a "$CP_LOG"
   for k in ServerTokens ServerSignature TraceEnable; do
