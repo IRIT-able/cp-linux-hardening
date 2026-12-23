@@ -6,6 +6,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 eval "$(awk '/^  smb_bad_progs\(\) \{/ {on=1} on {print} on && /^  }$/ {exit}' "$REPO/110-apps-desktop.sh")"
+eval "$(awk '/^  smb_is_dc\(\) \{/ {on=1} on {print} on && /^  }$/ {exit}' "$REPO/110-apps-desktop.sh")"
 eval "$(awk '/^  smb_fix_stream\(\) \{/ {on=1} on {print} on && /^  }$/ {exit}' "$REPO/110-apps-desktop.sh")"
 declare -F smb_fix_stream >/dev/null || { echo "FAIL smb_fix_stream not found"; exit 1; }
 mkdir -p "$T/bin"; printf '#!/bin/sh\n' >"$T/bin/stamp"; printf '#!/bin/sh\n' >"$T/bin/packaged"
@@ -79,5 +80,15 @@ SAMBA_ADMIN_USERS_KEEP=no; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_US
 out=$(smb_fix_stream "$T/smb.conf")
 hasnt "no encrypt line unless asked" "smb encrypt"
 eq "null passwords added once to global" 1 "$(grep -c 'null passwords = no' <<<"$out")"
+
+
+# A domain controller keeps its restrict anonymous (members look users up anonymously); a member server gets 2
+SAMBA_GUEST_SHARES=()
+printf '[global]\n   server role = active directory domain controller\n   restrict anonymous = 0\n' >"$T/dc1.conf"
+eq "AD DC: restrict anonymous left" "   restrict anonymous = 0" "$(smb_fix_stream "$T/dc1.conf" | grep 'restrict anonymous')"
+printf '[global]\n   domain logons = yes\n   workgroup = HALL\n' >"$T/dc2.conf"
+eq "NT4-style domain logons: none added" 0 "$(smb_fix_stream "$T/dc2.conf" | grep -c 'restrict anonymous')"
+printf '[global]\n   server role = member server\n   restrict anonymous = 0\n' >"$T/mem.conf"
+eq "member server: restrict anonymous 2" "   restrict anonymous = 2" "$(smb_fix_stream "$T/mem.conf" | grep 'restrict anonymous')"
 
 echo "samba-conf: $pass passed, $fail failed"; (( fail == 0 ))

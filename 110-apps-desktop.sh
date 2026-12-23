@@ -651,13 +651,19 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
            v = $0; sub(/^[^=]*=[ \t]*/, "", v); if (match(v, /\/[^ \t;"\047%]+/)) print substr(v, RSTART, RLENGTH) }' "$1" |
     while IFS= read -r p; do [[ -e $p ]] || continue; is_pkg_file "$p" && continue; echo "$p"; done
   }
+  # smb_is_dc FILE: true when smbd is a domain controller ("server role" ... domain controller, or
+  # "domain logons = yes"). Domain members and clients then look users and groups up anonymously, so
+  # "restrict anonymous = 2" would break logons (smb.conf(5)): it is only reported there.
+  smb_is_dc() {
+    grep -qiE '^[[:space:]]*(server role[[:space:]]*=.*domain controller|domain logons[[:space:]]*=[[:space:]]*(yes|true|1)[[:space:]]*$)' "$1"
+  }
   smb_fix_stream() { # file "guest shares" -> stdout
-    local bad; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "
+    local bad dc=0; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "; smb_is_dc "$1" && dc=1
     awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" -v encrypt="${SAMBA_ENCRYPT:-}" \
-        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" '
+        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" '
       BEGIN { nv = split(vusers, va, "\n"); for (i = 1; i <= nv; i++) { j = index(va[i], "="); if (j) vu[tolower(substr(va[i], 1, j - 1))] = substr(va[i], j + 1) } }
       function low(x) { return tolower(x) }
-      function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra) print "   restrict anonymous = 2"
+      function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra && !dc) print "   restrict anonymous = 2"
                                                                if (signing != "" && !seen_sg) print "   server signing = " signing
                                                                if (encrypt != "" && !seen_en) print "   smb encrypt = " encrypt
                                                                if (!seen_np) print "   null passwords = no"
@@ -681,7 +687,7 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if (s != "global" && k == "valid users" && (s in vu)) { seen_vu = 1; if (v != vu[s]) { print ind "valid users = " vu[s]; next } }
         if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
         if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
-        if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
+        if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && !dc && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
         if (s == "global" && k == "server signing") { seen_sg = 1; if (signing != "" && low(v) != low(signing)) { print ind "server signing = " signing; next } }
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
@@ -707,6 +713,9 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
     diff <(smb_fix_stream "$F") "$F" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
     if [[ ${SAMBA_FIX,,} == no ]]; then report "samba: $ch line(s) would change (SAMBA_FIX=no)"
     else fix "samba: $ch line(s): SMB1 off, guest access off except ${SAMBA_GUEST_SHARES[*]:-none}, masks without others-write; testparm-checked" smb_fix; fi
+  fi
+  if smb_is_dc "$F" && (( ${#SAMBA_GUEST_SHARES[@]} == 0 )); then
+    report "samba is a domain controller: \"restrict anonymous = 2\" left as it is (members look users up anonymously) - set it by hand if the README asks"
   fi
   m=$(stat -c %a "$F"); (( 8#$m & 8#022 )) && fix "chmod go-w $F (was $m)" chmod go-w "$F"
   (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
