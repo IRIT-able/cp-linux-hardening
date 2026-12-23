@@ -355,7 +355,7 @@ $Extras = [ordered]@{
         Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings'
         Detect = { Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
         Fix    = { Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
-                    Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue
+                    if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
                     Ok "${what}: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
     }
@@ -754,7 +754,9 @@ function Set-ChromePrefs($Path) {
 function Invoke-ExtraDefaultHive([scriptblock]$Do) {
     $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_DefaultProfile'
     if (-not (Test-Path -LiteralPath $hive)) { return }
-    $o = & reg.exe load $m $hive 2>&1; if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
+    # the hive can be in use for a moment (a scoring engine or another tool loading it too): a few tries
+    for ($i = 0; $i -lt 6; $i++) { $o = & reg.exe load $m $hive 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep 5 }
+    if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
     try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
     finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
         for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
@@ -770,13 +772,19 @@ function Get-ExtraDefaultProfile($Root) {
     $scr = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
     if ($scr -and [Environment]::ExpandEnvironmentVariables("$scr") -notmatch "^$([regex]::Escape($env:windir))\\") {
         [pscustomobject]@{ Key = 'Control Panel\Desktop'; Name = 'SCRNSAVE.EXE'; Value = "$scr"; Kind = 'run' } }
-    foreach ($rk in 'Run', 'RunOnce') {
+    foreach ($rk in 'Run', 'RunOnce', 'Policies\Explorer\Run') {   # the policy Run list starts its programs at every sign-in too
         $p = Get-ItemProperty "$Root\Software\Microsoft\Windows\CurrentVersion\$rk" -ErrorAction SilentlyContinue; if (-not $p) { continue }
         foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' }) {
             if ($v.Name -eq 'OneDriveSetup' -and "$($v.Value)" -match '(?i)\\(System32|SysWOW64)\\OneDriveSetup\.exe') { continue }   # Windows' own first-sign-in entry
             [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\$rk"; Name = $v.Name; Value = "$($v.Value)"; Kind = 'run' }
         }
     }
+    # a logon script for every new account (Environment\UserInitMprLogonScript; Windows sets none)
+    $ls = (Get-ItemProperty "$Root\Environment" -ErrorAction SilentlyContinue).UserInitMprLogonScript
+    if ($ls) { [pscustomobject]@{ Key = 'Environment'; Name = 'UserInitMprLogonScript'; Value = "$ls"; Kind = 'run' } }
+    # screen saver without a password on resume: set it back to 1, not just removed
+    $sis = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).ScreenSaverIsSecure
+    if ($null -ne $sis -and "$sis" -eq '0') { [pscustomobject]@{ Key = 'Control Panel\Desktop'; Name = 'ScreenSaverIsSecure'; Value = "$sis"; Kind = 'setting'; Safe = '1' } }
     # settings that are unsafe when set like this (absent = the safe Windows default)
     foreach ($w in @(@('Software\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'SaveZoneInformation', '^1$'),
                      @('Software\Policies\Microsoft\Windows\Installer', 'AlwaysInstallElevated', '^[1-9]'),

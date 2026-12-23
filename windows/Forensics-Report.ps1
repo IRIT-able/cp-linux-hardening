@@ -257,6 +257,47 @@ foreach ($q in $questions) {
         foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 25)) { Show-File $f -Hashes:$wantHash }
     }
 
+    # A user's profile folder named in words ("brannock's handover note in his Documents folder"): open what is in it.
+    $pf = 'Documents|Desktop|Downloads|Pictures|Music|Videos|Favorites'
+    if ($body -match "(?i)\b($pf)\b") {
+        foreach ($u in $users | Where-Object { $body -match "(?i)\b$([regex]::Escape($_))\b" }) {
+            foreach ($fn in @([regex]::Matches($body, "(?i)\b($pf)\b") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)) {
+                $d = "$env:SystemDrive\Users\$u\$fn"
+                if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+                $fs = @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' } | Select-Object -First 25)
+                if ($fs) { W "    FOLDER $d  owner $(Get-Owner $d)"; foreach ($f in $fs) { Show-File $f -Hashes:$wantHash } }
+            }
+        }
+    }
+
+    # What every NEW account gets: the Default profile hive (C:\Users\Default\NTUSER.DAT, copied at first sign-in).
+    if ($body -match '(?i)new (user )?accounts?|accounts? created|created on this (PC|computer|machine|server)|from now on|default (user )?profile|new users?\b|first sign.?in') {
+        $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_ReportDefault'
+        $loaded = $false
+        if (Test-Path -LiteralPath $hive) { for ($i = 0; $i -lt 6 -and -not $loaded; $i++) { & reg.exe load $m $hive 2>&1 | Out-Null; $loaded = $LASTEXITCODE -eq 0; if (-not $loaded) { Start-Sleep 5 } } }
+        if ($loaded) {
+            try {
+                $r = 'Registry::HKEY_USERS\CP_ReportDefault'
+                foreach ($k in 'Environment', 'Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
+                               'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Control Panel\Desktop') {
+                    $p = Get-ItemProperty "$r\$k" -ErrorAction SilentlyContinue; if (-not $p) { continue }
+                    foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and ($k -notmatch 'Desktop|Winlogon|Environment' -or $_.Name -match '(?i)^(SCRNSAVE\.EXE|ScreenSaverIsSecure|Shell|UserInitMprLogonScript)$' -or ($k -eq 'Environment' -and $_.Name -notmatch '^(TEMP|TMP|Path)$')) }) {
+                        W "    DEFAULT PROFILE $k\$($v.Name) = $($v.Value)"
+                    }
+                }
+            } finally { $r = $null; $p = $null; for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 } }
+        } else { W '    (Default profile hive could not be loaded)' }
+    }
+
+    # What every Remote Desktop session starts: rdpwd StartupPrograms (Windows: rdpclip only) and an InitialProgram.
+    if ($body -match '(?i)Remote Desktop|\bRDP\b|terminal services' -and $body -match '(?i)\b(start|starts|started|launch|launches|run|runs|program|session)\b') {
+        $ts = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+        W "    REG $ts\Wds\rdpwd\StartupPrograms = $((Get-ItemProperty "$ts\Wds\rdpwd" -ErrorAction SilentlyContinue).StartupPrograms)   (Windows: rdpclip)"
+        foreach ($k in "$ts\WinStations\RDP-Tcp", 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services') {
+            $ip = (Get-ItemProperty $k -ErrorAction SilentlyContinue).InitialProgram; if ($ip) { W "    REG $k\InitialProgram = $ip" }
+        }
+    }
+
     # Command history: every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
     if ($body -match '(?i)PowerShell history|PSReadLine|ConsoleHost_history|command history|commands? (?:that )?(?:were|was) (?:typed|run|entered)') {
         foreach ($h in Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*_history.txt' -Force -ErrorAction SilentlyContinue) {
