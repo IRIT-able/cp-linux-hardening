@@ -118,6 +118,30 @@ for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
   fi
 done
 
+# CUPS printer sharing (Browsing in cupsd.conf). READMEs go both ways: one needs printers shared with another PC,
+# another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
+section "CUPS printer sharing"
+CUPSD=/usr/local/etc/cups/cupsd.conf
+cups_browsing_set() { # yes|no
+  local v t; v=$([[ $1 == yes ]] && echo Yes || echo No)
+  t=$(mktemp) || return 1; backup_file "$CUPSD"
+  cups_browsing_stream "$CUPSD" "$v" >"$t" && cat "$t" >"$CUPSD"; rm -f "$t"
+  [[ $1 == no ]] && command -v cupsctl >/dev/null && cupsctl --no-share-printers >/dev/null 2>&1
+  service cupsd status >/dev/null 2>&1 && service cupsd restart >/dev/null 2>&1
+  return 0
+}
+if [[ -f $CUPSD ]]; then
+  cur=$(awk 'tolower($1)=="browsing"{v=$2} END{print v}' "$CUPSD")
+  case ${CUPS_BROWSING:-} in
+    [Nn][Oo]|[Yy][Ee][Ss])
+      want=$(tr '[:upper:]' '[:lower:]' <<<"$CUPS_BROWSING"); c=$(tr '[:upper:]' '[:lower:]' <<<"$cur")
+      if [[ $c == "$want" || ( $want == yes && $c == on ) || ( $want == no && $c == off ) ]]; then ok "CUPS Browsing is $cur (README: $want)"
+      elif ! is_apply; then would "set Browsing $want in $CUPSD (was ${cur:-unset})"
+      else fix "set Browsing $want in $CUPSD (was ${cur:-unset})" cups_browsing_set "$want"; fi ;;
+    *) info "CUPS Browsing is ${cur:-unset}; set CUPS_BROWSING to \"no\" or \"yes\" if the README says whether printers are shared" ;;
+  esac
+fi
+
 section "Every enabled rc.d service (read this list)"
 service -e 2>/dev/null | while read -r p; do
   n=$(basename "$p")

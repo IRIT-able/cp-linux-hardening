@@ -91,5 +91,11 @@ eq "doas other group commented" "# disabled by cp scripts: permit :staff" "$(sed
 eq "doas deny kept" "deny dagny" "$(sed -n 6p <<<"$out")"
 eq "doas setenv kept" "permit setenv { PATH=/bin } corin cmd /sbin/reboot" "$(sed -n 7p <<<"$out")"
 
+# ---------- cupsd.conf Browsing ----------
+printf 'LogLevel warn\nbrowsing On\nListen localhost:631\n' >"$T/cupsd1"
+eq "cups Browsing replaced (any case)" $'LogLevel warn\nBrowsing No\nListen localhost:631' "$(cups_browsing_stream "$T/cupsd1" No)"
+printf 'LogLevel warn\n' >"$T/cupsd2"
+eq "cups Browsing appended" $'LogLevel warn\nBrowsing Yes' "$(cups_browsing_stream "$T/cupsd2" Yes)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

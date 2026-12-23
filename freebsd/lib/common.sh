@@ -453,6 +453,11 @@ is_pkg_file() {
   return 1
 }
 on() { [[ ${!1:-yes} != [Nn][Oo] ]]; }   # option switch: on unless "no" (every module; some define their own)
+# cupsd.conf with Browsing set to $2 (Yes/No): replaces every Browsing line, or appends one. Used by 50-services.sh.
+cups_browsing_stream() { # file Yes|No -> stdout
+  if grep -qiE '^[[:space:]]*Browsing[[:space:]]' "$1"; then sed -E "s/^[[:space:]]*[Bb][Rr][Oo][Ww][Ss][Ii][Nn][Gg][[:space:]].*/Browsing $2/" "$1"
+  else cat "$1"; echo "Browsing $2"; fi
+}
 pkg_strip_version() { sed -E 's/-[^-]+$//'; }           # "bash-5.2.37" -> "bash"
 pkg_owner() { # prints the owning package name
   local c out
