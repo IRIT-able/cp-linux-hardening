@@ -466,7 +466,8 @@ pam_sane() { # structural check of a pam.d file; there is no official PAM valida
     /^[[:space:]]*(#|$)/ { next }
     $1 == "@include" { if (NF < 2) bad = 1; next }
     { t = $1; sub(/^-/, "", t); if (t !~ /^(auth|account|password|session)$/ || NF < 3) bad = 1 }
-    END { exit bad }' "$1" && grep -qE 'pam_unix\.so|^[[:space:]]*@include[[:space:]]+common-' "$1"  # su, login... get pam_unix by @include
+    END { exit bad }' "$1" && grep -qE 'pam_unix\.so|^[[:space:]]*@include[[:space:]]+common-|^[[:space:]]*(auth|account|password|session)[[:space:]]+include[[:space:]]+[[:alnum:]_-]+' "$1"
+  # su, login... get pam_unix by an include: Debian "@include common-auth", FreeBSD/OpenPAM "auth include system"
 }
 
 # Smallest value of key=N across active lines naming the module ("" if no such line, 0 if a line lacks the key).
