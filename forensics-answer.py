@@ -931,6 +931,30 @@ stores times time timestamp timestamps unix epoch recorded record entry line sho
 """.split())
 
 
+EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}\b")
+
+
+def s_folder_email(q):
+    """E-mail address written in a note or file inside the folder the question names ("a note in X's Documents
+    folder names a mailbox"). The question's own example address does not count."""
+    dirs = folders_in(q)
+    if not dirs:
+        return [], "no folder named in the question"
+    example = {a.lower() for a in EMAIL_RE.findall(q)}
+    found = []
+    for d in dirs:
+        for f in glob.glob(os.path.join(d, "**", "*"), recursive=True):
+            if not os.path.isfile(f) or os.path.getsize(f) > 2_000_000:
+                continue
+            for a in EMAIL_RE.findall(read_maybe_gz(f)):
+                if a.lower() not in example and not re.search(r"@example\.(com|org|net)$", a, re.I):
+                    found.append(a.lower())
+    found = sorted(set(found))
+    if len(found) == 1:
+        return found, "e-mail address in a file of the named folder"
+    return found, "e-mail addresses in the named folder " + ", ".join(found[:6])
+
+
 def s_unix_date(q):
     """UTC date of an event whose log records Unix timestamps. Only lines that share the most words with the question
     count, so a log with several events still gives one date."""
@@ -1038,6 +1062,7 @@ KINDS = [
     (r"percent-encoded|which table|read the database", s_sqli_table),
     (r"unix timestamp", s_unix_date),
     (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
+    (r"(which|what) (e-?mail )?address|mailbox|e-?mail address|name@", s_folder_email),
     (r"checksum", s_checksum_mismatch),
     (r"file-sharing|uploaded|members list", s_browser_upload),
     (r"desktop session|autostart|starts with every desktop", s_autostart_host),
