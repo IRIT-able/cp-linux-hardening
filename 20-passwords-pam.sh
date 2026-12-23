@@ -207,9 +207,21 @@ else fix "PASS_MAX_DAYS $PASS_MAX_DAYS (was ${cur:-unset})" kv_space_set $LD PAS
 cur=$(kv_space_get $LD PASS_MIN_DAYS)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= 7 )); then ok "PASS_MIN_DAYS $cur"
 else fix "PASS_MIN_DAYS $PASS_MIN_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MIN_DAYS "$PASS_MIN_DAYS"; fi
-cur=$(kv_space_get $LD PASS_WARN_AGE)
-if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 7 )); then ok "PASS_WARN_AGE $cur"
-else fix "PASS_WARN_AGE 7 (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE 7; fi
+cur=$(kv_space_get $LD PASS_WARN_AGE); wa=${PASS_WARN_AGE:-7}
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= wa )); then ok "PASS_WARN_AGE $cur"
+else fix "PASS_WARN_AGE $wa (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE "$wa"; fi
+# New home folders: HOME_MODE in login.defs (useradd) and DIR_MODE in adduser.conf (adduser) no wider than
+# HOME_DIR_MODE (default 0750: other users cannot read a new home; CIS 6.2.x). Only made tighter.
+hm=${HOME_DIR_MODE:-0750}
+mode_wider() { [[ ! $1 =~ ^0?[0-7]{3}$ ]] || (( (8#$1 & ~8#$2) != 0 )); }
+cur=$(kv_space_get $LD HOME_MODE)
+if [[ -n $cur ]] && ! mode_wider "$cur" "$hm"; then ok "HOME_MODE $cur in $LD"
+else fix "HOME_MODE $hm in $LD (was ${cur:-unset}: new homes readable by other users)" kv_space_set $LD HOME_MODE "$hm"; fi
+if [[ -f /etc/adduser.conf ]]; then
+  cur=$(kv_eq_get /etc/adduser.conf DIR_MODE); cur=${cur//[\"\']/}
+  if [[ -n $cur ]] && ! mode_wider "$cur" "$hm"; then ok "DIR_MODE $cur in /etc/adduser.conf"
+  else fix "DIR_MODE=$hm in /etc/adduser.conf (was ${cur:-unset}: new homes readable by other users)" kv_eq_set /etc/adduser.conf DIR_MODE "$hm"; fi
+fi
 # UMASK: files new users create must not be writable by others (a planted 000 makes everything 666). Option UMASK_FIX.
 cur=$(kv_space_get $LD UMASK)
 # 027 or stricter: a README asked for "not more open than 027", and 022 lets everyone read new files.

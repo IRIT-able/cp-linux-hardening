@@ -64,6 +64,8 @@ UFW_CLOSE=()                     # ports the README says stay closed although a 
 # ---- Policy values (defaults satisfy every key read so far) ----
 PASS_MINLEN=12
 PASS_MAX_DAYS=90
+PASS_WARN_AGE=7                  # login.defs PASS_WARN_AGE: days of warning before a password expires (raised only)
+HOME_DIR_MODE="0750"             # HOME_MODE (login.defs) and DIR_MODE (adduser.conf) for new homes; made tighter only
 PASS_MIN_DAYS=2
 PASS_REMEMBER=5
 PASS_DIFOK=5                     # pwquality difok: characters a new password must change (raised only)

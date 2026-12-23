@@ -83,6 +83,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
+| `PASS_WARN_AGE` | `7` | README gives the warning before a password expires ("a warning 14 days before") |
+| `HOME_DIR_MODE` | `"0750"` | README: new home folders not readable by other users (`"0700"` if not even the group) |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
 | `LOCKOUT_DENY` / `LOCKOUT_UNLOCK` | `5` / `900` | README gives the failures before a lock, or how long accounts stay locked (seconds: "at least 30 minutes" = `1800`; only raised, `0` kept) |
 | `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |

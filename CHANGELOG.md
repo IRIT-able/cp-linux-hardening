@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Passwords: PASS_WARN_AGE follows the new PASS_WARN_AGE option (default 7, raised only); HOME_MODE in login.defs and DIR_MODE in adduser.conf are made no wider than the new HOME_DIR_MODE (default 0750) for new homes.
 - Shell start-up files: lines that switch history off (HISTFILE=/dev/null or empty, HISTSIZE or HISTFILESIZE 0, unset HISTFILE, set +o history) are commented out in /etc/profile, profile.d, bash.bashrc, skel and the homes; a normal size or a history file path stays.
 - sudo: Defaults !syslog (sudo stops logging what it runs) and !use_pty are weak options too: taken out of their Defaults line, and a line left empty is commented out.
 - Permissions: a root-owned file under /var/lib or /var/spool that anyone may write (a service's generated settings or queue file) loses group and other write; such files owned by other accounts are still only reported.
