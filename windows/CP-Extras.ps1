@@ -469,7 +469,7 @@ $Extras = [ordered]@{
                 foreach ($a in 'Description', 'info', 'comment') { $t = "$($u.$a)"; if ($t -notmatch $AdPwRx) { continue }
                     if (-not (Test-AdTextPassword $t)) { Warn "$($u.SamAccountName) ${a} may hold a password, left as it is: '$t'"; continue }
                     Say "  [was] $($u.SamAccountName) ${a} = '$t'" DarkGray
-                    Set-ADUser $u -Clear $a; Ok "Cleared $a of $($u.SamAccountName) (it contained a password; the old text is in this log): change that password too" } } } }
+                    Set-ADUser $u -Clear $a; Ok "Cleared $a of $($u.SamAccountName) (it contained a password; the old text is in this log): change that password too" } } }
     }
     TimeProvider = @{
         Label  = 'A Windows Time provider DLL that is not the Windows time DLL'
