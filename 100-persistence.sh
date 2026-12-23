@@ -200,7 +200,7 @@ section "Programs run from system hooks"
 # an APT Post-Invoke hook, a drop-in adding ExecStartPre to a stock unit, an anacron job, and an ld.so.conf.d entry
 # pointing at a data directory. Each runs a program no package installed. Option HOOK_FIX: lines are commented out
 # (or the file removed when it is from no package and holds nothing else); backups first; waits for FORENSICS_DONE.
-progs_in() { grep -oE '(^|[[:space:]"=+(;-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;-]//' | sort -u; }
+progs_in() { grep -oE '(^|[[:space:]"=+(;!-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;!-]//' | sort -u; }   # "!" : vim's :!cmd
 # A missing path still counts when it sits where a package would not leave a hole
 # (/usr/local, a hidden name, a home or temp directory). Stock start-up files name
 # optional docs under /usr/share that may simply be uninstalled.
@@ -228,6 +228,7 @@ hook_comment() { # file ERE-for-lines
   done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
 }
 hook_remove() { backup_file "$1"; rm -f -- "$1"; }
+tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
 ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
 HOOKS_CHANGED=0
 # startup_progs FILE: programs from no package, in a system folder, that active lines of a shell start-up file run.
@@ -351,6 +352,16 @@ for f in /usr/lib/python3/dist-packages/*.pth /usr/local/lib/python3*/dist-packa
   elif forensics_gate "remove $f"; then fix "remove Python start-up hook $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
 done
 for f in /etc/modprobe.d/*.conf; do [[ -f $f ]] && hook_case "modprobe command" "$f" '^[[:space:]]*(install|remove)[[:space:]]'; done
+# Kernel package hooks (run as root at every kernel install or removal) and initramfs-tools hooks and scripts (run at
+# every initramfs build, so at every kernel update): a hook from no package that runs a program from no package.
+for f in /etc/kernel/postinst.d/* /etc/kernel/preinst.d/* /etc/kernel/postrm.d/* /etc/kernel/prerm.d/* \
+         /etc/kernel/install.d/* /etc/initramfs-tools/hooks/* /etc/initramfs-tools/scripts/*/* /etc/initramfs-tools/scripts/*; do
+  [[ -f $f ]] && ! owned "$f" && hook_case "kernel/initramfs hook" "$f" '/'
+done
+# vim runs ":!cmd", system() and autocmd lines of the system vimrc files for every user, root through sudo included.
+for f in /etc/vim/vimrc /etc/vim/vimrc.local /etc/vim/vimrc.tiny /etc/vimrc /usr/share/vim/vimrc /etc/xdg/nvim/sysinit.vim; do
+  [[ -f $f ]] && hook_case "vim start-up command" "$f" '(^|[[:space:]|])(silent!?[[:space:]]*)?!|system[[:space:]]*\(|systemlist[[:space:]]*\(|job_start|jobstart|call[[:space:]]+term_start'
+done
 # LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
 # commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout \
@@ -404,6 +415,15 @@ done
 # systemd-tmpfiles recreates files at every boot. A drop-in from no package that writes a sudoers file is a backdoor.
 for f in /etc/tmpfiles.d/*.conf /usr/lib/tmpfiles.d/*.conf /run/tmpfiles.d/*.conf; do
   [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  # z/Z/m/M lines that give a file a set-UID or set-GID mode (e.g. "z /usr/bin/env 4755 root root -") put the bit
+  # back at every boot after the SUID clean-up removed it.
+  if grep -Eq '^[[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]]|$)' "$f" && ! grep -Eq 'sudoers' "$f"; then
+    report "tmpfiles rule from no package sets a set-UID/set-GID mode: $f"
+    [[ ${HOOK_FIX,,} == no ]] && continue
+    if ! is_apply; then would "comment out the set-UID/set-GID lines of tmpfiles rule $f"
+    elif forensics_gate "edit $f"; then fix "tmpfiles rule $f: set-UID/set-GID lines commented out (copy in the backup folder)" tmpfiles_suid_off "$f"; fi
+    continue
+  fi
   grep -Eq 'sudoers' "$f" || continue
   report "tmpfiles rule from no package writes a sudoers file: $f"
   [[ ${HOOK_FIX,,} == no ]] && continue
