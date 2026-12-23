@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Exim (exim4): dc_relay_nets loses 0.0.0.0/0 (the office networks stay), dc_relay_domains loses *, CFILEMODE goes to 644, AUTH_SERVER_ALLOW_NOTLS_PASSWORDS and a MAIN_LOG_SELECTOR with -all are commented out, a SYSTEM_FILTER from no package is commented out, passwd.client 640; update-exim4.conf and exim4 -bV must accept the result or every file is put back (EXIM_FIX).
 - Passwords: PASS_WARN_AGE follows the new PASS_WARN_AGE option (default 7, raised only); HOME_MODE in login.defs and DIR_MODE in adduser.conf are made no wider than the new HOME_DIR_MODE (default 0750) for new homes.
 - Shell start-up files: lines that switch history off (HISTFILE=/dev/null or empty, HISTSIZE or HISTFILESIZE 0, unset HISTFILE, set +o history) are commented out in /etc/profile, profile.d, bash.bashrc, skel and the homes; a normal size or a history file path stays.
 - sudo: Defaults !syslog (sudo stops logging what it runs) and !use_pty are weak options too: taken out of their Defaults line, and a line left empty is commented out.

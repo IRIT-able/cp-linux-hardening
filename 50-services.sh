@@ -198,6 +198,42 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "Exim settings (EXIM_FIX)"
+# exim_update_conf_stream and exim_macros_stream in lib/common.sh have the rules: no relaying for every address or to
+# every domain, CFILEMODE 644, no passwords over unencrypted connections, normal logging, no system filter from no
+# package; passwd.client (the outgoing provider's passwords) root:Debian-exim 640. update-exim4.conf writes the new
+# configuration and exim4 -bV must read it, or every file is put back; exim4 is restarted only if it was running.
+ex_files=(); ex_fn=()
+[[ -f /etc/exim4/update-exim4.conf.conf ]] && ! cmp -s <(exim_update_conf_stream /etc/exim4/update-exim4.conf.conf) /etc/exim4/update-exim4.conf.conf &&
+  { ex_files+=(/etc/exim4/update-exim4.conf.conf); ex_fn+=(exim_update_conf_stream); }
+for f in /etc/exim4/exim4.conf.localmacros /etc/exim4/conf.d/main/*; do
+  [[ -f $f ]] || continue
+  cmp -s <(exim_macros_stream "$f") "$f" || { ex_files+=("$f"); ex_fn+=(exim_macros_stream); }
+done
+for i in "${!ex_files[@]}"; do
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "${ex_files[i]}") <(${ex_fn[i]} "${ex_files[i]}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
+    sed -E 's/^< //' | while IFS= read -r l; do report "exim ${ex_files[i]}: $l"; done
+done
+ex_pw=/etc/exim4/passwd.client; ex_pw_bad=0
+[[ -f $ex_pw ]] && (( 8#$(stat -c %a "$ex_pw") & 8#037 )) && ex_pw_bad=1
+if [[ ! -d /etc/exim4 ]]; then :
+elif (( ${#ex_files[@]} == 0 && ! ex_pw_bad )); then ok "Exim: no open relay, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640"
+elif [[ ${EXIM_FIX:-yes} == [Nn][Oo] ]]; then report "Exim settings left (EXIM_FIX=no)"
+else
+  ex_fix() {
+    local i b; b=$(mktemp -d) || return 1
+    for i in "${!ex_files[@]}"; do cp -a "${ex_files[i]}" "$b/$i"; edit_file_with "${ex_files[i]}" "${ex_fn[i]}" "${ex_files[i]}" || return 1; done
+    if (( ex_pw_bad )); then chown root:Debian-exim "$ex_pw" 2>/dev/null || chown root:root "$ex_pw"; chmod 640 "$ex_pw"; fi
+    if command -v update-exim4.conf >/dev/null && ! { update-exim4.conf && exim4 -bV >/dev/null 2>&1; }; then
+      for i in "${!ex_files[@]}"; do cp -a "$b/$i" "${ex_files[i]}"; done; rm -rf "$b"; update-exim4.conf 2>/dev/null
+      echo "exim did not accept the new settings - old files put back"; return 1
+    fi
+    rm -rf "$b"; systemctl try-restart exim4 2>/dev/null || true
+  }
+  ex_what="${ex_files[*]:-}"; (( ex_pw_bad )) && ex_what+=" $ex_pw (640)"
+  if forensics_gate "edit the Exim settings"; then fix "Exim settings:${ex_what} (exim4 -bV must accept them)" ex_fix; fi
+fi
+
 section "netdata settings (NETDATA_FIX)"
 # netdata_conf_stream, netdata_stream_stream and netdata_notify_stream in lib/common.sh have the rules: its own account,
 # the dashboard for this machine and the private networks (NETDATA_ALLOW), management and its settings page for this
