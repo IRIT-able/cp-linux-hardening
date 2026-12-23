@@ -152,6 +152,8 @@ ACNG_PASSTHROUGH_KEEP="no"       # "yes" only if the README lets apt-cacher-ng t
 ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides debian.org, e.g. (mirror.example.ac.uk)
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
+PROSODY_FIX="yes"                # Prosody: no account registration from clients, encrypted client/server links, no plain-text password; keys root:prosody 640
+PROSODY_REGISTRATION="no"        # "yes" when the README says people may create their own chat accounts
 RADICALE_FIX="yes"               # /etc/radicale/config: htpasswd sign-in, RADICALE_RIGHTS, no storage hook, masked passwords, no CORS header
 RADICALE_RIGHTS="owner_only"     # rights type for "none"/"authenticated": owner_only, owner_write or from_file ("" leaves it)
 SSH_CLIENT_FIX="yes"             # ssh_config and ~/.ssh/config: LocalCommand off, ProxyCommand from no package commented out

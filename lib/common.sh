@@ -636,6 +636,45 @@ dovecot_harden() {
 # minidlna.conf, to stdout: wide_links=yes -> no (it follows links out of the media folders); user=root (or a
 # numeric 0) -> minidlna; with MINIDLNA_MEDIA_DIRS set, a media_dir line for any other folder (a home, /) is
 # commented out. A media_dir may carry a type prefix ("V,/srv/films"): the folder after it is what counts.
+# Prosody (XMPP) settings, as a stream: FILE [main] -> the file with
+#  - allow_registration = false (no account can be made from a chat client)
+#  - c2s_require_encryption / s2s_require_encryption = true (no plain-text client or server links)
+#  - allow_unencrypted_plain_auth = false (passwords never cross an unencrypted link)
+# A line that sets one of these to the unsafe value is rewritten in place, inside a VirtualHost too. In the main file
+# (second argument "main") a setting that is missing everywhere is added in the global part, before the first
+# VirtualHost / Component line. PROSODY_REGISTRATION="yes" keeps registration when the README wants it.
+prosody_stream() {
+  local f=$1 main=${2:-} reg=false
+  [[ ${PROSODY_REGISTRATION:-no} == [Yy][Ee][Ss] ]] && reg=true
+  awk -v main="$main" -v reg="$reg" '
+    function want(k) { return k == "allow_registration" ? reg : (k == "allow_unencrypted_plain_auth" ? "false" : "true") }
+    BEGIN { n = split("allow_registration c2s_require_encryption s2s_require_encryption allow_unencrypted_plain_auth", K, " ") }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = line[i]
+        if (l !~ /^[ \t]*--/) for (j = 1; j <= n; j++) {
+          k = K[j]
+          if (match(l, "^[ \t]*" k "[ \t]*=[ \t]*")) {
+            seen[k] = 1
+            v = substr(l, RLENGTH + 1); sub(/[ \t]*;?[ \t]*(--.*)?$/, "", v)
+            if (v != want(k)) { ind = l; sub(/[^ \t].*$/, "", ind); l = ind k " = " want(k) "; -- was " v " (cp scripts)" }
+          }
+        }
+        out[i] = l
+        if (first == 0 && l ~ /^[ \t]*(VirtualHost|Component)[ \t]/) first = i
+      }
+      if (main == "main") {
+        add = ""
+        for (j = 1; j <= n; j++) if (!(K[j] in seen)) add = add K[j] " = " want(K[j]) "; -- added by cp scripts\n"
+      }
+      for (i = 1; i <= NR; i++) {
+        if (i == first && add != "") { printf "%s", add; add = "" }
+        print out[i]
+      }
+      if (add != "") printf "%s", add
+    }' "$f"
+}
 minidlna_stream() {
   awk -v keep=" ${MINIDLNA_MEDIA_DIRS[*]} " '
     function norm(p) { sub(/\/+$/, "", p); return p == "" ? "/" : p }

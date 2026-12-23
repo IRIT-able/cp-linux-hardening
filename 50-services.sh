@@ -175,6 +175,7 @@ if [[ -f $rcf ]]; then
   fi
 fi
 
+pr_key_mode() { chown root:prosody "$1" 2>/dev/null || chown root:root "$1"; chmod 640 "$1"; }
 section "MiniDLNA settings (MINIDLNA_FIX)"
 # minidlna_stream in lib/common.sh has the rules: no wide_links, never root, only the README's media folders
 # (MINIDLNA_MEDIA_DIRS). The service is restarted; if it does not come back, the old file is put back.
@@ -201,6 +202,50 @@ if [[ -f $mdf ]]; then
   m=$(stat -c %a "$mdf"); (( 8#$m & 8#022 )) && fix "chmod go-w $mdf (was $m)" chmod go-w "$mdf"
   [[ -f /etc/default/minidlna ]] && grep -Eq '^[[:space:]]*USER="?root"?[[:space:]]*$' /etc/default/minidlna &&
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
+fi
+
+section "Prosody chat server settings (PROSODY_FIX)"
+# prosody_stream in lib/common.sh has the rules: no registration from a client, encrypted client and server links,
+# no password over an unencrypted link. The private keys it names (and those in /etc/prosody/certs) become
+# root:prosody 640. prosodyctl must accept the result and the service must come back, or the old files are put back.
+if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
+  pr_files=(/etc/prosody/prosody.cfg.lua); for f in /etc/prosody/conf.d/*.lua /etc/prosody/conf.avail/*.lua; do [[ -f $f ]] && pr_files+=("$f"); done
+  pr_chg=()
+  for f in "${pr_files[@]}"; do
+    m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main
+    cmp -s <(prosody_stream "$f" "$m") "$f" || { pr_chg+=("$f"); diff "$f" <(prosody_stream "$f" "$m") | grep -E '^>' | while IFS= read -r l; do report "prosody $f: ${l#> }"; done; }
+  done
+  if (( ${#pr_chg[@]} == 0 )); then ok "prosody: no client registration, encrypted links, no plain-text passwords"
+  else
+    pr_fix() {
+      local b f m; b=$(mktemp -d) || return 1
+      tar -C / -cf "$b/old.tar" "${pr_chg[@]#/}" 2>/dev/null || { rm -rf "$b"; return 1; }
+      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" || { rm -rf "$b"; return 1; }; done
+      if command -v prosodyctl >/dev/null && prosodyctl check config 2>&1 | grep -qi "couldn't load\|syntax error\|unexpected symbol\|error loading"; then
+        tar -C / -xf "$b/old.tar"; rm -rf "$b"; echo "prosodyctl did not accept the new settings - old files put back"; return 1
+      fi
+      systemctl try-restart prosody 2>/dev/null || true; sleep 2
+      if systemctl is-enabled prosody >/dev/null 2>&1 && ! systemctl is-active --quiet prosody; then
+        tar -C / -xf "$b/old.tar"; rm -rf "$b"; systemctl restart prosody 2>/dev/null
+        echo "prosody did not start with the new settings - old files put back"; return 1
+      fi
+      rm -rf "$b"
+    }
+    if [[ ${PROSODY_FIX:-yes} == [Nn][Oo] ]]; then report "prosody settings left (PROSODY_FIX=no)"
+    elif forensics_gate "edit prosody config"; then fix "prosody settings in ${pr_chg[*]} (checked with prosodyctl, restarted; put back if it does not start)" pr_fix; fi
+  fi
+  # Private keys: only root and the prosody group may read them.
+  pr_keys() {
+    { grep -hoE '^[[:space:]]*key[[:space:]]*=[[:space:]]*"[^"]+"' "${pr_files[@]}" 2>/dev/null | sed -E 's/.*"([^"]+)".*/\1/'
+      ls /etc/prosody/certs/*.key 2>/dev/null; } | while IFS= read -r k; do readlink -f -- "$k"; done | sort -u
+  }
+  while IFS= read -r k; do
+    [[ -f $k ]] || continue
+    m=$(stat -c %a "$k"); g=$(stat -c %G "$k")
+    if (( 8#$m & 8#137 )) || [[ $g != prosody && $g != root && $g != ssl-cert ]]; then
+      fix "prosody key $k: root:prosody 640 (was $m, group $g)" pr_key_mode "$k"
+    fi
+  done < <(pr_keys)
 fi
 
 section "apt-cacher-ng settings (ACNG_FIX)"

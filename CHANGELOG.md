@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Prosody: client sign-up off (PROSODY_REGISTRATION="yes" keeps it), encrypted client and server links, no password over an unencrypted link, set in the global part and inside each VirtualHost; prosodyctl must load the result and the service must restart, or the old files go back (PROSODY_FIX). Its private keys become root:prosody 640.
+- Desktop: removable media also no longer opens a file manager window by itself (automount-open=false, GNOME and Cinnamon, locked).
+- Firefox policy: DisablePasswordReveal, so saved passwords cannot be shown on screen.
 - Start-up and rotate scripts: a data file a command only reads (a PID file read with cat, a lock or log under /run or /var) no longer counts as a program from no package, so logrotate's usual reload line stays; it still counts when a shell or interpreter runs it.
 - Forensics: a link in a message Prosody keeps for an offline user; the server of a second XMPP account in a chat client (Pidgin, Gajim, Psi, Profanity); the host of a saved connection's proxy auto-config script; the login name, host or location of a file manager bookmark to another machine; a Flatpak source besides Flathub; the account a screensaver PAM file lets in without a password.
 - Forensics: where a user's Sieve script redirects mail; the account FreeBSD's pw log shows being given a user ID (0 by default, at night when asked); the account whose typed password a mail log kept (Dovecot verbose or debug passwords, rotated logs too); a Dovecot !include from outside its folder or a hidden file; the device a devfs.conf, devfs.rules or udev rule opens to every user.

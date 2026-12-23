@@ -203,14 +203,17 @@ else fix "recently used files list off for every user: remember-recent-files=fal
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
 # Locked in the system dconf database like the screen lock. Option MEDIA_AUTORUN_FIX.
-MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never)
+# automount-open=false: the file manager does not open an inserted drive's window by itself either (the drive still
+# mounts; CIS 1.8.x for GNOME).
+MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/gnome/desktop/media-handling/automount-open
+         /org/cinnamon/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/automount-open)
 media_autorun_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' '' \
-    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' >/etc/dconf/db/local.d/00-cp-media
+  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' '' \
+    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' >/etc/dconf/db/local.d/00-cp-media
   printf '%s\n' "${MA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-media
   dconf update
 }
@@ -218,7 +221,7 @@ if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Ci
 elif [[ -f /etc/dconf/db/local.d/locks/00-cp-media ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
      cmp -s <(printf '%s\n' "${MA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-media; then ok "removable media autorun is off and locked for every user"
 elif [[ ${MEDIA_AUTORUN_FIX,,} == no ]]; then report "removable media autorun not switched off (MEDIA_AUTORUN_FIX=no)"
-else fix "removable media never autoruns for any user: autorun-never=true, locked in a system dconf db (dconf update)" media_autorun_off; fi
+else fix "removable media never autoruns or opens by itself for any user: autorun-never=true, automount-open=false, locked in a system dconf db (dconf update)" media_autorun_off; fi
 
 CP_CAT="BROWSER"
 section "Firefox / Thunderbird autoconfig prefs that turn security off"
@@ -272,6 +275,9 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   # HttpsOnlyMode "enabled": pages load over HTTPS when the site has it (a user may still allow one HTTP site).
   # FIREFOX_HTTPS_ONLY="no" for a README whose own web pages are plain HTTP.
   [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || WANT_POL=${WANT_POL%\}}', "HttpsOnlyMode": "enabled"}'
+  # DisablePasswordReveal: the "show password" button in saved logins is gone, so a passer-by at an unlocked
+  # session cannot read stored passwords off the screen.
+  WANT_POL=${WANT_POL%\}}', "DisablePasswordReveal": true}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -296,7 +302,8 @@ PY
      grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
      { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; } &&
-     { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; }; then
+     { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; } &&
+     grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
