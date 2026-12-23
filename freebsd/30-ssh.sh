@@ -45,6 +45,20 @@ want() { # Key value source
   fix "$k $v in $CFG (file: ${fv:-not set}, in effect: ${ev:-unknown}) [$src]" apply_setting "$k" "$v" && is_apply && RELOAD=1
 }
 
+# want_at_most Key max source: set Key to max only when the value in effect is unset, 0 (no limit) or larger, so a
+# stricter value the README or the image already has is kept (LoginGraceTime 30 stays; a practice image scored <= 60).
+want_at_most() {
+  local k=$1 m=$2 src=$3 ev; ev=$(effective "$k")
+  if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
+  want "$k" "$m" "$src"
+}
+# LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
+want_loglevel() {
+  local ev; ev=$(effective loglevel)
+  # sshd -T prints QUIET as SILENT.
+  case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
+}
+
 section "Settings"
 if on SSH_HARDEN; then
   # FreeBSD's sshd already defaults PermitRootLogin to no; a scorer reads the file, so the line is written anyway.
@@ -60,6 +74,8 @@ if on SSH_EXTRA; then
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
   want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
+  want_at_most LoginGraceTime 60 "CIS; scored on a practice image (at most 60)"
+  want_loglevel "failed logins must stay in the log; scored on a practice image"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
@@ -97,6 +113,20 @@ ak=$(effective authorizedkeysfile)
 [[ -n $ak && $ak != .ssh/authorized_keys* ]] && report "AuthorizedKeysFile is '$ak' (not the default .ssh/authorized_keys) - a planted key file?"
 for k in /etc/ssh/ssh_host_*_key; do [[ -f $k ]] || continue; m=$(file_mode "$k"); (( 8#$m & 8#077 )) && report "$k is mode $m (80-permissions.sh sets 600)"; done
 
+# sshd_flags in rc.conf (or rc.conf.d/sshd, rc.conf.local) with -o options override sshd_config on the command line,
+# where neither sshd -T on the file nor a reader of sshd_config sees them (a practice image scored "no extra options").
+RESTART=0
+for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/sshd; do
+  [[ -f $f ]] || continue
+  v=$(sysrc -f "$f" -n sshd_flags 2>/dev/null)
+  if [[ $v == *-o* || $v == *-f* ]]; then
+    fix "$f: sshd_flags=\"$v\" cleared (sshd takes its settings from $CFG alone)" sysrc -f "$f" sshd_flags="" && is_apply && RESTART=1
+  elif [[ -n $v ]]; then info "$f: sshd_flags=\"$v\""; fi
+done
+if (( RESTART )) && svc_running "$RC"; then
+  if "$SSHD" -t -f "$CFG" 2>>"$CP_LOG"; then fix "restart sshd so it starts without the old command-line options" service "$RC" restart; RELOAD=0
+  else err "sshd -t fails - sshd NOT restarted"; fi
+fi
 if (( RELOAD )); then
   if "$SSHD" -t -f "$CFG" 2>>"$CP_LOG"; then
     if svc_running "$RC"; then fix "reload sshd so the new settings take effect" service "$RC" reload

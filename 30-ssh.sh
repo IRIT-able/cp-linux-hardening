@@ -40,6 +40,20 @@ want() { # Key value source
   fix "$k $v in $CFG (file: ${fv:-not set}, in effect: ${ev:-unknown}) [$src]" apply_setting "$k" "$v" && is_apply && RELOAD=1
 }
 
+# want_at_most Key max source: set Key to max only when the value in effect is unset, 0 (no limit) or larger, so a
+# stricter value the README or the image already has is kept (LoginGraceTime 30 stays; a practice image scored <= 60).
+want_at_most() {
+  local k=$1 m=$2 src=$3 ev; ev=$(effective "$k")
+  if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
+  want "$k" "$m" "$src"
+}
+# LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
+want_loglevel() {
+  local ev; ev=$(effective loglevel)
+  # sshd -T prints QUIET as SILENT.
+  case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
+}
+
 section "Settings"
 # SSH_ROOT_LOGIN: "no" (default), or "prohibit-password" when the README says a device/service signs in as root with
 # a key (a blind practice image had a dome controller doing that; "no" would have locked it out).
@@ -55,6 +69,8 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want IgnoreRhosts yes "CIS"
   want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
   want X11Forwarding no "CIS; scored on a practice image (README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+  want_at_most LoginGraceTime 60 "CIS; scored on a practice image (at most 60)"
+  want_loglevel "failed logins must stay in the log; scored on a practice image"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
