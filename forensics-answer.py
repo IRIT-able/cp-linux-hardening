@@ -1988,6 +1988,56 @@ def s_alias_pipe(q):
     return sorted({h[1] for h in odd}), f"aliases that pipe to a program: {[(a, p) for _, a, p in hits][:4]}" if hits else "no alias pipes to a program"
 
 
+def s_service_log_client(q):
+    """The address of a client from outside this machine in a service's own log (/var/log/<service>/...), the
+    service being a word of the question that names a log folder or file."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", q)}
+    names = []
+    for w in sorted(words):
+        if glob.glob(f"/var/log/{w}/*"):
+            names += [f"{w}/*"]
+        if glob.glob(f"/var/log/{w}.log*") or glob.glob(f"/var/log/{w}-*.log*"):
+            names += [f"{w}.log", f"{w}-*.log"]
+    if not names:
+        return [], "no log folder or file named in the question"
+    globs = []
+    for n in names:
+        globs += [f"/var/log/{n}"] if n.endswith("/*") else ([f"/var/log/{n}.*"] if rotated else [f"/var/log/{n}", f"/var/log/{n}.*"])
+    if rotated:
+        globs = [g for g in globs if not g.endswith("/*")] + [f"/var/log/{n[:-2]}/*.gz" for n in names if n.endswith("/*")] + \
+            [f"/var/log/{n[:-2]}/*.[0-9]*" for n in names if n.endswith("/*")]
+    text = logs(globs)
+    own = set(re.findall(r"inet6?\s+([0-9a-f.:]+)", sh("ifconfig -a 2>/dev/null || ip -o addr 2>/dev/null")))
+    ips = []
+    for m in re.finditer(r"(?:Accepted|accepted|connect\w*|from|client|addr=)[^\d\n]{0,20}(\d{1,3}(?:\.\d{1,3}){3})", text):
+        ip = m.group(1)
+        if ip.startswith("127.") or ip in own or ip == "0.0.0.0":
+            continue
+        if ip not in ips:
+            ips.append(ip)
+    return ips, f"outside clients in {names[:3]}: {ips[:4]}" if ips else f"no outside client in {names[:3]}"
+
+
+def s_redis_history_key(q):
+    """The key a redis-cli history SET to a planted SSH key or cron line (saved into a file by CONFIG SET dir)."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    keys, ev = [], []
+    for h in home_dirs():
+        if users and os.path.basename(h) not in users:
+            continue
+        p = os.path.join(h, ".rediscli_history")
+        if not os.path.isfile(p):
+            continue
+        for l in open(p, errors="replace").read().splitlines():
+            m = re.match(r"\s*(?:SET|set|SETNX|setnx)\s+(\S+)\s+(.*)$", l)
+            if m and re.search(r"ssh-(rsa|ed25519|dss)|ecdsa-sha2|\*\s+\*\s+\*|/bin/(ba)?sh|\bnc\b", m.group(2)):
+                k = m.group(1).strip("'\"")
+                if k not in keys:
+                    keys.append(k); ev.append(f"{p}: {l.strip()[:80]}")
+    return keys, "; ".join(ev[:3]) or "no SET of a key or cron line in a redis-cli history"
+
+
 KINDS = [
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
     (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
@@ -1995,6 +2045,8 @@ KINDS = [
     (r"zone.{0,200}(dns|bind|named|local configuration).{0,200}(\bIP\b|address)|(dns|bind|named).{0,120}zone.{0,200}(\bIP\b|address)", s_dns_zone_ip),
     (r"\bsasl\b|mail log.{0,200}(fail\w*|sign\w*).{0,200}(mailbox|user)", s_sasl_after_fail),
     (r"(mail|messages?) (sent|addressed) to .{0,80}(program|command|script)|alias.{0,120}(program|pipe|command)|(program|pipe).{0,120}alias", s_alias_pipe),
+    (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
+    (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)", s_service_log_client),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),

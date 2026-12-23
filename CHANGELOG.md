@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: rc.resume/rc.suspend and /usr/share/skel dot files that start a program from no package, mailer.conf entries that hand mail to one (HOOK_FIX); skel and /usr/home in the chflags scan; dumpdev=NO; redis_user read and fixed in rc.conf.d. AllowAgentForwarding no with SSH_FORWARDING=no (Linux and FreeBSD). Forensics: an outside client in a named service log, the key a redis-cli history stored a planted SSH key under.
 - FreeBSD Redis (REDIS_HARDEN, REDIS_PASSWORD, REDIS_PW_MIN): loopback bind, protected-mode, a password of 16+ characters (generated and saved when none is given), no DEBUG/MODULE commands, redis_user=redis, config 640 root:redis; restart, PING check, rollback. Shared helpers in lib/common.sh.
 - Python .pth files from no package that run code at start-up removed (HOOK_FIX; Linux and FreeBSD). Forensics: SASL sign-in after failures, alias piped to a program, folders named before a full stop, examples with spaced digit groups, a doctored tool not named in the question.
 - PASS_DIFOK (pwquality difok, raised only) and LOCKOUT_DENY (faillock.conf deny lowered only, unlock_time 900, deny= on pam_faillock lines) for README password policies.

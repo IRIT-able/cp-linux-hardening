@@ -635,5 +635,29 @@ eq("hidden port, tool not named", ("s_hidden_port", ["41777"]), solve(
     "One of the stock commands was swapped for a tampered script that hides one listening port. Give that port."))
 fa.which = real_which
 
+
+# --- an outside client in a service's own rotated log
+os.makedirs(d + "/vl/keyvault")
+with gzip.open(d + "/vl/keyvault/keyvault.log.1.gz", "wt") as g:
+    g.write("901:M 04 Mar 2026 06:00:00.100 - Accepted 127.0.0.1:40100\n"
+            "901:M 04 Mar 2026 22:40:11.200 - Accepted 203.0.113.141:51234\n"
+            "901:M 04 Mar 2026 22:41:00.300 - Client closed connection addr=203.0.113.141:51234\n")
+redirect("/var/log", d + "/vl")
+real_sh = fa.sh
+fa.sh = lambda cmd, timeout=60: gzip.open(cmd[-1].replace("/var/log", d + "/vl"), "rt").read() if isinstance(cmd, list) and cmd[0] == "zcat" else ("" if isinstance(cmd, str) else real_sh(cmd, timeout))
+eq("service log outside client", ("s_service_log_client", ["203.0.113.141"]), solve(
+    "The keyvault log, in its archived compressed copy, records a client from outside this machine connecting. Give the IP. ( EXAMPLE: 192.0.2.1 )"))
+restore(); fa.sh = real_sh
+
+# --- the key a redis-cli history stored a planted SSH key under
+os.makedirs(d + "/home/morwen")
+open(d + "/home/morwen/.rediscli_history", "w").write(
+    "KEYS tide:*\nSET tide:next 0600\nCONFIG SET dir /root/.ssh\nCONFIG SET dbfilename authorized_keys\n"
+    "SET zz_quay \"\\n\\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIQuay pier\\n\\n\"\nSAVE\n")
+fa.home_dirs = lambda: [d + "/home/morwen"]
+eq("redis history key", ("s_redis_history_key", ["zz_quay"]), solve(
+    "morwen's redis-cli history points the database file at root's .ssh folder. What key held the public key that was written there?"))
+fa.home_dirs = real_homes
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

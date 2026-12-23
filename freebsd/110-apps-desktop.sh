@@ -389,15 +389,18 @@ section "Redis"
 RC=/usr/local/etc/redis.conf
 if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
-  ru=$(sysrc -n redis_user 2>/dev/null)
-  [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (rc.conf redis_user)"; rtodo+=($'user\tredis\truns as '"$ru"); }
+  # redis_user can sit in rc.conf or in an rc.conf.d file for the service (which rc.conf does not show)
+  RUF=""; for x in /etc/rc.conf.d/redis /usr/local/etc/rc.conf.d/redis; do [[ -f $x ]] && grep -q '^[[:space:]]*redis_user=' "$x" && RUF=$x; done
+  if [[ -n $RUF ]]; then ru=$(sysrc -f "$RUF" -n redis_user 2>/dev/null); else ru=$(sysrc -n redis_user 2>/dev/null); fi
+  [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (redis_user in ${RUF:-rc.conf})"; rtodo+=($'user\tredis\truns as '"$ru"); }
   (( 8#$(stat -f %Lp "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -f %Lp "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
   redis_apply() {
-    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$(sysrc -n redis_user 2>/dev/null)
+    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$( [[ -n $RUF ]] && sysrc -f "$RUF" -n redis_user 2>/dev/null || sysrc -n redis_user 2>/dev/null )
     for l in "$@"; do
       IFS=$'\t' read -r k v _ <<<"$l"
       case $k in
-        user) sysrc redis_user=redis >/dev/null ;;
+        user) if [[ -n $RUF ]]; then backup_file "$RUF"; sysrc -f "$RUF" redis_user=redis >/dev/null; else sysrc redis_user=redis >/dev/null; fi
+              for x in /var/db/redis /var/log/redis /var/run/redis; do [[ -d $x ]] && chown -R redis:redis "$x"; done ;;
         perm) : ;;
         requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
                      redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; record_password "redis(requirepass)" "$pw" ;;
@@ -408,7 +411,7 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
     service redis restart >/dev/null 2>&1; sleep 2
     pw=${pw:-$(redis_conf_get "$RC" requirepass)}
     if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
-    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"; [[ -n $oldu ]] && sysrc redis_user="$oldu" >/dev/null
+    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"; [[ -n $oldu ]] && { if [[ -n $RUF ]]; then sysrc -f "$RUF" redis_user="$oldu"; else sysrc redis_user="$oldu"; fi; } >/dev/null
     service redis restart >/dev/null 2>&1; rm -f "$t" "$t.bak"; return 1
   }
   if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
