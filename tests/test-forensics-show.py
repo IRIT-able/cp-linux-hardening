@@ -124,6 +124,8 @@ w(f"{h}/.config/relay-cli/settings.ini", "[upload]\nproxy = http://hop.quokka.te
 for n in range(8):
     w(f"{h}/.cache/thumbs/t{n}.dat", "cache\n", mtime=T0 + 900 + n)
 w(f"{h}/.local/state/wireplumber/restore-stream", "volume\n", mtime=T0 + 950)
+w(f"{h}/.config/pulse/client.conf", "default-server = tcp:mixer.lantern.test:4713\n", mtime=T0 + 960)
+w(f"{h}/.config/pulse/0a1b-default-sink", "alsa_output.pci\n", mtime=T0 + 970)
 w(f"{h}/.config/old-tool/old.ini", "[upload]\nproxy = http://old.lantern.test\n", mtime=T0 - 86400 * 2)
 out = show("Which file did tobiah's quokka-sync copy leave on the remote side?")
 check("zsh history, time converted", "[2026-01-01 00:01:00 UTC, 4 s] scp ledger.ods" in out, out)
@@ -138,6 +140,8 @@ check("start-up file: only lines not in the skeleton", "| /home/tobiah/.lamp/fli
 check("newest files in the home", "newest files in the home of tobiah" in out, out)
 check("a home file changed after the account was made is printed", "changed after the account was made" in out
       and "| proxy = http://hop.quokka.test:3128" in out, out)
+check("a sound-server settings file is printed", "| default-server = tcp:mixer.lantern.test:4713" in out, out)
+check("the sound server's runtime files are not", "default-sink)" not in out, out)
 check("cache and session files do not take the places", f"changed after the account was made ({h}/.cache" not in out
       and "restore-stream)" not in out, out)
 check("a home file older than the account's skeleton files is only listed", "| proxy = http://old.lantern.test" not in out, out)

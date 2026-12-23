@@ -4673,7 +4673,9 @@ def ev_changed_home_files(home, n=6, limit=64 * 1024):
             if "/autostart/" in p or "/systemd/user/" in p:
                 continue
             # The desktop session's own runtime and cache files, and the practice desktop's README and score files.
-            if re.search(r"(^|/)(\.cache|\.local/state|\.config/(ibus|pulse|dconf)|\.gnupg)/", rel) or \
+            # PulseAudio's runtime files sit next to its settings: default.pa, client.conf and daemon.conf are read.
+            if re.search(r"(^|/)(\.cache|\.local/state|\.config/(ibus|dconf)|\.gnupg)/", rel) or \
+               (re.search(r"(^|/)\.config/pulse/", rel) and not re.search(r"\.(pa|conf)$", f)) or \
                f in (".xsession-errors", ".xsession-errors.old", "recently-used.xbel", ".Xauthority", ".ICEauthority",
                      ".sudo_as_admin_successful") or re.match(r"Desktop/(README|ScoreReport)", rel):
                 continue
