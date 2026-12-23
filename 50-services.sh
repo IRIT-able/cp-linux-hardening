@@ -113,6 +113,33 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "rsyslog settings (RSYSLOG_FIX)"
+rsf=(); for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do [[ -f $f ]] && rsf+=("$f"); done
+if (( ${#rsf[@]} )) && command -v rsyslogd >/dev/null; then
+  rs_chg=()
+  for f in "${rsf[@]}"; do
+    d=$(diff <(rsyslog_stream "$f") "$f" | grep -c '^>'); (( d )) && { rs_chg+=("$f"); report "$f: $d rsyslog setting(s) to change (file/dir create modes, control characters, AllowedSender)"; }
+  done
+  if [[ -z $RSYSLOG_ALLOWED_SENDERS ]] && grep -qiE '^[[:space:]]*(\$(InputTCPServerRun|UDPServerRun)|input\(type="im(tcp|udp)")' "${rsf[@]}" 2>/dev/null &&
+     ! grep -qiE '^[[:space:]]*\$AllowedSender' "${rsf[@]}" 2>/dev/null; then
+    report "rsyslog receives logs from the network and no \$AllowedSender limits who may send - set RSYSLOG_ALLOWED_SENDERS from the README"
+  fi
+  rsc_fix() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${rs_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for f in "${rs_chg[@]}"; do edit_file_with "$f" rsyslog_stream "$f" || return 1; done
+    if ! rsyslogd -N1 >/dev/null 2>&1; then
+      for f in "${rs_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"; echo "rsyslogd -N1 failed after the edit - files restored"; return 1
+    fi
+    rm -rf "$bak"; systemctl try-restart rsyslog 2>/dev/null || true
+  }
+  if (( ${#rs_chg[@]} )); then
+    if [[ ${RSYSLOG_FIX:-yes} == [Nn][Oo] ]]; then report "rsyslog settings left (RSYSLOG_FIX=no)"
+    elif forensics_gate "edit rsyslog settings"; then fix "rsyslog settings in ${rs_chg[*]} (rsyslogd -N1 checked)" rsc_fix; fi
+  else ok "rsyslog: create modes, control characters and AllowedSender as they should be"; fi
+  for f in "${rsf[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+fi
+
 section "xrdp settings (XRDP_FIX)"
 # xrdp.ini(5) and sesman.ini(5): connections encrypted with TLS (security_layer rdp -> tls), high encryption, TLS 1.2
 # and 1.3 only; the session manager only on the loopback address, no root logins, at most 3 password tries, a

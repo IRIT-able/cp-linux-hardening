@@ -138,6 +138,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
+| `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
 | `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |
 | `XRDP_GROUP` | `""` | README names who may start remote desktop sessions: `"remoteusers"` |
 | `CHRONY_FIX` | `"yes"` | README wants chrony's settings left alone: `"no"` |

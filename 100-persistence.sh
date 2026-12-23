@@ -338,6 +338,24 @@ for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-dow
   if ! is_apply; then would "remove hook script $f"
   elif forensics_gate "remove $f"; then fix "remove hook script $f (from no package; copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
 done
+# logrotate runs the commands between postrotate/prerotate/firstaction/lastaction and endscript as root after each
+# rotation. In a packaged file (the unpackaged ones are handled above) a command there that runs a program from no
+# package is commented out. Option HOOK_FIX.
+lr_cmds() { awk '/^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ {s=1; next} /^[ \t]*endscript[ \t]*$/ {s=0; next} s && !/^[ \t]*#/ {print NR ":" $0}' "$1"; }
+lr_comment() { # file line-numbers...
+  local f=$1; shift; backup_file "$f"; local n; for n in "$@"; do sed -i "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done
+}
+for f in /etc/logrotate.conf /etc/logrotate.d/*; do
+  [[ -f $f ]] && owned "$f" || continue
+  is_protected_path "$f" && continue
+  lns=(); bad=()
+  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(lr_cmds "$f")
+  (( ${#lns[@]} )) || continue
+  report "logrotate script in $f runs a program from no package: ${bad[*]}"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
+done
 # Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
 # runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
 for f in /usr/lib/python3/dist-packages/*.pth /usr/local/lib/python3*/dist-packages/*.pth /usr/lib/python3*/site-packages/*.pth \

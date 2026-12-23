@@ -33,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+UFW_ALLOW=(); RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -440,6 +440,31 @@ ini_set_stream() {
       print
     }
     END { flush(cur); for (sec in SEC) if (!(sec in SEEN)) { print ""; print "[" sec "]"; flush(sec) } }' "$f"
+}
+
+# rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
+# folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
+# receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol
+# set to it. Arg: file. Prints the new file.
+rsyslog_stream() {
+  awk -v allowed="${RSYSLOG_ALLOWED_SENDERS:-}" '
+    function weakf(m) { m = substr(m, length(m) - 2); return substr(m, 3, 1) != "0" || substr(m, 2, 1) ~ /[2367]/ }
+    function weakd(m) { m = substr(m, length(m) - 2); return substr(m, 2, 1) ~ /[2367]/ || substr(m, 3, 1) ~ /[2367]/ }
+    BEGIN { ap = allowed; sub(/[ \t]*,.*/, "", ap) }
+    /^[ \t]*#/ { print; next }
+    tolower($1) == "$filecreatemode" && $2 ~ /^[0-7]+$/ && weakf($2) { print "$FileCreateMode 0640"; next }
+    tolower($1) == "$dircreatemode" && $2 ~ /^[0-7]+$/ && weakd($2) { print "$DirCreateMode 0755"; next }
+    tolower($1) == "$escapecontrolcharactersonreceive" && tolower($2) == "off" { print $1 " on"; next }
+    tolower($1) == "$allowedsender" && allowed != "" {
+      p = $2; sub(/,.*/, "", p)
+      if (toupper(p) == toupper(ap)) { if (!done) print "$AllowedSender " allowed; done = 1; next }
+    }
+    {
+      line = $0
+      if (match(line, /[fF]ile[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 16, RLENGTH - 17); if (weakf(m)) sub(/[fF]ile[cC]reate[mM]ode="[0-7]+"/, "fileCreateMode=\"0640\"", line) }
+      if (match(line, /[dD]ir[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 15, RLENGTH - 16); if (weakd(m)) sub(/[dD]ir[cC]reate[mM]ode="[0-7]+"/, "dirCreateMode=\"0755\"", line) }
+      print line
+    }' "$1"
 }
 
 chrony_stream() {

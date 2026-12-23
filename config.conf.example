@@ -142,6 +142,8 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+RSYSLOG_FIX="yes"                # rsyslog: $FileCreateMode 0640, $DirCreateMode 0755 (when weaker), control characters escaped on receive
+RSYSLOG_ALLOWED_SENDERS=""       # the README's $AllowedSender value, e.g. "TCP, 127.0.0.1, 10.0.0.0/24"
 XRDP_FIX="yes"                   # xrdp: TLS, crypt_level high, TLS 1.2/1.3 only, sesman on loopback, no root login, MaxLoginRetry 3, disconnected sessions end within an hour
 XRDP_GROUP=""                    # the README's remote desktop group (TerminalServerUsers, AlwaysGroupCheck=true)
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
