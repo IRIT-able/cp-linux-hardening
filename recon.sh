@@ -28,6 +28,11 @@ line() { printf '      %s\n' "$*" | tee -a "$CP_LOG"; }
 
 # Every section is timed; a section that is skipped or fails says so here and again in the final summary.
 T0=$(date +%s); SEC_T=$T0; SEC_N=""
+# The checksum pass over every packaged file (R2) is the longest part on a desktop image (10 minutes on Mint). It is
+# started now, at low priority, and runs while the other sections do; R2 waits for it.
+if command -v ionice >/dev/null; then nice -n 10 ionice -c3 dpkg --verify >"$TMPD/verify.raw" 2>/dev/null &
+else nice -n 10 dpkg --verify >"$TMPD/verify.raw" 2>/dev/null & fi
+VERIFY_PID=$!
 sec() { local now; now=$(date +%s); [[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $((now - SEC_T)) >>"$TMPD/times"; SEC_N=$1; SEC_T=$now; section "$1"; }
 skipped() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/skipped"; info "SKIPPED: $*"; }
 failed() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/failed"; report "SECTION FAILED: $*"; }
@@ -66,7 +71,8 @@ cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
 sec "R2 Package files that differ from the package (dpkg --verify of every installed package)"
 # Hash every packaged file. On a desktop image this is about half an hour and it is not cut short: a semi-finals
 # audit that stops at five minutes misses replaced programs. --deep also diffs edited conffiles against the stock .deb.
-dpkg --verify 2>/dev/null >"$TMPD/verify.raw"
+wait "$VERIFY_PID" 2>/dev/null
+command -v dpkg >/dev/null || failed "dpkg is missing: package checksums not verified"
 grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
