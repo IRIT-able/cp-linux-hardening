@@ -4,9 +4,11 @@
 # the stock package, hand-installed packages, listeners and what starts them, cron/timers/at, accounts the README does
 # not list, privileged groups, password ageing, critical-service configs, display manager, browser profiles,
 # per-interface sysctls, sensitive file modes, apt sources and polling agents. It ends with a prioritised list.
-# Usage: sudo ./recon.sh [--config FILE] [--deep]      (--deep also diffs conffiles against freshly downloaded .debs)
+# Usage: sudo ./recon.sh [--config FILE] [--deep]   (--deep: conffile diffs against the stock .debs, and R17, one pass
+# over every file on the local filesystems; about 10-15 minutes on a desktop image)
 # Output: the terminal and /root/cp-recon-<time>.txt
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/inventory.sh"
 DEEP=0; args=()
 for a in "$@"; do [[ $a == --deep ]] && DEEP=1 || args+=("$a"); done
 CP_LOG=/root/cp-recon-$(date +%Y%m%d-%H%M%S).txt
@@ -24,10 +26,15 @@ TMPD=$(mktemp -d /root/.cp-recon.XXXXXX); trap 'rm -rf "$TMPD"' EXIT   # under /
 flag() { local p=$1; shift; printf '%s\t%s\n' "$p" "$*" >>"$TMPD/flags"; report "[P$p] $*"; }
 line() { printf '      %s\n' "$*" | tee -a "$CP_LOG"; }
 
+# Every section is timed; a section that is skipped or fails says so here and again in the final summary.
+T0=$(date +%s); SEC_T=$T0; SEC_N=""
+sec() { local now; now=$(date +%s); [[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $((now - SEC_T)) >>"$TMPD/times"; SEC_N=$1; SEC_T=$now; section "$1"; }
+skipped() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/skipped"; info "SKIPPED: $*"; }
+failed() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/failed"; report "SECTION FAILED: $*"; }
 info "host $(hostname)  time $(date -Is)  kernel $(uname -r)  os $OS_NAME"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R1 The author window: when the install ended, and what changed after it"
+sec "R1 The author window: when the install ended, and what changed after it"
 inst=$(stat -c %W / 2>/dev/null); [[ $inst =~ ^[0-9]+$ && $inst -gt 0 ]] || inst=0
 for f in /var/log/installer/syslog /var/log/installer/status /var/log/installer/initial-status.gz /etc/machine-id; do
   [[ -e $f ]] && { t=$(stat -c %Y "$f"); (( inst == 0 || t > inst )) && inst=$t; break; }
@@ -56,7 +63,7 @@ done <"$TMPD/changed"
 cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R2 Package files that differ from the package (dpkg --verify of every installed package)"
+sec "R2 Package files that differ from the package (dpkg --verify of every installed package)"
 # Hash every packaged file. On a desktop image this is about half an hour and it is not cut short: a semi-finals
 # audit that stops at five minutes misses replaced programs. --deep also diffs edited conffiles against the stock .deb.
 dpkg --verify 2>/dev/null >"$TMPD/verify.raw"
@@ -87,7 +94,7 @@ if (( DEEP )); then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R3 Packages installed by hand, and suspicious ones"
+sec "R3 Packages installed by hand, and suspicious ones"
 manual=$(apt-mark showmanual 2>/dev/null | sort -u)
 initial=""
 [[ -f /var/log/installer/initial-status.gz ]] && initial=$(zcat /var/log/installer/initial-status.gz | awk '/^Package: /{print $2}' | sort -u)
@@ -112,7 +119,7 @@ for d in /usr/local/bin /usr/local/sbin /usr/local/games /opt /usr/games; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R4 Listening sockets, their program, package and what starts them"
+sec "R4 Listening sockets, their program, package and what starts them"
 ss -H -tulnp 2>/dev/null | while read -r proto state rq sq local peer rest; do
   pid=$(grep -oP 'pid=\K[0-9]+' <<<"$rest" | head -1); name=$(grep -oP 'users:\(\("\K[^"]+' <<<"$rest" | head -1)
   [[ -n $pid ]] || { line "$proto $local (no process visible)"; continue; }
@@ -128,7 +135,7 @@ ss -H -tulnp 2>/dev/null | while read -r proto state rq sq local peer rest; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R5 Every crontab, timer and at job"
+sec "R5 Every crontab, timer and at job"
 SUSP='(\bnc(\.[a-z]+)?\b|\bncat\b|\bnetcat\b|\bsocat\b|bash -i|sh -i|/dev/tcp/|/dev/udp/|python[0-9.]*[^|]*(socket|pty|subprocess)|perl -e|base64 -d|curl[^|]*\|[[:space:]]*(ba)?sh|wget[^|]*\|[[:space:]]*(ba)?sh|mkfifo|chmod [0-7]*[4-7][0-7]{3} |chmod u?\+s)'
 for u in $(cut -d: -f1 /etc/passwd); do
   c=$(crontab -l -u "$u" 2>/dev/null | grep -Ev '^[[:space:]]*(#|$)'); [[ -z $c ]] && continue
@@ -148,7 +155,7 @@ done
 atq 2>/dev/null | while read -r j _; do flag 1 "at job $j: $(at -c "$j" 2>/dev/null | tail -2 | tr '\n' ' ')"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R6 Accounts against the README (hidden accounts included)"
+sec "R6 Accounts against the README (hidden accounts included)"
 have_userlists || info "AUTHORIZED_ADMINS / AUTHORIZED_USERS are empty in the config: accounts are listed, not judged"
 while IFS=: read -r u _ uid gid _ home shell; do
   h=$(getent shadow "$u" | cut -d: -f2)
@@ -166,7 +173,7 @@ done </etc/passwd
 dups=$(cut -d: -f3 /etc/passwd | sort | uniq -d); [[ -n $dups ]] && flag 1 "duplicate UIDs: $dups"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R7 Privileged groups"
+sec "R7 Privileged groups"
 pgroups=(sudo admin wheel adm lpadmin sambashare docker lxd disk shadow root)
 for g in $(grep -rhoE '^[[:space:]]*%[a-zA-Z0-9_-]+' /etc/sudoers /etc/sudoers.d 2>/dev/null | tr -d ' %' | sort -u) \
          $(grep -rhoE 'unix-group:[a-zA-Z0-9_-]+' /etc/polkit-1 /usr/share/polkit-1/rules.d 2>/dev/null | cut -d: -f2 | sort -u); do pgroups+=("$g"); done
@@ -183,7 +190,7 @@ grep -rnE '^[^#]*(NOPASSWD|!authenticate|ALL[[:space:]]*=[[:space:]]*\(ALL(:ALL)
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R8 Password ageing per account"
+sec "R8 Password ageing per account"
 for u in $(awk -F: -v m="$UID_MIN" '$3>=m && $3<60000 {print $1}' /etc/passwd); do
   IFS=: read -r _ h last min max warn inact exp _ < <(getent shadow "$u")
   line "$u: last=$last min=${min:-} max=${max:-} warn=${warn:-} inactive=${inact:-} expire=${exp:-}"
@@ -192,7 +199,7 @@ done
 line "login.defs: $(grep -E '^PASS_(MAX|MIN|WARN)' /etc/login.defs | tr '\n' ' ')"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R9 Critical-service configs"
+sec "R9 Critical-service configs"
 if command -v postconf >/dev/null; then
   postconf -n 2>/dev/null | sed 's/^/      postfix: /' | tee -a "$CP_LOG"
   mn=$(postconf -h mynetworks); grep -Eq '0\.0\.0\.0/0|::/0|\[::\]/0' <<<"$mn" && flag 1 "postfix mynetworks is open: $mn"
@@ -214,7 +221,7 @@ for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/mysql.conf.d/mysqld.
 for f in /etc/php/*/*/php.ini; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(expose_php|display_errors|allow_url_include|allow_url_fopen|disable_functions)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R10 Display manager"
+sec "R10 Display manager"
 info "display manager: $(cat /etc/X11/default-display-manager 2>/dev/null)"
 for f in /etc/gdm3/daemon.conf /etc/gdm3/custom.conf; do [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 grep -Eiq '^[[:space:]]*AllowRoot[[:space:]]*=[[:space:]]*true' /etc/gdm3/*.conf 2>/dev/null && flag 1 "GDM allows root at the greeter"
@@ -226,7 +233,7 @@ done
 grep -rEiq '^[[:space:]]*(greeter-)?allow-guest[[:space:]]*=[[:space:]]*true' /etc/lightdm 2>/dev/null && flag 1 "LightDM guest session is allowed"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R11 Browser profiles (every user)"
+sec "R11 Browser profiles (every user)"
 find /home /root -maxdepth 6 -name Preferences -path '*/.config/*' 2>/dev/null | while read -r f; do
   python3 -I - "$f" <<'PY' | while IFS= read -r l; do [[ $l == '!'* ]] && flag 1 "${l#!}" || line "$l"; done
 import json, sys
@@ -256,7 +263,7 @@ for d in /etc/chromium/policies/managed /etc/opt/chrome/policies/managed /etc/fi
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R12 Network sysctls per interface"
+sec "R12 Network sysctls per interface"
 for d in /proc/sys/net/ipv4/conf/*/; do
   i=$(basename "$d"); v=""
   for k in send_redirects accept_redirects secure_redirects accept_source_route rp_filter log_martians; do v+="$k=$(cat "$d$k" 2>/dev/null) "; done
@@ -272,7 +279,7 @@ lsmod | awk 'NR>1{print $1}' | while read -r m; do f=$(modinfo -n "$m" 2>/dev/nu
 grep -rhEv '^[[:space:]]*(#|$)' /etc/modules /etc/modules-load.d 2>/dev/null | sed 's/^/      autoload: /' | tee -a "$CP_LOG"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R13 Sensitive file modes"
+sec "R13 Sensitive file modes"
 chk() { # path wantmode-max owner group
   [[ -e $1 ]] || return 0
   local m o; m=$(stat -L -c %a "$1"); o=$(stat -L -c %U:%G "$1")
@@ -297,7 +304,7 @@ grep -rnE 'LD_PRELOAD|LD_LIBRARY_PATH' /etc/environment /etc/profile /etc/profil
 for k in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys; do [[ -s $k ]] && flag 2 "$k holds $(grep -c . "$k") key(s)"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R14 Package sources"
+sec "R14 Package sources"
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
   [[ -f $f ]] || continue
   grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
@@ -311,7 +318,7 @@ grep -rhE 'APT::Periodic|Unattended-Upgrade' /etc/apt/apt.conf.d/ 2>/dev/null | 
 grep -qE 'security\.debian\.org|-security' /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || flag 1 "no security repository is enabled"
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R15 Polling and management agents (the README may forbid them)"
+sec "R15 Polling and management agents (the README may forbid them)"
 for p in snmpd snmp nagios-nrpe-server nrpe zabbix-agent zabbix-agent2 munin-node collectd puppet puppet-agent salt-minion chef cfengine3 monit telegraf prometheus-node-exporter netdata glances; do
   pkg_installed "$p" && flag 2 "polling/management agent installed: $p"
 done
@@ -320,7 +327,7 @@ for s in snmpd nagios-nrpe-server zabbix-agent munin-node collectd puppet salt-m
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "R16 Shell start-up files and MOTD scripts"
+sec "R16 Shell start-up files and MOTD scripts"
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.bashrc /root/.profile /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_logout /home/*/.zshrc; do
   [[ -f $f ]] || continue
   grep -nE "$SUSP|alias (sudo|cd|su|ls)=|PROMPT_COMMAND=|trap .* DEBUG" "$f" | grep -vE "^[0-9]+:[[:space:]]*#|alias ls='ls --color=auto'|^[0-9]+:[[:space:]]*if \[\[ .*PROMPT_COMMAND" | while IFS= read -r l; do flag 1 "$f: $l"; done
@@ -338,7 +345,57 @@ for f in /etc/rc.local /etc/init.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && fl
 find /home /root -maxdepth 4 -path '*/.config/autostart/*.desktop' 2>/dev/null | while read -r f; do flag 2 "autostart entry: $f: $(grep -m1 '^Exec' "$f")"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-section "PRIORITISED FINDINGS (P1 likely scored or dangerous, P2 probably, P3 look at it)"
-[[ -f $TMPD/flags ]] && sort -s -t$'\t' -k1,1n "$TMPD/flags" | awk -F'\t' '!seen[$0]++ {printf "  %3d  P%s  %s\n", ++i, $1, $2}' | tee -a "$CP_LOG"
+sec "R17 Every file: one pass over the local filesystems (--deep; several minutes)"
+if (( ! DEEP )); then skipped "whole-disk pass runs only with --deep"
+else
+  inv_pkgset >"$TMPD/pkgset"
+  [[ -s $TMPD/pkgset ]] || failed "no dpkg file lists read: package ownership unknown"
+  inv_find "$TMPD" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" >"$TMPD/inv"
+  if [[ ! -s $TMPD/inv ]]; then failed "find listed no files"
+  else
+    info "$(wc -l <"$TMPD/inv") files and directories read on: $(findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f2fs,jfs 2>/dev/null | tr '\n' ' ')"
+    inv_classify "$TMPD/pkgset" "$inst" "${MEDIA_KEEP_PATHS[*]}" <"$TMPD/inv" >"$TMPD/inv-find"
+    # Content check: media or archives under another name
+    if command -v file >/dev/null; then
+      awk -F'\t' '$1=="0"{print $2}' "$TMPD/inv-find" | head -3000 | while IFS= read -r f; do
+        mt=$(file -b --mime-type "$f" 2>/dev/null)
+        case $mt in
+          audio/*|video/*) printf '1\tmedia content under another name (%s): %s\n' "$mt" "$f" ;;
+          application/zip|application/x-7z-compressed|application/x-rar*|application/x-tar|application/gzip|application/x-xz|application/x-bzip2) printf '2\tarchive content under another name (%s): %s\n' "$mt" "$f" ;;
+          application/x-executable|application/x-pie-executable|application/x-sharedlib) printf '2\tELF program under a data-like name (%s): %s\n' "$mt" "$f" ;;
+        esac
+      done >>"$TMPD/inv-find"
+    else skipped "no 'file' program: disguised media/archives not checked"; fi
+    # Capabilities, ACLs, attributes
+    if command -v getcap >/dev/null; then
+      awk -F'\t' '$5=="f" && ($2 ~ /[1357][0-7][0-7]$/ || $2 ~ /[0-7][1357][0-7]$/ || $2 ~ /[0-7][0-7][1357]$/) {p=$7; for(i=8;i<=NF;i++) p=p "\t" $i; print p}' "$TMPD/inv" |
+        tr '\n' '\0' | xargs -0 -r getcap 2>/dev/null | inv_caps "$TMPD/pkgset" >>"$TMPD/inv-find"
+    else skipped "no getcap (libcap2-bin): file capabilities not checked"; fi
+    if command -v getfacl >/dev/null; then
+      getfacl -R -s -p /etc /root /home /srv /opt /var/www /usr/local /var/spool /tmp /var/tmp /usr/bin /usr/sbin /boot 2>/dev/null | inv_acls >>"$TMPD/inv-find"
+    else skipped "no getfacl (acl): extended ACLs not checked"; fi
+    if command -v lsattr >/dev/null; then
+      lsattr -R -a /etc /root /home /srv /opt /var/www /usr/local /var/spool /boot /usr/bin /usr/sbin /usr/lib/x86_64-linux-gnu/security 2>/dev/null | inv_attrs >>"$TMPD/inv-find"
+    else skipped "no lsattr: immutable/append-only attributes not checked"; fi
+    awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | while IFS=$'\t' read -r pr txt; do flag "$pr" "$txt"; done
+    info "$(awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | wc -l) whole-disk findings"
+  fi
+fi
+[[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $(( $(date +%s) - SEC_T )) >>"$TMPD/times"; SEC_N=""
+
+# ---------------------------------------------------------------------------------------------------------------
+section "PRIORITISED FINDINGS (P1 likely scored or dangerous, P2 probably, P3 look at it)  - took $(( ($(date +%s) - T0) / 60 )) min"
+# Repeats are grouped (inv_group): findings of one kind that occur 4 or more times (P1: 6) show as one line with a
+# count and examples. Every finding is in the log above, one line each.
+if [[ -f $TMPD/flags ]]; then
+  sort -s -t$'\t' -k1,1n "$TMPD/flags" | awk -F'\t' '!seen[$0]++' >"$TMPD/flags-u"
+  for pr in 1 2 3; do printf '      P%s: %s\n' "$pr" "$(awk -F'\t' -v p=$pr '$1==p' "$TMPD/flags-u" | wc -l)"; done | tee -a "$CP_LOG"
+  inv_group "$TMPD/flags-u" | tee -a "$CP_LOG"
+fi
+info "section times (seconds):"
+awk -F'\t' '{split($1, a, " "); printf "%s%s=%s", (NR>1?"  ":"      "), a[1], $2} END {print ""}' "$TMPD/times" 2>/dev/null | tee -a "$CP_LOG"
+if [[ -s $TMPD/failed ]]; then report "sections that FAILED:"; sed 's/^/      /' "$TMPD/failed" | tee -a "$CP_LOG"; else ok "no section failed"; fi
+if [[ -s $TMPD/skipped ]]; then info "sections or checks SKIPPED:"; sed 's/^/      /' "$TMPD/skipped" | tee -a "$CP_LOG"; fi
 info "full output: $CP_LOG"
+line "RECON COMPLETE: all sections ran, $(( ($(date +%s) - T0) / 60 )) min ($(( $(date +%s) - T0 )) s)"
 cp_done
