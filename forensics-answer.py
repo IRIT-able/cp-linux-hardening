@@ -1554,8 +1554,38 @@ def s_mail_encoded_addr(q):
     return vals, f"addresses in decoded links: {found[:4]}" if found else "no address in any link of the mailboxes"
 
 
+def browser_url_tail(q):
+    """The last path segment of the history entry whose title or address best matches the question's words."""
+    from urllib.parse import urlparse
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    stop = {"what", "which", "last", "part", "address", "profile", "history", "firefox", "chrome", "chromium", "browser",
+            "still", "holds", "longer", "used", "example", "that", "this", "with", "from", "held", "their", "old"}
+    words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", q.split("(")[0])} - stop - set(users)
+    best = []
+    for h in home_dirs():
+        if users and os.path.basename(h) not in users:
+            continue
+        for db in browser_dbs(h):
+            for u, t in history_entries(db):
+                seg = urlparse(u).path.rstrip("/").rsplit("/", 1)[-1]
+                if not seg:
+                    continue
+                toks = {w[:5] for w in re.findall(r"[a-z]{4,}", (t + " " + u).lower())}
+                sc = sum(1 for w in words if w[:5] in toks)
+                best.append((sc, seg, u))
+    if not best:
+        return [], "no history entries"
+    top = max(b[0] for b in best)
+    if top == 0:
+        return [], f"no history title matches the question: {[b[2] for b in best][:3]}"
+    vals = sorted({b[1] for b in best if b[0] == top})
+    return vals, f"best-matching history entries: {[b[2] for b in best if b[0] == top][:3]}"
+
+
 def s_browser_value(q):
     """A value shaped like the question's EXAMPLE (a chip, order or ticket number) in a user's browser history URLs."""
+    if re.search(r"last (part|segment|piece) of (its|the) (address|url|link)", q, re.I):
+        return browser_url_tail(q)
     shape = example_shape(q)
     if not shape:
         return [], "the question's example has no distinctive shape"
@@ -1814,7 +1844,99 @@ def s_dm_login_program(q):
     return vals, f"display manager login programs: {progs[:4]}" if progs else "no display manager login script"
 
 
+def random_label(l):
+    """A DNS label that looks generated (data carried out through DNS): long, letters and digits, few vowels."""
+    if len(l) < 10 or not re.fullmatch(r"[a-z0-9-]+", l):
+        return False
+    vowels = sum(c in "aeiou" for c in l) / len(l)
+    return vowels < 0.3 or bool(re.search(r"\d", l) and re.search(r"[a-z]", l))
+
+
+def s_dns_tunnel_domain(q):
+    """The domain under which one client looked up many long, random-looking names (DNS tunnelling), from BIND
+    query logs, dnsmasq or the system log."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["named/query.log", "named/queries.log", "bind/query.log", "named/named.log", "dnsmasq.log",
+                     "query.log", "syslog", "messages"], rotated_only=rotated)
+    text += "\n" + "\n".join(open(f, errors="replace").read() for f in glob.glob("/var/log/named/*") + glob.glob("/var/log/bind/*")
+                             if os.path.isfile(f) and not f.endswith(".gz") and not rotated)
+    count = {}
+    for name in re.findall(r"(?:query(?:\[\w+\])?:?\s+|\()([A-Za-z0-9.-]+\.[A-Za-z]{2,})[)\s]", text):
+        labels = name.lower().rstrip(".").split(".")
+        if len(labels) >= 3 and random_label(labels[0]):
+            parent = ".".join(labels[1:])
+            count[parent] = count.get(parent, 0) + 1
+    hits = sorted((n, d) for d, n in count.items() if n >= 3)
+    vals = [hits[-1][1]] if hits else []
+    return vals, f"random-label lookups by domain: {dict(sorted(count.items(), key=lambda x: -x[1])[:3])}" if count else "no DNS query log lines"
+
+
+def s_history_upload_host(q):
+    """The host a shell history sent a file to (curl -F/-T/--data @file, wget --post-file, scp/rsync to host:, nc host)."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    hosts, ev = [], []
+    for p, l in history_lines():
+        if users and not any(f"/{u}/" in p for u in users):
+            continue
+        hs = []
+        if re.search(r"\bcurl\b.*(\s-F\s|\s--form\b|\s-T\s|--upload-file|--data(-binary)?\s+@|\s-d\s+@)", l) or \
+                re.search(r"\bwget\b.*--post-(file|data)", l):
+            hs = re.findall(r"(?:https?|ftp)://([^/\s:'\"]+)", l)
+        elif re.search(r"\b(scp|rsync|sftp)\b", l):
+            hs = re.findall(r"(?:\s|@)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):", l)
+        elif re.search(r"\b(nc|ncat|netcat|socat)\b.*<", l):
+            hs = re.findall(r"\b(?:nc|ncat|netcat)\s+(?:-\S+\s+)*([A-Za-z0-9.-]+\.[A-Za-z]{2,})\s+\d+", l)
+        for h in hs:
+            if h.lower() not in hosts:
+                hosts.append(h.lower()); ev.append(f"{p}: {l.strip()[:80]}")
+    return hosts, "; ".join(ev[:4]) or "no upload in any shell history"
+
+
+def s_mail_attachment_port(q):
+    """A TCP port a message (or its attachment) in a local mailbox asks to be opened."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    ports, ev = set(), []
+    for f in mailboxes(users):
+        for part in mail_parts(open(f, errors="replace").read()):
+            for m in re.finditer(r"\bport\s*(?:number\s*)?[:=#]?\s*(\d{2,5})\b|\b(\d{2,5})/tcp\b|\btcp(?:\s+port)?\s+(\d{2,5})\b", part, re.I):
+                v = next(g for g in m.groups() if g)
+                if 1 <= int(v) <= 65535:
+                    ports.add(v); ev.append(f"{f}: {part[max(0, m.start() - 30):m.end()].strip()[:70]}")
+    return sorted(ports), "; ".join(ev[:3]) or "no port named in a local mailbox"
+
+
+def s_dns_zone_ip(q):
+    """The address a zone from no package in BIND's local configuration sends a name to."""
+    confs = [c for c in ("/etc/bind/named.conf.local", "/etc/bind/named.conf", "/etc/named.conf",
+                         "/usr/local/etc/namedb/named.conf") if os.path.isfile(c)]
+    ips, ev = set(), []
+    for c in confs:
+        t = re.sub(r"(?m)^\s*(//|#).*$", "", open(c, errors="replace").read())
+        for m in re.finditer(r'zone\s+"([^"]+)"\s*(?:IN\s*)?\{(.*?)\}\s*;', t, re.S):
+            zn, body = m.group(1), m.group(2)
+            if not re.search(r"type\s+(master|primary)", body):
+                continue
+            fm = re.search(r'file\s+"([^"]+)"', body)
+            if not fm:
+                continue
+            zf = fm.group(1) if fm.group(1).startswith("/") else os.path.join("/var/cache/bind", fm.group(1))
+            if not os.path.isfile(zf) or is_pkg_path(zf):
+                continue
+            for l in open(zf, errors="replace").read().splitlines():
+                l = l.split(";")[0]
+                am = re.search(r"\bIN\s+A\s+(\d{1,3}(?:\.\d{1,3}){3})\b|\sA\s+(\d{1,3}(?:\.\d{1,3}){3})\b", l)
+                if am:
+                    ip = am.group(1) or am.group(2)
+                    if not re.match(r"(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)", ip):
+                        ips.add(ip); ev.append(f"{zn}: {l.strip()[:60]}")
+    return sorted(ips), "; ".join(ev[:3]) or "no local zone with an outside address"
+
+
 KINDS = [
+    (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
+    (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
+    (r"(mail|mailbox|message).{0,200}attach.{0,200}\bport\b|\bport\b.{0,160}attach", s_mail_attachment_port),
+    (r"zone.{0,200}(dns|bind|named|local configuration).{0,200}(\bIP\b|address)|(dns|bind|named).{0,120}zone.{0,200}(\bIP\b|address)", s_dns_zone_ip),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
