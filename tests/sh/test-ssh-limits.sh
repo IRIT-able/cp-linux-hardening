@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# 30-ssh.sh: the numeric limits as the real sshd reads them (sshd -T): MaxAuthTries, ClientAliveInterval (0 means
+# never, so it is set), ClientAliveCountMax, LoginGraceTime, MaxSessions. Runs as root in a container with
+# openssh-server installed (systemctl is a stub).
+if (( EUID != 0 )); then echo "ssh-limits: needs root - tests/run-tests.sh runs it in a container"; exit 0; fi
+command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]] || { echo "ssh-limits: openssh-server not installed - skipped"; exit 0; }
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+pass=0 fail=0
+eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+C=/etc/ssh/sshd_config; B=/root/qa-sshd_config; cp -a $C $B
+mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
+printf '%s\n' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' >>$C
+W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
+printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
+export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
+mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
+(cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out" 2>&1)
+t() { /usr/sbin/sshd -T 2>/dev/null | awk -v k="$1" '$1==k {print $2}'; }
+eq "sshd accepts the result" 0 "$(/usr/sbin/sshd -t >/dev/null 2>&1; echo $?)"
+eq "MaxAuthTries" 3 "$(t maxauthtries)"
+eq "ClientAliveInterval" 300 "$(t clientaliveinterval)"
+eq "ClientAliveCountMax" 3 "$(t clientalivecountmax)"
+eq "LoginGraceTime" 60 "$(t logingracetime)"
+eq "MaxSessions" 4 "$(t maxsessions)"
+# A value already inside the limit is kept.
+cp -a $B $C; printf 'ClientAliveInterval 120\n' >>$C
+CP_TS=qa2; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out2" 2>&1)
+eq "ClientAliveInterval 120 kept" 120 "$(t clientaliveinterval)"
+mv $B $C
+echo "ssh-limits: $pass passed, $fail failed"; (( fail == 0 ))

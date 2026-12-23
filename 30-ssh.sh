@@ -72,6 +72,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored

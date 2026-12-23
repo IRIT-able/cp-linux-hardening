@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH (Linux and FreeBSD): ClientAliveInterval is held to 300 seconds or less; 0, the default, never checks whether an idle client is still there.
 - tinyproxy (TINYPROXY_FIX="yes"): Upstream lines are commented out (TINYPROXY_UPSTREAM_KEEP="yes" keeps them), XTinyproxy No, DisableViaHeader Yes, User and Group tinyproxy, a LogLevel below Connect becomes Connect, and CONNECT is limited to ports 443 and 563. TINYPROXY_ALLOW (the README's networks) makes the Allow lines exactly those plus 127.0.0.1 and ::1; without it an Allow for the whole internet is commented out. The new file is tried on a spare port first and written only if tinyproxy starts with it. The file loses go-w.
 - Kernel: vm.mmap_min_addr is set to 65536 (KSPP), so a kernel NULL-pointer bug cannot run code mapped at address zero.
 - Fix: files in /etc/logrotate.d and /etc/rsyslog.d that no package installed were removed as hook scripts, which took a site's own log setup with them. They are settings files: they now stay, and only a logrotate script line or an rsyslog action that runs a program from no package is commented out. On FreeBSD a newsyslog.conf.d file that runs such a program now loses only those lines, not the whole file.
