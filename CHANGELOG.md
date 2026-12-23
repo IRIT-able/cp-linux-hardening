@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: the forensics report prints the script a scheduled task or Run key starts from outside Windows (up to 40 lines of a file up to 16 KB) and decodes an -EncodedCommand. New offline test windows/tests/Test-StartedScripts.ps1.
+
 - Windows: Full-Audit no longer flags Windows' own grants on CN=Users (Print Operators create and delete printer objects, Account Operators users, groups, computers and inetOrgPerson objects), and names the object class of a flagged grant. New offline test windows/tests/Test-AuditAdAces.ps1.
 
 - Windows: a Registry.pol policy that lets an administrator take over or watch a Remote Desktop session without asking (Terminal Services Shadow 2 or 4) is set back to asking first (1 or 3). New offline test windows/tests/Test-PolRules.ps1.
