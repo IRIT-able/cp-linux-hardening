@@ -173,7 +173,8 @@ if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 7 )); then ok "PASS_WARN_AGE $cur"
 else fix "PASS_WARN_AGE 7 (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE 7; fi
 # UMASK: files new users create must not be writable by others (a planted 000 makes everything 666). Option UMASK_FIX.
 cur=$(kv_space_get $LD UMASK)
-if [[ $cur =~ ^0?0[2-7][2-7]$ ]]; then ok "UMASK $cur"
+# 027 or stricter: a README asked for "not more open than 027", and 022 lets everyone read new files.
+if [[ $cur =~ ^0?[0-7]{3}$ ]] && (( (8#$cur & 8#027) == 8#027 )); then ok "UMASK $cur"
 elif [[ ${UMASK_FIX,,} == no ]]; then report "UMASK ${cur:-unset} in $LD lets group/others write new files (UMASK_FIX=no)"
 else fix "UMASK 027 in $LD (was ${cur:-unset}: new files writable by group/others)" kv_space_set $LD UMASK 027; fi
 for f in /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh /etc/login.conf; do

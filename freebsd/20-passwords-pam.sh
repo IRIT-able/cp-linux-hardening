@@ -36,14 +36,15 @@ else
     if on LOGIN_CONF_FIX; then fix "login.conf class $c: passwd_format=sha512 (was $v)" logincap_set "$LC" "$c" passwd_format sha512
     else report "login.conf class $c uses passwd_format=$v"; fi
   done < <(logincap_classes "$LC")
-  # umask: files users create must not be writable by others (a planted umask=000 makes them 666). Option UMASK_FIX.
+  # umask: 027 or stricter (no group write, nothing for others; CIS, and a README asked for "not more open than
+  # 027"). A planted umask=000 makes new files 666; an unset default means 022. Stricter values (077) are kept.
+  # Option UMASK_FIX.
   while read -r c; do
     v=$(logincap_get "$LC" "$c" umask)
     [[ -z $v && $c != default ]] && continue
-    if [[ $v =~ ^0?0[2-7][2-7]$ ]]; then ok "login class $c: umask=$v"
-    elif [[ -z $v ]]; then info "login class default sets no umask (022 applies)"
-    elif on UMASK_FIX; then fix "login.conf class $c: umask=022 (was $v: new files writable by group/others) and cap_mkdb" logincap_set "$LC" "$c" umask 022
-    else report "login.conf class $c: umask=$v lets group/others write new files"; fi
+    if [[ $v =~ ^0?[0-7]{3}$ ]] && (( (8#$v & 8#027) == 8#027 )); then ok "login class $c: umask=$v"
+    elif on UMASK_FIX; then fix "login.conf class $c: umask=027 (was ${v:-unset, so 022}) and cap_mkdb" logincap_set "$LC" "$c" umask 027
+    else report "login.conf class $c: umask=${v:-unset (022)} is more open than 027"; fi
   done < <(logincap_classes "$LC")
   # setenv with loader variables (LD_LIBRARY_PATH/LD_PRELOAD) makes every login load libraries from that path.
   while read -r c; do
