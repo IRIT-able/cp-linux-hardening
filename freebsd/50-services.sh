@@ -37,7 +37,11 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   en=no; svc_enabled "$n" && en=yes
   run=no; svc_running "$n" && run=yes
   if [[ $en == yes && $run == yes ]]; then ok "$n is enabled ($rv) and running"
-  elif on REQUIRED_SERVICES_START; then fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
+  elif on REQUIRED_SERVICES_START; then
+    # Not running: its last lines in /var/log/messages go into the output, so the reason is kept with the run log.
+    [[ $run == yes ]] || { m=$(grep -E "[[:space:]]$n(\[[0-9]+\])?:" /var/log/messages 2>/dev/null | tail -15)
+      [[ -n $m ]] && { info "$n: its last lines in /var/log/messages:"; sed 's/^/      | /' <<<"$m" | tee -a "${CP_LOG:-/dev/null}"; }; }
+    fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
   else report "required service $n: enabled=$en running=$run"; fi
 done
 

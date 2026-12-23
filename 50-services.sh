@@ -16,6 +16,14 @@ resolve_unit() { # config name -> an existing unit name, or nothing
 }
 
 # ---------- required services ----------
+# A required service that is not running, or that will not start, gets the last 15 lines of its journal in the output,
+# so the reason it stopped is kept in the run log even when the machine is gone.
+unit_journal() { # unit when
+  local j; j=$(journalctl -u "$1" -n 15 --no-pager -o short-iso 2>/dev/null) || return 0
+  [[ -n $j && $j != "-- No entries --" ]] || return 0
+  info "$1: last 15 journal lines ($2):"
+  sed 's/^/      | /' <<<"$j" | tee -a "${CP_LOG:-/dev/null}"
+}
 section "Required services (config: ${REQUIRED_SERVICES[*]:-none listed})"
 (( ${#REQUIRED_SERVICES[@]} )) || report "REQUIRED_SERVICES is empty - if the README lists critical services, add them before applying"
 for s in "${REQUIRED_SERVICES[@]}"; do
@@ -26,7 +34,11 @@ for s in "${REQUIRED_SERVICES[@]}"; do
     ok "ssh is socket-activated (ssh.socket enabled) - this is the Ubuntu 24.04 default"; continue
   fi
   if [[ $act == active && ( $en == enabled || $en == alias || $en == static ) ]]; then ok "$u is active and enabled"
-  else fix "enable and start required service $u (was: $act/$en)" systemctl enable --now "$u"; fi
+  else
+    [[ $act == active ]] || unit_journal "$u" "it was $act before this step"
+    fix "enable and start required service $u (was: $act/$en)" systemctl enable --now "$u"
+    is_apply && ! systemctl is-active --quiet "$u" 2>/dev/null && unit_journal "$u" "still not running after the start"
+  fi
 done
 
 # ---------- software the README asks for ----------
