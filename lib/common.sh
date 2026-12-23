@@ -753,12 +753,15 @@ tinyproxy_stream() {
     /^[ \t]*#/ || /^[ \t]*$/ { print; next }
     { k = tolower($1) }
     k == "upstream" && tolower(upkeep) != "yes" { off($0); next }
+    # A directive that takes one value is written once: a later copy is commented out (tinyproxy keeps the last one).
+    k ~ /^(xtinyproxy|disableviaheader|user|group|loglevel)$/ && (k in ONE) { off($0); next }
+    k ~ /^(xtinyproxy|disableviaheader|user|group|loglevel)$/ { ONE[k] = 1 }
     k == "xtinyproxy" { print "XTinyproxy No"; next }
     k == "disableviaheader" { print "DisableViaHeader Yes"; via = 1; next }
     k == "user" { print "User tinyproxy"; next }
     k == "group" { print "Group tinyproxy"; next }
     k == "loglevel" && tolower($2) ~ /^(critical|error|warning|notice)$/ { print "LogLevel Connect"; next }
-    k == "connectport" { if ($2 == "443" || $2 == "563") { CP[$2] = 1; print } else off($0); next }
+    k == "connectport" { if (($2 == "443" || $2 == "563") && !($2 in CP)) { CP[$2] = 1; print } else off($0); next }
     k == "allow" {
       if (n) { if ($2 in WANT && !($2 in HAVE)) { HAVE[$2] = 1; print } else off($0); next }
       if ($2 == "0.0.0.0/0" || $2 == "::/0" || $2 == "0/0") { off($0); next }

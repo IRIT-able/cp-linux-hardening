@@ -30,5 +30,12 @@ eq "tinyproxy starts with the result" 0 "$(timeout 2 tinyproxy -d -c $T >/dev/nu
 cp -a $B $T; printf 'Upstream http relay.qa-proxy.example:3128\nNoSuchDirective 1\n' >>$T; cp -a $T $W/bad
 CP_TS=qa2; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "file left when tinyproxy would not start" 1 "$(cmp -s $T $W/bad && echo 1)"
+# A file that already went through the scripts and then got the same unsafe lines again: still one of each.
+cp -a $B $T; (cd "$W" && CP_TS=qa3 yes | bash ./50-services.sh --apply >"$W/out3" 2>&1)
+printf '%s\n' 'DisableViaHeader No' 'ConnectPort 443' >>$T
+CP_TS=qa4; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out4" 2>&1)
+eq "second pass: one DisableViaHeader" 1 "$(act | grep -c '^DisableViaHeader')"
+eq "second pass: ConnectPort once each" "443 563" "$(act | awk '$1=="ConnectPort"{print $2}' | sort | tr '\n' ' ' | sed 's/ $//')"
+eq "second pass: tinyproxy starts" 0 "$(timeout 2 tinyproxy -d -c $T >/dev/null 2>&1; r=$?; [[ $r == 124 ]] && echo 0 || echo $r)"
 mv $B $T
 echo "tinyproxy: $pass passed, $fail failed"; (( fail == 0 ))
