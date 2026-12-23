@@ -193,6 +193,14 @@ for g in $(printf '%s\n' "${pgroups[@]}" | sort -u); do
     have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && flag 1 "non-administrator $u is in privileged group $g"
   done
 done
+# Every Defaults line is shown; the ones that weaken sudo are flagged (a password kept for ever, shown as typed,
+# environment passed to root). A rule that gives a shell-escape program to everyone or to a group is a root shell.
+grep -rnE '^[[:space:]]*Defaults' /etc/sudoers /etc/sudoers.d 2>/dev/null | while IFS= read -r l; do
+  line "sudo default: $l"
+  grep -Eq 'timestamp_timeout[[:space:]]*=[[:space:]]*-|visiblepw|!env_reset|env_keep.*(LD_|PYTHONPATH|PERL5LIB)|!authenticate|setenv|!use_pty.*!requiretty' <<<"$l" && flag 1 "sudoers weakened default: $l"
+done
+grep -rnE '^[[:space:]]*(ALL|%[A-Za-z0-9_-]+)[[:space:]].*=.*/(less|more|man|vi|vim|nano|ed|emacs|find|awk|gawk|perl|python[0-9.]*|ruby|lua|php|node|bash|sh|dash|zsh|env|tar|zip|rsync|git|tee|cp|dd|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|xargs|nmap|gdb|strace|script|openssl|wget|curl|psql|mysql|sqlite3)([[:space:],]|$)' /etc/sudoers /etc/sudoers.d 2>/dev/null |
+  grep -vE ':[[:space:]]*%(sudo|admin|wheel)[[:space:]]' | while IFS= read -r l; do flag 1 "sudo gives a shell-escape program to everyone or a group: $l"; done
 grep -rnE '^[^#]*(NOPASSWD|!authenticate|ALL[[:space:]]*=[[:space:]]*\(ALL(:ALL)?\)[[:space:]]*ALL)' /etc/sudoers /etc/sudoers.d 2>/dev/null | while IFS= read -r l; do
   case $l in *'%sudo'*ALL*|*'%admin'*ALL*|*'root'*ALL*) grep -q NOPASSWD <<<"$l" && flag 1 "sudoers: $l" ;; *) flag 1 "sudoers: $l" ;; esac
 done
@@ -382,6 +390,16 @@ done
 for k in net.ipv4.tcp_syncookies kernel.randomize_va_space net.ipv4.ip_forward kernel.dmesg_restrict kernel.kptr_restrict fs.suid_dumpable fs.protected_symlinks fs.protected_hardlinks kernel.yama.ptrace_scope; do line "$k = $(sysctl -n "$k" 2>/dev/null)"; done
 [[ $(sysctl -n net.ipv4.tcp_syncookies) == 1 ]] || flag 1 "TCP SYN cookies off"
 [[ $(sysctl -n kernel.randomize_va_space) == 2 ]] || flag 1 "ASLR not 2"
+# Every value the toolkit sets, flagged when the running value is weaker (a planted 0 is the usual miss).
+for kv in net.ipv4.icmp_echo_ignore_broadcasts=1 net.ipv4.icmp_ignore_bogus_error_responses=1 net.ipv4.tcp_rfc1337=1 \
+          net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.all.log_martians=1 net.ipv4.conf.all.accept_source_route=0 \
+          net.ipv6.conf.all.accept_redirects=0 fs.protected_fifos=1 fs.protected_regular=2 fs.protected_symlinks=1 \
+          fs.protected_hardlinks=1 fs.suid_dumpable=0 kernel.dmesg_restrict=1 kernel.kptr_restrict=2 kernel.yama.ptrace_scope=1 \
+          kernel.unprivileged_bpf_disabled=1 kernel.perf_event_paranoid=3; do
+  k=${kv%%=*}; want=${kv#*=}; cur=$(sysctl -n "$k" 2>/dev/null) || continue; [[ -n $cur ]] || continue
+  case $k in net.ipv4.conf.all.accept_source_route|net.ipv6.conf.all.accept_redirects|fs.suid_dumpable) (( cur > want )) && flag 2 "$k = $cur (want $want)" ;;
+             *) (( cur < want )) && flag 2 "$k = $cur (want $want or more)" ;; esac
+done
 grep -rnE '^[^#]*=' /etc/sysctl.conf /etc/sysctl.d/*.conf /etc/ufw/sysctl.conf 2>/dev/null | grep -Ev '/etc/sysctl.d/(10-|README)' | sed 's/^/      /' | tee -a "$CP_LOG"
 lsmod | awk 'NR>1{print $1}' | while read -r m; do f=$(modinfo -n "$m" 2>/dev/null); [[ -n $f && $f != *"/kernel/"* && $f != *updates/dkms* ]] && flag 1 "kernel module outside the kernel tree: $m ($f)"; done
 grep -rhEv '^[[:space:]]*(#|$)' /etc/modules /etc/modules-load.d 2>/dev/null | sed 's/^/      autoload: /' | tee -a "$CP_LOG"
