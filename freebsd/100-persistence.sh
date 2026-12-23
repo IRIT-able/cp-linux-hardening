@@ -403,19 +403,28 @@ for f in /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
   is_pkg_file "$f" && continue
   is_protected_path "$f" && continue
   # The log path is an unpackaged file too, and it is the first path on the line. Only an executable counts.
-  hit=""
-  while read -r p; do
-    [[ -n $p && -f $p && -x $p ]] || continue
-    is_pkg_file "$p" && continue
-    is_protected_path "$p" && continue
-    hit=$p
-    break
-  done < <(progs_in "$(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')")
+  # The file is the site's own log rotation, so only the lines that run such a program are commented out.
+  hit="" lns=()
+  n=0
+  while IFS= read -r l; do
+    n=$((n+1))
+    [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
+    while read -r p; do
+      [[ -n $p && -f $p && -x $p ]] || continue
+      is_pkg_file "$p" && continue
+      is_protected_path "$p" && continue
+      hit=$p; lns+=("$n"); break
+    done < <(progs_in "$l")
+  done <"$f"
   [[ -n $hit ]] || continue
-  report "newsyslog file from no package runs $hit: $f"
+  report "newsyslog file from no package runs $hit: $f (line(s) ${lns[*]})"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "remove newsyslog file $f (runs $hit, from no package)"
-  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove newsyslog file $f (runs $hit; copy in the backup folder)" rm -f -- "$f"; fi
+  if ! is_apply; then would "comment out line(s) ${lns[*]} of newsyslog file $f (runs $hit, from no package)"
+  elif forensics_gate "edit $f"; then
+    backup_file "$f"
+    nl_comment() { local x; for x in "${lns[@]}"; do sed -i '' "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f" 2>/dev/null || sed -i "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done; }
+    fix "newsyslog file $f: comment out line(s) ${lns[*]} (run $hit; copy in the backup folder)" nl_comment
+  fi
 done
 if [[ -f /etc/hosts.allow ]]; then
   while IFS= read -r l; do

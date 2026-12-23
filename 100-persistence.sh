@@ -319,12 +319,15 @@ done
 for f in /etc/bash_completion.d/* /usr/share/bash-completion/completions/* /usr/local/share/bash-completion/completions/*; do
   [[ -f $f ]] && ! owned "$f" && hook_case "bash completion file" "$f" '/'
 done
-# Drop-in directories a boot, network, sleep, log or login event runs. Stock files belong to a package.
+# Drop-in directories a boot, network, sleep or login event runs. Stock files belong to a package.
 # A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
+# /etc/logrotate.d and /etc/rsyslog.d are settings folders, not script folders: a site's own log setup lives there,
+# so their files are never removed; only the lines that run a program from no package are commented out (below, and
+# the rsyslog program actions in 50-services.sh).
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
          /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
          /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
-         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc \
+         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/ssh/sshrc \
          /etc/X11/Xsession.d/* /etc/X11/xinit/xinitrc.d/* /etc/lightdm/lightdm.conf.d/*.sh; do
   [[ -f $f ]] || continue
   owned "$f" && continue
@@ -339,14 +342,14 @@ for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-dow
   elif forensics_gate "remove $f"; then fix "remove hook script $f (from no package; copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
 done
 # logrotate runs the commands between postrotate/prerotate/firstaction/lastaction and endscript as root after each
-# rotation. In a packaged file (the unpackaged ones are handled above) a command there that runs a program from no
-# package is commented out. Option HOOK_FIX.
+# rotation. A command there that runs a program from no package is commented out; the file and its log entries stay.
+# Option HOOK_FIX.
 lr_cmds() { awk '/^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ {s=1; next} /^[ \t]*endscript[ \t]*$/ {s=0; next} s && !/^[ \t]*#/ {print NR ":" $0}' "$1"; }
 lr_comment() { # file line-numbers...
   local f=$1; shift; backup_file "$f"; local n; for n in "$@"; do sed -i "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done
 }
 for f in /etc/logrotate.conf /etc/logrotate.d/*; do
-  [[ -f $f ]] && owned "$f" || continue
+  [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   lns=(); bad=()
   while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(lr_cmds "$f")
