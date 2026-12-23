@@ -109,6 +109,9 @@ SYSTEM_SHELL_FIX="yes"
 SHADOW_COPY_FIX="yes"
 # Delete ufw ALLOW rules for ports no required service or UFW_ALLOW needs (plain port/name rules only).
 UFW_PRUNE="yes"
+# Data folders under /srv, /opt, /var/www and /home that everyone may write to (and no sticky bit) lose others-write.
+WW_DIR_FIX="yes"
+WW_DIR_KEEP=()                   # folders the README keeps writable for everyone, e.g. ("/srv/dropbox")
 # Firefox system policy /etc/firefox/policies/policies.json: pop-ups blocked, telemetry and studies off.
 FIREFOX_POLICY="yes"
 # Firefox saves no site passwords (policy PasswordManagerEnabled false). "yes" when the README lets users keep them.

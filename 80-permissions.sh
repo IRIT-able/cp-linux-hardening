@@ -45,6 +45,7 @@ done < <(timeout 300 find /etc /home /root /tmp /var/tmp /var/backups /var/cache
 (( nsc )) || ok "no readable copy of the password hashes found"
 
 section "World-writable files in system directories"
+ww_keep() { local k; for k in "${WW_DIR_KEEP[@]}"; do k=${k%/}; [[ -n $k && ( $1 == "$k" || $1 == "$k"/* ) ]] && return 0; done; return 1; }
 n=0
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
@@ -60,7 +61,12 @@ done < <(find /opt /srv /var /home /root -xdev \( -path /var/tmp -o -path /var/c
 while IFS= read -r -d '' d; do
   is_protected_path "$d" && continue
   [[ $d == /tmp/mintUpdate ]] && continue   # created like this by Mint's Update Manager
-  report "world-writable directory without the sticky bit: $d ($(stat -c %a "$d"))"
+  # Data folders (/srv, /opt, /var/www, /home): others lose write (WW_DIR_FIX), so nobody but the owner and group can
+  # plant or replace files there (a share folder left 777 was scored on a practice image). WW_DIR_KEEP lists folders
+  # the README keeps writable for everyone (a public drop box); a folder under one of those is left too.
+  if [[ $d == /srv/* || $d == /opt/* || $d == /var/www/* || $d == /var/www || $d == /home/* ]] && [[ ${WW_DIR_FIX,,} != no ]] && ! ww_keep "$d"; then
+    fix "chmod o-w $d (was $(stat -c %a "$d"), world-writable data folder without the sticky bit; WW_DIR_FIX, WW_DIR_KEEP)" chmod o-w "$d"
+  else report "world-writable directory without the sticky bit: $d ($(stat -c %a "$d"))"; fi
 done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
 
 section "SUID / SGID programs outside the usual set"

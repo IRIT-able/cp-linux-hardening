@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Permissions (Linux, new WW_DIR_FIX and WW_DIR_KEEP): folders under /srv, /opt, /var/www and /home that everyone may write to and that have no sticky bit lose others-write; folders in WW_DIR_KEEP (and below them) are left. Elsewhere still reported only. New test tests/sh/test-ww-dirs.sh (root, in a container).
 - Firewall (Linux, new UFW_CLOSE): ports the README says stay closed although a required service uses them (Samba without NetBIOS 139) are not allowed, and their allow rules are deleted. New test tests/sh/test-ufw-close.sh (runs as root in a container).
 - Text consoles (AUTOLOGIN_OTHERS_FIX): a getty unit or drop-in in /etc/systemd/system or /run/systemd/system whose ExecStart passes --autologin USER or -a USER to agetty loses that option for root and for any account but CURRENT_USER; systemd reloads, no console is restarted. New test tests/sh/test-getty-autologin.sh.
 - SSH (SSH_EXTRA): LoginGraceTime at most 60 (a stricter value is kept); LogLevel QUIET/SILENT, FATAL or ERROR back to INFO. FreeBSD: sshd_flags in rc.conf, rc.conf.local or rc.conf.d/sshd with -o or -f options is cleared and sshd restarted, so sshd takes its settings from sshd_config alone.

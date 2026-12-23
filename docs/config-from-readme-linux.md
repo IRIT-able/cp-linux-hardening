@@ -80,6 +80,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `MEDIA_KEEP_PATHS` | `(/srv /var/www)` | README names business media directories |
 | `UFW_ALLOW` | `()` | README needs a port no required service explains |
 | `UFW_CLOSE` | `()` | README says a required service's port must not be open |
+| `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
