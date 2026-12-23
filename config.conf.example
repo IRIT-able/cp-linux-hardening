@@ -142,6 +142,10 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
+CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
+CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): other server/pool/peer lines go
+CHRONY_LOCAL_KEEP="no"           # "yes" only when the README wants chrony to serve its own clock with no source (a "local" line)
 DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
 DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
 DNSMASQ_SERVERS=()               # the README's upstream DNS servers, e.g. ("10.0.0.1"): replace every plain server= line

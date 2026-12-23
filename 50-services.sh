@@ -113,6 +113,43 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "chrony settings (CHRONY_FIX)"
+cr_files=(); for f in /etc/chrony/chrony.conf /etc/chrony.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.sources; do
+  [[ -f $f && $f != *.dpkg-* ]] && cr_files+=("$f"); done
+if (( ${#cr_files[@]} )) && command -v chronyd >/dev/null; then
+  cr_user=""; id _chrony >/dev/null 2>&1 && cr_user=_chrony; [[ -z $cr_user ]] && id chrony >/dev/null 2>&1 && cr_user=chrony
+  cr_changed=()
+  for f in "${cr_files[@]}"; do
+    d=$(diff <(chrony_stream "$f" "$cr_user") "$f" | grep -c '^>')
+    (( d )) && { cr_changed+=("$f"); report "$f: $d chrony setting(s) to change (root user, outside chronyc access, local clock, allow all, unnamed server)"; }
+    awk '!/^[ \t]*#/ && $1=="allow" && (NF==1 || $2=="all")' "$f" | grep -q . && (( ${#CHRONY_ALLOW[@]} == 0 )) &&
+      report "$f answers NTP for every address (allow all) - set CHRONY_ALLOW to the README's networks"
+    if (( ${#CHRONY_SERVERS[@]} == 0 )) && ! is_pkg_file "$f"; then
+      awk '!/^[ \t]*#/ && ($1=="server" || $1=="pool" || $1=="peer") {print $1, $2}' "$f" | while read -r k h; do
+        report "$f (from no package): chrony $k $h - if the README does not name it, list the README's servers in CHRONY_SERVERS"; done
+    fi
+  done
+  cr_fix() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${cr_changed[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for f in "${cr_changed[@]}"; do edit_file_with "$f" chrony_stream "$f" "$cr_user" || return 1; done
+    if ! chronyd -p >/dev/null 2>&1; then
+      for f in "${cr_changed[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"
+      echo "chronyd -p failed after the edit - files restored"; return 1
+    fi
+    rm -rf "$bak"; systemctl try-restart chrony 2>/dev/null || systemctl try-restart chronyd 2>/dev/null || true
+  }
+  if (( ${#cr_changed[@]} )); then
+    if [[ ${CHRONY_FIX:-yes} == [Nn][Oo] ]]; then report "chrony settings left (CHRONY_FIX=no)"
+    elif forensics_gate "edit chrony settings"; then fix "fix chrony settings in ${cr_changed[*]} (chronyd -p checked)" cr_fix; fi
+  else ok "chrony: own account, chronyc only from here, no local clock, no allow-all, no unnamed server"; fi
+  for f in "${cr_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for k in /etc/chrony/chrony.keys /etc/chrony.keys; do
+    [[ -f $k ]] || continue; m=$(stat -c %a "$k")
+    (( 8#$m & 8#027 )) && fix "chmod u=rw,g=r,o= $k (was $m; chrony's keys are secret)" chmod 640 "$k"
+  done
+fi
+
 section "dnsmasq settings (DNSMASQ_FIX)"
 dm_files=(); for f in /etc/dnsmasq.conf /etc/dnsmasq.d/*; do [[ -f $f && $f != *.dpkg-* && $f != *~ ]] && dm_files+=("$f"); done
 if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then

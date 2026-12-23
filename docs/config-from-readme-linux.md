@@ -138,6 +138,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `CHRONY_FIX` | `"yes"` | README wants chrony's settings left alone: `"no"` |
+| `CHRONY_ALLOW` | `()` | README names the NTP client network: `("10.0.0.0/24")` |
+| `CHRONY_SERVERS` | `()` | README names the time servers: `("10.0.0.2")` (*.pool.ntp.org stays) |
+| `CHRONY_LOCAL_KEEP` | `"no"` | README wants chrony to serve its own clock without a source: `"yes"` |
 | `DNSMASQ_FIX` | `"yes"` | the README needs dnsmasq to run a script or answer a name with an outside address |
 | `DNSMASQ_TFTP_ROOT` | `""` | the README names the folder dnsmasq serves TFTP from: `"/srv/boot"` |
 | `DNSMASQ_SERVERS` | `()` | the README names the upstream DNS servers: `("10.0.0.1")` |

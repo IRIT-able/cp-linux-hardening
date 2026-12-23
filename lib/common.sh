@@ -33,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+UFW_ALLOW=(); CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -418,6 +418,26 @@ hosts_bad_lines() {
 # log-facility path outside /var/log back to /var/log/dnsmasq.log, dhcp-script/dhcp-luascript lines that run a program
 # in BADPROGS commented out, address=/name/ip answers to public addresses or for well-known sites commented out (the
 # /etc/hosts rule), tftp-root=/ set to DNSMASQ_TFTP_ROOT when given, and server= lines set to DNSMASQ_SERVERS when given.
+# chrony settings (chrony.conf(5)): chronyd as its own account, chronyc commands only from this machine and the command
+# port on the loopback address, no "local" line (a server that lost its sources keeps serving its own clock as if it
+# were a reference), "allow" for everybody replaced by the README's networks (CHRONY_ALLOW), and server/pool/peer
+# lines for hosts the README does not name commented out when CHRONY_SERVERS is given (*.pool.ntp.org kept).
+# Args: file svc-user ("_chrony" or "chrony"). Prints the new file.
+chrony_stream() {
+  awk -v su="$2" -v allow="${CHRONY_ALLOW[*]:-}" -v servers="${CHRONY_SERVERS[*]:-}" -v keeplocal="${CHRONY_LOCAL_KEEP:-no}" '
+    function dis(why) { print "# disabled by cp scripts (" why "): " $0 }
+    BEGIN { na = split(allow, A, " "); ns = split(servers, S, " "); for (i = 1; i <= ns; i++) SV[S[i]] = 1 }
+    /^[ \t]*[#!;%]/ || NF == 0 { print; next }
+    $1 == "user" { if ($2 != su && su != "") { print "user " su; next } }
+    $1 == "cmdallow" { if (!($2 ~ /^(127\.0\.0\.1(\/32)?|::1(\/128)?|localhost)$/)) { dis("chronyc commands only from this machine"); next } }
+    $1 == "bindcmdaddress" { if (!($2 ~ /^(127\.0\.0\.1|::1|\/.*)$/)) { dis("command port on the loopback address only"); next } }
+    $1 == "local" { if (tolower(keeplocal) != "yes") { dis("no local reference clock"); next } }
+    $1 == "allow" { if ((NF == 1 || $2 == "all" || $2 == "0.0.0.0/0" || $2 == "::/0") && na) {
+        print "# disabled by cp scripts (README networks only): " $0; for (i = 1; i <= na; i++) print "allow " A[i]; next } }
+    ($1 == "server" || $1 == "pool" || $1 == "peer") && ns { if (!($2 in SV) && $2 !~ /(^|\.)pool\.ntp\.org$/) { dis("time server the README does not name"); next } }
+    { print }' "$1"
+}
+
 dnsmasq_stream() {
   awk -v bad=" $2 " -v own=" $3 " -v troot="${DNSMASQ_TFTP_ROOT:-}" -v servers="${DNSMASQ_SERVERS[*]:-}" '
     function addr_bad(v,   n, a, ip, names, i, known, local) {
