@@ -135,6 +135,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `DNSMASQ_FIX` | `"yes"` | the README needs dnsmasq to run a script or answer a name with an outside address |
+| `DNSMASQ_TFTP_ROOT` | `""` | the README names the folder dnsmasq serves TFTP from: `"/srv/boot"` |
+| `DNSMASQ_SERVERS` | `()` | the README names the upstream DNS servers: `("10.0.0.1")` |
+| `SYSTEM_SHELL_KEEP` | `(postgres)` | the README says a service account must keep its login shell |
 | `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
 | `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |
 | `FW_ALLOW` | `()` | README needs a port no required service explains |

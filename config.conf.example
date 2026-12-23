@@ -111,6 +111,7 @@ CUPS_BACKEND_FIX="yes"           # move CUPS backends that no package installed 
 PERSIST_FIX="yes"
 # Give system accounts (UID 1-999) that have an interactive shell /usr/sbin/nologin (not root, not README users).
 SYSTEM_SHELL_FIX="yes"
+SYSTEM_SHELL_KEEP=(postgres)     # system accounts that keep their login shell (their package gives them one)
 # Delete world-readable copies of the shadow file (password hashes) outside /etc (a copy is kept in the backup folder).
 SHADOW_COPY_FIX="yes"
 # Delete ufw ALLOW rules for ports no required service or UFW_ALLOW needs (plain port/name rules only).
@@ -141,6 +142,9 @@ PII_FILES_FIX="yes"
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
+DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
+DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
+DNSMASQ_SERVERS=()               # the README's upstream DNS servers, e.g. ("10.0.0.1"): replace every plain server= line
 HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
 SSH_ROOT_LOGIN="no"

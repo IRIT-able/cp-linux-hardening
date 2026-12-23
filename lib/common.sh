@@ -32,7 +32,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=()
+UFW_ALLOW=(); SYSTEM_SHELL_KEEP=(postgres); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -410,6 +410,35 @@ hosts_bad_lines() {
       if (known && ip !~ /^0\.0\.0\.0$/) print NR "\twell-known site" "\t" $0
       else if (!local) print NR "\tpublic address" "\t" $0 }' "$1" 2>/dev/null
 }
+
+# dnsmasq (50-services.sh). dnsmasq_stream FILE "BADPROGS" "OWN_IPS": the file with user=root back to dnsmasq, a
+# log-facility path outside /var/log back to /var/log/dnsmasq.log, dhcp-script/dhcp-luascript lines that run a program
+# in BADPROGS commented out, address=/name/ip answers to public addresses or for well-known sites commented out (the
+# /etc/hosts rule), tftp-root=/ set to DNSMASQ_TFTP_ROOT when given, and server= lines set to DNSMASQ_SERVERS when given.
+dnsmasq_stream() {
+  awk -v bad=" $2 " -v own=" $3 " -v troot="${DNSMASQ_TFTP_ROOT:-}" -v servers="${DNSMASQ_SERVERS[*]:-}" '
+    function addr_bad(v,   n, a, ip, names, i, known, local) {
+      n = split(v, a, "/"); ip = a[n]; if (ip == "" || ip == "#") return 0
+      names = ""; for (i = 2; i < n; i++) names = names " " tolower(a[i])
+      known = (names ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|cloudflare|github|uscyberpatriot)\.(com|org|net)( |$)/)
+      local = (ip ~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$)/ || ip ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ ||
+               ip ~ /^(::1?|fe80:|fc|fd)/ || index(own, " " ip " "))
+      return (known && ip != "0.0.0.0") || !local
+    }
+    BEGIN { ns = split(servers, sv, " ") }
+    /^[ \t]*#/ { print; next }
+    { line = $0; k = line; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = line; if (index(v, "=")) sub(/^[^=]*=[ \t]*/, "", v); else v = ""
+      sub(/[ \t]+$/, "", v) }
+    k == "user" && v == "root" { print "user=dnsmasq"; next }
+    k == "log-facility" && v ~ /^\// && v !~ /^\/var\/log\// { print "log-facility=/var/log/dnsmasq.log"; next }
+    (k == "dhcp-script" || k == "dhcp-luascript") && index(bad, " " v " ") { print "# disabled by cp scripts (runs a program from no package as root): " line; next }
+    k == "address" && addr_bad(v) { print "# disabled by cp scripts (answer to an outside address): " line; next }
+    k == "tftp-root" && troot != "" && (v == "/" || v ~ /^\/,/) { print "tftp-root=" troot; next }
+    k == "server" && ns && v !~ /^\// { if (!sdone) { for (i = 1; i <= ns; i++) print "server=" sv[i]; sdone = 1 } next }
+    { print }' "$1"
+}
+# dnsmasq_progs FILE: the programs its dhcp-script/dhcp-luascript lines run.
+dnsmasq_progs() { awk '/^[ \t]*#/ {next} /^[ \t]*dhcp-(lua)?script[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t].*/, "", v); print v }' "$1"; }
 
 # PostgreSQL (110-apps-desktop.sh). pg_conf_get FILE KEY: the last active value, quotes removed.
 pg_conf_get() { awk -v k="$2" '{l=$0; sub(/#.*/,"",l)} l ~ "^[ \t]*" k "[ \t]*=" {v=l; sub(/^[^=]*=[ \t]*/,"",v); gsub(/^[ \t'"'"']+|[ \t'"'"']+$/,"",v)} END{print v}' "$1" 2>/dev/null; }

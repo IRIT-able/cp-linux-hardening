@@ -113,6 +113,41 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+section "dnsmasq settings (DNSMASQ_FIX)"
+dm_files=(); for f in /etc/dnsmasq.conf /etc/dnsmasq.d/*; do [[ -f $f && $f != *.dpkg-* && $f != *~ ]] && dm_files+=("$f"); done
+if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
+  own=$(hostname -I 2>/dev/null); dm_changed=()
+  for f in "${dm_files[@]}"; do
+    bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+    if [[ -n $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f") ]]; then
+      dm_changed+=("$f"); report "$f: $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f" | grep -c '^>') setting(s) to change (root user, log outside /var/log, unknown script, outside answer, TFTP root, upstream)"
+    fi
+    grep -qE '^[[:space:]]*tftp-root[[:space:]]*=[[:space:]]*/([[:space:]]*|,.*)$' "$f" && [[ -z ${DNSMASQ_TFTP_ROOT:-} ]] &&
+      report "$f serves TFTP from / (the whole disk) - set DNSMASQ_TFTP_ROOT to the README's folder"
+  done
+  dm_fix() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${dm_changed[@]}"; do cp -a "$f" "$bak/$(basename "$f")"; done
+    for f in "${dm_changed[@]}"; do
+      bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+      edit_file_with "$f" dnsmasq_stream "$f" "$bad" "$own" || return 1
+    done
+    if ! dnsmasq --test >/dev/null 2>&1; then
+      for f in "${dm_changed[@]}"; do cp -a "$bak/$(basename "$f")" "$f"; done; rm -rf "$bak"; echo "dnsmasq --test failed after the edit - files restored"; return 1
+    fi
+    rm -rf "$bak"; systemctl try-restart dnsmasq 2>/dev/null || true
+  }
+  if (( ${#dm_changed[@]} )); then
+    if [[ ${DNSMASQ_FIX:-yes} == [Nn][Oo] ]]; then report "dnsmasq settings left (DNSMASQ_FIX=no)"
+    elif forensics_gate "edit dnsmasq settings"; then fix "fix dnsmasq settings in ${dm_changed[*]} (dnsmasq --test checked)" dm_fix; fi
+  else ok "dnsmasq: no root user, outside log, unknown script or outside answer"; fi
+  for f in "${dm_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  tr=$(awk -F= '/^[ \t]*tftp-root[ \t]*=/ {v=$2; sub(/,.*/,"",v); gsub(/[ \t]/,"",v)} END {print v}' "${dm_files[@]}")
+  if [[ -n $tr && $tr != / && -d $tr ]] && (( 8#$(stat -c %a "$tr") & 8#022 )); then
+    fix "chmod go-w $tr (dnsmasq's TFTP folder, was $(stat -c %a "$tr"))" chmod go-w "$tr"
+  fi
+fi
+
 # CUPS printer sharing (Browsing in cupsd.conf). READMEs go both ways: one needs printers shared with another PC,
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "CUPS printer sharing"

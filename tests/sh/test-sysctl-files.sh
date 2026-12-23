@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 90-sysctl.sh: a sysctl file from no package with an early name (or in /usr/lib/sysctl.d) that sets a key to a
-# weaker value gets that line commented out; kernel.sysrq follows SYSCTL_SYSRQ. Runs as root in a container
+# weaker value gets that line commented out and the right value after it; kernel.sysrq follows SYSCTL_SYSRQ. Runs as root in a container
 # (tests/run-tests.sh): it writes sysctl files. Values in the running kernel may not change in a container.
 if (( EUID != 0 )); then echo "sysctl-files: needs root - tests/run-tests.sh runs it in a container"; exit 0; fi
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -13,6 +13,8 @@ W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out" 2>&1)
 eq "early /usr/lib file line commented" 1 "$(grep -c '^# disabled by cp scripts: net.ipv4.conf.all.secure_redirects = 1' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "early /etc file line commented" 1 "$(grep -c '^# disabled by cp scripts: net.ipv4.tcp_syncookies = 0' /etc/sysctl.d/30-qa.conf)"
+eq "early /etc file now holds the right value" 1 "$(grep -c '^net.ipv4.tcp_syncookies = 1$' /etc/sysctl.d/30-qa.conf)"
+eq "early /usr/lib file now holds the right value" 1 "$(grep -c '^net.ipv4.conf.all.secure_redirects = 0$' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "other lines kept" 1 "$(grep -c '^# note' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "sysrq written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 sed -i 's/^SYSCTL_SYSRQ=.*/SYSCTL_SYSRQ=""/' "$W/config.conf"; sed -i '/kernel\.sysrq/d' /etc/sysctl.conf

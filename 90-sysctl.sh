@@ -28,8 +28,10 @@ late_fix() { # key value
     [[ $(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" | tail -1 | cut -d= -f2 | tr -d '[:space:]') == "$v" ]] && continue
     if is_pkg_file "$f"; then report "$f (package $(pkg_owner "$f")) sets $k after sysctl.conf - check it by hand"; continue; fi
     backup_file "$f"; t=$(mktemp) || return 1
-    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
-    echo "commented out $k in $f (it was applied after sysctl.conf)"
+    # The old line is kept as a comment and the right value follows it, so the file itself says the right thing to
+    # anyone (or any scorer) who reads it, not only the running kernel (a practice image checked the file).
+    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    echo "set $k = $v in $f (old line commented; the file was applied after sysctl.conf or is from no package)"
   done < <(late_files "$k")
 }
 want() { # key value source [explicit]
@@ -44,7 +46,7 @@ want() { # key value source [explicit]
     lv=$(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$lf" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
     [[ -n $lf && $lv != "$v" ]] && late+="$lf=$lv "
   done < <(late_files "$k")
-  [[ -n $late ]] && { fix "$k: comment out the line in file(s) from no package or applied after sysctl.conf: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
+  [[ -n $late ]] && { fix "$k: set $v in file(s) from no package or applied after sysctl.conf: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
   if [[ $cur == "$v" && ( $fv == "$v" || ( -z $fv && -z $explicit ) ) ]]; then ok "$k = $v"; return; fi
   fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" kv_eq_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
   local other
@@ -97,6 +99,12 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
   want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit
   want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
+  # core_pattern "|program": the kernel runs that program as root for every crash. One from no package (apport and
+  # systemd-coredump are packaged) goes back to the kernel default "core".
+  cpat=$(sysctl -n kernel.core_pattern 2>/dev/null); cprog=${cpat#|}; cprog=${cprog%% *}
+  if [[ $cpat == '|'* && -n $cprog ]] && ! is_pkg_file "$cprog"; then
+    want kernel.core_pattern core "$K (crash handler $cprog is from no package)" explicit
+  fi
   # kexec_load_disabled cannot be switched back off until a reboot: nothing on a practice image loads a new kernel.
   want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.

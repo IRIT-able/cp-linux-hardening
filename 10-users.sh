@@ -113,7 +113,9 @@ while IFS=: read -r u _ uid _ _ home shell; do
     backup_accounts
     fix "delete hidden user $u" del_user "$u"
   elif [[ ${SYSTEM_SHELL_FIX,,} != no ]] && grep -qxF "$shell" /etc/shells 2>/dev/null && [[ $shell != */nologin && $shell != */false ]] &&
-       ! in_list "$u" "${REQUIRED_SERVICES[@]}" && ! is_protected_service "$u"; then
+       ! in_list "$u" "${SYSTEM_SHELL_KEEP[@]}"; then
+    # A required service's account (dnsmasq, mysql, ...) runs the daemon; nobody logs in as it, so it loses the shell
+    # too. Accounts whose package gives them one (postgres) are in SYSTEM_SHELL_KEEP.
     # A stock service account (news, games, lp, ...) given a real login shell: back to nologin. The account itself
     # stays, so whatever owns files under it keeps working. Scored on a practice image.
     fix "$u (UID $uid): login shell $shell -> /usr/sbin/nologin (a system account needs no interactive login)" usermod -s /usr/sbin/nologin "$u"
