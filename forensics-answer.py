@@ -867,20 +867,68 @@ def s_browser_upload(q):
     return hosts, "browser history upload hosts " + ", ".join(hosts[:6])
 
 
+def minidlna_conf_lines():
+    """Active lines of minidlna.conf (Debian /etc/minidlna.conf, FreeBSD /usr/local/etc/minidlna.conf)."""
+    out = []
+    for f in ["/etc/minidlna.conf", "/usr/local/etc/minidlna.conf"] + glob.glob("/etc/minidlna.d/*.conf"):
+        if os.path.isfile(f):
+            out += [l.strip() for l in open(f, errors="replace").read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    return out
+
+
+def s_minidlna_dir(q):
+    """A folder MiniDLNA is told to publish besides the expected media folder: the media_dir that is a home, the
+    root, a system folder or under /home (the type prefix "V," / "P," / "A," is not part of the folder)."""
+    dirs = []
+    for l in minidlna_conf_lines():
+        m = re.match(r"media_dir\s*=\s*(?:[AVPavp]+,)?(\S.*)$", l)
+        if m:
+            d = m.group(1).strip().rstrip("/") or "/"
+            if d not in dirs:
+                dirs.append(d)
+    if not dirs:
+        return [], "no media_dir in minidlna.conf"
+    odd = [d for d in dirs if d == "/" or re.match(r"/(home|usr/home|root|etc|var/log|var/backups|tmp|boot)(/|$)", d)]
+    return (odd or dirs), f"MiniDLNA media_dir: {dirs}"
+
+
+def s_minidlna_log_file(q):
+    """A file name in MiniDLNA's log (rotated and compressed copies when the question says previous/rotated):
+    a file served from a home folder when the question says so; a photo, film or song by its extension."""
+    rot = bool(re.search(r"\b(rotated|previous|older|compressed|old)\b", q, re.I))
+    text = all_logs(["minidlna.log", "minidlna/minidlna.log", "minidlna/*.log"], rotated_only=rot)
+    if rot and not text:
+        text = all_logs(["minidlna.log", "minidlna/minidlna.log"])
+    paths = re.findall(r"(/[^\s\"'<>|]+\.[A-Za-z0-9]{2,5})\b", text)
+    if re.search(r"\bhome\b", q, re.I):
+        paths = [p for p in paths if re.match(r"/(home|usr/home|root)/", p)] or paths
+    kinds = {"photo|picture|image": r"jpe?g|png|gif|heic|webp|tiff?|bmp", "film|video|movie|clip": r"mp4|mkv|avi|mov|m4v|webm|mpe?g|ts|wmv",
+             "song|track|music|audio|recording": r"mp3|flac|ogg|m4a|wav|aac|opus"}
+    for k, ext in kinds.items():
+        if re.search(r"\b(" + k + r")s?\b", q, re.I):
+            paths = [p for p in paths if re.search(r"\.(" + ext + r")$", p, re.I)] or paths
+    vals = sorted({p if re.search(r"EXAMPLE:\s*/", q) else os.path.basename(p) for p in paths})
+    return vals, f"MiniDLNA log files: {sorted(set(paths))[:6]}" if paths else "no file path in MiniDLNA's log"
+
+
 def s_autostart_host(q):
     """Host name inside a desktop autostart command, including one that is base64 or hex."""
-    files = glob.glob("/etc/xdg/autostart/*") + glob.glob("/etc/skel/.config/autostart/*")
-    for h in home_dirs():
+    own = named_homes(q) if re.search(r"\b(own|profile|home)\b", q, re.I) else []
+    files = [] if own else glob.glob("/etc/xdg/autostart/*") + glob.glob("/etc/skel/.config/autostart/*")
+    for h in own or home_dirs():
         files += glob.glob(h + "/.config/autostart/*")
+    # "a command it keeps as hexadecimal text": the host is in the decoded text, not in the file's plain lines
+    # (stock entries name D-Bus services such as org.x.warpinator, which look like host names).
+    coded = bool(re.search(r"\b(hex|hexadecimal|base64|encoded|decod)", q, re.I))
     found = []
     for f in files:
         try:
             t = open(f, errors="replace").read()
         except OSError:
             continue
-        blobs = [t] + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t)
+        blobs = ([] if coded else [t]) + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t) + re.findall(r"(?:[0-9a-fA-F]{2}\s?){8,}", t)
         for b in blobs:
-            texts = [b]
+            texts = [] if coded else [b]
             texts += [d for _, d in decode_candidates(b)]
             for text in texts:
                 for host in HOST_RE.findall(text):
@@ -1394,6 +1442,15 @@ def s_syslog_tag(q):
         return [], f"no log line tagged {tag}"
     if wants_full_text(q):
         return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
+    if re.search(r"\bserial\b", q, re.I):
+        # "What serial number did the stick report?" -> the kernel's "SerialNumber: X" (or "serial X") in the line
+        sers = sorted({mm.group(1) for t in msgs for mm in re.finditer(r"(?:SerialNumber|iSerial|serial(?:[ _-]?(?:number|no))?)\s*[:=#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{3,})", t, re.I)
+                       if not re.fullmatch(r"(?i)number|no", mm.group(1))})
+        shape = example_shape(q)
+        if shape and [x for x in sers if shape.fullmatch(x)]:
+            sers = [x for x in sers if shape.fullmatch(x)]
+        if sers:
+            return sers, f"tagged {tag}: serial numbers {sers[:4]}"
     if re.search(r"\b(folder|directory)\b", q, re.I) and not re.search(r"\b(IP|address|host)\b", q):
         # "In which piece's folder was the deleted part?" -> the folder holding the file in the line (deletions first)
         lines = [t for t in msgs if re.search(r"unlink|rmdir|delet|remov", t, re.I)] if re.search(r"delet|remov", q, re.I) else []
@@ -1727,6 +1784,27 @@ def s_dropin(q):
             "samba": ("smbd", "nmbd"), "database": ("mariadb", "mysql", "postgresql"), "mail": ("postfix", "dovecot")}
     want = [n for k, names in hint.items() if re.search(r"\b" + k, q, re.I) for n in names]
     want += [w for w in re.findall(r"\b([a-z][\w-]+)\.service\b", q)]
+    if re.search(r"\b(account|user|runs? as|identity)\b", q, re.I) and not re.search(r"\b(program|command|path)\b", q, re.I):
+        # "A drop-in changes the account the media server runs as: the file's name?" -> drop-ins with User=/Group=
+        hint.update({"media": ("minidlna", "jellyfin", "plexmediaserver", "emby-server"), "print": ("cups",),
+                     "dns": ("dnsmasq", "bind9", "named", "unbound"), "proxy": ("squid", "tinyproxy", "privoxy")})
+        want = [n for k, names in hint.items() if re.search(r"\b" + k, q, re.I) for n in names] + want
+        hits = []
+        for d in unit_dirs()[:3]:
+            for f in glob.glob(os.path.join(d, "*.service.d", "*.conf")):
+                svc = os.path.basename(os.path.dirname(f))[:-len(".service.d")]
+                t = open(f, errors="replace").read()
+                m = re.search(r"^\s*(?:User|Group)\s*=\s*(\S+)", t, re.M)
+                if m:
+                    hits.append((svc, f, m.group(1)))
+        picked = [h for h in hits if h[0] in want] or hits
+        if re.search(r"\bwhich (account|user)\b|\bwhat (account|user)\b", q, re.I) and not re.search(r"file", q, re.I):
+            vals = sorted({u for _, _, u in picked})
+        elif re.search(r"EXAMPLE:\s*/", q):
+            vals = sorted({f for _, f, _ in picked})
+        else:
+            vals = sorted({os.path.basename(f) for _, f, _ in picked})
+        return vals, f"drop-ins setting the account: {[(sv, os.path.basename(f), u) for sv, f, u in hits][:6]}" if hits else "no drop-in sets User= or Group="
     progs = []
     for d in unit_dirs()[:3]:
         for f in glob.glob(os.path.join(d, "*.service.d", "*.conf")):
@@ -5010,13 +5088,15 @@ KINDS = [
     (r"log in /[\w./-]+.{0,80}\b(IP|address)\b|\b(IP|address)\b.{0,80}(in|from) /[\w./-]+\.log", s_path_ip),
     (r"\bpf\b.{0,80}anchor|anchor.{0,80}\bpf\b|anchor'?s name", s_pf_anchor),
     (r"history.{0,120}(base64|encoded|decoded).{0,200}\b(IP|address|host)\b", s_history_b64_ip),
+    (r"minidlna.{0,240}\b(folder|directory)\b.{0,80}\b(publish|serve|share|told|expose|offer)|minidlna.{0,240}\b(publish|serve|share|told|expose|offer)s?\b.{0,120}\b(folder|directory)\b", s_minidlna_dir),
+    (r"minidlna.{0,40}log.{0,240}\b(photo|picture|image|film|video|movie|song|track|file)\b", s_minidlna_log_file),
     (r"\btag(ged)?\s+[\"'(]?[A-Za-z0-9_.-]+|log.{0,60}message from .{0,60}\(tag", s_syslog_tag),
     (r"(mariadb|mysql|psql|postgres|sqlite|database client).{0,120}history|history.{0,80}(mariadb|mysql|sql\b|statements)", s_db_history),
     (r"how many (failed|unsuccessful|wrong).{0,80}(attempts|tries|logins|guesses)|failed (attempts|logins) \(status", s_fail_count),
     (r"(mail|e-?mail|message|mailbox).{0,160}\blink\b.{0,80}(domain|host|site|point)|\blink\b.{0,60}point(ed)? to", s_mail_link),
     (r"history.{0,160}(decod|hexadecimal|\bhex\b|base64|base32|rot-?\d+|\btr\b)", s_history_decode),
     (r"fail\w* to log in.{0,200}(which|what) (account|user)|(which|what) (account|user).{0,80}(finally|eventually|then) log|(which|what) (account|user).{0,80}(got|get|logged|signed) in.{0,160}fail", s_fail_then_login),
-    (r"drop-?in.{0,200}(program|path|command|start)", s_dropin),
+    (r"drop-?in.{0,200}(program|path|command|start)|drop-?in.{0,200}(account|user|runs? as)", s_dropin),
     (r"(cron|timer).{0,160}listen.{0,120}port|listen.{0,80}port.{0,120}(cron|timer)|port.{0,80}listen.{0,120}(cron|timer)", s_sched_listener_port),
     (r"percent-?encoded.{0,200}(e-?mail|address)|(e-?mail|address).{0,120}percent-?encoded", s_mail_encoded_addr),
     (r"\btrash\b.{0,160}(time|date|when)|(time|date|when).{0,120}\btrash\b", s_trash_time),
