@@ -106,7 +106,14 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     want kernel.core_pattern core "$K (crash handler $cprog is from no package)" explicit
   fi
   # kexec_load_disabled cannot be switched back off until a reboot (KSPP): a desktop or small server loads no new kernel.
-  want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit
+  # Crash dumps (kdump) load their capture kernel with kexec: with kdump-tools or kexec-tools installed and named
+  # in REQUIRED_SERVICES the setting is left alone.
+  kx=""; for p in kdump-tools kexec-tools; do
+    dpkg -s "$p" >/dev/null 2>&1 && { in_list "$p" "${REQUIRED_SERVICES[@]}" || in_list kdump "${REQUIRED_SERVICES[@]}" ||
+                                      in_list kexec "${REQUIRED_SERVICES[@]}"; } && kx=$p
+  done
+  if [[ -n $kx ]]; then info "kernel.kexec_load_disabled left alone: $kx is installed and the README needs it (crash dumps use kexec)"
+  else want kernel.kexec_load_disabled 1 "$K (no loading a new kernel with kexec)" explicit; fi
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
   if [[ -n $bpf ]]; then

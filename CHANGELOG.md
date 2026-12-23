@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- sysctl: kernel.kexec_load_disabled is left alone when kdump-tools or kexec-tools is installed and the README names it in REQUIRED_SERVICES (crash dumps load their capture kernel with kexec).
 - rsync: a module commented out because it offers a system folder is also listed at the end of run-all.sh with the option that keeps it (RSYNC_MODULES_KEEP). New helper end_warn: a REPORT that also goes in that end summary.
 - Samba: on a domain controller (server role ... domain controller, or domain logons = yes) restrict anonymous is left as it is and only reported, because domain members look users up anonymously.
 - Service accounts: SYSTEM_SHELL_KEEP now also keeps the login shell of git, gitea, gitlab, git-daemon, gitolite, gitolite3, backuppc, jenkins, nagios and icinga, and a required service's account whose home has SSH keys in .ssh/authorized_keys is only reported.
