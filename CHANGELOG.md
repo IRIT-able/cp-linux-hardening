@@ -4,6 +4,12 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: Defender protection is switched on with retries while Defender answers 0x800106ba (busy), and read back; before, a busy Defender left real-time and cloud protection off without a warning until the closing check. The closing check switches it on once more.
+- Windows: Windows Error Reporting Hangs Debugger / ReflectDebugger and a SafeBoot AlternateShell other than cmd.exe are found, removed (AlternateShell set back to cmd.exe), shown in the forensics report and flagged by Full-Audit. Application Verifier's GlobalFlag 0x100 is cleared with VerifierDlls and flagged by Full-Audit.
+- Windows: the server side of SSL 2.0 / 3.0 and TLS 1.0 / 1.1 is switched off in SCHANNEL, and Full-Audit checks TLS 1.0 / 1.1.
+- Windows: Registry.pol rules and local values for CredSSP saved and fresh credentials to NTLM-only servers; Kerberoast and AS-REP roast output ($krb5tgs$, $krb5asrep$) counts as a hash dump in the user folders and in Full-Audit.
+- Tests: new windows/tests/Test-RecoveryHijacks.ps1; Test-HashDumps.ps1 and Test-PolRules.ps1 extended.
+
 - Windows: Set-SecPolicy no longer writes a weakened security-option registry value (planted in the local security template, e.g. EnablePlainTextPassword=4,1) back over the toolkit's setting; Registry.pol rules for a forced Unrestricted or Bypass PowerShell execution policy and for kept Remote Desktop temp folders; File Explorer's SHOWALL CheckedValue and the event logs' RestrictGuestAccess are set, and Full-Audit checks them. New offline test windows/tests/Test-SecPolicyRegValues.ps1; Test-PolRules.ps1 extended.
 
 - Windows DC: a built-in group in the config's Groups (Remote Management Users, Backup Operators...) and Group Policy Creator Owners is the README's exact list on a domain controller too, so other members are removed (before, the DC only added members). New offline test windows/tests/Test-DcReadmeGroups.ps1.
