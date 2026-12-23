@@ -685,6 +685,29 @@ def s_autostart_host(q):
     return found, "autostart hosts " + ", ".join(found[:6])
 
 
+def mail_parts(t):
+    """Decoded text of every MIME part (base64, quoted-printable) of every message in an mbox file, attachments
+    included: the evidence is often in an attached note, not in the body."""
+    import email
+    out = []
+    chunks = re.split(r"(?m)^From (?=\S)", t)
+    for i, raw in enumerate(chunks):
+        if i:  # the rest of the mbox "From " separator line is not a header
+            raw = raw.split("\n", 1)[1] if "\n" in raw else ""
+        if not raw.strip():
+            continue
+        try:
+            for part in email.message_from_string(raw).walk():
+                if part.is_multipart():
+                    continue
+                b = part.get_payload(decode=True)
+                if b:
+                    out.append(b.decode(errors="replace"))
+        except Exception:
+            continue
+    return out
+
+
 def s_bank(q):
     """A sort code and account number written in a local mail folder or its attachment."""
     rx = re.compile(r"\b(\d{2}-\d{2}-\d{2})\s+(\d{6,10})\b")
@@ -700,8 +723,9 @@ def s_bank(q):
             t = open(f, errors="replace").read(2_000_000)
         except OSError:
             continue
-        for m in rx.finditer(t):
-            found.append(f"{m.group(1)} {m.group(2)}")
+        for text in [t] + mail_parts(t):
+            for m in rx.finditer(text):
+                found.append(f"{m.group(1)} {m.group(2)}")
     found = sorted(set(found))
     if len(found) == 1:
         return found, "sort code and account number in local mail"
@@ -721,14 +745,18 @@ def s_apt_hist(q):
         except OSError:
             continue
         for block in t.split("Start-Date:"):
-            m = re.search(r"Requested-By:\s*\S+\s+\(([^)]+)\)", block)
+            # "Requested-By: name (uid)": the name, not the uid in brackets
+            m = re.search(r"Requested-By:\s*([^\s(]+)", block)
             user = m.group(1) if m else ""
             if not user or user in auth or user == "root":
                 continue
             inst = re.search(r"^Install:\s*(.+)$", block, re.M)
             if not inst:
                 continue
-            pkgs += re.findall(r"([A-Za-z0-9.+-]+):", inst.group(1))
+            # "name:arch (version), name:arch (version)": a version's epoch ("1:5.3") is not a package
+            # dependencies pulled in with it are marked "automatic": only what was asked for counts
+            pkgs += [n for n, v in re.findall(r"(?:^|\),\s*)([A-Za-z0-9][A-Za-z0-9.+-]*):[a-z0-9]+\s*\(([^)]*)", inst.group(1).strip())
+                     if "automatic" not in v]
     pkgs = sorted(set(pkgs))
     if len(pkgs) == 1:
         return pkgs, "apt history install by an account that is not on the staff list"

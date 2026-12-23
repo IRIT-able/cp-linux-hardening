@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Linux: a generated password for a non-administrator is set by hash, as the config's passwords are. Plain chpasswd went through PAM, which refused it once pwquality required a symbol. It now has every character class and is recorded root-only in `/root/cp-state/generated-passwords.txt`.
+- forensics-answer.py: the apt-history solver reads the account name in `Requested-By` (not the uid), ignores a version's epoch and packages marked automatic; the bank-number solver decodes base64 and quoted-printable mail parts, attachments included.
 - Linux: the passwords module no longer dies at the first account that needs a new password. `WEAK_FIX` had no default, so under `set -u` the weak-password and NSS-module checks never ran; it now defaults to "yes" and is in the example config.
 - Linux: run-all.sh writes an `[ERROR]` line to the run log when a module exits with an error, so a module that stopped part way shows in the log and not only on the terminal.
 - forensics-answer.py reads Firefox ESR and snap profiles too, reads history databases with Python's sqlite3 (the sqlite3 program is often missing), answers the address a syslog drop-in forwards to, and picks the Unix-timestamp line that matches the question when a log holds several dates.
