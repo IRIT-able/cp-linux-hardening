@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- vsftpd (any FTP_MODE, VSFTPD_HARDEN="yes"): anonymous visitors read only world-readable files and cannot upload, make, rename or delete (VSFTPD_ANON_UPLOAD="yes" keeps a drop box); xferlog on; max_login_fails 3 and delay_failed_login kept; no ls -R; no pasv/port promiscuous (FXP, FTP bounce); a umask that leaves uploads writable by others becomes 022. Per-account files in user_config_dir: VSFTPD_USER_ROOTS sets the README's local_root; a local_root of / or a system folder goes in the end summary; the files lose go-w. The test image now has vsftpd and rsync, so their container tests run in tests/run-tests.sh.
 - Forensics: new solvers for vsftpd's log (the file an anonymous or named session uploaded, downloaded, made or deleted), lftp's transfer log (the host a file was sent to or fetched from), X.509 subject names in KDM/XML files and PEM certificates (O=, CN=, OU=; the recipient's first), a /etc/hosts entry for a host the question names, and pam_exec programs in a service's PAM file (the one given the password first).
 - sysctl: kernel.kexec_load_disabled is left alone when kdump-tools or kexec-tools is installed and the README names it in REQUIRED_SERVICES (crash dumps load their capture kernel with kexec).
 - rsync: a module commented out because it offers a system folder is also listed at the end of run-all.sh with the option that keeps it (RSYNC_MODULES_KEEP). New helper end_warn: a REPORT that also goes in that end summary.

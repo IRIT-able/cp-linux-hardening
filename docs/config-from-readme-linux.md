@@ -110,6 +110,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
+| `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |
+| `VSFTPD_ANON_UPLOAD` | `"no"` | README keeps an anonymous upload drop box: `"yes"` |
+| `VSFTPD_USER_ROOTS` | `()` | README names an FTP account's folder: `("dropuser=/srv/ftp/incoming")` |
 
 ### FreeBSD (`freebsd/config.conf`)
 

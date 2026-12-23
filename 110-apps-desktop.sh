@@ -425,6 +425,46 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
     info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or \"local\", or edit $F by hand"
     report "vsftpd: anonymous_enable=$(vs_get anonymous_enable) local_enable=$(vs_get local_enable) anon_upload_enable=$(vs_get anon_upload_enable) anon_mkdir_write_enable=$(vs_get anon_mkdir_write_enable)"
   fi
+  # Settings that are right whatever FTP_MODE says (vsftpd.conf(5), CIS): anonymous visitors only read files every user
+  # may read and cannot upload, make, rename or delete anything (VSFTPD_ANON_UPLOAD="yes" keeps uploads for a README
+  # drop box); every transfer is logged; at most 3 failed logins per session and the pause after one kept; no
+  # recursive listings (ls -R loads the server); data connections only to and from the client itself (no FXP or FTP
+  # bounce); uploads not writable by others (a umask without the others-write bit becomes 022).
+  if [[ ${VSFTPD_HARDEN,,} != no ]]; then
+    todo=()
+    if [[ $(vs_get anonymous_enable) == YES ]]; then
+      if [[ ${VSFTPD_ANON_UPLOAD,,} != yes ]]; then
+        for k in anon_upload_enable anon_mkdir_write_enable anon_other_write_enable; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+      fi
+      [[ $(vs_get anon_world_readable_only) == NO ]] && todo+=("anon_world_readable_only=YES")
+    fi
+    [[ $(vs_get xferlog_enable) == YES ]] || todo+=("xferlog_enable=YES")
+    mlf=$(vs_get max_login_fails); [[ $mlf =~ ^[0-9]+$ ]] && (( mlf > 3 || mlf == 0 )) && todo+=("max_login_fails=3")
+    dfl=$(vs_get delay_failed_login); [[ $dfl == 0 ]] && todo+=("delay_failed_login=1")
+    for k in ls_recurse_enable pasv_promiscuous port_promiscuous; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+    for k in local_umask anon_umask; do
+      u=$(vs_get $k); [[ $u =~ ^0?[0-7]{3}$ ]] || continue
+      case ${u: -1} in 2|3|6|7) ;; *) todo+=("$k=022") ;; esac
+    done
+    if (( ${#todo[@]} )); then fix "vsftpd hardening: ${todo[*]} in $F, then restart vsftpd [vsftpd.conf(5), CIS]" vs_apply "${todo[@]}"
+    else ok "vsftpd: anonymous read-only, transfers logged, login failures limited, no ls -R, no FXP/bounce, uploads not world-writable"; fi
+  fi
+  # Per-account settings (user_config_dir): a local_root of / or a system folder hands that account the whole disk.
+  # VSFTPD_USER_ROOTS ("user=/folder") gives the README's folder; anything else is reported.
+  ucd=$(awk -F= '$1=="user_config_dir" {v=$2} END{print v}' "$F")
+  if [[ -n $ucd && -d $ucd ]]; then
+    for uf in "$ucd"/*; do
+      [[ -f $uf ]] || continue
+      un=$(basename "$uf"); lr=$(awk -F= '$1=="local_root" {v=$2} END{print v}' "$uf")
+      want_lr=""; for e in "${VSFTPD_USER_ROOTS[@]}"; do [[ ${e%%=*} == "$un" ]] && want_lr=${e#*=}; done
+      if [[ -n $want_lr && $lr != "$want_lr" ]]; then
+        fix "vsftpd: $uf local_root=$want_lr (was ${lr:-unset}) [VSFTPD_USER_ROOTS]" kv_eq_set "$uf" local_root "$want_lr"
+      elif [[ -z $want_lr && $lr =~ ^/(etc|root|boot|usr|var|bin|sbin|lib|home)?/?$ ]]; then
+        end_warn "vsftpd: $uf gives $un local_root=$lr (the whole disk or a system folder) - set the README's folder in VSFTPD_USER_ROOTS (\"$un=/folder\")"
+      fi
+      m=$(stat -c %a "$uf"); (( 8#$m & 8#022 )) && fix "chmod go-w $uf (was $m)" chmod go-w "$uf"
+    done
+  fi
   report "vsftpd, decide by hand: write_enable=$(vs_get write_enable) (NO if nobody uploads), ssl_enable=$(vs_get ssl_enable), xferlog_enable=$(vs_get xferlog_enable), anon_umask=$(vs_get anon_umask) and local_umask=$(vs_get local_umask) (077 or 022 is usual; 000 makes uploads world-writable)"
   ar=$(awk -F= '$1=="anon_root" {v=$2} END{print v}' "$F"); ar=${ar:-/srv/ftp}
   [[ -d $ar ]] && info "FTP root $ar: $(stat -c '%A %U:%G' "$ar") - anonymous login fails if the ftp user can write to this directory itself"

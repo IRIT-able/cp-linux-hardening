@@ -229,4 +229,7 @@ SNMP_WRITE="no"                  # "yes" only when the README says an SNMP manag
 FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.
+VSFTPD_HARDEN="yes"              # vsftpd in any FTP_MODE: anonymous read-only, transfers logged, max_login_fails 3, no ls -R, no FXP/bounce, uploads not world-writable
+VSFTPD_ANON_UPLOAD="no"          # "yes" when the README keeps an anonymous upload drop box
+VSFTPD_USER_ROOTS=()             # the README's per-account folders, e.g. ("dropuser=/srv/ftp/incoming"): local_root in user_config_dir
                                  # The CP19 Mint image scored only with /var/ftp. Set equal to FTP_ROOT to skip the link.
