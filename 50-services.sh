@@ -75,6 +75,34 @@ for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
   fi
 done
 
+# rsyslog actions that feed messages to a program: legacy "^/path" and single-line omprog. A program no package
+# installed is commented out (FreeBSD practice images planted the syslog.conf equivalent). rsyslogd -N1 checks the
+# result; the files are put back if it fails. Option SYSLOG_PIPE_FIX.
+section "rsyslog actions that run a program"
+rs_bad=()
+for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do
+  [[ -f $f ]] || continue
+  while IFS=: read -r n l; do
+    prog=$(sed -nE 's/.*binary="([^" ]+).*/\1/p; s/^[^#]*[[:space:]]\^([^;[:space:]]+).*/\1/p' <<<"$l" | head -1)
+    [[ -n $prog ]] || continue
+    if is_pkg_file "$prog" || is_protected_path "$prog"; then info "$f:$n runs $prog for log messages (packaged or protected)"; continue; fi
+    rs_bad+=("$f:$n"); report "$f:$n feeds log messages to $prog, which no package installed"
+  done < <(grep -nE '^[^#]*(omprog[^)]*binary=|[[:space:]]\^/)' "$f")
+done
+if (( ${#rs_bad[@]} )); then
+  rs_fix() {
+    local e f n bak; bak=$(mktemp -d) || return 1
+    for e in "${rs_bad[@]}"; do f=${e%:*}; [[ -e $bak/$(basename "$f") ]] || cp -a "$f" "$bak/"; done
+    for e in "${rs_bad[@]}"; do f=${e%:*}; n=${e##*:}; backup_file "$f"; sed -i "${n}s/^/# disabled by cp scripts (feeds logs to an unknown program): /" "$f"; done
+    if command -v rsyslogd >/dev/null && ! rsyslogd -N1 >/dev/null 2>&1; then
+      for e in "${rs_bad[@]}"; do f=${e%:*}; cp -a "$bak/$(basename "$f")" "$f"; done; rm -rf "$bak"; echo "rsyslogd -N1 failed after the edit - files restored"; return 1
+    fi
+    rm -rf "$bak"; systemctl try-restart rsyslog 2>/dev/null || true
+  }
+  if [[ ${SYSLOG_PIPE_FIX:-yes} == [Nn][Oo] ]]; then report "${#rs_bad[@]} rsyslog program action(s) left (SYSLOG_PIPE_FIX=no)"
+  else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
+else ok "no rsyslog action feeds messages to a program outside the packages"; fi
+
 # CUPS printer sharing (Browsing in cupsd.conf). READMEs go both ways: one needs printers shared with another PC,
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "CUPS printer sharing"

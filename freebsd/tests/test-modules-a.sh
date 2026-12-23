@@ -97,5 +97,11 @@ eq "cups Browsing replaced (any case)" $'LogLevel warn\nBrowsing No\nListen loca
 printf 'LogLevel warn\n' >"$T/cupsd2"
 eq "cups Browsing appended" $'LogLevel warn\nBrowsing Yes' "$(cups_browsing_stream "$T/cupsd2" Yes)"
 
+# ---------- syslog.conf pipes ----------
+printf '%s\n' '# |exec /usr/bin/logger comment' $'*.err;kern.warning\t/dev/console' $'*.*\t\t\t|exec /usr/local/libexec/relay -q' $'auth.info\t| /usr/bin/x' $'mail.*\t/var/log/maillog' >"$T/syslog"
+eq "syslog pipes found" $'3\t/usr/local/libexec/relay\n4\t/usr/bin/x' "$(syslog_pipes "$T/syslog")"
+eq "syslog pipe commented" $'# disabled by cp scripts (pipe to an unknown program): *.*\t\t\t|exec /usr/local/libexec/relay -q' "$(syslog_pipe_comment "$T/syslog" 3 | sed -n 3p)"
+eq "other lines kept" $'auth.info\t| /usr/bin/x' "$(syslog_pipe_comment "$T/syslog" 3 | sed -n 4p)"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

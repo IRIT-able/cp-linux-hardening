@@ -50,13 +50,20 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
   # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
   want PermitUserEnvironment no "CIS; scored on a practice image"
-  want PermitTunnel no "tun devices over SSH: a VPN into the network"
-  want GatewayPorts no "forwarded ports open to other hosts"
   want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
   want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
   want X11Forwarding no "CIS; scored on a practice image (README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+fi
+# SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
+# AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
+SSH_FORWARDING=${SSH_FORWARDING:-no}
+if [[ ${SSH_FORWARDING,,} != yes ]]; then
+  want AllowTcpForwarding no "CIS; scored on a practice image"
+  want GatewayPorts no "forwarded ports open to other hosts; scored on a practice image"
+  want PermitTunnel no "tun devices over SSH: a VPN into the network"
+  want AllowStreamLocalForwarding no "Unix-socket forwarding"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.

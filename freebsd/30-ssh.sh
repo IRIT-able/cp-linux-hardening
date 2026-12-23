@@ -61,6 +61,14 @@ if on SSH_EXTRA; then
   want IgnoreRhosts yes "OpenSSH default"
   want StrictModes yes "OpenSSH default; scored on a practice image (sshd checks key and home permissions)"
 fi
+# SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
+# AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
+if [[ ${SSH_FORWARDING:-no} == [Nn][Oo] ]]; then
+  want AllowTcpForwarding no "CIS; scored on a practice image"
+  want GatewayPorts no "forwarded ports open to other hosts; scored on a practice image"
+  want PermitTunnel no "tun devices over SSH: a VPN into the network"
+  want AllowStreamLocalForwarding no "Unix-socket forwarding"
+fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"

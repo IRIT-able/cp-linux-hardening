@@ -458,6 +458,17 @@ cups_browsing_stream() { # file Yes|No -> stdout
   if grep -qiE '^[[:space:]]*Browsing[[:space:]]' "$1"; then sed -E "s/^[[:space:]]*[Bb][Rr][Oo][Ww][Ss][Ii][Nn][Gg][[:space:]].*/Browsing $2/" "$1"
   else cat "$1"; echo "Browsing $2"; fi
 }
+# syslog.conf pipe actions ("selector<TAB>|command"): every message is fed to that program. syslog_pipes FILE prints
+# "lineno<TAB>program" for each; syslog_pipe_comment FILE LINENO... prints the file with those lines commented out.
+syslog_pipes() {
+  awk '/^[[:space:]]*#/ || !/\|/ {next}
+       { a = $0; sub(/^[^|]*\|[[:space:]]*/, "", a); sub(/^exec[[:space:]]+/, "", a); split(a, w, /[[:space:]]+/)
+         if ($0 ~ /^[^[:space:]]+[[:space:]]+\|/ || $0 ~ /^[*a-z0-9.,;=!<>]+[[:space:]]+\|/) print NR "\t" w[1] }' "$1"
+}
+syslog_pipe_comment() {
+  local f=$1; shift
+  awk -v ls=" $* " 'index(ls, " " NR " ") { print "# disabled by cp scripts (pipe to an unknown program): " $0; next } { print }' "$f"
+}
 pkg_strip_version() { sed -E 's/-[^-]+$//'; }           # "bash-5.2.37" -> "bash"
 pkg_owner() { # prints the owning package name
   local c out

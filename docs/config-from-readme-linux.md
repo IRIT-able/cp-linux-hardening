@@ -116,6 +116,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `LOGIN_CONF_FIX`, `PASSWDQC_ENABLE`, `NULLOK_FIX`, `PASSWORD_EXPIRY_FIX`, `WEAK_PW_FIX` | `"yes"` | - |
 | `SSH_HARDEN`, `SSH_EXTRA` | `"yes"` | README requires root SSH logins or X11 forwarding |
+| `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
+| `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
 | `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
 | `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |
 | `FW_ALLOW` | `()` | README needs a port no required service explains |

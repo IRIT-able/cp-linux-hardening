@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH_FORWARDING (default "no"): AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding no, on Linux and FreeBSD (FreeBSD had none of them).
+- SYSLOG_PIPE_FIX: syslog.conf `|program` actions (FreeBSD) and rsyslog `^program`/omprog actions (Linux) for programs no package installed are commented out.
 - FreeBSD: CUPS_BROWSING sets printer sharing (Browsing in /usr/local/etc/cups/cupsd.conf) from the README, as on Linux.
 - Linux Samba: `map to guest` becomes `never` when SAMBA_GUEST_SHARES keeps no guest share (Debian ships `bad user`), as FreeBSD already did.
 - FreeBSD: `on()` is defined in the shared library, so every module can read an option switch (80-permissions called it without a definition, and the home-directory fix only reported). Login umask is 027 or stricter on both platforms (022 was accepted).

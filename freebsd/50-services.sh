@@ -59,6 +59,21 @@ elif on SYSLOGD_NO_NETWORK; then
 else report "syslogd_flags is \"$cur\" - syslogd listens on the network"; fi
 grep -Eq '^[^#]*@' /etc/syslog.conf 2>/dev/null && report "/etc/syslog.conf forwards logs to another host: $(grep -E '^[^#]*@' /etc/syslog.conf | tr '\n' ' ')"
 for f in /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do [[ -f $f ]] && grep -Eq '^[^#]*@' "$f" && report "$f forwards logs to another host"; done
+# A "|program" action feeds every matching message (passwords typed as user names included) to that program. A
+# program no package installed is commented out of the file (practice images planted one). Option SYSLOG_PIPE_FIX.
+for f in /etc/syslog.conf /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do
+  [[ -f $f ]] || continue
+  bad=()
+  while IFS=$'\t' read -r n prog; do
+    if [[ -n $prog ]] && is_pkg_file "$prog"; then info "$f:$n pipes messages to $prog (from a package)"; continue; fi
+    is_protected_path "$prog" && { info "$f:$n pipes messages to $prog (README-protected)"; continue; }
+    bad+=("$n"); report "$f:$n pipes every matching message to $prog, which no package installed"
+  done < <(syslog_pipes "$f")
+  (( ${#bad[@]} )) || continue
+  syslog_pipe_set() { local t; t=$(mktemp) || return 1; backup_file "$f"; syslog_pipe_comment "$f" "${bad[@]}" >"$t" && cat "$t" >"$f"; rm -f "$t"; service syslogd restart >/dev/null 2>&1; return 0; }
+  if [[ ${SYSLOG_PIPE_FIX:-yes} == [Nn][Oo] ]]; then report "$f: ${#bad[@]} pipe line(s) left (SYSLOG_PIPE_FIX=no)"
+  else fix "$f: comment out ${#bad[@]} pipe line(s) to unknown programs and restart syslogd" syslog_pipe_set; fi
+done
 
 # ---------- sendmail ----------
 section "sendmail"
