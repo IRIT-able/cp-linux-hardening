@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: AccessibilityAT and Full-Audit treat a tool whose program lies anywhere under the Windows folder as Windows' own (Speech Recognition starts C:\Windows\speech\common\sapisvr.exe, which was reported).
+
 - Windows: the NetProviders fix also removes the provider's own NetworkProvider registration and quarantines its DLL when it lies outside Windows; network-provider and SSP password loggers (NPPSpy and look-alikes, mimilib, memssp) count as hacking tools in the toolkit, Hunt and Full-Audit.
 
 - Windows: three new extras, also in the forensics report and Full-Audit: NetProviders (network providers outside Windows' own list in NetworkProvider\Order, which get every sign-in password; removed from the order), GpScripts (local Group Policy startup, shutdown, logon and logoff scripts from scripts.ini / psscripts.ini; the lists are quarantined) and AccessibilityAT (accessibility tools under Accessibility\ATs that are not Windows' own or start a program outside System32; registration and Configuration entry removed). The forensics report and Full-Audit also show where each saved .rdp file in the user folders connects. Test: windows/tests/Test-LogonHooks.ps1.

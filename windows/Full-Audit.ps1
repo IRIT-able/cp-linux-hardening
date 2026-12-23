@@ -394,9 +394,9 @@ $np = "$(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order' Prov
 foreach ($n in @($np -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(RDPNP|LanmanWorkstation|webclient|P9NP|vmhgfs|hgfs|VBoxSF|PrlSF|Csc|CSCNP)$' })) { F "Network provider $n -> $(Reg "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider" ProviderPath) (gets every sign-in password)" }
 foreach ($sc in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.ini') { $f = Join-Path $env:windir "System32\GroupPolicy\$sc\Scripts\$ini"
     if (Test-Path -LiteralPath $f) { foreach ($l in @(Get-Content -LiteralPath $f -Force -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\s*\d+CmdLine=\s*\S' })) { F "Local Group Policy $sc script ($ini): $("$l".Trim())" } } } }
-$sys32 = Join-Path $env:windir 'System32'
+$sys32 = "$env:windir\"
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs' -ErrorAction SilentlyContinue | ForEach-Object { $e = "$(Reg $_.PSPath StartExe)"; if (-not $e) { $e = "$(Reg $_.PSPath ATExe)" }
-    $x = [Environment]::ExpandEnvironmentVariables($e); if ($x -match '[\\/]' -and -not $x.StartsWith($sys32, [StringComparison]::OrdinalIgnoreCase)) { F "Accessibility tool $($_.PSChildName) starts $e (outside System32)" } }
+    $x = [Environment]::ExpandEnvironmentVariables($e); if ($x -match '[\\/]' -and -not $x.StartsWith($sys32, [StringComparison]::OrdinalIgnoreCase)) { F "Accessibility tool $($_.PSChildName) starts $e (outside the Windows folder)" } }
 foreach ($f in @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Recurse -File -Force -Depth 2 -ErrorAction SilentlyContinue)) {
     $a = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^full address\s*:' }) | Select-Object -First 1; if ($a) { F "Saved RDP file $($f.FullName) -> $("$a".Trim())" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' | ForEach-Object { F "SilentProcessExit $($_.PSChildName) -> $(Reg $_.PSPath MonitorProcess)" }

@@ -27,7 +27,8 @@ $oldWin = $env:windir; $oldRoot = $env:SystemRoot; $env:windir = $win; $env:Syst
 try {
     # Windows' own state
     $script:Reg = @{ $order = @{ ProviderOrder = 'RDPNP,LanmanWorkstation,webclient' }
-                     "$ats\osk" = @{ StartExe = '%SystemRoot%\System32\osk.exe' }; "$ats\Narrator" = @{ ATExe = 'Narrator.exe' } }
+                     "$ats\osk" = @{ StartExe = '%SystemRoot%\System32\osk.exe' }; "$ats\Narrator" = @{ ATExe = 'Narrator.exe' }
+                     "$ats\SpeechReco" = @{ StartExe = '%SystemRoot%\speech\common\sapisvr.exe' } }
     if (@(Get-ExtraNetProviders).Count) { throw 'Windows network providers reported' }
     if (@(Get-ExtraGpScripts).Count) { throw 'no script list, yet a script reported' }
     if (@(Get-ExtraAccessibilityATs).Count) { throw 'Windows accessibility tools reported' }

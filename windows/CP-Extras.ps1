@@ -131,7 +131,7 @@ $ExtraStockATs = 'animations', 'audiodescription', 'caretbrowsing', 'caretwidth'
     'speechreco', 'stickykeys', 'togglekeys', 'voiceaccess', 'windowarranging', 'windowtracking', 'windowtrackingtimeout', 'windowtrackingzorder'
 function Get-ExtraAccessibilityATs {
     $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs'
-    $sys = "$env:windir\System32"
+    $sys = "$env:windir\"   # Windows' own tools live under the Windows folder (System32, speech\common, ...)
     foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
         $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
         $exe = "$(if ($p.StartExe) { $p.StartExe } elseif ($p.ATExe) { $p.ATExe })"
@@ -509,7 +509,7 @@ $Extras = [ordered]@{
             gpupdate /target:computer /force | Out-Null }
     }
     AccessibilityAT = @{
-        Label  = 'Accessibility tools registered under Accessibility\ATs that are not Windows'' own or start a program outside System32 (they run on the sign-in screen)'
+        Label  = 'Accessibility tools registered under Accessibility\ATs that are not Windows'' own or start a program outside the Windows folder (they run on the sign-in screen)'
         Detect = { Get-ExtraAccessibilityATs | ForEach-Object { "$($_.Name) -> $($_.Exe)" }
             $bad = @(Get-ExtraAccessibilityATs | ForEach-Object Name)
             Get-ExtraAtConfiguration | ForEach-Object { $on = @($_.Names | Where-Object { $_ -in $bad }); if ($on) { "  set to start in $($_.Key): $($on -join ', ')" } } }
