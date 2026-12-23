@@ -228,6 +228,11 @@ sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
   awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
   if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
+sudoers_drop_default() { # file: weak options out of its Defaults lines
+  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  sudo_drop_default_stream "$f" >"$t"
+  if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
 if [[ ! -f $SUDOERS ]]; then
   info "sudo is not installed (no $SUDOERS)"
 else
@@ -242,6 +247,17 @@ else
         fix "$f: comment out the rule for non-administrator $who: $line" sudoers_comment "$f" "$line"
         continue
       fi
+      # A shell-escape command given to everyone or to a non-admin group (Linux lib/common.sh helpers).
+      if esc=$(sudo_rule_escape "$line"); then
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that gives $esc (it has a shell escape) to $who: $line" sudoers_comment "$f" "$line"
+        else report "$f: $esc (shell escape) for $who: $line"; fi
+        continue
+      fi
+      if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
+        else report "$f: weakened default: $line"; fi
+        continue
+      fi
       case $line in
         *NOPASSWD*|*'!authenticate'*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
@@ -249,7 +265,7 @@ else
         Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out '$line' (passes loader/interpreter variables to root)" sudoers_comment "$f" "$line"
           else report "$f: weakened default: $line"; fi ;;
-        *visiblepw*|*timestamp_timeout=-1*|*'!requiretty'*) report "$f: weakened default: $line" ;;
+        *'!requiretty'*) report "$f: weakened default: $line" ;;
         Defaults*|root*|%wheel*|%admin*|@include*|'#include'*) ;;
         %*) report "$f: rule for a group other than wheel (who is in it?): $line" ;;
         *) report "$f: extra rule (who is this for?): $line" ;;

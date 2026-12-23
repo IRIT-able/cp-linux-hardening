@@ -272,6 +272,14 @@ for f in /etc/ld.so.conf.d/*.conf; do
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# run-parts folders run every script in them as root; bash completion files are sourced by every interactive shell.
+# One from no package that starts a program from no package loses those lines (or the whole file when that is all it does).
+for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
+  [[ -f $f && $(basename "$f") != .placeholder ]] && ! owned "$f" && hook_case "run-parts cron script" "$f" '/'
+done
+for f in /etc/bash_completion.d/* /usr/share/bash-completion/completions/* /usr/local/share/bash-completion/completions/*; do
+  [[ -f $f ]] && ! owned "$f" && hook_case "bash completion file" "$f" '/'
+done
 # Drop-in directories a boot, network, sleep, log or login event runs. Stock files belong to a package.
 # A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \

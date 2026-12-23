@@ -254,6 +254,48 @@ app_conf_apply() { # file: rewrite with app_conf_fix_stream, then no access for 
   rm -f "$t"; chmod g-w,o-rwx "$1"
 }
 
+# sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
+# editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule
+# gives to every user (ALL) or to a group other than the admin groups. Nothing for Defaults/aliases/admin groups.
+SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
+sudo_rule_escape() {
+  local l=$1 who cmds c
+  who=${l%%[[:space:]]*}
+  case $who in Defaults*|*_Alias|root|%sudo|%admin|%wheel|'#'*|@*) return 1 ;; esac
+  [[ $who == ALL || $who == %* ]] || return 1
+  [[ $l == *=* ]] || return 1
+  cmds=${l#*=}; [[ $cmds =~ ^[[:space:]]*\( ]] && cmds=${cmds#*)}     # drop the (runas) part
+  cmds=$(sed -E 's/(NOPASSWD|PASSWD|NOEXEC|EXEC|SETENV|NOSETENV|LOG_INPUT|LOG_OUTPUT|MAIL|NOMAIL|FOLLOW|NOFOLLOW):[[:space:]]*//g' <<<"$cmds")
+  while IFS= read -r c; do
+    c=${c#"${c%%[![:space:]]*}"}; c=${c%%[[:space:]]*}
+    [[ $c == /* ]] || continue
+    [[ $(basename "$c") =~ ^($SUDO_ESCAPE_BINS)$ ]] && { echo "$c"; return 0; }
+  done < <(tr ',' '\n' <<<"$cmds")
+  return 1
+}
+# sudo_weak_default LINE: the weakened option in a Defaults line (a negative timestamp_timeout keeps the password
+# for ever; visiblepw shows it), or nothing.
+sudo_weak_default() {
+  [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
+  grep -oE 'timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|(^|[[:space:],])visiblepw' <<<"$1" | head -1 | sed -E 's/^[[:space:],]+//'
+}
+# sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
+# line left with nothing is commented out).
+sudo_drop_default_stream() {
+  awk '
+    /^[ \t]*Defaults/ {
+      l = $0
+      gsub(/,[ \t]*timestamp_timeout[ \t]*=[ \t]*-[0-9]+/, "", l); gsub(/timestamp_timeout[ \t]*=[ \t]*-[0-9]+[ \t]*,?[ \t]*/, "", l)
+      gsub(/,[ \t]*visiblepw/, "", l); gsub(/[ \t]visiblepw[ \t]*,?[ \t]*/, " ", l)
+      if (l != $0) {
+        t = l; sub(/^[ \t]*Defaults[^ \t]*[ \t]*/, "", t)
+        if (t ~ /^[ \t]*$/) { print "# disabled by cp scripts: " $0; next }
+        sub(/[ \t]+$/, "", l); print l; next
+      }
+    }
+    { print }' "$1"
+}
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
