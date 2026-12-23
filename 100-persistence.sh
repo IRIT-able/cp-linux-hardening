@@ -328,6 +328,12 @@ done
 for f in /etc/bash_completion.d/* /usr/share/bash-completion/completions/* /usr/local/share/bash-completion/completions/*; do
   [[ -f $f ]] && ! owned "$f" && hook_case "bash completion file" "$f" '/'
 done
+# /etc/default files are sourced as root by a service's init script or unit (EnvironmentFile reads only VAR=value,
+# an init script runs every line): a line that starts a program, or a value filled by running one, runs it at every
+# start of the service. Plain VAR=value settings never match.
+for f in /etc/default/*; do
+  [[ -f $f ]] && hook_case "/etc/default file" "$f" '^[[:space:]]*(/|(exec|nohup|setsid|sh|bash|dash)[[:space:]])|\$\(|`'
+done
 # Drop-in directories a boot, network, sleep or login event runs. Stock files belong to a package.
 # A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
 # /etc/logrotate.d and /etc/rsyslog.d are settings folders, not script folders: a site's own log setup lives there,

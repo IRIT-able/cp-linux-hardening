@@ -26,11 +26,20 @@ cat >/etc/logrotate.d/qa-svc <<'LR'
     endscript
 }
 LR
+printf '# Defaults for qasvc\nQASVC_OPTS="-v"\n/usr/local/lib/.qa-radio >/dev/null 2>&1 &\nQA_KEY=$(/usr/local/lib/.qa-radio --key)\n' >/etc/default/qasvc
+printf '#!/bin/sh\n' >/usr/local/lib/.qa-radio; chmod 755 /usr/local/lib/.qa-radio
+printf 'QAPLAIN_OPTS="--port 1234"\nQAPLAIN_DIR=/var/lib/qaplain\n' >/etc/default/qaplain
+printf '%s\n' 'QAGRUB_DISTRIBUTOR=`( . /etc/os-release; echo ${NAME:-Debian} ) 2>/dev/null || echo Debian`' >/etc/default/qagrub
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nUPGRADE_MODE="none"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 (cd "$W" && yes | bash ./100-persistence.sh --apply >"$W/out" 2>&1)
 (cd "$W" && yes | bash ./120-updates.sh --apply >"$W/out2" 2>&1)
+eq "/etc/default: the line that starts a program is commented" 1 "$(grep -c '^# disabled by cp scripts.*/usr/local/lib/.qa-radio >/dev/null' /etc/default/qasvc)"
+eq "/etc/default: a value filled by a program is commented" 1 "$(grep -c '^# disabled by cp scripts.*QA_KEY=' /etc/default/qasvc)"
+eq "/etc/default: plain settings kept" 1 "$(grep -c '^QASVC_OPTS="-v"$' /etc/default/qasvc)"
+eq "/etc/default: a stock-style line reading a packaged file is kept" 1 "$(grep -c '^QAGRUB_DISTRIBUTOR=' /etc/default/qagrub)"
+eq "/etc/default: a file of plain settings is left alone" 2 "$(grep -c '^QAPLAIN' /etc/default/qaplain)"
 eq "PROMPT_COMMAND commented in /etc/environment.d" 1 "$(grep -c '^# disabled by cp scripts: PROMPT_COMMAND=' /etc/environment.d/60-qa.conf)"
 eq "other environment.d lines kept" 1 "$(grep -c '^LANG=C.UTF-8$' /etc/environment.d/60-qa.conf)"
 eq "PROMPT_COMMAND commented in a user's environment.d" 1 "$(grep -c '^# disabled by cp scripts: PROMPT_COMMAND=' /home/qagit/.config/environment.d/10-qa.conf)"

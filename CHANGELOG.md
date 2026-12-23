@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Persistence: /etc/default files (sourced as root by init scripts) are scanned like the other hooks: a line that starts a program from no package, or fills a value by running one, is commented out (HOOK_FIX). Plain VAR=value settings and stock lines that read packaged files stay.
 - Audits: the "what those files say" part leaves out the files the round itself wrote (this toolkit, its logs, state and reports) and desktop runtime and cache files, so its 40 places go to the files a question can be about.
 - Required services: a service that was not running before the step, or that still does not start, gets its last 15 journal lines in the output (FreeBSD: its last lines in /var/log/messages), so the reason it stopped is kept in the run log.
 - Audits (recon.sh and the FreeBSD full-audit.sh): under the list of files changed after the install, what those files say: the newest 40 small text files from no package (first 60 lines each) and the rotated or compressed logs from the same window, decompressed (show_text in lib/common.sh). Binary content, private keys, password databases and files over 64 KB are left out.
