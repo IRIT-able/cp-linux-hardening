@@ -198,6 +198,50 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "nsd settings (NSD_FIX)"
+# nsd_conf_stream in lib/common.sh: its own account, no version or identity given out, no ANY answers, no zone transfer
+# or notify for every address without a key. A file holding a TSIG secret is root:nsd 640. hide-version, hide-identity
+# and refuse-any are added to the server: section when no file sets them. nsd-checkconf must accept the result, or the
+# old files are put back; nsd is restarted only when it runs.
+nd2_files=(); nd2_perm=(); nd2_add=()
+if [[ -f /etc/nsd/nsd.conf ]]; then
+  for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do
+    [[ -f $f ]] || continue
+    cmp -s <(nsd_conf_stream "$f") "$f" || nd2_files+=("$f")
+    grep -Eq '^[[:space:]]*secret[[:space:]]*:' "$f" && (( 8#$(stat -c %a "$f") & 8#037 )) && nd2_perm+=("$f")
+  done
+  for k in hide-version hide-identity refuse-any; do
+    grep -Eqs "^[[:space:]]*$k[[:space:]]*:" /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf || nd2_add+=("$k")
+  done
+fi
+for f in "${nd2_files[@]}"; do
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(nsd_conf_stream "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+    while IFS= read -r l; do report "nsd $f: $l"; done
+done
+if [[ ! -f /etc/nsd/nsd.conf ]]; then :
+elif (( ${#nd2_files[@]} + ${#nd2_perm[@]} + ${#nd2_add[@]} == 0 )); then ok "nsd: own account, version and identity hidden, ANY refused, no open zone transfer or notify, keys 640"
+elif [[ ${NSD_FIX:-yes} == [Nn][Oo] ]]; then report "nsd settings left (NSD_FIX=no)"
+else
+  nd2_fix() {
+    local f b i=0 tgt; b=$(mktemp -d) || return 1
+    for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do [[ -f $f ]] && cp -a "$f" "$b/$((i++))"; done
+    for f in "${nd2_files[@]}"; do edit_file_with "$f" nsd_conf_stream "$f" || return 1; done
+    if (( ${#nd2_add[@]} )); then
+      tgt=$(grep -lE '^[[:space:]]*server[[:space:]]*:' /etc/nsd/nsd.conf.d/*.conf /etc/nsd/nsd.conf 2>/dev/null | head -1)
+      [[ -n $tgt ]] && { backup_file "$tgt"; for k in "${nd2_add[@]}"; do sed -i -E "0,/^[[:space:]]*server[[:space:]]*:/s//&\n\t$k: yes/" "$tgt"; done; }
+    fi
+    for f in "${nd2_perm[@]}"; do chown root:nsd "$f" 2>/dev/null || true; chmod 640 "$f"; done
+    if command -v nsd-checkconf >/dev/null && ! nsd-checkconf /etc/nsd/nsd.conf >/dev/null 2>&1; then
+      i=0; for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do [[ -f $b/$i ]] && cp -a "$b/$i" "$f"; i=$((i+1)); done; rm -rf "$b"
+      echo "nsd-checkconf did not accept the new settings - old files put back"; return 1
+    fi
+    rm -rf "$b"; systemctl try-restart nsd 2>/dev/null || true
+  }
+  if forensics_gate "edit the nsd settings"; then
+    fix "nsd: ${nd2_files[*]:-}${nd2_add[*]:+ add ${nd2_add[*]}}${nd2_perm[*]:+ 640 ${nd2_perm[*]}} (nsd-checkconf must accept them)" nd2_fix
+  fi
+fi
+
 section "munin-node settings (MUNIN_FIX)"
 # munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address, no [*] user root.
 # A plugin in /etc/munin/plugins that came with no package (not a link to munin's own plugins) runs as munin-node's
