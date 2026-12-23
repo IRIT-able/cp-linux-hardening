@@ -296,6 +296,10 @@ sudo_drop_default_stream() {
     { print }' "$1"
 }
 
+# pth_runs_code FILE: true when a Python .pth file has an "import" line that runs a program or code (every python
+# start executes those lines; stock .pth files only add paths or import a package's own hook).
+pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
+
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
   local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')

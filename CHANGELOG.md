@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Python .pth files from no package that run code at start-up removed (HOOK_FIX; Linux and FreeBSD). Forensics: SASL sign-in after failures, alias piped to a program, folders named before a full stop, examples with spaced digit groups, a doctored tool not named in the question.
 - PASS_DIFOK (pwquality difok, raised only) and LOCKOUT_DENY (faillock.conf deny lowered only, unlock_time 900, deny= on pam_faillock lines) for README password policies.
 - Forensics: DNS tunnelling domain from query logs, host a shell history uploaded to, port named in a mail attachment, address an unpackaged BIND zone sends a name to, last part of a history address whose title matches.
 - sudo (Linux and FreeBSD): a rule that gives a shell-escape program (pager, editor, interpreter, shell, find/tar ...) to ALL or to a non-admin group is commented out; a negative timestamp_timeout and visiblepw are taken out of Defaults lines (visudo-checked). Scripts in /etc/cron.hourly|daily|weekly|monthly and bash completion files from no package that start a program from no package (HOOK_FIX). fs.protected_fifos=1, net.ipv4.icmp_echo_ignore_broadcasts=1, FreeBSD net.inet.icmp.bmcastecho=0.
