@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline: the required-services step of 50-services.sh prints a unit's last journal lines when the unit was not
+# Offline: the required-services step of 50-services.sh (helpers in lib/common.sh) prints a unit's last journal lines when the unit was not
 # running before the step and again when it still does not start (systemctl and journalctl are stubs).
 #   Run: bash tests/sh/test-required-journal.sh
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -22,10 +22,11 @@ run() { # state-of-qadaemon -> output of the step
     }
     journalctl() { printf "2026-02-01T10:00:00 host qadaemon[42]: Failed to open socket: Permission denied\n2026-02-01T10:00:00 host systemd[1]: qadaemon.service: Failed\n"; }
     REQUIRED_SERVICES=(qadaemon)
-    eval "$(sed -n "/^unit_exists() {/,/^resolve_unit() {/p" "$0" | sed "\$d")"
-    eval "$(sed -n "/^resolve_unit() {/,/^}/p" "$0")"
+    eval "$(sed -n "/^unit_exists() {/,/^resolve_unit() {/p" "$1" | sed "\$d")"
+    eval "$(sed -n "/^resolve_unit() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^unit_journal() {/,/^}/p" "$1")"
     eval "$(sed -n "/^# ---------- required services ----------/,/^# ---------- software the README/p" "$0" | sed "\$d")"
-  ' "$REPO/50-services.sh"
+  ' "$REPO/50-services.sh" "$REPO/lib/common.sh"
 }
 out=$(run active)
 eq "running service: no journal" 0 "$(grep -c 'journal lines' <<<"$out")"

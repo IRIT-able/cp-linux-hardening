@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Permissions: a root-owned file under /var/lib or /var/spool that anyone may write (a service's generated settings or queue file) loses group and other write; such files owned by other accounts are still only reported.
+- run-all.sh: after every module, a required service that is still not running gets one more start (lib/required-last.sh), and one that stays down is an end-of-run warning with its journal lines. A later step can remove what kept it down.
 - netdata: runs as netdata, "allow connections/dashboard from" no longer every address (NETDATA_ALLOW), management and the settings page for this machine only, only the stock plugin folders, a stream.conf API key no longer accepts metrics (NETDATA_STREAM_KEYS keeps one), a custom_sender that runs a program from no package off; restarted and put back if netdata does not start (NETDATA_FIX).
 - motion (camera recorder): the web control page answers only this machine and offers no settings, no cross-site header, digest login for the stream, event commands that run a program from no package and cameras read from hidden files commented out (also in camera files), settings files root:motion 640; restarted and put back if motion does not start (MOTION_FIX).
 - Kernel: IPv6 privacy addresses (use_tempaddr 2) and an ICMP error rate limit below 100 back to the default 1000.

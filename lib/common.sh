@@ -303,6 +303,25 @@ is_protected_path() {
   return 1
 }
 
+# systemd helpers for required services (50-services.sh and lib/required-last.sh).
+unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+resolve_unit() { # config name -> an existing unit name, or nothing
+  local n=${1%.service} k c
+  k=$(svc_key "$n")
+  for c in "$k" "$n" mariadb mysql; do   # canonical name first: "sshd" is only an alias of ssh.service
+    [[ $c == mariadb || $c == mysql ]] && [[ $k != mysql ]] && continue
+    unit_exists "$c.service" && { echo "$c"; return; }
+  done
+}
+
+# A required service that is not running, or that will not start, gets the last 15 lines of its journal in the output,
+# so the reason it stopped is kept in the run log even when the machine is gone.
+unit_journal() { # unit when
+  local j; j=$(journalctl -u "$1" -n 15 --no-pager -o short-iso 2>/dev/null) || return 0
+  [[ -n $j && $j != "-- No entries --" ]] || return 0
+  info "$1: last 15 journal lines ($2):"
+  sed 's/^/      | /' <<<"$j" | tee -a "${CP_LOG:-/dev/null}"
+}
 svc_key() { # normalise a service name for comparison only
   local s=${1,,}; s=${s%.service}
   case $s in
