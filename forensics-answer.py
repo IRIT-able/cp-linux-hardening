@@ -14,6 +14,8 @@ Nothing else on the system is changed. Run as root:  sudo python3 -I forensics-a
 A question it cannot classify, or with no single answer, is left blank and listed for a human.
 Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cron/tabs, bzip2/xz/zstd-rotated logs).
 """
+import ipaddress
+import socket
 import base64, binascii, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
 
@@ -1752,6 +1754,16 @@ def s_note_decode(q):
                 texts.append((f, kind, val.strip()))
     if not texts:
         return [], f"no encoded file in {dirs[:3]}"
+    # "tape 0417 in /x": only the file whose name holds a number or word the question gives, when one does.
+    marks = [t for t in re.findall(r"\b[A-Za-z]*\d[A-Za-z0-9]{1,}\b", q) if not t.isalpha()]
+    named = [x for x in texts if any(m.lower() in os.path.basename(x[0]).lower() for m in marks)]
+    texts = named or texts
+    if re.search(r"\bpassword|\bpassphrase", q, re.I):
+        pw = sorted({m.group(1) for _, _, t in texts
+                     for m in [re.search(r"(?:password|passwd|passphrase|\bpw)\s*[:=]?\s*(\S+)\s*$", t, re.I)
+                               or re.search(r"\S\s*/\s*(\S+)\s*$", t)] if m})
+        if pw:
+            return pw, f"decoded {[(os.path.basename(f), k) for f, k, _ in texts][:3]}: password after the account"
     if shape:
         vals = sorted({v for _, _, t in texts for v in shape.findall(t)})
         if vals:
@@ -2161,7 +2173,8 @@ def s_program_log_outside_ip(q):
     rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
     text = all_logs(["syslog", "messages", "daemon.log", "user.log", "auth.log", "security"], rotated_only=rotated)
     words = {w for w in re.findall(r"[A-Za-z][A-Za-z0-9_.-]{2,}", q)}
-    progs = [w for w in sorted(words) if re.search(r"(?:^|\s)" + re.escape(w) + r"\[\d+\]:", text)]
+    progs = [t for w in sorted(words) for t in (w, w + "d")  # "finger queries" are logged by fingerd
+             if re.search(r"(?:^|\s)" + re.escape(t) + r"\[\d+\]:", text)]
     if not progs:
         return [], "no program of the question tags a system-log line"
     own = set(re.findall(r"inet6?\s+([0-9a-f.:]+)", sh("ip -o addr 2>/dev/null || ifconfig -a 2>/dev/null")))
@@ -2176,19 +2189,162 @@ def s_program_log_outside_ip(q):
     nets = {}
     for ip in dict.fromkeys(ips):  # distinct addresses per /24: one busy outsider does not make a network
         nets[ip.rsplit(".", 1)[0]] = nets.get(ip.rsplit(".", 1)[0], 0) + 1
-    home = max(nets, key=nets.get) if len(nets) > 1 else None
+    # A tie (one local peer, one outsider) goes to the private range: 10/8, 172.16/12, 192.168/16 are the inside.
+    home = max(nets, key=lambda n: (nets[n], ipaddress.ip_address(n + ".1").is_private)) if len(nets) > 1 else None
     out = list(dict.fromkeys(ip for ip in ips if not home or not ip.startswith(home + ".")))
+    if re.search(r"\b(which|what)\s+(local\s+)?(account|user)", q, re.I) and out:
+        # "About which local account did that address ask most often?": the account named most in its lines.
+        users = {u.pw_name for u in pwd.getpwall()}
+        count = {}
+        for l in text.splitlines():
+            if any(re.search(r"(?:^|\s)" + re.escape(p) + r"\[\d+\]:", l) for p in progs) and any(ip in l for ip in out):
+                for w in re.findall(r"[a-z_][a-z0-9_-]*", l.split("]:", 1)[-1]):
+                    if w in users:
+                        count[w] = count.get(w, 0) + 1
+        if count:
+            top = max(count.values())
+            return sorted(u for u, c in count.items() if c == top), f"{progs} lines from {out[:3]}: accounts {count}"
+        return [], f"{progs}: no local account named in the lines from {out[:3]}"
     return out, f"{progs}: addresses {list(dict.fromkeys(ips))[:5]}, local net {home}"
 
 
+def viminfo_commands():
+    """Lines of the "Command Line History" part of every user's .viminfo (":w !nc host 9100"): (file, command)."""
+    out = []
+    for h in home_dirs():
+        f = os.path.join(h, ".viminfo")
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        part = re.split(r"^# Command Line History.*$", text, maxsplit=1, flags=re.M)
+        if len(part) == 2:
+            for l in part[1].split("\n# ", 1)[0].splitlines():
+                if l.startswith(":"):
+                    out.append((f, l[1:]))
+    return out
+
+
+NET_TOOL_HOST = re.compile(r"\b(?:nc|ncat|netcat|socat|telnet|ssh|sftp|ftp|mail|curl|wget)\b[^|;&]*?\s(?:-\S+\s+)*"
+                           r"(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+)(?=[\s:/]|$)"
+                           r"|\bscp\b[^|;&]*?\s(?:[\w.-]+@)?([A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+):"
+                           r"|(?:https?|ftp)://([A-Za-z0-9.-]+)")
+FILE_EXT = re.compile(r"\.(csv|txt|tgz|gz|tar|zip|sh|py|log|conf|cfg|json|xml|html?|pdf|docx?|xlsx?|odt|ods|md|sql|bak)$", re.I)
+
+
+def s_editor_history_host(q):
+    """vim's own history (.viminfo) of a command run from inside the editor that sends a file over the network
+    (":w !nc host 9100", ":!scp f host:"): the host. Only the homes of accounts the question names, when it names one."""
+    homes = named_homes(q)
+    hosts, ev = [], []
+    for f, c in viminfo_commands():
+        if homes and not any(f.startswith(h.rstrip("/") + "/") for h in homes):
+            continue
+        if "!" not in c:
+            continue
+        for m in NET_TOOL_HOST.finditer(c):
+            h = next(g for g in m.groups() if g)
+            if not FILE_EXT.search(h) and h not in hosts:
+                hosts.append(h.lower())
+                ev.append(f"{f}: :{c[:80]}")
+    return hosts, "; ".join(ev[:3]) or "no network command in any .viminfo command history"
+
+
+MAIL_ADDR = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\b")
+
+
+def s_cron_mail_address(q):
+    """Cron mailed a user a job's output: the e-mail address in that output (the job's report), not the addresses
+    of the mail's own headers. Mailboxes of the accounts the question names (all when none is named)."""
+    users = [os.path.basename(h) for h in named_homes(q)]
+    found, ev = [], []
+    for mb in mailboxes(users) or mailboxes([]):
+        try:
+            text = open(mb, errors="replace").read()
+        except OSError:
+            continue
+        for msg in re.split(r"(?m)^From \S+.*$", text):
+            head, _, body = msg.partition("\n\n")
+            if not re.search(r"(?im)^(Subject:\s*Cron\b|From:.*Cron Daemon)", head):
+                continue
+            own = set(MAIL_ADDR.findall(head))
+            for a in MAIL_ADDR.findall(body):
+                if a not in own and a not in found:
+                    found.append(a)
+                    ev.append(f"{mb}: {re.search(r'(?im)^Subject:.*$', head).group(0)[:70] if re.search(r'(?im)^Subject:', head) else 'cron mail'}")
+    return found, "; ".join(ev[:3]) or "no cron mail with an address in its body"
+
+
+INETD_STOCK = {"ftp", "ssh", "telnet", "shell", "login", "exec", "comsat", "ntalk", "talk", "finger", "tftp", "bootps",
+               "daytime", "time", "echo", "discard", "chargen", "auth", "ident", "pop3", "imap4", "imap", "uucp",
+               "swat", "rsync", "netbios-ssn", "netbios-ns", "ntp", "nntp", "smtp", "sunrpc", "printer", "kerberos-sec"}
+BACKDOOR_NAMES = {"ingreslock", "rootshell", "backdoor", "bindshell", "elite", "netbus", "subseven"}
+
+
+def inetd_lines():
+    """Active service lines of /etc/inetd.conf (and xinetd's services): (service, proto, user, program, args)."""
+    out = []
+    for f in ["/etc/inetd.conf"] + glob.glob("/etc/inetd.d/*"):
+        try:
+            for l in open(f, errors="replace"):
+                w = l.split()
+                if len(w) >= 6 and not l.lstrip().startswith("#"):
+                    out.append((w[0], w[2], w[4].split(":")[0], w[5], " ".join(w[6:])))
+        except OSError:
+            pass
+    return out
+
+
+def service_port(name, proto="tcp"):
+    if name.isdigit():
+        return name
+    try:
+        return str(socket.getservbyname(name, "udp" if proto.startswith("udp") else "tcp"))
+    except OSError:  # no /etc/services entry (or no /etc/services): the ports backdoors use most
+        return {"ingreslock": "1524", "rootshell": "1524", "elite": "31337", "netbus": "12345", "subseven": "27374"}.get(name.lower())
+
+
+def s_inetd_port(q):
+    """The extra service inetd offers on a backdoor port: its port number. A known backdoor service name first
+    (ingreslock), then a line that runs a program as root that the system did not ship, then names not in the
+    stock inetd.conf."""
+    lines = inetd_lines()
+    if not lines:
+        return [], "no active line in /etc/inetd.conf"
+    pick = [l for l in lines if l[0].lower() in BACKDOOR_NAMES]
+    pick = pick or [l for l in lines if l[3] != "internal" and not l[3].startswith(("/usr/libexec/", "/usr/sbin/", "/usr/lib/"))]
+    pick = pick or [l for l in lines if l[0].lower() not in INETD_STOCK]
+    ports = sorted({p for l in pick for p in [service_port(l[0], l[1])] if p})
+    return ports, "inetd lines: " + "; ".join(f"{l[0]} {l[1]} {l[2]} {l[3]}" for l in pick[:3])
+
+
+def s_inetd_program(q):
+    """The program an inetd service runs instead of its normal one ("fingerd has been told to run something
+    else", fingerd -p /path): the path given to the server, or a server program that is not a system one."""
+    lines = inetd_lines()
+    names = {w.lower().rstrip("d") for w in re.findall(r"[A-Za-z][A-Za-z0-9-]+", q)}
+    mine = [l for l in lines if l[0].lower().rstrip("d") in names or os.path.basename(l[3]).rstrip("d") in names] or lines
+    out = []
+    for l in mine:
+        out += [a for a in re.findall(r"(?:^|\s)-\w\s*(/\S+)", l[4])]
+        if l[3] != "internal" and not l[3].startswith(("/usr/libexec/", "/usr/sbin/", "/usr/lib/")):
+            out.append(l[3])
+    return list(dict.fromkeys(out)), "inetd lines: " + "; ".join(f"{l[0]} {l[3]} {l[4]}" for l in mine[:3])
+
+
 KINDS = [
+    (r"\binetd\b.{0,200}\bport\b|\bport\b.{0,120}\binetd\b", s_inetd_port),
+    (r"(fingerd|inetd).{0,200}(run|start|call)s? (something|a program|another)|instead of the (normal|usual|stock) \w+ (program|server).{0,120}(inetd|fingerd)", s_inetd_program),
+    (r"\b(vim|vi|viminfo|editor)\b.{0,200}\b(host|server|domain|sent|send)\b", s_editor_history_host),
+    (r"\bcron\b.{0,80}\bmail(ed)?\b.{0,200}(e-?mail )?address|(e-?mail )?address.{0,160}cron.{0,40}mail|mail(box)?\b.{0,120}\bcron\b.{0,200}address", s_cron_mail_address),
+    (r"(written|encoded|stored|kept|transcribed) (in|as) (hexadecimal|hex\b|base-?64|base-?32|binary)", s_note_decode),
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
     (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
     (r"(mail|mailbox|message).{0,200}attach.{0,200}\bport\b|\bport\b.{0,160}attach", s_mail_attachment_port),
     (r"zone.{0,200}(dns|bind|named|local configuration).{0,200}(\bIP\b|address)|(dns|bind|named).{0,120}zone.{0,200}(\bIP\b|address)", s_dns_zone_ip),
     (r"\bsasl\b|mail log.{0,200}(fail\w*|sign\w*).{0,200}(mailbox|user)", s_sasl_after_fail),
     (r"(mail|messages?) (sent|addressed) to .{0,80}(program|command|script)|alias.{0,120}(program|pipe|command)|(program|pipe).{0,120}alias", s_alias_pipe),
-    (r"(system log|syslog|\bjournal\b).{0,200}(outside|external|foreign|stranger|not (from )?(this|the) (network|station|office|site))", s_program_log_outside_ip),
+    (r"(system log|syslog|\bjournal\b).{0,200}(outside|beyond|external|foreign|stranger|not (from )?(this|the) (network|station|office|site))", s_program_log_outside_ip),
     (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
     (r"(mosquitto|mqtt).{0,40}log.{0,200}client id|client id.{0,200}(mosquitto|mqtt).{0,40}log", s_mqtt_client_id),
     (r"broker.{0,120}(copies|bridge|forwards|mirrors|sends).{0,200}(IP|address|host)|bridge.{0,120}(IP|address|host)", s_mqtt_bridge_address),
