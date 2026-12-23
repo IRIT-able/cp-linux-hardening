@@ -41,5 +41,16 @@ eq "sysrq written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*kernel\.sysrq[[:sp
 sed -i 's/^SYSCTL_SYSRQ=.*/SYSCTL_SYSRQ=""/' "$W/config.conf"; sed -i '/kernel\.sysrq/d' /etc/sysctl.conf
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out2" 2>&1)
 eq "SYSCTL_SYSRQ empty leaves it" 0 "$(grep -Ec '^[[:space:]]*kernel\.sysrq' /etc/sysctl.conf)"
+printf 'kernel.sysrq = 1\n' >/etc/sysctl.d/60-qa-sysrq.conf
+(cd "$W" && bash ./90-sysctl.sh --apply >"$W/out3" 2>&1)
+eq "SYSCTL_SYSRQ empty, a planted 1 (every function): back to 176" yes "$( (( $(cat /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*176') >= 1 )) && echo yes)"
+eq "... and the planted 1 is gone" 0 "$(grep -Ech '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | paste -sd+ | bc)"
+for k in arp_ignore=1 arp_announce=2; do
+  eq "${k%=*} written for all and default" 2 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.(all|default)\.${k%=*}[[:space:]]*=[[:space:]]*${k#*=}" /etc/sysctl.conf)"
+done
+if sysctl -n net.ipv6.conf.all.accept_ra >/dev/null 2>&1; then
+  eq "accept_ra 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
+fi
+rm -f /etc/sysctl.d/60-qa-sysrq.conf
 rm -f /usr/lib/sysctl.d/41-qa-early.conf /etc/sysctl.d/30-qa.conf; rm -rf "$W"
 echo "sysctl-files: $pass passed, $fail failed"; (( fail == 0 ))

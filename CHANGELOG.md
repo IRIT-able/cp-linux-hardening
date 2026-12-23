@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Kernel: arp_ignore 1 and arp_announce 2 (all and default), IPv6 accept_ra 0 for all and new interfaces unless the new SYSCTL_ACCEPT_RA is "yes", and a planted kernel.sysrq 1 (every SysRq function) goes back to 176 when SYSCTL_SYSRQ is empty.
 - SSH (Linux and FreeBSD): with SSH_FORWARDING="no" (the default) sshd also gets PermitOpen none and PermitListen none, which hold even where a Match block allows forwarding again.
 - munin-node: an allow line or cidr_allow for every address is commented out (host, port and the other allow lines stay), user root in a plugin-conf.d [*] section is commented out, a plugin in /etc/munin/plugins from no package is removed (backed up), plugin-conf.d files root:munin 640; restarted and put back if munin-node does not start (MUNIN_FIX).
 - Firefox prefs in defaults/pref and mozilla.cfg: breach alerts off, OCSP stapling off, insecure downloads allowed, sideloaded add-ons enabled (autoDisableScopes 0), media without a prompt, and camera, microphone, location or notifications allowed for every site are commented out like the other weakened prefs.

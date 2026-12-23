@@ -66,6 +66,12 @@ want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS (bogus ICMP error replies
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
 # SYSCTL_SYSRQ: the magic SysRq key ("0" = off: a console user cannot kill processes or reboot; "" leaves it; a README may name a mask).
 [[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
+# Without SYSCTL_SYSRQ, a planted 1 (every SysRq function, kill and reboot from the console included) goes back to 176,
+# the Ubuntu default (sync, remount read-only, reboot; no kill or memory dump). Any other value stays.
+if [[ -z ${SYSCTL_SYSRQ:-} ]] && { [[ $(sysctl -n kernel.sysrq 2>/dev/null) == 1 ]] ||
+     grep -Eqs '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/*.conf; }; then
+  want kernel.sysrq 176 "every magic SysRq function was allowed (1); 176 keeps sync, read-only remount and reboot" explicit
+fi
 # SYSCTL_TCP_TIMESTAMPS: "0" when the README says the machine must not reveal its uptime through TCP timestamps
 # ("" leaves the kernel default 1, which high-speed links use).
 [[ -n ${SYSCTL_TCP_TIMESTAMPS:-} ]] && want net.ipv4.tcp_timestamps "$SYSCTL_TCP_TIMESTAMPS" "TCP timestamps (SYSCTL_TCP_TIMESTAMPS; 0 hides the uptime)" explicit
@@ -108,6 +114,18 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     want net.ipv4.conf.all.$k 0 "$N" explicit
     want net.ipv4.conf.default.$k 0 "$N" explicit
   done
+  # ARP: answer only for an address on the interface asked (arp_ignore 1) and announce the best local address
+  # (arp_announce 2), so the machine does not reveal or answer for addresses of its other networks.
+  for k in all default; do
+    want net.ipv4.conf.$k.arp_ignore 1 "ARP only for the interface's own address" explicit
+    want net.ipv4.conf.$k.arp_announce 2 "ARP announces the best local address" explicit
+  done
+  # IPv6 router advertisements (CIS 3.3.9): a host that is not told to use them takes no route or address from any
+  # router on the link. SYSCTL_ACCEPT_RA="yes" when the README says the machine gets its IPv6 set-up that way.
+  if [[ ${SYSCTL_ACCEPT_RA:-no} != [Yy][Ee][Ss] ]]; then
+    want net.ipv6.conf.all.accept_ra 0 "CIS: no router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra 0 "CIS: no router advertisements on new interfaces" explicit
+  fi
   # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
   # address in a stable IPv6 address does not follow the machine around (a practice image planted 0).
   want net.ipv6.conf.all.use_tempaddr 2 "$N (IPv6 privacy addresses)" explicit
