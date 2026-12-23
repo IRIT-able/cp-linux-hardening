@@ -31,6 +31,11 @@ eq "passwdqc replaces commented" "$want" "$(sed -n 8p "$T/p1")"
 eq "passwdqc same length" "$(wc -l <"$T/passwd")" "$(wc -l <"$T/p1")"
 eq "passwdqc current" "password requisite pam_passwdqc.so min=disabled,disabled,disabled,12,12 similar=deny retry=3 enforce=everyone" "$(passwdqc_current "$T/p1")"
 pam_sane "$T/p1"; eq "pam_sane after edit" 0 $?
+# FreeBSD /etc/pam.d/login has no pam_unix.so of its own: it gets it through an OpenPAM include
+printf 'auth\t\tinclude\t\tsystem\n# disabled by cp scripts: auth optional pam_exec.so /x\naccount\t\tinclude\t\tsystem\n' >"$T/login"
+pam_sane "$T/login"; eq "pam_sane accepts OpenPAM include" 0 $?
+printf 'auth\t\toptional\tpam_exec.so /x\n' >"$T/login2"
+pam_sane "$T/login2"; eq "pam_sane refuses a file with no pam_unix and no include" 1 $?
 grep -v passwdqc "$T/passwd" >"$T/p2"; passwdqc_stream "$T/p2" "$want" >"$T/p3"
 eq "passwdqc inserted before pam_unix" "$want" "$(grep -B1 pam_unix "$T/p3" | head -1)"
 printf 'password requisite pam_passwdqc.so enforce=users\npassword requisite pam_passwdqc.so min=1\npassword required pam_unix.so\n' >"$T/p4"
