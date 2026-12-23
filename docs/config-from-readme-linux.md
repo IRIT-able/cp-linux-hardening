@@ -37,6 +37,7 @@ Every README-derived value must come from the README text. Never add a user, ser
 | Directories whose files are "business-related and should not be removed" | `MEDIA_KEEP_PATHS` | Add them to the default list. |
 | "This machine routes / forwards traffic" | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
 | A port the README needs that no required service explains | Linux `UFW_ALLOW`, FreeBSD `FW_ALLOW` | e.g. `("8080/tcp")`. Ports of required services are opened automatically. |
+| A port the README says must stay closed although a required service uses it ("port 139 is not needed") | Linux `UFW_CLOSE` | e.g. `("139/tcp")`; its allow rule is deleted |
 | FreeBSD: "use pf" / "use ipfw" / "do not change the firewall" | `FIREWALL="pf"`, `"ipfw"` or `"none"` | pf is the default. `"none"` when the README forbids touching it. |
 
 ### Package names
@@ -78,11 +79,17 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `FORENSICS_DONE` | `"no"` | the person running the round says every forensics question is answered |
 | `MEDIA_KEEP_PATHS` | `(/srv /var/www)` | README names business media directories |
 | `UFW_ALLOW` | `()` | README needs a port no required service explains |
+| `UFW_CLOSE` | `()` | README says a required service's port must not be open |
+| `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
 | `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
+| `SYSCTL_SYSRQ` | `"0"` | README needs the magic SysRq key (another value), or `""` to leave it |
+| `RSYNC_HOSTS_ALLOW` | `""` | README names the network allowed to reach the rsync daemon (every module gets "hosts allow") |
+| `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
+| `TFTP_UPLOADS` | `"no"` | README lets devices upload files over TFTP (keeps --create and a writable folder) |
 | `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |
 | `PERSIST_FIX`, `SYSTEM_SHELL_FIX`, `SHADOW_COPY_FIX`, `CRED_FILES_FIX`, `PII_FILES_FIX`, `WEB_BACKUP_FIX`, `PWQUALITY_INSTALL` | `"yes"` | README authorizes what the switch removes (a start-up hook, a service account with a shell, a stored password list, a web-root backup) |
 | `SSH_KEYS_FIX` / `SSH_KEYS_KEEP` | `"yes"` / `()` | README says named users log in with SSH keys: list them in `SSH_KEYS_KEEP` |
@@ -95,6 +102,12 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
 | `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a game |
 | `CUPS_BROWSING` | `""` | README says CUPS must not advertise printers (`"no"`) or printer sharing must stay on (`"yes"`) |
+| `CUPS_SERVER_ALIAS` / `CUPS_PRESERVE_JOB_FILES` | `""` / `""` | README says CUPS answers only to its own name (`"no"`) / gives PreserveJobFiles (e.g. `"No"`) |
+| `SAMBA_ENCRYPT` / `SAMBA_SIGNING` | `""` | README gives "smb encrypt" (e.g. `"required"`) / "server signing" (e.g. `"mandatory"`) |
+| `SAMBA_USERSHARES` | `""` | README says users may not create shares of their own (`"no"`) |
+| `SAMBA_VALID_USERS` | `()` | README names who may use a share: `("share=@group")` |
+| `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
+| `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 
@@ -122,6 +135,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `DNSMASQ_FIX` | `"yes"` | the README needs dnsmasq to run a script or answer a name with an outside address |
+| `DNSMASQ_TFTP_ROOT` | `""` | the README names the folder dnsmasq serves TFTP from: `"/srv/boot"` |
+| `DNSMASQ_SERVERS` | `()` | the README names the upstream DNS servers: `("10.0.0.1")` |
+| `SYSTEM_SHELL_KEEP` | `(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga)` | the README says a service account must keep its login shell |
 | `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
 | `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |
 | `FW_ALLOW` | `()` | README needs a port no required service explains |
@@ -141,6 +158,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |
 | `FTP_MODE` / `FTP_ROOT` | `""` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `PERIODIC_FIX`, `FREEBSD_UPDATE`, `PKG_UPGRADE`, `PKG_AUDIT` | `"yes"` | README forbids upgrading (e.g. a pinned application version) |
+| `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
+| `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
+| `INETD_FLAGS` | `()` | README gives a kept inetd service's exact options: `("ftp=-l -l -h")` |
 
 ## Output
 

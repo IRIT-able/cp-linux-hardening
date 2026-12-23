@@ -1,4 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/sh
+# FreeBSD keeps bash, sudo and python3 in /usr/local/bin, which a short PATH (PATH=/usr/bin:/bin) lacks: the next
+# two lines are plain sh, so the script still starts there, and then go on in bash.
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH; export PATH
+{ [ -n "${BASH_VERSION:-}" ] && ! shopt -oq posix; } 2>/dev/null || exec bash "$0" "$@"
 # freebsd/full-audit.sh - READ-ONLY, thorough audit of a FreeBSD 14/15 CyberPatriot-style image. Changes nothing.
 # Takes 10-20 minutes: it reads every file on the local (ufs/zfs) filesystems once, checks package checksums, reads
 # every log including the rotated and compressed ones, and compares /etc and the base directories with the stock

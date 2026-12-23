@@ -32,6 +32,26 @@ for G in /etc/gdm3/custom.conf /etc/gdm3/daemon.conf; do   # Ubuntu uses custom.
     else report "GDM auto-login is on for '$al' in $G. CyberPatriot images log you in automatically on purpose - do not change this unless the README says so"; fi
   else ok "GDM auto-login is off in $G"; fi
 done
+# Text consoles: a getty unit or drop-in whose ExecStart passes --autologin USER (or -a USER) to agetty logs USER in
+# with no password on that console. Root, or any account but the README's own, loses the option (the console still
+# starts as before); systemd reads the change at the next daemon-reload, no running console is restarted.
+getty_al_files() {
+  local f
+  for f in /etc/systemd/system/*getty*.service /etc/systemd/system/*getty*.service.d/*.conf /run/systemd/system/*getty*.service.d/*.conf; do
+    [[ -f $f ]] && grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=.*[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+' "$f" && echo "$f"
+  done
+}
+getty_al_user() { grep -Eo '[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+' "$1" | head -1 | sed -E 's/^[[:space:]]*(--autologin|-a)([[:space:]]+|=)//'; }
+getty_al_fix() { # file
+  safe_sed "$1" true '/^[[:space:]]*ExecStart[[:space:]]*=/s/[[:space:]](--autologin|-a)([[:space:]]+|=)[^[:space:]]+//g' && systemctl daemon-reload 2>/dev/null; return 0
+}
+while IFS= read -r f; do
+  [[ -n $f ]] || continue
+  al=$(getty_al_user "$f")
+  if [[ $al == root ]] || autologin_other "$al"; then
+    fix "$f: console auto-login for '$al' removed (agetty --autologin; only the README's own account may log in on its own; AUTOLOGIN_OTHERS_FIX)" getty_al_fix "$f"
+  else report "console auto-login for '$al' in $f (the README's own account: left alone unless the README says otherwise)"; fi
+done < <(getty_al_files)
 # GDM (Debian keeps it in daemon.conf, Ubuntu in custom.conf): no root at the greeter, no XDMCP. The pam_succeed_if
 # line in every gdm-* PAM file refuses root even if a greeter setting is missed. All three scored on a State-round
 # Debian image. Only applied while GDM is the display manager.
@@ -157,6 +177,26 @@ else
   if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"
   else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
+
+section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
+# DESKTOP_RECENT_FILES="no" (the README says the PC must not keep a list of recently used files): remember-recent-files
+# false, locked in the system dconf database like the screen lock, so a user's own value cannot turn it back on.
+RF_KEYS=(/org/gnome/desktop/privacy/remember-recent-files /org/cinnamon/desktop/privacy/remember-recent-files)
+recent_files_off() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/privacy]' 'remember-recent-files=false' '' \
+    '[org/cinnamon/desktop/privacy]' 'remember-recent-files=false' >/etc/dconf/db/local.d/00-cp-recent-files
+  printf '%s\n' "${RF_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-files
+  dconf update
+}
+if [[ ${DESKTOP_RECENT_FILES,,} != no ]]; then info "recently used files list left as it is (set DESKTOP_RECENT_FILES=\"no\" when the README says the PC must not keep one)"
+elif ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-recent-files ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
+     cmp -s <(printf '%s\n' "${RF_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-files; then ok "recently used files list is off and locked for every user (system dconf)"
+else fix "recently used files list off for every user: remember-recent-files=false, locked in a system dconf db (dconf update)" recent_files_off; fi
 
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
@@ -598,14 +638,57 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous|create mask|create mode|directory mask|directory mode)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
   # SAMBA_FIX: SMB1 (NT1/LANMAN/CORE) off; "map to guest = never" when no share keeps guests; shares not named in SAMBA_GUEST_SHARES (a README drop box) lose guest
   # access; create/directory masks that let others write lose that bit. testparm checks it; rolled back otherwise.
+  # Also: lines that make smbd run a program from no package (root preexec, preexec, postexec, exec, username map
+  # script, ...) are commented out; "wide links = yes" -> no; LanMan and NTLMv1 passwords off; with no guest share,
+  # "restrict anonymous = 2" in [global]; "server signing" as SAMBA_SIGNING says (the README's value, "" leaves it).
+  # Always: "null passwords = no", "allow insecure wide links = no", "admin users" lines in shares commented out
+  # (SAMBA_ADMIN_USERS_KEEP=yes keeps them). From the README: SAMBA_ENCRYPT ("smb encrypt", e.g. required),
+  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users).
+  smb_bad_progs() { # programs named on smbd exec lines that no package installed, one per line
+    awk 'BEGIN{IGNORECASE=1} /^[ \t]*[#;]/ {next}
+         { k = tolower($0); sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k) }
+         k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/ {
+           v = $0; sub(/^[^=]*=[ \t]*/, "", v); if (match(v, /\/[^ \t;"\047%]+/)) print substr(v, RSTART, RLENGTH) }' "$1" |
+    while IFS= read -r p; do [[ -e $p ]] || continue; is_pkg_file "$p" && continue; echo "$p"; done
+  }
+  # smb_is_dc FILE: true when smbd is a domain controller ("server role" ... domain controller, or
+  # "domain logons = yes"). Domain members and clients then look users and groups up anonymously, so
+  # "restrict anonymous = 2" would break logons (smb.conf(5)): it is only reported there.
+  smb_is_dc() {
+    grep -qiE '^[[:space:]]*(server role[[:space:]]*=.*domain controller|domain logons[[:space:]]*=[[:space:]]*(yes|true|1)[[:space:]]*$)' "$1"
+  }
   smb_fix_stream() { # file "guest shares" -> stdout
-    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " '
+    local bad dc=0; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "; smb_is_dc "$1" && dc=1
+    awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" -v encrypt="${SAMBA_ENCRYPT:-}" \
+        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" '
+      BEGIN { nv = split(vusers, va, "\n"); for (i = 1; i <= nv; i++) { j = index(va[i], "="); if (j) vu[tolower(substr(va[i], 1, j - 1))] = substr(va[i], j + 1) } }
       function low(x) { return tolower(x) }
-      /^[ \t]*\[/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
+      function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra && !dc) print "   restrict anonymous = 2"
+                                                               if (signing != "" && !seen_sg) print "   server signing = " signing
+                                                               if (encrypt != "" && !seen_en) print "   smb encrypt = " encrypt
+                                                               if (!seen_np) print "   null passwords = no"
+                                                               if (low(ushares) == "no" && !seen_us) print "   usershare max shares = 0"
+                                                               done_g = 1 } }
+      function sec_end() { global_end(); if (s != "" && s != "global" && (s in vu) && !seen_vu) print "   valid users = " vu[s]; seen_vu = 0 }
+      /^[ \t]*\[/ { sec_end(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); s = low(sec); print; next }
       /^[ \t]*[#;]/ || !/=/ { print; next }
       { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); k = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
         ind = $0; sub(/[^ \t].*$/, "", ind)
         if (s == "global" && k == "server min protocol" && v ~ /^(NT1|LANMAN1|LANMAN2|CORE|COREPLUS)$/) { print ind "server min protocol = SMB2"; next }
+        gsub(/[ \t]+/, " ", k)
+        if (k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/) {
+          p = v; if (match(p, /\/[^ \t;"\047%]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { print "# disabled by cp scripts (program from no package): " $0; next } }
+        if (k == "wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "wide links = no"; next }
+        if (k == "allow insecure wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "allow insecure wide links = no"; next }
+        if (s == "global" && k == "null passwords") { seen_np = 1; if (low(v) ~ /^(yes|true|1)$/) { print ind "null passwords = no"; next } }
+        if (s == "global" && (k == "smb encrypt" || k == "server smb encrypt")) { seen_en = 1; if (encrypt != "" && low(v) != low(encrypt)) { print ind k " = " encrypt; next } }
+        if (s == "global" && k == "usershare max shares") { seen_us = 1; if (low(ushares) == "no" && v + 0 != 0) { print ind "usershare max shares = 0"; next } }
+        if (s != "global" && k == "admin users" && low(keepadm) != "yes") { print "# disabled by cp scripts (admin users act as root on the share): " $0; next }
+        if (s != "global" && k == "valid users" && (s in vu)) { seen_vu = 1; if (v != vu[s]) { print ind "valid users = " vu[s]; next } }
+        if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
+        if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
+        if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && !dc && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
+        if (s == "global" && k == "server signing") { seen_sg = 1; if (signing != "" && low(v) != low(signing)) { print ind "server signing = " signing; next } }
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
         if (s == "global" && k == "map to guest" && low(v) != "never" && keep == "  ") { print ind "map to guest = never"; next }
@@ -614,13 +697,14 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if (s != "global" && s != "homes" && s != "printers" && s != "print$" && index(keep, " " sec " ") == 0 && (k == "guest ok" || k == "public") && low(v) ~ /^(yes|true|1)$/) { print ind k " = no"; next }
         if ((k == "create mask" || k == "create mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0664"; next }
         if ((k == "directory mask" || k == "directory mode") && v ~ /^0?[0-7][0-7][2367]$/) { print ind k " = 0775"; next }
-        print }' "$1"
+        print }
+      END { sec_end() }' "$1"
   }
   smb_fix() {
     local t; t=$(mktemp) || return 1
     smb_fix_stream "$F" >"$t" || { rm -f "$t"; return 1; }
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb.conf; left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"
+    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"; chmod go-w "$F"
     systemctl reload smbd 2>/dev/null || systemctl restart smbd
   }
   ch=$(diff <(smb_fix_stream "$F") "$F" | grep -c '^<')
@@ -630,7 +714,132 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
     if [[ ${SAMBA_FIX,,} == no ]]; then report "samba: $ch line(s) would change (SAMBA_FIX=no)"
     else fix "samba: $ch line(s): SMB1 off, guest access off except ${SAMBA_GUEST_SHARES[*]:-none}, masks without others-write; testparm-checked" smb_fix; fi
   fi
+  if smb_is_dc "$F" && (( ${#SAMBA_GUEST_SHARES[@]} == 0 )); then
+    report "samba is a domain controller: \"restrict anonymous = 2\" left as it is (members look users up anonymously) - set it by hand if the README asks"
+  fi
+  m=$(stat -c %a "$F"); (( 8#$m & 8#022 )) && fix "chmod go-w $F (was $m)" chmod go-w "$F"
   (( ${#SAMBA_GUEST_SHARES[@]} )) || report "samba: SAMBA_GUEST_SHARES is empty: guest access is turned off on every share - list the README's public drop box there if it has one"
+fi
+
+section "rsync daemon (RSYNC_HARDEN)"
+# rsyncd.conf: a module that offers / or a system folder (not in RSYNC_MODULES_KEEP) is commented out whole;
+# pre-xfer/post-xfer/early exec lines that run a program from no package are commented out; no module runs as root
+# (uid/gid = root becomes the owner/group of the module's path, nobody/nogroup when that is root); use chroot,
+# strict modes and transfer logging are yes in every module; RSYNC_HOSTS_ALLOW (the README's network) sets
+# "hosts allow" in every module. The secrets files become 600 root, the config not writable by others. The daemon is
+# restarted and rolled back if it does not come back. See rsyncd.conf(5): uid root, no chroot and no host list let
+# any client read or write the module's folder as root.
+RSYNCD=""; for f in /etc/rsyncd.conf /etc/rsync/rsyncd.conf; do [[ -f $f ]] && { RSYNCD=$f; break; }; done
+if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
+  rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }
+  rsync_stream() { # conf -> stdout
+    local bad="" p
+    while read -r p; do rsync_prog_bad "$p" && bad+=" $p"; done < <(grep -Ei '^[[:space:]]*(pre-xfer|post-xfer|early) exec[[:space:]]*=' "$1" | grep -oE '/[^[:space:]"'"'"';]+')
+    local owners="" sec path
+    while IFS=$'\t' read -r sec path; do
+      [[ -d $path ]] && owners+="$sec=$(stat -c %U "$path"):$(stat -c %G "$path") "
+    done < <(awk '/^[ \t]*\[/ {s=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",s); next} /^[ \t]*path[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print s "\t" v}' "$1")
+    awk -v bad=" $bad " -v keep=" ${RSYNC_MODULES_KEEP[*]} " -v allow="${RSYNC_HOSTS_ALLOW:-}" -v owners=" $owners " '
+      function low(x) { return tolower(x) }
+      function owner(s, w,  i, j, o) { i = index(owners, " " s "="); if (!i) return ""; o = substr(owners, i + length(s) + 2); j = index(o, " "); o = substr(o, 1, j - 1)
+                                       split(o, a, ":"); return w == "u" ? a[1] : a[2] }
+      function flush(  i, k, need) {
+        if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; return }
+        drop = (path ~ /^\/(etc|root|boot|usr|var|bin|sbin|lib|lib64|proc|sys|dev|home)?\/?$/ && index(keep, " " sec " ") == 0)
+        for (i = 1; i <= n; i++) print (drop && buf[i] !~ /^[ \t]*$/ ? "# disabled by cp scripts (module offers a system folder): " buf[i] : buf[i])
+        if (!drop) {
+          split("use chroot|strict modes|transfer logging", need, "|")
+          for (k = 1; k <= 3; k++) if (!(need[k] in seen)) print "    " need[k] " = yes"
+          if (allow != "" && !("hosts allow" in seen)) print "    hosts allow = " allow
+        }
+        n = 0; delete seen
+      }
+      /^[ \t]*\[/ { flush(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); path = ""; buf[++n] = $0; next }
+      /^[ \t]*[#;]/ || !/=/ { buf[++n] = $0; next }
+      { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k); k = low(k)
+        v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); ind = $0; sub(/[^ \t].*$/, "", ind)
+        if (k == "path") path = v
+        if (k ~ /^(pre-xfer|post-xfer|early) exec$/) { p = v; if (match(p, /\/[^ \t"\047;]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { buf[++n] = "# disabled by cp scripts (program from no package): " $0; next } }
+        if (sec != "") seen[k] = 1
+        if (sec != "" && (k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }
+        if (sec != "" && k == "hosts allow" && allow != "" && v != allow) { buf[++n] = ind "hosts allow = " allow; next }
+        if ((k == "uid" || k == "gid") && low(v) ~ /^(root|0)$/) {
+          o = owner(sec, k == "uid" ? "u" : "g"); if (o == "" || o == "root") o = (k == "uid" ? "nobody" : "nogroup")
+          buf[++n] = ind k " = " o; next }
+        buf[++n] = $0 }
+      END { flush() }' "$1"
+  }
+  rsync_fix() {
+    local t; t=$(mktemp) || return 1
+    rsync_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
+    backup_file "$RSYNCD"; cat "$t" >"$RSYNCD"; rm -f "$t"
+    if systemctl is-active --quiet rsync 2>/dev/null; then
+      systemctl restart rsync 2>/dev/null; sleep 1
+      if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD"; cp -a "$CP_BACKUP$RSYNCD" "$RSYNCD"; systemctl restart rsync; return 1; fi
+    fi
+  }
+  ch=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep -c '^<')
+  if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on"
+  else
+    diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    fix "rsyncd: $ch line(s) in $RSYNCD (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged})" rsync_fix
+    while IFS= read -r mod; do
+      [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
+    done <<<"$rs_dropped"
+  fi
+  m=$(stat -c %a "$RSYNCD"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSYNCD (was $m)" chmod go-w "$RSYNCD"
+  while read -r sf; do
+    [[ -f $sf ]] || continue
+    m=$(stat -c %a "$sf"); [[ $m == 600 || $m == 400 ]] && [[ $(stat -c %U "$sf") == root ]] && continue
+    fix "secrets file $sf: root-owned, mode 600 (was $m, $(stat -c %U "$sf"))" sh -c 'chown root "$1" && chmod 600 "$1"' _ "$sf"
+  done < <(grep -Ei '^[[:space:]]*secrets file[[:space:]]*=' "$RSYNCD" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
+fi
+
+section "TFTP server (TFTP_HARDEN)"
+# tftpd-hpa (/etc/default/tftpd-hpa): TFTP_OPTIONS always has --secure (chroot to the folder); --create/-c and
+# --permissive/-p go unless TFTP_UPLOADS="yes" (a README that lets devices upload); TFTP_USERNAME root becomes tftp;
+# the served folder (TFTP_DIRECTORY) loses group/others write. Restarted and rolled back if it does not come back.
+TF=/etc/default/tftpd-hpa
+if [[ -f $TF && ${TFTP_HARDEN,,} != no ]] && reviewed tftpd-hpa tftpd-hpa; then
+  tf_get() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$/\1/p" "$TF" | tail -1; }
+  tf_opts_new() { # current options -> hardened options
+    local o w out=() sec=0
+    read -ra o <<<"$1"
+    for w in "${o[@]}"; do
+      case $w in
+        --secure|-s) sec=1; out+=("$w") ;;
+        --create|-c|--permissive|-p) [[ ${TFTP_UPLOADS,,} == yes ]] && out+=("$w") ;;
+        -[a-zA-Z]*) # bundled short flags: drop c and p, note s
+          local f=${w#-} k nf=""; for (( k=0; k<${#f}; k++ )); do case ${f:k:1} in s) sec=1; nf+=s ;; c|p) [[ ${TFTP_UPLOADS,,} == yes ]] && nf+=${f:k:1} ;; *) nf+=${f:k:1} ;; esac; done
+          [[ -n $nf ]] && out+=("-$nf") ;;
+        *) out+=("$w") ;;
+      esac
+    done
+    (( sec )) || out=(--secure "${out[@]}")
+    echo "${out[*]}"
+  }
+  tf_set() { # key value
+    if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$TF"; then safe_sed "$TF" true "s|^[[:space:]]*$1[[:space:]]*=.*|$1=\"$2\"|"
+    else backup_file "$TF"; echo "$1=\"$2\"" >>"$TF"; fi
+  }
+  tf_fix() { # options user
+    tf_set TFTP_OPTIONS "$1" && tf_set TFTP_USERNAME "$2" || return 1
+    if systemctl is-active --quiet tftpd-hpa 2>/dev/null; then
+      systemctl restart tftpd-hpa 2>/dev/null; sleep 1
+      if ! systemctl is-active --quiet tftpd-hpa; then echo "tftpd-hpa did not come back; restoring $TF"; cp -a "$CP_BACKUP$TF" "$TF"; systemctl restart tftpd-hpa; return 1; fi
+    fi
+  }
+  opts=$(tf_get TFTP_OPTIONS); user=$(tf_get TFTP_USERNAME); nopts=$(tf_opts_new "$opts"); nuser=$user
+  [[ -z $user || $user == root ]] && { id tftp >/dev/null 2>&1 && nuser=tftp || nuser=nobody; }
+  if [[ $nopts == "$opts" && $nuser == "$user" ]]; then ok "tftpd-hpa: options '$opts', runs as $user"
+  else fix "tftpd-hpa: TFTP_OPTIONS '$opts' -> '$nopts', TFTP_USERNAME '${user:-unset}' -> '$nuser' (TFTP_HARDEN, TFTP_UPLOADS=${TFTP_UPLOADS:-no})" tf_fix "$nopts" "$nuser"; fi
+  dir=$(tf_get TFTP_DIRECTORY)
+  if [[ -d $dir ]]; then
+    m=$(stat -c %a "$dir")
+    if (( 8#$m & 8#022 )) && [[ ${TFTP_UPLOADS,,} != yes ]]; then fix "chmod go-w $dir (was $m; TFTP folder, nobody but its owner writes there)" chmod go-w "$dir"
+    else ok "TFTP folder $dir is mode $m"; fi
+  fi
 fi
 
 section "SNMP agent (snmpd)"
@@ -952,7 +1161,7 @@ if command -v pg_lsclusters >/dev/null && is_protected_service postgresql; then
   fi
 fi
 
-section "LibreOffice macro security (every user)"
+section "LibreOffice macro security and links (every user)"
 # MacroSecurityLevel 0 (Low) runs any macro in a document. 2 (High) runs only signed macros from trusted sources.
 nlo=0
 for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.config/libreoffice/*/user/registrymodifications.xcu; do
@@ -963,6 +1172,16 @@ for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.con
   else fix "$x: LibreOffice MacroSecurityLevel 2 (High; was Low/Medium)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="MacroSecurityLevel"[^>]*><value>)[01](</value>)#\12\2#'; fi
 done
 (( nlo )) || ok "no user has LibreOffice macro security below High"
+# HyperlinksWithCtrlClick false: one click on a link in a document opens it (stock: only with Ctrl held down).
+nlk=0
+for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.config/libreoffice/*/user/registrymodifications.xcu; do
+  [[ -f $x ]] || continue
+  grep -qE 'Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick"[^>]*><value>false</value>' "$x" || continue
+  nlk=$((nlk+1))
+  if [[ ${LIBREOFFICE_FIX:-yes} == no ]]; then report "$x: LibreOffice opens links in documents without Ctrl"
+  else fix "$x: LibreOffice HyperlinksWithCtrlClick true (links open only with Ctrl held down)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick"[^>]*><value>)false(</value>)#\1true\2#'; fi
+done
+(( nlk )) || ok "no user has LibreOffice links that open without Ctrl"
 for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf; do
   [[ -f $F ]] || continue
   is_protected_service mysql || continue
