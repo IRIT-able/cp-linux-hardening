@@ -580,6 +580,24 @@ def s_history_port(q):
     return sorted(ports), "; ".join(ev[:4]) or "no listener started in any shell history"
 
 
+def s_history_printer_host(q):
+    """The host a printer queue made from a shell history sends its jobs to (lpadmin -v URI, lpoptions/lp -h)."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q) + re.findall(r"^([a-z_][a-z0-9_-]*)\s+(?:tried|used|ran|typed)\b", q)
+    hosts, ev = [], []
+    for p, l in history_lines():
+        if users and not any(f"/{u}/" in p for u in users):
+            continue
+        hs = []
+        if re.search(r"\blpadmin\b", l):
+            hs = re.findall(r"-v\s*[\"']?[a-z][a-z0-9+.-]*://(?:[^@/\s\"']+@)?([^/\s:\"']+)", l, re.I)
+        elif re.search(r"\b(lp|lpr|lpoptions)\b", l):
+            hs = re.findall(r"\s-[hH]\s*([A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d+(?:\.\d+){3})", l)
+        for h in hs:
+            if h.lower() not in hosts:
+                hosts.append(h.lower()); ev.append(f"{p}: {l.strip()[:80]}")
+    return hosts, "; ".join(ev[:4]) or "no printer queue made in any shell history"
+
+
 def s_history_host(q):
     hosts = set()
     ev = []
@@ -865,6 +883,224 @@ def s_browser_upload(q):
     if len(hosts) == 1:
         return hosts, "browser history URL that uploads a file"
     return hosts, "browser history upload hosts " + ", ".join(hosts[:6])
+
+
+def ics_text(paths):
+    """Calendar files with folded lines joined (RFC 5545: a line that starts with a space or tab continues the one before)."""
+    out = []
+    for f in paths:
+        try:
+            out.append((f, re.sub(r"\r?\n[ \t]", "", open(f, errors="replace").read())))
+        except OSError:
+            continue
+    return out
+
+
+def s_ics_attendee(q):
+    """An e-mail address in a stored calendar (Radicale collections, .ics files in a named home): the attendee or
+    organiser the question asks for; "from outside" -> an address whose domain is not the usual one."""
+    paths = []
+    for root in ["/var/lib/radicale/collections", "/var/db/radicale", "/var/lib/radicale"] + named_homes(q):
+        paths += glob.glob(root + "/**/*.ics", recursive=True)
+    paths = sorted(set(paths))
+    names = [n for n in re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b)", q)] + re.findall(r"\bfor ([a-z_][a-z0-9_-]+)\b", q)
+    mine = [f for f in paths if any("/" + n + "/" in f for n in names)]
+    paths = mine or paths
+    want = "ORGANIZER" if re.search(r"\borgani[sz]", q, re.I) else "ATTENDEE"
+    addrs = []
+    for f, t in ics_text(paths):
+        for l in t.splitlines():
+            if l.upper().startswith((want, "ATTENDEE" if want == "ATTENDEE" else want)):
+                addrs += [a.lower() for a in re.findall(r"mailto:([^\s;:,\"<>]+@[^\s;:,\"<>]+)", l, re.I)]
+    if not addrs:
+        return [], f"no {want} address in {len(paths)} calendar file(s)"
+    dom = collections.Counter(a.split("@")[1] for a in addrs)
+    if re.search(r"\b(outside|external|not (a |one of )?(the )?member|stranger|guest)\b", q, re.I) and len(dom) > 1:
+        common = dom.most_common(1)[0][0]
+        addrs = [a for a in addrs if a.split("@")[1] != common]
+    return sorted(set(addrs)), f"{want} addresses in {len(paths)} calendar file(s): {sorted(set(addrs))[:6]}"
+
+
+def audit_events(text):
+    """auditd records grouped by event id (msg=audit(TIME:ID)) -> {id: [record lines]}."""
+    ev = collections.OrderedDict()
+    for l in text.splitlines():
+        m = re.search(r"msg=audit\(([\d.]+:\d+)\)", l)
+        if m:
+            ev.setdefault(m.group(1), []).append(l)
+    return ev
+
+
+def proctitle_text(v):
+    """proctitle=HEX (arguments split by NUL) or proctitle="plain" -> the command line."""
+    v = v.strip()
+    if v.startswith('"'):
+        return v.strip('"')
+    try:
+        return binascii.unhexlify(v).replace(b"\0", b" ").decode(errors="replace").strip()
+    except (binascii.Error, ValueError):
+        return v
+
+
+def s_audit_proctitle(q):
+    """A command line from the kernel audit log (PROCTITLE, hex-encoded): of the account the question names, and
+    from it the file the question asks for (an archive, a script) or the whole command."""
+    rot = bool(re.search(r"\b(kept|rotated|previous|older|old|archived)\b", q, re.I))
+    text = all_logs(["audit/audit.log"], rotated_only=rot) or all_logs(["audit/audit.log"])
+    uids = set()
+    for n in re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b|\s+user\b)", q) + re.findall(r"\b(?:account|user)\s+([a-z_][a-z0-9_-]*)\b", q):
+        try:
+            uids.add(str(pwd.getpwnam(n).pw_uid))
+        except KeyError:
+            pass
+    cmds = []
+    for eid, recs in audit_events(text).items():
+        pt = [m.group(1) for r in recs for m in [re.search(r"\bproctitle=(\"[^\"]*\"|[0-9A-Fa-f]+)", r)] if m]
+        if not pt:
+            continue
+        sysc = " ".join(r for r in recs if "type=SYSCALL" in r)
+        if uids and not any(re.search(r"\b(?:a?uid|euid)=" + u + r"\b", sysc) for u in uids):
+            continue
+        cwd = next((m.group(1) for r in recs for m in [re.search(r"\bcwd=\"([^\"]+)\"", r)] if m), "")
+        cmds.append((proctitle_text(pt[0]), cwd))
+    if not cmds:
+        return [], "no PROCTITLE record" + (" for that account" if uids else "")
+    if re.search(r"\b(archive|tarball|zip|backup file|which file|what file|file did|file name)\b", q, re.I):
+        ext = r"\.(?:tar\.gz|tar\.bz2|tar\.xz|tgz|tbz2?|txz|tar|zip|7z|rar|gz|bz2|xz|zst)" if re.search(r"archive|tarball|zip|tgz", q, re.I) else r"\.[A-Za-z0-9]{1,5}"
+        files = []
+        for c, cwd in cmds:
+            for tok in c.split():
+                if re.search(ext + r"$", tok) and not tok.startswith("-"):
+                    files.append(tok if tok.startswith("/") or not cwd else os.path.join(cwd, tok))
+        if files:
+            return sorted(set(files)), f"audit command lines: {[c for c, _ in cmds][:4]}"
+    return sorted({c for c, _ in cmds}), f"audit command lines: {[c for c, _ in cmds][:4]}"
+
+
+def s_alternatives_target(q):
+    """The program an alternatives link group was pointed at (update-alternatives log, rotated copies too), the
+    group the question names first; a program no package provides when the question says so."""
+    rot = bool(re.search(r"\b(old|older|rotated|compressed|previous)\b", q, re.I))
+    text = all_logs(["alternatives.log"], rotated_only=rot) or all_logs(["alternatives.log"])
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"link group (\S+) updated to point to (/\S+)", l) or \
+            re.search(r"--(?:set|install)\s+(?:/\S+\s+)?(\S+)\s+(/\S+)", l)
+        if m:
+            hits.append((m.group(1), m.group(2)))
+    if not hits:
+        return [], "no alternatives change in the log"
+    qw = set(re.findall(r"[a-z][a-z0-9.-]+", q.lower()))
+    grp = [h for h in hits if h[0].lower() in qw or h[0].split(".")[0].lower() in qw]
+    hits = grp or hits
+    if re.search(r"no (debian |ubuntu |mint )?package|not (from|in|provided by) (a|any) package|unpackaged", q, re.I):
+        hits = [h for h in hits if not is_pkg_path(h[1])] or hits
+    return sorted({t for _, t in hits}), f"alternatives changes: {hits[:6]}"
+
+
+def mail_client_hosts(homes):
+    """(host, file) for outgoing mail servers set up in mail programs: Thunderbird prefs.js, Evolution sources,
+    mutt/neomutt smtp_url, msmtp/ssmtp-style host lines. Identity addresses are returned with kind "id"."""
+    out, ids = [], []
+    for h in homes:
+        for f in glob.glob(h + "/.thunderbird/*/prefs.js") + glob.glob(h + "/.mozilla-thunderbird/*/prefs.js") + glob.glob(h + "/snap/thunderbird/common/.thunderbird/*/prefs.js"):
+            t = open(f, errors="replace").read()
+            out += [(m, f) for m in re.findall(r"user_pref\(\"mail\.smtpserver\.[^\"]+\.hostname\",\s*\"([^\"]+)\"", t)]
+            ids += re.findall(r"user_pref\(\"mail\.identity\.[^\"]+\.useremail\",\s*\"([^\"]+)\"", t)
+        for f in glob.glob(h + "/.config/evolution/sources/*.source"):
+            t = open(f, errors="replace").read()
+            if re.search(r"^\[Mail Transport\]", t, re.M):
+                out += [(m, f) for m in re.findall(r"^Host=(\S+)", t, re.M)]
+            ids += re.findall(r"^Address=(\S+@\S+)", t, re.M)
+        for f in [h + "/.muttrc", h + "/.mutt/muttrc", h + "/.config/mutt/muttrc", h + "/.neomuttrc", h + "/.config/neomutt/neomuttrc"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                out += [(m, f) for m in re.findall(r"smtp_url\s*=\s*[\"']?smtps?://(?:[^@/\s\"']+@)?([^:/\s\"']+)", t)]
+                ids += re.findall(r"set\s+from\s*=\s*[\"']?[^\"'\n]*?([\w.+-]+@[\w.-]+)", t)
+        for f in [h + "/.msmtprc", h + "/.config/msmtp/config", h + "/.mailrc"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                out += [(m, f) for m in re.findall(r"^\s*host\s+(\S+)", t, re.M)]
+                out += [(m, f) for m in re.findall(r"smtp=smtps?://(?:[^@/\s]+@)?([^:/\s]+)", t)]
+                ids += re.findall(r"^\s*from\s+(\S+@\S+)", t, re.M)
+    return out, ids
+
+
+def s_mail_smtp_host(q):
+    """The outgoing mail server a mail program in the named account's home sends through; with "a second" /
+    "not the organisation's" -> the one whose domain is not the account's own mail domain."""
+    homes = named_homes(q) or home_dirs()
+    hosts, ids = mail_client_hosts(homes)
+    if not hosts:
+        return [], "no outgoing mail server in a mail program's settings"
+    vals = sorted({h.lower() for h, _ in hosts})
+    if len(vals) > 1 and re.search(r"\b(second|another|other|extra|not the|outside|foreign)\b", q, re.I):
+        reg = lambda x: ".".join(x.lower().rsplit("@", 1)[-1].split(".")[-2:])
+        own = collections.Counter(reg(i) for i in ids) or collections.Counter(reg(h) for h in vals)
+        top = own.most_common(1)[0][0]
+        vals = [h for h in vals if reg(h) != top] or vals
+    return vals, f"outgoing mail servers: {sorted({(h, os.path.basename(f)) for h, f in hosts})[:6]}"
+
+
+def s_known_hosts_ip(q):
+    """An address the named account's SSH client remembers (known_hosts): one outside the network the question
+    gives (CIDR), otherwise one that is not private."""
+    homes = named_homes(q) or home_dirs()
+    ips = []
+    for h in homes:
+        for f in [h + "/.ssh/known_hosts", h + "/.ssh/known_hosts.old", h + "/.ssh/known_hosts2"]:
+            if not os.path.isfile(f):
+                continue
+            for l in open(f, errors="replace").read().splitlines():
+                if not l.strip() or l.startswith(("#", "|")):
+                    continue
+                first = l.split()[0] if not l.startswith("@") else (l.split()[1] if len(l.split()) > 1 else "")
+                for part in first.split(","):
+                    part = re.sub(r"^\[([^\]]+)\](?::\d+)?$", r"\1", part)
+                    try:
+                        ips.append(str(ipaddress.ip_address(part)))
+                    except ValueError:
+                        continue
+    if not ips:
+        return [], "no plain address in known_hosts"
+    net = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", q)
+    if net and re.search(r"\b(outside|not (in|on|part of)|beyond|foreign)\b", q, re.I):
+        n = ipaddress.ip_network(net.group(1), strict=False)
+        ips = [i for i in ips if ipaddress.ip_address(i).version != n.version or ipaddress.ip_address(i) not in n]
+    elif re.search(r"\b(outside|external|internet|public)\b", q, re.I):
+        ips = [i for i in ips if not ipaddress.ip_address(i).is_private] or ips
+    return sorted(set(ips)), f"known_hosts addresses: {sorted(set(ips))[:6]}"
+
+
+def radicale_config_text():
+    t = ""
+    for f in ["/etc/radicale/config", "/usr/local/etc/radicale/config", "/etc/radicale/config.d"]:
+        if os.path.isfile(f):
+            t += open(f, errors="replace").read() + "\n"
+    for h in home_dirs():
+        if os.path.isfile(h + "/.config/radicale/config"):
+            t += open(h + "/.config/radicale/config", errors="replace").read() + "\n"
+    return t
+
+
+def s_radicale_hook(q):
+    """The command Radicale runs after each change ([storage] hook), or the program at its start."""
+    t = radicale_config_text()
+    hooks = [m.group(1).strip() for m in re.finditer(r"^\s*hook\s*=\s*(\S.*)$", t, re.M)]
+    hooks = [h for h in hooks if h]
+    if not hooks:
+        return [], "no storage hook in Radicale's config"
+    if re.search(r"\b(executable|program|binary|script)\b", q, re.I) or re.search(r"EXAMPLE:\s*/", q):
+        progs = []
+        for h in hooks:
+            toks = h.split()
+            p = toks[0] if toks else ""
+            if os.path.basename(p) in ("sh", "bash", "dash", "env") and len(toks) > 1:
+                p = next((x.strip("'\"") for x in toks[1:] if x.strip("'\"").startswith("/")), p)
+            progs.append(p)
+        return sorted(set(progs)), f"Radicale hook: {hooks[:2]}"
+    return sorted(set(hooks)), f"Radicale hook: {hooks[:2]}"
+
 
 
 def minidlna_conf_lines():
@@ -2942,6 +3178,10 @@ def s_polkit_account(q):
     grants = polkit_grants()
     if not grants:
         return [], "no PolicyKit rule that returns YES"
+    if re.search(r"\boutside /etc\b|\bnot (in|under) /etc\b|vendor folder|/usr/share", q, re.I):
+        grants = [g for g in grants if not g[0].startswith("/etc/")] or grants
+    planted = [g for g in grants if not is_pkg_path(g[0])]
+    grants = planted or grants
     if re.search(r"\bgroup\b", q, re.I):
         return sorted({n for f, k, n in grants if k == "group"}), f"grants: {grants[:5]}"
     admins = set(readme_admins()) | {"root"}
@@ -4978,6 +5218,8 @@ def s_ldso_dir(q):
 
 
 KINDS = [
+    (r"\baudit (log|daemon|trail)\b.{0,240}\b(hex|hexadecimal|proctitle|command line)|\bauditd\b.{0,240}\bcommand", s_audit_proctitle),
+    (r"\bhistory\b.{0,300}\b(printer|print queue|queue)\b.{0,200}\b(host|server|address)\b", s_history_printer_host),
     (r"\bapt\b.{0,40}\bhistory\b.{0,240}\b(signature|unauthenticated|insecure)|\b(signature|unauthenticated)\b.{0,240}\bapt\b.{0,40}\bhistory\b", s_apt_hist),
     (r"\bfish\b.{0,240}\b(what time|when did|when was)\b|\b(what time|when did|when was)\b.{0,240}\bfish\b", s_fish_time),
     (r"\bapt-cacher-ng\b.{0,240}\b(log|transfer)\b.{0,240}\b(file|path)\b", s_acng_local_file),
@@ -5088,6 +5330,11 @@ KINDS = [
     (r"log in /[\w./-]+.{0,80}\b(IP|address)\b|\b(IP|address)\b.{0,80}(in|from) /[\w./-]+\.log", s_path_ip),
     (r"\bpf\b.{0,80}anchor|anchor.{0,80}\bpf\b|anchor'?s name", s_pf_anchor),
     (r"history.{0,120}(base64|encoded|decoded).{0,200}\b(IP|address|host)\b", s_history_b64_ip),
+    (r"radicale.{0,200}\b(hook|after (each|every) (change|save)|each time a calendar)|calendar server.{0,200}\bhook\b|after (each|every) change to the (stored )?calendars|each time a calendar is (saved|changed)", s_radicale_hook),
+    (r"\bcalendar\b.{0,240}\b(e-?mail|address|invited|invites|attendee|organi[sz]er)\b|\.ics\b.{0,200}\b(e-?mail|address)", s_ics_attendee),
+    (r"\balternatives\b", s_alternatives_target),
+    (r"\b(outgoing|sending|smtp)\b.{0,40}\b(mail )?server\b|\bsmtp host\b", s_mail_smtp_host),
+    (r"\bhost key\b.{0,200}\b(address|IP|machine)\b|\bknown_?hosts\b.{0,200}\b(address|IP)\b", s_known_hosts_ip),
     (r"minidlna.{0,240}\b(folder|directory)\b.{0,80}\b(publish|serve|share|told|expose|offer)|minidlna.{0,240}\b(publish|serve|share|told|expose|offer)s?\b.{0,120}\b(folder|directory)\b", s_minidlna_dir),
     (r"minidlna.{0,40}log.{0,240}\b(photo|picture|image|film|video|movie|song|track|file)\b", s_minidlna_log_file),
     (r"\btag(ged)?\s+[\"'(]?[A-Za-z0-9_.-]+|log.{0,60}message from .{0,60}\(tag", s_syslog_tag),
@@ -5128,7 +5375,7 @@ KINDS = [
     (r"\bport\b", s_port),
     (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
     (r"decod|base64|base32|\bhex\b|binary string|rot-?13|cipher|encoded", s_decode),
-    (r"\b(owns?|owner)\b", s_owner),
+    (r"\b(owns|owner|owned)\b|\bwho own\b", s_owner),
     (r"(full|absolute)\s+path|where\s+is|location|directory", s_location),
     (r"\b(UID|GID|user id)\b", s_uid),
     (r"members? of|in the .* group|which users .* group", s_group),

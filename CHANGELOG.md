@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: an attendee or organiser address in a stored calendar (folded lines joined; one from outside the usual domain); a hex command line in the kernel audit log of a named account and the archive it made; the program an alternatives group was pointed at; a mail program's second outgoing server; a known_hosts address outside a given network; Radicale's storage hook; a printer queue host from a shell history. A PolicyKit rule no package installed comes first, and "its own" no longer sends a question to the file-owner solver.
 - Forensics: a serial number in a tagged log line; the systemd drop-in that changes a service's account (its file name or the account); an autostart command kept as hex or base64 in one named account's profile (only decoded hosts count); the extra folder MiniDLNA publishes; a file served from a home in MiniDLNA's log (rotated copies too).
 - MiniDLNA (MINIDLNA_FIX, default yes): wide_links=no, user=minidlna instead of root, and with MINIDLNA_MEDIA_DIRS only the README's media folders; restarted, and the old file put back if the service does not come back. minidlna.conf loses others-write.
 - Samba: "magic script" lines are commented out (smbd runs any uploaded file of that name), a [global] guest account of root goes back to nobody, and SAMBA_HOSTS_ALLOW sets "hosts allow" in [global] from the README. testparm still checks the result.

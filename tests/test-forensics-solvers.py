@@ -1662,5 +1662,92 @@ eq("photo from a home in the rotated MiniDLNA log", ("s_minidlna_log_file", ["IM
     "file name. ( EXAMPLE: photo.jpg )"))
 fa.all_logs = real_all_logs
 
+# --- calendars, the audit log, alternatives, mail clients, known_hosts, Radicale's hook, PolicyKit outside /etc
+real_named, real_homes, real_all_logs, real_pkg = fa.named_homes, fa.home_dirs, fa.all_logs, fa.is_pkg_path
+os.makedirs(d + "/cal/collection-root/bertil/practice")
+open(d + "/cal/collection-root/bertil/practice/evt1.ics", "w").write(
+    "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Sectional\r\nORGANIZER:mailto:bertil@larkhill-band.example\r\n"
+    "ATTENDEE;CN=Mo;ROLE=REQ-PARTICIPANT:mailto:mo@larkhill-band.example\r\n"
+    "ATTENDEE;CN=Visitor;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:quentin.vale@north\r\n wick-mail.example\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR\r\n")
+redirect("/var/lib/radicale/collections", d + "/cal")
+fa.named_homes = lambda q: []
+eq("ics attendee from outside, folded line", ("s_ics_attendee", ["quentin.vale@northwick-mail.example"]), solve(
+    "A practice in the band's shared calendar held for bertil has an attendee who is not a member. Lines in the "
+    "calendar file are folded. Which address was asked to come? ( EXAMPLE: someone@example.org )"))
+restore()
+
+uid = str(pwd.getpwnam("nobody").pw_uid)
+cmdhex = b"tar\0czf\0/var/tmp/.cache/rolls.tgz\0/srv/rolls".hex().upper()
+fa.all_logs = lambda names, rotated_only=False: (
+    f"type=SYSCALL msg=audit(1771000000.120:881): arch=c000003e syscall=59 success=yes exit=0 uid=0 auid=0 comm=\"ls\"\n"
+    f"type=PROCTITLE msg=audit(1771000000.120:881): proctitle=6C73002D6C61\n"
+    f"type=SYSCALL msg=audit(1771000300.555:902): arch=c000003e syscall=59 success=yes exit=0 uid={uid} auid={uid} comm=\"tar\"\n"
+    f"type=CWD msg=audit(1771000300.555:902): cwd=\"/srv\"\n"
+    f"type=PROCTITLE msg=audit(1771000300.555:902): proctitle={cmdhex}\n") if any("audit" in n for n in names) else ""
+eq("audit proctitle archive of a named account", ("s_audit_proctitle", ["/var/tmp/.cache/rolls.tgz"]), solve(
+    "The kernel audit log that was kept from last month holds, in hex, the command line of a program the nobody account "
+    "ran. Which archive did it write? ( EXAMPLE: /root/x.tar.gz )"))
+eq("audit proctitle comes before the generic hex note", ("s_audit_proctitle", ["/var/tmp/.cache/rolls.tgz"]), solve(
+    "One command line in the older audit log, by the nobody account, is written as hexadecimal. What tarball did it "
+    "create? ( EXAMPLE: /root/x.tgz )"))
+
+fa.all_logs = lambda names, rotated_only=False: (
+    "update-alternatives 2026-01-20 10:01:02: run with --install /usr/bin/pager pager /usr/bin/less 77\n"
+    "update-alternatives 2026-02-11 23:40:19: run with --set pager /opt/.x/pg\n"
+    "update-alternatives 2026-02-11 23:40:19: link group pager updated to point to /opt/.x/pg\n"
+    "update-alternatives 2026-02-12 08:00:00: link group editor updated to point to /usr/bin/vim.basic\n") \
+    if any("alternatives" in n for n in names) else ""
+fa.is_pkg_path = lambda p: p.startswith("/usr/")
+eq("alternatives target from no package", ("s_alternatives_target", ["/opt/.x/pg"]), solve(
+    "Debian's rotated alternatives log shows the pager being switched to a program that no package installed. Name that "
+    "program. ( EXAMPLE: /usr/bin/more )"))
+fa.all_logs, fa.is_pkg_path = real_all_logs, real_pkg
+
+os.makedirs(d + "/hm2/maren/.thunderbird/x1.default-release")
+open(d + "/hm2/maren/.thunderbird/x1.default-release/prefs.js", "w").write(
+    'user_pref("mail.identity.id1.useremail", "maren@tidewell-rowing.example");\n'
+    'user_pref("mail.smtpserver.smtp1.hostname", "smtp.tidewell-rowing.example");\n'
+    'user_pref("mail.smtpserver.smtp2.hostname", "relay.copperfin-post.example");\n')
+fa.named_homes = lambda q: [d + "/hm2/maren"] if "maren" in q else []
+eq("second outgoing mail server", ("s_mail_smtp_host", ["relay.copperfin-post.example"]), solve(
+    "maren's e-mail program has another outgoing server added that does not belong to the club. Give its host name. "
+    "( EXAMPLE: mail.example.net )"))
+
+os.makedirs(d + "/hm2/tobin/.ssh")
+open(d + "/hm2/tobin/.ssh/known_hosts", "w").write(
+    "10.66.4.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv1\n[10.66.4.20]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv2\n"
+    "fileserver,198.51.100.73 ecdsa-sha2-nistp256 AAAAE2VjZHNh\n")
+fa.named_homes = lambda q: [d + "/hm2/tobin"] if "tobin" in q else []
+eq("known_hosts address outside a network", ("s_known_hosts_ip", ["198.51.100.73"]), solve(
+    "tobin's SSH client has stored the host key of a computer that is not on the office LAN (10.66.4.0/24). Which IP "
+    "address does it have? ( EXAMPLE: 203.0.113.5 )"))
+fa.named_homes, fa.home_dirs = real_named, real_homes
+
+real_hl = fa.history_lines
+fa.history_lines = lambda: [(d + "/hm2/rhian/.local/share/fish/fish_history", "- cmd: lpadmin -p backroom -E -v ipp://jobs.saltmarsh-print.example/ipp/print -m everywhere"),
+                            (d + "/hm2/rhian/.local/share/fish/fish_history", "  when: 1771234567"),
+                            (d + "/hm2/other/.bash_history", "lpadmin -p lab -v socket://10.0.0.9:9100")]
+eq("printer queue host from a fish history", ("s_history_printer_host", ["jobs.saltmarsh-print.example"]), solve(
+    "rhian's fish history shows a new print queue being added that hands its pages to an outside machine. Which host "
+    "receives them? ( EXAMPLE: printer.example.net )"))
+fa.history_lines = real_hl
+real_rad = fa.radicale_config_text
+fa.radicale_config_text = lambda: "[server]\nhosts = 0.0.0.0:5232\n[storage]\nfilesystem_folder = /var/lib/radicale/collections\nhook = /usr/local/sbin/.calpush %(user)s\n"
+eq("Radicale storage hook program", ("s_radicale_hook", ["/usr/local/sbin/.calpush"]), solve(
+    "Each time a calendar is saved, Radicale runs a command of its own choosing. Which executable does that command start? "
+    "( EXAMPLE: /bin/echo )"))
+fa.radicale_config_text = real_rad
+
+real_grants = fa.polkit_grants
+fa.polkit_grants = lambda: [("/usr/share/polkit-1/rules.d/50-stock.rules", "group", "sudo"),
+                            ("/usr/share/polkit-1/rules.d/70-svc.rules", "group", "radiotech"),
+                            ("/etc/polkit-1/rules.d/10-x.rules", "group", "wheel")]
+fa.is_pkg_path = lambda p: p.endswith("50-stock.rules")
+eq("polkit group from a rule outside /etc that no package installed", ("s_polkit_account", ["radiotech"]), solve(
+    "A PolicyKit rule stored outside /etc lets one group control system services with no password. Name the group. "
+    "( EXAMPLE: users )"))
+fa.polkit_grants, fa.is_pkg_path = real_grants, real_pkg
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
