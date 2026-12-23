@@ -452,6 +452,7 @@ is_pkg_file() {
   for c in "${SPELLINGS[@]}"; do [[ -n $c && -n ${_PKG_FILES[$c]:-} ]] && return 0; done
   return 1
 }
+on() { [[ ${!1:-yes} != [Nn][Oo] ]]; }   # option switch: on unless "no" (every module; some define their own)
 pkg_strip_version() { sed -E 's/-[^-]+$//'; }           # "bash-5.2.37" -> "bash"
 pkg_owner() { # prints the owning package name
   local c out
