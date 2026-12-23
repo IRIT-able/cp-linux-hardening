@@ -19,6 +19,8 @@ eq "vim autocmd line disabled" 1 "$(grep -c '^# disabled by cp scripts: autocmd 
 eq "vim plain lines kept" 1 "$(grep -c '^if !exists' /etc/vim/vimrc.local)"
 eq "tmpfiles set-UID line disabled" 1 "$(grep -c '^# disabled by cp scripts (set-UID/set-GID mode): z /usr/bin/nice 4755' /etc/tmpfiles.d/qa-perms.conf)"
 eq "tmpfiles other line kept" 1 "$(grep -c '^d /run/qa 0755' /etc/tmpfiles.d/qa-perms.conf)"
-eq "stock kernel hook untouched" yes "$([[ -e /etc/kernel/postinst.d/initramfs-tools || ! -e /usr/share/initramfs-tools ]] && echo yes || echo no)"
+# The stock hook ships in initramfs-tools; initramfs-tools-core alone (pulled in on Ubuntu) has /usr/share/initramfs-tools
+# but no hook, so ask dpkg whether the hook belongs to an installed package.
+eq "stock kernel hook untouched" yes "$( { ! dpkg -S /etc/kernel/postinst.d/initramfs-tools >/dev/null 2>&1 || [[ -e /etc/kernel/postinst.d/initramfs-tools ]]; } && echo yes || echo no)"
 rm -rf /usr/local/libexec/qa /etc/tmpfiles.d/qa-perms.conf "$W"
 echo "hooks-boot: $pass passed, $fail failed"; (( fail == 0 ))

@@ -36,7 +36,7 @@ RSYNC_MODULES_KEEP=(configs); RSYNC_HOSTS_ALLOW="10.20.0.0/24"
 out=$(rsync_stream "$T/rsyncd.conf")
 has() { grep -qF -- "$2" <<<"$out" && eq "$1" yes yes || eq "$1" "a line '$2'" none; }
 cnt() { grep -cF -- "$2" <<<"$out"; }
-me=$(id -un)
+me=$(id -un); [[ $me == root ]] && me=nobody   # a folder root owns gets nobody (the container runs this as root)
 has "root module gets the path's owner" "    uid = $me"
 has "chroot on" "    use chroot = yes"
 has "strict modes on" "    strict modes = yes"
