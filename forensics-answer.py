@@ -302,6 +302,37 @@ def xattr_values(path):
     return vals
 
 
+STOP_SENT = set("a an the of to for on in at by with from as is was were be been it its this that and or but not "
+                "has have had into onto over under via per after before then than".split())
+
+
+def pick_from_sentence(q, text):
+    """The word or number a question asks for, from one sentence of evidence ("set to 71 percent" -> 71).
+    The preposition the question starts with ("To what", "With what", "From which") is tried first, then "to".
+    An all-digit EXAMPLE in the question asks for a number. None when nothing fits."""
+    qw = set(w.lower() for w in re.findall(r"[A-Za-z0-9.-]+", q))
+    numeric = bool(re.search(r"EXAMPLE:\s*\d+\s*\)?\s*$|\(\s*EXAMPLE:\s*\d+", q, re.I)) or re.search(r"\b(how many|percent|number)\b", q, re.I)
+    m = re.match(r"\W*(to|with|from|by|into|as)\s+(what|which|whom)\b", q, re.I)
+    order = ([m.group(1).lower()] if m else []) + ["to", "with", "into", "as", "by", "from"]
+    seen = set()
+    for prep in order:
+        if prep in seen:
+            continue
+        seen.add(prep)
+        for c in re.findall(r"\b" + prep + r"\s+([A-Za-z0-9][A-Za-z0-9._:/@-]*)", text, re.I):
+            c = c.rstrip(".,;:")
+            if c.lower() in STOP_SENT or c.lower() in qw:
+                continue
+            if numeric and not re.fullmatch(r"-?\d+(\.\d+)?%?", c):
+                continue
+            return c.rstrip("%") if numeric else c
+    return None
+
+
+def wants_full_text(q):
+    return bool(re.search(r"what (does|did) .{0,40}(say|read)|full (text|note|message)|exact (text|words)|what is the (note|message)\b", q, re.I))
+
+
 def s_xattr(q):
     roots = folders_in(q) or ["/srv", "/var/www", "/usr/local/www"] + home_dirs()
     found = []
@@ -316,6 +347,11 @@ def s_xattr(q):
                     if not re.search(r"mime_type|charset|xdg\.origin|quarantine|com\.apple|checksum", n, re.I):
                         found.append((p, n, v))
     vals = sorted({v for _, _, v in found})
+    # A note that is a sentence, and a question that asks for one thing in it: answer that thing, not the sentence.
+    if not wants_full_text(q):
+        picked = sorted({x for x in (pick_from_sentence(q, v) for v in vals if len(v.split()) >= 4) if x})
+        if picked:
+            vals = picked
     return vals, "; ".join(f"{p} {n}={v[:60]}" for p, n, v in found[:6]) or f"no user extended attributes under {roots[:4]}"
 
 
@@ -1123,6 +1159,71 @@ def s_checksum_mismatch(q):
     return bad, "checksum mismatches " + ", ".join(bad[:6])
 
 
+def s_syslog_tag(q):
+    """A system-log message with a given tag (program name): the value the question asks for from it."""
+    m = re.search(r"\btag(?:ged)?\s+[\"'(]?([A-Za-z0-9_.-]+)", q, re.I) or re.search(r"\(([A-Za-z0-9_.-]+)\)\s+about", q)
+    if not m:
+        return [], "no tag named in the question"
+    tag = m.group(1)
+    text = all_logs(["messages", "syslog", "user.log", "daemon.log", "auth.log", "security"]) + journal("-t " + tag)
+    rx = re.compile(r"(?:^|\s)" + re.escape(tag) + r"(?:\[\d+\])?:\s*(.*)$")
+    msgs = [mm.group(1).strip() for l in text.splitlines() for mm in [rx.search(l)] if mm]
+    if not msgs:
+        return [], f"no log line tagged {tag}"
+    if wants_full_text(q):
+        return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
+    vals = sorted({x for x in (pick_from_sentence(q, t) for t in msgs) if x})
+    return vals, f"tagged {tag}: {msgs[:3]}"
+
+
+def s_history_b64_ip(q):
+    """A shell history with an encoded command that was decoded and run: the IP (or host) it sent data to."""
+    users = [u for u in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)]
+    hist = [(p, l) for p, l in history_lines() if not users or any(f"/{u}/" in p + "/" for u in users)]
+    found = []
+    for p, l in hist:
+        for tok in re.findall(r"[A-Za-z0-9+/]{12,}={0,2}", l):
+            for kind, d in decode_candidates(tok):
+                for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", d):
+                    found.append((p, ip, d))
+    want_host = re.search(r"\b(host ?name|domain|server name)\b", q, re.I)
+    if want_host:
+        hosts = sorted({h for p, l in hist for tok in re.findall(r"[A-Za-z0-9+/]{12,}={0,2}", l)
+                        for _, d in decode_candidates(tok) for h in HOST_RE.findall(d) if not IGNORE_HOSTS.search(h)})
+        return hosts, f"hosts in decoded history commands: {hosts[:4]}"
+    ips = sorted({ip for _, ip, _ in found if not ip.startswith("127.")})
+    return ips, "; ".join(f"{p}: {d[:70]}" for p, _, d in found[:4]) or f"no encoded command with an IP in {len(hist)} history line(s)"
+
+
+def s_pf_anchor(q):
+    """pf anchors loaded by pf.conf; when several, the ones whose rules pass traffic in."""
+    conf = "/etc/pf.conf"
+    try:
+        t = open(conf, errors="replace").read()
+    except OSError:
+        return [], "no /etc/pf.conf"
+    t = re.sub(r"#[^\n]*", "", t)
+    names = []
+    for m in re.finditer(r"^\s*(?:nat-|rdr-|binat-)?anchor\s+\"?([^\s\"{]+)\"?|^\s*load\s+anchor\s+\"?([^\s\"]+)\"?", t, re.M):
+        n = m.group(1) or m.group(2)
+        if n and n not in names and not n.endswith("/*"):
+            names.append(n)
+    if len(names) > 1 and re.search(r"opens?|allows?|lets? in|pass", q, re.I):
+        passing = []
+        for n in names:
+            m = re.search(r"load\s+anchor\s+\"?" + re.escape(n) + r"\"?\s+from\s+\"?([^\s\"]+)", t)
+            body = ""
+            for f in ([m.group(1)] if m else []) + [f"/etc/pf.anchors/{n}"]:
+                try:
+                    body += open(f, errors="replace").read()
+                except OSError:
+                    pass
+            if re.search(r"^\s*pass\b.*\bin\b|^\s*pass\b", body, re.M):
+                passing.append(n)
+        names = passing or names
+    return names, f"anchors in {conf}: {names}"
+
+
 KINDS = [
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
@@ -1131,6 +1232,9 @@ KINDS = [
     (r"letter-?rotation|rotation cipher|caesar|rot-?\d+", s_rotation),
     (r"libmap", s_libmap_dir),
     (r"log in /[\w./-]+.{0,80}\b(IP|address)\b|\b(IP|address)\b.{0,80}(in|from) /[\w./-]+\.log", s_path_ip),
+    (r"\bpf\b.{0,80}anchor|anchor.{0,80}\bpf\b|anchor'?s name", s_pf_anchor),
+    (r"history.{0,120}(base64|encoded|decoded).{0,200}\b(IP|address|host)\b", s_history_b64_ip),
+    (r"\btag(ged)?\s+[\"'(]?[A-Za-z0-9_.-]+|log.{0,60}message from .{0,60}\(tag", s_syslog_tag),
     (r"unix timestamp", s_unix_date),
     (r"rsyslog|syslog.{0,80}forward|forward.{0,80}(log|syslog)", s_rsyslog_forward),
     (r"(which|what) (e-?mail )?address|mailbox|e-?mail address|name@", s_folder_email),
