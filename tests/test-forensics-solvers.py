@@ -173,7 +173,7 @@ open(d + "/home/tamsyn/.plan", "w").write(codecs.encode(
     "Note to self: the console code word is spindrift. Change it after the equinox.\n", "rot13"))
 redirect("/home/", d + "/home/")
 eq("rot13 dotfile", ("s_rotation", ["spindrift"]), solve(
-    "tamsyn's .plan file holds a note scrambled with a simple letter-rotation cipher. What is the code word in it?"))
+    "Decode the Caesar-shifted remark in tamsyn's .plan file and report the console code word it gives."))
 restore()
 
 # --- a sentence of evidence: the asked-for word, not the sentence
@@ -222,7 +222,7 @@ open(d + "/etc/pf.anchors/glass-svc", "w").write("pass in quick proto tcp to por
 open(d + "/etc/pf.anchors/quiet", "w").write("block in quick from 192.0.2.0/24\n")
 redirect("/etc/", d + "/etc/")
 eq("pf anchor", ("s_pf_anchor", ["glass-svc"]), solve(
-    "pf loads extra rules from an anchor that opens a port nobody needs. What is the anchor's name?"))
+    "Which named anchor, pulled into pf.conf, lets in traffic to a service that should be closed?"))
 restore()
 
 # --- answer shaped like the EXAMPLE, picked out of a note
@@ -289,7 +289,7 @@ subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-da
                 "-keyout", d + "/k.pem", "-out", d + "/home/osric/Downloads/plugin-ca.pem"], capture_output=True, check=True)
 fa.home_dirs = lambda: ["/root", d + "/home/osric"]
 eq("cert in the user's downloads", ("s_cert", ["Gatekeeper Trust Ltd"]), solve(
-    "osric downloaded a certificate authority file that a 'security plug-in' asked him to trust. Which organization (O=) does its subject name? ( EXAMPLE: Example Ltd )"))
+    "After a browser add-on prompt, osric saved a root CA in Downloads. Report the O= value of that certificate's subject."))
 fa.home_dirs = real_homes
 
 # --- the token after the noun the question names ("Which tank number" -> T7)
@@ -691,7 +691,7 @@ open(d + "/mq/conf.d/10-local.conf", "w").write("listener 1883 127.0.0.1\nallow_
 open(d + "/mq/conf.d/80-copy.conf", "w").write("connection loom-copy\naddress 203.0.113.58:1883\ntopic # out 0\n")
 redirect("/etc/mosquitto", d + "/mq")
 eq("mqtt bridge address", ("s_mqtt_bridge_address", ["203.0.113.58"]), solve(
-    "The broker forwards each message to a broker outside the mill. Give that broker's IP address. ( EXAMPLE: 192.0.2.1 )"))
+    "Mosquitto has a bridge set up to a remote host. What is the host's IP? ( EXAMPLE: 198.51.100.9 )"))
 restore()
 
 print("ok" if not fails else f"{fails} failure(s)")

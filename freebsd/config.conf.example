@@ -151,6 +151,10 @@ MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless
 CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
 CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)
 FIREFOX_POLICY="yes"             # /usr/local/lib/firefox/distribution/policies.json: block pop-ups, no telemetry
+# Firefox saves no site passwords (PasswordManagerEnabled, OfferToSaveLogins false). "yes" when the README lets users keep them.
+FIREFOX_PASSWORD_MANAGER="no"
+# LightDM auto-login for any account other than CURRENT_USER is commented out. "no" only reports it.
+AUTOLOGIN_OTHERS_FIX="yes"
 FTP_MODE=""                      # "anonymous-only" when the README says FTP users log in only as anonymous
 FTP_ROOT="/var/ftp"              # where the README says the FTP files live
 

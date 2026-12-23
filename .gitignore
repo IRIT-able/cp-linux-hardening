@@ -17,3 +17,4 @@ lab/rounds/
 practice-vms.json
 pve.json
 .tokenwise/
+/tests/local.conf

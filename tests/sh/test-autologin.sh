@@ -23,4 +23,10 @@ GSED=$(grep -oE "safe_sed \"\\\$G\" true '[^']+'" "$REPO/110-apps-desktop.sh" | 
 printf '[daemon]\nAutomaticLoginEnable = True\nAutomaticLogin = quill\n' >"$T/custom.conf"
 safe_sed "$T/custom.conf" true "$GSED"
 eq "GDM auto-login off" 1 "$(grep -cx 'AutomaticLoginEnable=false' "$T/custom.conf")"
+# FreeBSD: the stream that comments out a LightDM auto-login (plain sed -E, so BSD sed takes it too)
+eval "$(grep -E '^autologin_off_stream\(\)' "$REPO/freebsd/lib/common.sh")"
+printf '[Seat:*]\n  autologin-user = quill\nautologin-user-timeout=0\n' >"$T/bsd-lightdm.conf"
+out=$(autologin_off_stream "$T/bsd-lightdm.conf")
+eq "FreeBSD autologin-user commented" 1 "$(grep -c '^# disabled by cp scripts:   autologin-user = quill' <<<"$out")"
+eq "FreeBSD timeout kept" 1 "$(grep -cx 'autologin-user-timeout=0' <<<"$out")"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

@@ -162,7 +162,7 @@ Describe 'Get-AutoAnswer: hash and decode questions' {
     It 'still reads the ~user/path form the README uses' {
         (Resolve-QuestionPath 'What is the hash of ~alice/Documents/a.txt ?') | Should -Be (Join-Path "$env:SystemDrive\Users\alice" 'Documents\a.txt')
     }
-    It 'hashes a file in a folder with spaces, a bracket and unicode' {
+    It 'hashes a file in a folder with spaces, a bracket and unicode' -Tag NeedsWindows -Skip:($env:OS -ne 'Windows_NT') {
         $odd = Join-Path $TestDrive ('Pr' + [char]0x00F6 + 'jects [2024]'); New-Item -ItemType Directory $odd | Out-Null
         $f = Join-Path $odd 'a b.txt'; [IO.File]::WriteAllText($f, 'abc')
         Get-AutoAnswer "What is the SHA-256 hash of $f ?" | Should -Be 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
