@@ -142,6 +142,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `TINYPROXY_FIX` | `"yes"` | README wants tinyproxy's settings left alone: `"no"` |
 | `TINYPROXY_ALLOW` | `()` | README gives the networks the proxy serves: `("10.0.0.0/22")` |
 | `TINYPROXY_UPSTREAM_KEEP` | `"no"` | README says the proxy forwards to another proxy: `"yes"` |
+| `ACNG_FIX` | `"yes"` | apt-cacher-ng: PassThroughPattern lines off, LocalDirs keeps only its own documentation, Remap-debrep and backends_debian keep only debian.org mirrors, security.conf 600; restarted, and put back if it does not start |
+| `ACNG_PASSTHROUGH_KEEP` | `"no"` | README lets apt-cacher-ng tunnel connections to other hosts: `"yes"` |
+| `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
 | `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
 | `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
 | `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |

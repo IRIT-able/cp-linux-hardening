@@ -473,6 +473,64 @@ rsyslog_stream() {
 # 563 (no ConnectPort line lets CONNECT reach any port, mail servers included); with TINYPROXY_ALLOW (the README's
 # networks) the Allow lines become exactly those plus 127.0.0.1 and ::1, else an Allow for the whole internet is
 # commented out.
+# apt-cacher-ng (acng.conf and the other *.conf it reads), to stdout:
+#  - PassThroughPattern lines are commented out: they let clients tunnel CONNECT to any host that matches (the
+#    manual's ".*" example opens every host); ACNG_PASSTHROUGH_KEEP="yes" keeps them.
+#  - LocalDirs keeps only apt-cacher-ng's own documentation: any other entry publishes that folder to every client.
+#  - Remap-debrep keeps only backends on debian.org or in ACNG_MIRRORS_KEEP (a "file:" list stays; see
+#    acng_backends_stream).
+acng_host_ok() { # url -> 0 when its host is a Debian mirror or one the README keeps
+  local h k; h=$(sed -E 's#^[a-z]+://([^/@]*@)?([^/:]+).*#\2#' <<<"$1" | tr 'A-Z' 'a-z')
+  [[ $h == debian.org || $h == *.debian.org ]] && return 0
+  for k in "${ACNG_MIRRORS_KEEP[@]}"; do [[ $h == "${k,,}" ]] && return 0; done
+  return 1
+}
+acng_stream() {
+  local l k v out e path name kept
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*([A-Za-z-]+)[[:space:]]*:[[:space:]]*(.*)$ ]]; then
+      k=${BASH_REMATCH[1],,}; v=${BASH_REMATCH[2]}
+      case $k in
+        passthroughpattern)
+          [[ ${ACNG_PASSTHROUGH_KEEP:-no} == [Yy][Ee][Ss] ]] || { printf '# disabled by cp scripts (lets clients tunnel to any matching host): %s\n' "$l"; continue; } ;;
+        localdirs)
+          out=(); kept=0
+          IFS=';' read -ra ents <<<"$v"
+          for e in "${ents[@]}"; do
+            read -r name path _ <<<"$e"
+            [[ -z $name ]] && continue
+            if [[ $path == /usr/share/doc/apt-cacher-ng || $path == /usr/share/doc/apt-cacher-ng/* ]]; then out+=("$name $path"); kept=1; fi
+          done
+          if (( kept )); then l="LocalDirs: $(IFS=';'; sed 's/;/ ; /g' <<<"${out[*]}")"
+          else printf '# disabled by cp scripts (publishes a folder of this machine): %s\n' "$l"; continue; fi ;;
+        remap-debrep)
+          IFS=';' read -ra ents <<<"$v"
+          if (( ${#ents[@]} >= 2 )); then
+            out=()
+            for e in ${ents[1]}; do
+              [[ $e == file:* || $e == \#* ]] && { out+=("$e"); continue; }
+              [[ $e == *://* ]] && ! acng_host_ok "$e" && continue
+              out+=("$e")
+            done
+            [[ ${#out[@]} -eq 0 ]] && out=("file:backends_debian")
+            l="Remap-debrep: ${ents[0]%"${ents[0]##*[![:space:]]}"} ; ${out[*]}"
+            (( ${#ents[@]} > 2 )) && l+=" ;$(IFS=';'; echo "${ents[*]:2}")"
+          fi ;;
+      esac
+    fi
+    printf '%s\n' "$l"
+  done <"$1"
+}
+# backends_debian (one mirror URL a line): a mirror that is not on debian.org or in ACNG_MIRRORS_KEEP is commented out.
+acng_backends_stream() {
+  local l u
+  while IFS= read -r l || [[ -n $l ]]; do
+    u=${l%%#*}; u=${u//[[:space:]]/}
+    if [[ $u == *://* ]] && ! acng_host_ok "$u"; then printf '# disabled by cp scripts (not a Debian mirror): %s\n' "$l"
+    else printf '%s\n' "$l"; fi
+  done <"$1"
+}
+
 tinyproxy_stream() {
   awk -v allow="${TINYPROXY_ALLOW[*]:-}" -v upkeep="${TINYPROXY_UPSTREAM_KEEP:-no}" '
     BEGIN { n = split(allow, A, " "); for (i = 1; i <= n; i++) WANT[A[i]] = 1; if (n) { WANT["127.0.0.1"] = 1; WANT["::1"] = 1 } }

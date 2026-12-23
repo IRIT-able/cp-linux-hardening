@@ -141,6 +141,46 @@ if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
   m=$(stat -c %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
 fi
 
+section "apt-cacher-ng settings (ACNG_FIX)"
+# acng_stream / acng_backends_stream in lib/common.sh have the rules (no tunnels, only its own documentation published,
+# only Debian mirrors upstream). security.conf holds the admin password, so only apt-cacher-ng and root may read it.
+# The service is restarted after the edit; if it does not come back, the old files are put back.
+if [[ -d /etc/apt-cacher-ng ]] && { command -v apt-cacher-ng >/dev/null 2>&1 || [[ -x /usr/sbin/apt-cacher-ng ]]; }; then
+  ac_chg=()
+  for f in /etc/apt-cacher-ng/*.conf; do
+    [[ -f $f && $f != */security.conf ]] || continue
+    cmp -s <(acng_stream "$f") "$f" || { ac_chg+=("$f"); diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(acng_stream "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "apt-cacher-ng $f: ${l#< }"; done; }
+  done
+  acb=/etc/apt-cacher-ng/backends_debian
+  [[ -f $acb ]] && ! cmp -s <(acng_backends_stream "$acb") "$acb" && { ac_chg+=("$acb"); report "apt-cacher-ng: $acb names a mirror outside debian.org (ACNG_MIRRORS_KEEP)"; }
+  ac_fix() {
+    local f bak; bak=$(mktemp -d) || return 1
+    for f in "${ac_chg[@]}"; do
+      cp -a "$f" "$bak/${f//\//_}"
+      if [[ $f == "$acb" ]]; then edit_file_with "$f" acng_backends_stream "$f" || return 1
+      else edit_file_with "$f" acng_stream "$f" || return 1; fi
+    done
+    systemctl try-restart apt-cacher-ng 2>/dev/null || true; sleep 2
+    if systemctl is-enabled apt-cacher-ng >/dev/null 2>&1 && ! systemctl is-active --quiet apt-cacher-ng; then
+      for f in "${ac_chg[@]}"; do cp -a "$bak/${f//\//_}" "$f"; done
+      systemctl restart apt-cacher-ng 2>/dev/null; rm -rf -- "$bak"
+      echo "apt-cacher-ng did not start with the new settings - old files put back"; return 1
+    fi
+    rm -rf -- "$bak"
+  }
+  if (( ${#ac_chg[@]} == 0 )); then ok "apt-cacher-ng: no tunnels, only its own documentation published, Debian mirrors only"
+  elif [[ ${ACNG_FIX:-yes} == [Nn][Oo] ]]; then report "apt-cacher-ng settings left (ACNG_FIX=no)"
+  elif forensics_gate "edit apt-cacher-ng settings"; then fix "apt-cacher-ng settings in ${ac_chg[*]} (restarted; put back if it does not start)" ac_fix; fi
+  acs=/etc/apt-cacher-ng/security.conf
+  if [[ -f $acs ]]; then
+    m=$(stat -c %a "$acs"); o=$(stat -c %U "$acs")
+    if (( 8#$m & 8#077 )) || [[ $o != apt-cacher-ng && $o != root ]]; then
+      fix "security.conf readable only by apt-cacher-ng and root (was $o, mode $m)" sh -c "chown apt-cacher-ng:apt-cacher-ng '$acs' 2>/dev/null || chown root:root '$acs'; chmod 600 '$acs'"
+    else ok "security.conf mode $m owner $o"; fi
+  fi
+  for f in /etc/apt-cacher-ng/*.conf; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#002 )) && fix "chmod o-w $f (was $m)" chmod o-w "$f"; done
+fi
+
 section "rsyslog settings (RSYSLOG_FIX)"
 rsf=(); for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do [[ -f $f ]] && rsf+=("$f"); done
 if (( ${#rsf[@]} )) && command -v rsyslogd >/dev/null; then
