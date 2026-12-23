@@ -6,7 +6,7 @@ BeforeAll {
     . $PSScriptRoot\FakeHost.ps1
 }
 
-Describe 'Prohibited files' {
+Describe 'Prohibited files' -Tag NeedsWindows -Skip:($env:OS -ne 'Windows_NT') {
     BeforeEach {
         . ([scriptblock]::Create($script:Src)); . $PSScriptRoot\FakeHost.ps1
         Initialize-Toolkit; New-FakeHost

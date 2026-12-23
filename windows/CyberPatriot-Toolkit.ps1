@@ -432,6 +432,8 @@ function Set-SecurityOptions {
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Printers\PointAndPrint', 'UpdatePromptSettings', 0, 'Point and Print: warn and elevate when updating drivers'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowDefaultCredentials', 0, 'CredSSP: do not hand default credentials to remote servers'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'NoHeapTerminationOnCorruption', 0, 'File Explorer ends on heap corruption (policy)'),
+        @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'ScanWithAntiVirus', 3, 'Attachments are scanned by the antivirus before they open'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredUI', 'EnumerateAdministrators', 0, 'Elevation prompt does not list administrator accounts (policy)'),
         @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters', 'DisableIPSourceRouting', 2, 'IPv4 source routing off'),
         @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters', 'DisableIPSourceRouting', 2, 'IPv6 source routing off'),
         @('HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters', 'EnableICMPRedirect', 0, 'ICMP redirects ignored'),
@@ -534,6 +536,7 @@ function Set-SecurityOptions {
         @('HKLM:\SOFTWARE\Policies\Google\Chrome', 'SafeBrowsingProtectionLevel', 1, 'Chrome Safe Browsing on'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'DefaultPopupsSetting', 2, 'Edge pop-up blocker on'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'SmartScreenEnabled', 1, 'Edge SmartScreen on'),
+        @('HKLM:\SOFTWARE\Policies\Microsoft\Edge', 'PasswordManagerEnabled', 0, 'Edge does not save passwords'),
         @('HKLM:\SOFTWARE\Policies\Mozilla\Firefox\PopupBlocking', 'Default', 1, 'Firefox pop-up blocker on')
     ) | ForEach-Object { Set-Reg @_ }
 
@@ -716,7 +719,14 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # process creation events without their command line
         @('\\Windows\\CurrentVersion\\Policies\\System\\Audit$', '^ProcessCreationIncludeCmdLine_Enabled$', 'eq', 0, 1),
         # File Explorer keeps running after heap corruption (an exploit can retry)
-        @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoHeapTerminationOnCorruption$', 'ne', 0, 0))
+        @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoHeapTerminationOnCorruption$', 'ne', 0, 0),
+        # elevation prompt lists the administrator accounts; attachments not scanned by the antivirus
+        @('\\Policies\\Microsoft\\Windows\\CredUI$', '^EnumerateAdministrators$', 'ne', 0, 0),
+        @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^ScanWithAntiVirus$', 'ne', 3, 3),
+        # Remote Desktop forced onto the legacy RDP security layer, low encryption, or no password prompt
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^SecurityLayer$', 'eq', 0, 2),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^MinEncryptionLevel$', 'eq', 1, 3),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fPromptForPassword$', 'eq', 0, 1))
     foreach ($e in (Read-PolFile $Path)) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
         if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or ($e.Key -match '(?i)\\Exclusions(\\|$)' -and $e.Name -notmatch 'CyberPatriot|CCSClient|Bluefire'))) { $e }   # never the scoring engine's exclusion
@@ -800,6 +810,17 @@ function Set-RemoteAccess($Rdp) {
                 Stop-Service TermService -Force -ErrorAction SilentlyContinue; sc.exe config TermService start= disabled | Out-Null; Ok 'TermService disabled'
                 $Desired.Add([pscustomobject]@{ Kind = 'svc'; Name = 'TermService' })
             }
+        }
+    }
+    # TightVNC kept by the README: it must still ask for a password (connections and the control interface)
+    $tv = 'HKLM:\SOFTWARE\TightVNC\Server'
+    if (Test-Path $tv) {
+        $p0 = Get-ItemProperty $tv -ErrorAction SilentlyContinue
+        if ($p0.UseVncAuthentication -ne 1 -or $p0.UseControlAuthentication -ne 1) {
+            Set-Reg $tv UseVncAuthentication 1 'TightVNC asks for a password before anyone connects'
+            Set-Reg $tv UseControlAuthentication 1 'TightVNC control interface asks for a password'
+            if (-not $p0.Password) { Warn 'TightVNC has no connection password set: set one in the TightVNC Server configuration (the README must give it)' }
+            Restart-Service tvnserver -Force -ErrorAction SilentlyContinue
         }
     }
     Set-Reg $ts AllowRemoteRPC 0 'Remote Desktop sessions cannot be controlled over remote RPC'
@@ -1990,10 +2011,36 @@ function Test-CpConfig {
 # 21. Groups the README asks for
 # ==============================================================================
 function Set-ReadmeGroups {
-    if ($IsDC) { Warn 'Domain controller: create README groups in dsa.msc.'; return }
+    if ($IsDC) {
+        # Domain controller: README groups are domain security groups (global, as dsa.msc creates them)
+        if (-not (Get-Command New-ADGroup -ErrorAction SilentlyContinue)) { if (@($Cfg.Groups.Keys).Count) { Warn 'Domain controller: Active Directory module missing - create README groups in dsa.msc.' }; return }
+        foreach ($g in @($Cfg.Groups.Keys)) {
+            $ad = Get-ADGroup -Filter "SamAccountName -eq '$g'" -ErrorAction SilentlyContinue
+            if (-not $ad) {
+                try { New-ADGroup -Name $g -SamAccountName $g -GroupScope Global -GroupCategory Security -ErrorAction Stop; Ok "Created domain group $g"; $ad = Get-ADGroup $g }
+                catch { Warn "Could not create domain group $g : $($_.Exception.Message)"; continue }
+            }
+            $have = @(Get-ADGroupMember $ad -ErrorAction SilentlyContinue | ForEach-Object SamAccountName)
+            foreach ($m in @($Cfg.Groups[$g])) {
+                if ($m -in $have) { Say "  [=] $m already in $g" DarkGreen; continue }
+                try { Add-ADGroupMember $ad -Members $m -ErrorAction Stop; Ok "Added $m to domain group $g" } catch { Warn "Could not add $m to $g (does the account exist?): $($_.Exception.Message)" }
+            }
+        }
+        return
+    }
     foreach ($g in @($Cfg.Groups.Keys)) {
         if (-not (Get-LocalGroup -Name $g -ErrorAction SilentlyContinue)) { New-LocalGroup -Name $g | Out-Null; Ok "Created group $g" }
         $have = Get-GroupMembers $g
+        # A built-in group (Remote Desktop Users, Backup Operators...) in the config is the README's exact list: others leave it.
+        $lg = Get-LocalGroup -Name $g -ErrorAction SilentlyContinue
+        # (Remote Desktop Users, Backup Operators, Remote Management Users, DCOM Users, Event Log Readers, Hyper-V Admins,
+        #  Network Configuration Operators, Power Users, Account/Server/Print Operators; never Administrators, Users or Guests)
+        if ($lg -and "$($lg.SID)" -match '^S-1-5-32-(555|551|580|562|573|578|556|547|548|549|550)$') {
+            foreach ($x in @($have | Where-Object { $_ -notin @($Cfg.Groups[$g]) })) {
+                net localgroup "$g" "$x" /delete 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) { Ok "Removed $x from $g (the README lists who may be in it)" } else { Warn "Could not remove $x from $g" }
+            }
+        }
         foreach ($m in @($Cfg.Groups[$g])) {
             if ($m -in $have) { Say "  [=] $m already in $g" DarkGreen; continue }
             net localgroup "$g" "$m" /add | Out-Null
@@ -2172,7 +2219,9 @@ function Find-CredentialDumps {
 $NcOrig = '^(nc|nc64|ncat|netcat|socat|cryptcat|powercat|psexec|psexesvc|plink|mimikatz|pwdump\d*|fgdump|lazagne|rubeus|sharphound|chisel|ngrok|hfs)(64)?(\.exe)?$'
 $RunKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run',
-           'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce'
+           'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce',
+           'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
+           'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run'
 
 # What starts this file? Services, scheduled tasks and Run entries that mention it.
 function Get-Launchers($Path) {

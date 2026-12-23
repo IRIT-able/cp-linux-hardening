@@ -5,6 +5,19 @@
   [`TEST-PLAN.md`](TEST-PLAN.md): every requirement, its source, and which test covers it. [`FINDINGS.md`](FINDINGS.md) lists the
   real bugs found. [`MUTATION.md`](MUTATION.md) says how strong the tests are, as numbers.
 
+## Everything with one command
+
+```bash
+bash tests/run-tests.sh                                      # here; what this machine lacks is skipped, with the reason
+bash tests/run-tests.sh --linux USER@HOST --pwsh USER@HOST   # from anywhere with ssh keys: podman or docker on one host, PowerShell 7 on the other
+bash tests/run-tests.sh --only pester,deep-audit             # some parts; --list names them, --logs DIR keeps the full output
+```
+
+It prints one table of passed, failed and skipped parts and exits 1 when something failed. Tests that need a real Windows or FreeBSD
+machine are listed as skipped, never as passed. Defaults can be kept in `tests/local.conf` (git-ignored; see `tests/local.conf.example`).
+The Linux host needs podman or docker, `bats`, `shellcheck` and `python3`; the PowerShell host needs `pwsh` and Pester 5.7.1
+(github.com/pester/Pester; SHA-256 of the Gallery package: `4a27904c6814a5fbe4758f8e49861f6a1994aee77b71165a5c43c0371ba6c580`), installed or in a folder given with `--psmodules`.
+
 ## These tests change the machine. Run them in a container
 
 `tests/bats/helpers.bash` refuses to run unless it sees `/.dockerenv`, `GITHUB_ACTIONS=true` or `CP_TEST_SANDBOX=1`.
@@ -20,10 +33,11 @@ docker run --rm -v "$PWD":/cp -w /cp debian:12 bash -c '
 | File | What it checks |
 |---|---|
 | `bats/users.bats` | `10-users.sh --apply` on a real container: unlisted user removed, listed users and admins kept, the current user untouched (home, hash, sudo), nothing before `FORENSICS_DONE`, refusal when the lists are empty or the config looks wrong, a second run changes nothing |
-| `bats/config.bats` | world-writable and foreign-owned config, missing file, syntax error, CRLF, bad names: a clear message and nothing half-applied |
+| `bats/config.bats` | your own world-writable config is tightened, a foreign-owned one is refused; missing file, syntax error, CRLF, bad names: a clear message and nothing half-applied |
 | `bats/audit.bats` | every module in `--audit` leaves files, accounts and packages exactly as they were |
 | `bats/lib.bats` | `lib/common.sh`: names, protected services/packages/paths, `login.defs`, `sysctl.conf`, `sshd_config` (Match blocks, case, `=`), PAM structural check |
 | `bats/editors.bats` | the FreeBSD editors on 200 random rc.conf / sysctl.conf / vsftpd-style files: one value, other lines kept, idempotent. Runs on Linux and on FreeBSD |
+| `sh/test-deep-audit.sh` | `recon.sh --deep` from start to end: every section it names runs, no file, account or package changes, planted items are findings, a crash or a failed section shows |
 | `py/test_forensics_answer.py` | `forensics-answer.py` on question files in the real layout, expected values from `hashlib`/`base64` |
 | `mutation/mutate.py` | the mutation tester |
 

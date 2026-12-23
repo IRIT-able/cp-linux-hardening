@@ -214,7 +214,7 @@ Describe 'Prohibited-name patterns' {
     It 'never auto-deletes anything under AppData' {
         Test-AutoDeleteFile ([pscustomobject]@{ Why = 'media'; File = [pscustomobject]@{ FullName = 'C:\Users\a\AppData\Local\x\a.mp3'; Name = 'a.mp3' } }) | Should -BeFalse
     }
-    It 'reads text files that mention passwords or personal data, and ignores ordinary ones' {
+    It 'reads text files that mention passwords or personal data, and ignores ordinary ones' -Tag NeedsWindows -Skip:($env:OS -ne 'Windows_NT') {
         $root = Join-Path $env:SystemDrive ('cp-pester-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); Set-TestRoots $root; New-Item -ItemType Directory $root | Out-Null
         try {
             [IO.File]::WriteAllText("$root\a.txt", 'the admin password is hunter2'); [IO.File]::WriteAllText("$root\b.txt", 'lunch is at noon'); [IO.File]::WriteAllText("$root\c.txt", 'SSN 123-45-6789')
@@ -224,7 +224,7 @@ Describe 'Prohibited-name patterns' {
             $names | Should -Not -Contain 'b.txt'; $names | Should -Not -Contain 'e.bin'
         } finally { Remove-Item -LiteralPath $root -Recurse -Force }
     }
-    It 'finds a file named in a question when exactly one such file exists, and none when two do' {
+    It 'finds a file named in a question when exactly one such file exists, and none when two do' -Tag NeedsWindows -Skip:($env:OS -ne 'Windows_NT') {
         $root = Join-Path $env:SystemDrive ('cp-pester-' + [guid]::NewGuid().ToString('N').Substring(0, 8)); Set-TestRoots $root; New-Item -ItemType Directory "$root\a", "$root\b" | Out-Null
         try {
             $script:Cfg.ScanRoots = @($root)
