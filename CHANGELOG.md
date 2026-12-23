@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows: a Registry.pol policy that lets an administrator take over or watch a Remote Desktop session without asking (Terminal Services Shadow 2 or 4) is set back to asking first (1 or 3). New offline test windows/tests/Test-PolRules.ps1.
+
 - Windows: four weak spots the test suite marked KNOWN are fixed and their tests pass normally. The prohibited-software pattern matches whole words (Hydraulic, Steamship, Concatenate and Burpee are left; hydra, steam, netcat, Burp Suite still found). The built-in Administrator stays enabled when the README lists it. RequiredApps and RemoveSoftware are plain text, not wildcards. A Windows 8.3 short path (RUNNER~1) is no longer read as ~user/path.
 - Windows: the forensics report reads Thunderbird mail folders and .eml files (headers and body, base64 and quoted-printable decoded). The Default profile's legacy Windows NT\CurrentVersion\Windows Load and Run values are reported, flagged and removed (DefaultProfile). A Registry.pol rule for HideZoneInfoOnProperties. NirSoft-style password recovery tools (mailpv, WebBrowserPassView, netpass, ...) are tools in the toolkit, audit and sweep lists.
 - Windows: RestrictRemoteSAM is written as administrators-only (O:BAG:BAD:(A;;RC;;;BA)) on a member server or workstation, whatever it held; HTTP.sys DisableServerHeader = 2; ServiceFailure flags and removes every service recovery command except the stock ones (customScript.cmd, not used), not only PowerShell and cmd.exe lines. Full-Audit flags all three.

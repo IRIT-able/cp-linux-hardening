@@ -717,6 +717,9 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows\\Installer$', '^AlwaysInstallElevated$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^(AllowUnencryptedTraffic|AllowBasic)$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
+        # Shadow 2 / 4: take over or watch someone's Remote Desktop session without asking them; 1 / 3 ask first
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 2, 1),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 4, 3),
         # unsolicited Remote Assistance offers; Data Execution Prevention off for File Explorer
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fAllowUnsolicited$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoDataExecutionPrevention$', 'ne', 0, 0),
