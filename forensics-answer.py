@@ -1103,6 +1103,116 @@ def s_radicale_hook(q):
 
 
 
+def s_sieve_redirect(q):
+    """Where a user's Sieve script sends mail (redirect / redirect :copy "address"), for the account the question names."""
+    homes = named_homes(q) or home_dirs()
+    files = []
+    for h in homes:
+        files += [h + "/.dovecot.sieve"] + glob.glob(h + "/sieve/*.sieve") + glob.glob(h + "/.sieve/*.sieve") + glob.glob(h + "/Maildir/sieve/*.sieve")
+    users = [os.path.basename(h) for h in homes]
+    for d in ["/var/lib/dovecot/sieve", "/usr/local/etc/dovecot/sieve", "/etc/dovecot/sieve", "/var/vmail", "/var/mail/sieve"]:
+        files += [f for f in glob.glob(d + "/**/*.sieve", recursive=True) if not named_homes(q) or any("/" + u + "/" in f or os.path.basename(f).startswith(u) for u in users)]
+    addrs = []
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        t = open(f, errors="replace").read()
+        addrs += re.findall(r'\bredirect\b(?:\s+:\w+)*\s+"([^"]+@[^"]+)"', t, re.I)
+    return sorted({a.lower() for a in addrs}), f"Sieve redirects in {len([f for f in files if os.path.isfile(f)])} script(s): {addrs[:4]}"
+
+
+def s_pw_userlog(q):
+    """FreeBSD pw(8) keeps /var/log/userlog: "DATE TIME [caller:usermod] name:*:uid:gid:...". The account given the
+    user ID the question names (0 -> not root or toor), at night first when the question says so."""
+    text = logs(["/var/log/userlog", "/var/log/userlog.*"])
+    want = re.search(r"\buser ID (\d+)|\bUID (\d+)", q, re.I)
+    uid = (want.group(1) or want.group(2)) if want else "0"
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"(\d{2}):\d{2}:\d{2}\s+\[[^\]:]+:(?:user)?(?:mod|add)\]\s+([^:\s]+):[^:]*:(\d+):", l)
+        if m and m.group(3) == uid and not (uid == "0" and m.group(2) in ("root", "toor")):
+            hits.append((int(m.group(1)), m.group(2)))
+    if not hits:
+        return [], f"no pw log line giving user ID {uid}"
+    if re.search(r"\b(night|overnight|small hours|after midnight)\b", q, re.I):
+        hits = [h for h in hits if h[0] >= 21 or h[0] < 6] or hits
+    return sorted({n for _, n in hits}), f"pw log: user ID {uid} given to {sorted({n for _, n in hits})}"
+
+
+def s_log_password_account(q):
+    """An account whose typed password a mail server logged (Dovecot auth_verbose_passwords / auth_debug_passwords):
+    "(given password: ...)", "password=...", or a PLAIN response in base64 ("\0user\0password")."""
+    rot = bool(re.search(r"\b(previous|older|rotated|compressed|old)\b", q, re.I))
+    text = all_logs(["maillog", "mail.log", "mail.info", "mail.err", "dovecot.log", "dovecot-info.log", "dovecot/*.log"], rotated_only=rot) or \
+        all_logs(["maillog", "mail.log", "dovecot.log"])
+    users = []
+    for l in text.splitlines():
+        m = re.search(r"\b[\w-]+\(([^,()\s]+)(?:,[^)]*)?\):[^\n]*?(?:given password|password=|Password mismatch \(given)", l, re.I)
+        if m:
+            users.append(m.group(1))
+            continue
+        m = re.search(r"\bresp=([A-Za-z0-9+/=]{8,})", l)
+        if m and re.search(r"\bPLAIN\b|\bplain\b", l):
+            try:
+                parts = base64.b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)).split(b"\0")
+                if len(parts) >= 3 and parts[1]:
+                    users.append(parts[1].decode(errors="replace"))
+            except (binascii.Error, ValueError):
+                pass
+    if re.search(r"\bfail", q, re.I):
+        fails = [u for l in text.splitlines() if re.search(r"mismatch|fail|invalid", l, re.I)
+                 for m in [re.search(r"\b[\w-]+\(([^,()\s]+)", l)] if m and m.group(1) in users for u in [m.group(1)]]
+        users = fails or users
+    return sorted(set(users)), f"logged passwords for {sorted(set(users))[:6]}" if users else "no password written into a mail log"
+
+
+def s_dovecot_include(q):
+    """The extra settings file Dovecot's config reads from somewhere unusual (!include / !include_try outside the
+    config folder, or a hidden file)."""
+    out = []
+    for d in ["/etc/dovecot", "/usr/local/etc/dovecot"]:
+        for f in glob.glob(d + "/**/*", recursive=True):
+            if not os.path.isfile(f):
+                continue
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.match(r"\s*!include(?:_try)?\s+\"?([^\"\s]+)", l)
+                if not m:
+                    continue
+                t = m.group(1) if m.group(1).startswith("/") else os.path.join(os.path.dirname(f), m.group(1))
+                if not t.startswith(d + "/") or re.search(r"/\.[^/]+", t[len(d):]):
+                    if not t.startswith(("/usr/share/dovecot/", "/usr/local/share/dovecot/")):
+                        out.append(t)
+    return sorted(set(out)), f"Dovecot includes outside its folder: {sorted(set(out))[:4]}"
+
+
+def s_device_perm(q):
+    """The device a boot-time device setting opens to every user: FreeBSD devfs.conf "perm DEV MODE" /
+    devfs.rules "add path DEV mode MODE", Linux udev rules MODE="0666" (others may read/write)."""
+    devs = []
+    for f in ["/etc/devfs.conf"]:
+        if os.path.isfile(f):
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.match(r"\s*perm\s+(\S+)\s+0?([0-7]{3})\b", l)
+                if m and int(m.group(2)[-1]) & 6:
+                    devs.append(m.group(1))
+    for f in ["/etc/devfs.rules"]:
+        if os.path.isfile(f):
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.search(r"\badd\b.*\bpath\s+['\"]?([^'\"\s]+)['\"]?.*\bmode\s+0?([0-7]{3})\b", l)
+                if m and not l.lstrip().startswith("#") and int(m.group(2)[-1]) & 6:
+                    devs.append(m.group(1))
+    for f in glob.glob("/etc/udev/rules.d/*.rules"):
+        for l in open(f, errors="replace").read().splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            mm = re.search(r'MODE\s*:?=\s*"0?([0-7]{3})"', l)
+            k = re.search(r'KERNEL\s*==\s*"([^"]+)"', l)
+            if mm and k and int(mm.group(1)[-1]) & 6:
+                devs.append(k.group(1))
+    clean = sorted({re.sub(r"[\d*?\[\]]+$", "", d) or d for d in devs})
+    return clean, f"device permissions opened: {sorted(set(devs))[:6]}"
+
+
 def minidlna_conf_lines():
     """Active lines of minidlna.conf (Debian /etc/minidlna.conf, FreeBSD /usr/local/etc/minidlna.conf)."""
     out = []
@@ -5333,6 +5443,11 @@ KINDS = [
     (r"radicale.{0,200}\b(hook|after (each|every) (change|save)|each time a calendar)|calendar server.{0,200}\bhook\b|after (each|every) change to the (stored )?calendars|each time a calendar is (saved|changed)", s_radicale_hook),
     (r"\bcalendar\b.{0,240}\b(e-?mail|address|invited|invites|attendee|organi[sz]er)\b|\.ics\b.{0,200}\b(e-?mail|address)", s_ics_attendee),
     (r"\balternatives\b", s_alternatives_target),
+    (r"\bsieve\b", s_sieve_redirect),
+    (r"\bpw\b.{0,80}\blog\b|/var/log/userlog|\buserlog\b", s_pw_userlog),
+    (r"\b(mail|imap|dovecot|pop3?) log\b.{0,200}\bpassword\b|\blog\b.{0,160}\brecorded a password\b|\bpassword\b.{0,80}\b(written|recorded|logged) (in|into) (the|a) (mail )?log", s_log_password_account),
+    (r"\bdovecot\b.{0,200}\b(pulls in|includes?|reads|loads)\b.{0,120}\b(settings|config(uration)?) file", s_dovecot_include),
+    (r"\bdevice (file )?setting|\bdevfs\b|\budev rule\b.{0,200}\b(readable|writable|mode)|\bdevice\b.{0,160}\b(readable|writable) by (every|all|any)", s_device_perm),
     (r"\b(outgoing|sending|smtp)\b.{0,40}\b(mail )?server\b|\bsmtp host\b", s_mail_smtp_host),
     (r"\bhost key\b.{0,200}\b(address|IP|machine)\b|\bknown_?hosts\b.{0,200}\b(address|IP)\b", s_known_hosts_ip),
     (r"minidlna.{0,240}\b(folder|directory)\b.{0,80}\b(publish|serve|share|told|expose|offer)|minidlna.{0,240}\b(publish|serve|share|told|expose|offer)s?\b.{0,120}\b(folder|directory)\b", s_minidlna_dir),

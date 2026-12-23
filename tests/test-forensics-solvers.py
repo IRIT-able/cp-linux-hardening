@@ -1749,5 +1749,42 @@ eq("polkit group from a rule outside /etc that no package installed", ("s_polkit
     "( EXAMPLE: users )"))
 fa.polkit_grants, fa.is_pkg_path = real_grants, real_pkg
 
+# --- Sieve redirect, pw's userlog, a password in a mail log, a stray Dovecot include, device permissions
+real_named, real_homes, real_logs, real_all_logs = fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs
+os.makedirs(d + "/hm3/edwy/sieve")
+open(d + "/hm3/edwy/.dovecot.sieve", "w").write('require ["copy"];\nif true { redirect :copy "harvest@greyfen-mail.example"; }\n')
+fa.named_homes = lambda q: [d + "/hm3/edwy"] if "edwy" in q else []
+eq("Sieve redirect address", ("s_sieve_redirect", ["harvest@greyfen-mail.example"]), solve(
+    "edwy's Sieve filter forwards a hidden copy of all his incoming mail. To which address? ( EXAMPLE: user@example.org )"))
+fa.named_homes = real_named
+fa.logs = lambda globs: ("2026-02-03 10:12:44 [root:useradd] wren:*:1007:1007::0:0:Wren:/home/wren:/bin/sh\n"
+                         "2026-02-14 14:02:10 [root:usermod] toor:*:0:0::0:0:Bourne-again Superuser:/root:\n"
+                         "2026-02-15 02:47:31 [root:usermod] wren:*:0:0::0:0:Wren:/home/wren:/bin/sh\n") \
+    if any("userlog" in g for g in globs) else ""
+eq("pw userlog: account given UID 0", ("s_pw_userlog", ["wren"]), solve(
+    "FreeBSD's pw tool writes its own log of account changes. Overnight one account was changed to user ID 0. Name it. "
+    "( EXAMPLE: someone )"))
+fa.logs = real_logs
+fa.all_logs = lambda names, rotated_only=False: (
+    "Feb 20 09:15:02 mail dovecot[812]: auth: pam(halloran,10.9.0.4,<x>): unknown user\n"
+    "Feb 20 22:41:17 mail dovecot[812]: auth: pam(mabyn,10.9.0.7,<y>): Password mismatch (given password: Tr0mbone!)\n") \
+    if rotated_only and any("mail" in n for n in names) else ""
+eq("password typed into the older mail log", ("s_log_password_account", ["mabyn"]), solve(
+    "A debugging option made the older, compressed IMAP log keep the password someone typed in a failed login. Whose "
+    "password was it? ( EXAMPLE: someone )"))
+fa.all_logs = real_all_logs
+os.makedirs(d + "/dv/conf.d")
+open(d + "/dv/dovecot.conf", "w").write("!include conf.d/*.conf\n!include_try local.conf\n!include_try /var/db/.qa/mailx.conf\n")
+redirect("/usr/local/etc/dovecot", d + "/dv")
+eq("Dovecot include from an unusual place", ("s_dovecot_include", ["/var/db/.qa/mailx.conf"]), solve(
+    "Dovecot's configuration loads an extra settings file kept somewhere odd. Give that file's path. ( EXAMPLE: /etc/x/y.conf )"))
+restore()
+open(d + "/devfs.conf", "w").write("own\tbpf\troot:network\nperm\tbpf*\t0666\nperm\tttyv0\t0600\n")
+redirect("/etc/devfs.conf", d + "/devfs.conf")
+eq("device opened to every user by devfs.conf", ("s_device_perm", ["bpf"]), solve(
+    "devfs.conf was edited so that packet-capture style devices have open permissions for all accounts. Name the device. ( EXAMPLE: kmem )"))
+restore()
+fa.named_homes, fa.home_dirs = real_named, real_homes
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
