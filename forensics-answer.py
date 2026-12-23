@@ -937,7 +937,7 @@ def s_checksum_mismatch(q):
 
 KINDS = [
     (r"paste site|pastebin|uploaded something", s_paste_site),
-    (r"scheduled job|encoded string.{0,40}IP|cron.{0,40}(IP|address)", s_cron_ip),
+    (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
     (r"percent-encoded|which table|read the database", s_sqli_table),
     (r"unix timestamp", s_unix_date),

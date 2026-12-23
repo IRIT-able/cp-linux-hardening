@@ -98,6 +98,8 @@ if command -v getcap >/dev/null 2>&1; then
     capfile=${line%% *}
     [[ -f $capfile ]] || continue
     is_protected_path "$capfile" && continue
+    # snapd ships snap-confine with these capabilities instead of SUID. Without them no snap starts (Ubuntu's Firefox is one).
+    [[ $capfile == /usr/lib/snapd/snap-confine ]] && is_pkg_file "$capfile" && continue
     report "file capability that can become root: $line"
     [[ ${SUID_FIX,,} == no ]] && continue
     if ! is_apply; then would "remove the file capability on $capfile"

@@ -291,6 +291,10 @@ is_pkg_file() { # call directly, not inside $(...), so the cache is kept
   for c in "${SPELLINGS[@]}"; do [[ -n ${_DPKG_FILES[$c]:-} ]] && return 0; done
   return 1
 }
+# A package can also write a config file through ucf when it is installed (Ubuntu's /etc/rsyslog.d/50-default.conf).
+# Such a file is in no package's file list, but it is stock. The hash is the package's own version.
+is_ucf_file() { [[ -f /var/lib/ucf/hashfile ]] && awk -v f="$1" '$2==f {ok=1} END {exit !ok}' /var/lib/ucf/hashfile; }
+ucf_unchanged() { [[ $(md5sum "$1" 2>/dev/null | cut -d' ' -f1) == "$(awk -v f="$1" '$2==f {print $1; exit}' /var/lib/ucf/hashfile 2>/dev/null)" ]]; }
 pkg_owner() { # prints the owning package name (slow; use is_pkg_file for yes/no)
   local c out
   _path_spellings "$1"

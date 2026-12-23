@@ -281,6 +281,10 @@ for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-dow
   [[ -f $f ]] || continue
   owned "$f" && continue
   is_protected_path "$f" && continue
+  if is_ucf_file "$f"; then # stock file written at install time: never removed (without 50-default.conf Ubuntu logs nothing)
+    ucf_unchanged "$f" || report "stock config changed from the package's version: $f - read it"
+    continue
+  fi
   report "hook script from no package (runs on a boot, network, sleep, log or login event): $f"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove hook script $f"
