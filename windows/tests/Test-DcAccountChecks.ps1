@@ -43,7 +43,7 @@ try {
     foreach ($t in 'Sales team', 'Second floor, desk 4', '') { if ($t -match $AdPwRx) { throw "AD text without a password matched: '$t'" } }
     # cleared only when it clearly holds a password
     foreach ($t in 'pw: Harbor!2024', 'New starter, pwd Abc#2041', 'password is Lantern77', 'login = Qx!77zt', 'note Rv8#mq2Lp') { if (-not (Test-AdTextPassword $t)) { throw "AD text password not set for clearing: $t" } }
-    foreach ($t in 'ext. 4417', 'Temp contractor until 2027', 'j.doe2024@example.org', '+1 (555) 010-4477', 'Badge 008812, room 3104', 'Started 2025-03-14', 'Password reset at the desk', '') {
+    foreach ($t in 'ext. 4417', 'Temp contractor until 2027', 'j.doe2024@example.org', '+1 (555) 010-4477', 'Badge 008812, room 3104', 'Started 2025-03-14', 'Password reset at the desk', 'uses LAPTOP-0042', 'Shift 08:00am-4:00pm', 'https://example.org/team7', '') {
         if (Test-AdTextPassword $t) { throw "AD text without a password set for clearing: '$t'" } }
     'DC account checks: certificate mappings, own logon scripts and AD text passwords found; shared and two-person scripts, KeepLogonScripts and plain notes left'
 } finally { $env:SystemRoot = $oldRoot; Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }

@@ -31,13 +31,14 @@ $AdPwRx = '(?i)pass|pwd|secret|temp|\d{4,}|\b\S*\d{2,}\S*[!#$%&*@]\S*\b|\b\S*[!#
 # Cleared automatically only when the text names a password with a value after it ("pwd: x", "password is x",
 # "login = x"), or holds one password-like word: 8 or more characters with letters, digits and a symbol that is not
 # an e-mail address. Phone numbers, extensions, dates and badge numbers have no letters, so they never count.
+# Dashes, dots, slashes and colons are not enough: computer names, asset tags and links have them (LAPTOP-0042).
 function Test-AdTextPassword([string]$Text) {
     if (-not $Text) { return $false }
     if ($Text -match '(?i)\b(pass(word|wd|code)?|pwd|pw|secret|credentials?|login)\b\s*(:|=|\bis\b)\s*\S') { return $true }
     if ($Text -match '(?i)\b(pass(word|wd|code)?|pwd|pw|secret|credentials?)\s+\S*[\d!#$%&*@?^+=]\S*') { return $true }
     foreach ($w in ($Text -split '\s+')) {
         $w = $w.Trim('.,;:()[]"''')
-        if ($w.Length -ge 8 -and $w -match '[A-Za-z]' -and $w -match '\d' -and $w -match '[^\w\s]' -and $w -notmatch '^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$') { return $true }
+        if ($w.Length -ge 8 -and $w -match '[A-Za-z]' -and $w -match '\d' -and $w -match '[!#$%&*@?^+=~]' -and $w -notmatch '^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$') { return $true }
     }
     $false
 }
