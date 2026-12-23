@@ -2660,6 +2660,8 @@ def s_snmp_community(q):
     """An SNMP community string in a config file or a (compressed) backup of one: the read-write one when the
     question says it can change settings, else the read-only one. Files in the folders the question names, then the
     usual SNMP and backup places."""
+    if re.search(r"\bhistory\b|rot-?13|decod|base64|encoded|ciphered|command line", q, re.I):
+        return [], "the community is inside a command or an encoded string: left to the history/decode solvers"
     write = bool(re.search(r"change|write|modify|set\b|read-?write|\bRW\b|alter|reconfigur", q, re.I))
     dirs = folders_in(q) or ["/etc/snmp", "/usr/local/etc/snmp", "/var/backups", "/srv", "/opt", "/root", "/home"]
     found = []
@@ -2960,7 +2962,230 @@ def s_cap_copy_package(q):
     return sorted(set(out)), f"capability files: {found[:4]}"
 
 
+XFER_LINE_RES = (
+    re.compile(r"\b([0-9a-fA-F.:]{7,}):\s+(read|write) request for (\S+):\s*(.*)$"),                       # FreeBSD tftpd
+    re.compile(r"\b(RRQ|WRQ) from (?:::ffff:)?([0-9a-fA-F.:]{7,}) filename (\S+)(.*)$"),                     # tftpd-hpa
+)
+
+
+def xfer_rows(rotated):
+    """(ip, 'read'|'write', file, ok) of TFTP requests and FTP transfers (xferlog) in the system logs."""
+    text = logs(["/var/log/xferlog.*", "/var/log/messages.*", "/var/log/syslog.*", "/var/log/daemon.log.*", "/var/log/tftp*.*"] if rotated else
+                ["/var/log/xferlog*", "/var/log/messages*", "/var/log/syslog*", "/var/log/daemon.log*", "/var/log/tftp*"]) + ("" if rotated else journal("-t in.tftpd"))
+    rows = []
+    for l in text.splitlines():
+        m = XFER_LINE_RES[0].search(l)
+        if m:
+            rows.append((m.group(1), m.group(2), m.group(3).lstrip("/") or m.group(3), not re.search(r"not found|denied|error|fail", m.group(4), re.I))); continue
+        m = XFER_LINE_RES[1].search(l)
+        if m:
+            rows.append((m.group(2), "read" if m.group(1) == "RRQ" else "write", m.group(3), not re.search(r"not found|denied|error|fail", m.group(4), re.I))); continue
+        f = l.split()
+        # wu-ftpd/vsftpd xferlog: DOW MON DD HH:MM:SS YYYY secs host bytes file type action direction ...
+        if len(f) >= 14 and re.match(r"\d{4}$", f[4]) and f[11] in ("o", "i"):
+            rows.append((f[6], "read" if f[11] == "o" else "write", f[8], f[-1] == "c"))
+    return rows
+
+
+def s_xfer_count(q):
+    """TFTP/FTP transfer logs: how many files (or which files, or which address) an outside address downloaded or
+    uploaded; only requests that worked are counted."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rows = xfer_rows(rotated) or xfer_rows(not rotated)
+    if not rows:
+        return [], "no TFTP or FTP transfer lines"
+    way = "write" if re.search(r"upload|wrote|sent to|put\b|writ", q, re.I) else "read"
+    pick = [r for r in rows if r[1] == way]
+    ips = folders_in(q) and [] or re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", q)
+    if ips:
+        pick = [r for r in pick if r[0] in ips]
+    elif re.search(r"outside|external|stranger|unknown|foreign", q, re.I):
+        pick = [r for r in pick if not PRIVATE.match(r[0].replace("::ffff:", ""))]
+    good = [r for r in pick if r[3]]
+    if re.search(r"\bhow many\b", q, re.I):
+        by_ip = {}
+        for r in good:
+            by_ip.setdefault(r[0], set()).add(r[2])
+        return sorted({str(len(v)) for v in by_ip.values()}), f"transfers: {sorted(by_ip.items())[:3]}"
+    if re.search(r"\b(IP|address)\b", q):
+        return sorted({r[0] for r in pick}), f"transfers: {pick[:4]}"
+    return sorted({os.path.basename(r[2]) for r in good}), f"transfers: {good[:4]}"
+
+
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def q_time(q):
+    """(month, day, hour, minute) a question names ("at 02:17 UTC on 14 November"), any part None when absent."""
+    hm = re.search(r"\b(\d{1,2}):(\d{2})\b", q)
+    md = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*", q, re.I) or \
+        re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b", q, re.I)
+    mon = day = None
+    if md:
+        a, b = md.group(1), md.group(2)
+        mon, day = (MONTHS[b[:3].lower()], int(a)) if a.isdigit() else (MONTHS[a[:3].lower()], int(b))
+    return mon, day, (int(hm.group(1)) if hm else None), (int(hm.group(2)) if hm else None)
+
+
+def timed_history(homes):
+    """(epoch, command) of shell histories that keep times: csh/tcsh "#+EPOCH", bash "#EPOCH", zsh ": EPOCH:S;cmd"."""
+    out = []
+    for h in homes:
+        for n in HIST_NAMES:
+            try:
+                lines = open(os.path.join(h, n), errors="replace").read().splitlines()
+            except OSError:
+                continue
+            t = None
+            for l in lines:
+                m = re.match(r"#\+?(\d{9,11})\s*$", l)
+                if m:
+                    t = int(m.group(1)); continue
+                m = re.match(r":\s*(\d{9,11}):\d+;(.*)$", l)
+                if m:
+                    out.append((int(m.group(1)), m.group(2))); t = None; continue
+                if t is not None and l.strip():
+                    out.append((t, l.strip())); t = None
+    return out
+
+
+def s_history_at_time(q):
+    """Shell history with times: the command run at the time the question names - the file it copied or moved when
+    the question asks for a file, the host when it asks for a host, else the command."""
+    homes = named_homes(q) or home_dirs()
+    rows = timed_history(homes)
+    if not rows:
+        return [], "no shell history with times"
+    mon, day, hh, mm = q_time(q)
+    def hit(e):
+        g = time.gmtime(e)
+        return all(x is None or x == y for x, y in ((mon, g.tm_mon), (day, g.tm_mday), (hh, g.tm_hour), (mm, g.tm_min)))
+    pick = [c for e, c in rows if hit(e)]
+    if not pick:
+        return [], f"no command at {mon}/{day} {hh}:{mm} in {len(rows)} timed history lines"
+    if re.search(r"\bfile\b", q, re.I):
+        vals = []
+        for c in pick:
+            w = c.split()
+            if w and os.path.basename(w[0]) in ("cp", "mv", "scp", "rsync", "cat", "tar", "zip", "gzip") and len(w) >= 2:
+                srcs = [x for x in w[1:] if not x.startswith("-")]
+                if srcs:
+                    vals.append(os.path.basename(srcs[0]))
+        if vals:
+            return sorted(set(vals)), f"at that time: {pick}"
+    if re.search(r"\bhost\b|\bserver\b|\bdomain\b", q, re.I):
+        hosts = [h for c in pick for h in re.findall(r"@?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", c) if not re.match(r"[\d.]+$", h) and "/" not in h]
+        if hosts:
+            return sorted(set(hosts)), f"at that time: {pick}"
+    return pick, f"at that time: {pick}"
+
+
+PHONE_HOST_TAGS = re.compile(r"<(processNodeName|callManager|proxy|outboundProxy|registrar|sipServer|server|host|address|"
+                             r"sip_server|registration_server|ProxyServer|RegistrarServer)>\s*([^<\s]+)\s*<", re.I)
+PHONE_HOST_KV = re.compile(r"^\s*(?:account\.\d+\.)?(?:sip[._]?)?(?:proxy|registrar|server|outbound[._]?proxy|sip_server)[\w.]*\s*[=:]\s*\"?([A-Za-z0-9.-]+)", re.I | re.M)
+
+
+def s_phone_server(q):
+    """Phone or device configuration files (XML or key=value) in the folder the question names: the call server or
+    proxy host that sits outside (not a private address, not the domain most files use)."""
+    dirs = folders_in(q) or ["/tftpboot", "/srv/tftp", "/var/lib/tftpboot"]
+    per = {}
+    for d in dirs:
+        for dp, dns, fns in os.walk(d):
+            for fn in fns:
+                f = os.path.join(dp, fn)
+                try:
+                    if os.path.getsize(f) > 300000:
+                        continue
+                    t = open(f, errors="replace").read()
+                except OSError:
+                    continue
+                hs = {m.group(2) for m in PHONE_HOST_TAGS.finditer(t)} | {m.group(1) for m in PHONE_HOST_KV.finditer(t)}
+                hs = {h for h in hs if re.search(r"[A-Za-z]", h) and "." in h or re.match(r"(\d{1,3}\.){3}\d{1,3}$", h)}
+                if hs:
+                    per[f] = hs
+    allh = [h for hs in per.values() for h in hs]
+    if not allh:
+        return [], f"no server host in the files of {dirs}"
+    def dom(h):
+        return ".".join(h.lower().split(".")[-2:])
+    common = max({dom(h) for h in allh}, key=lambda x: sum(dom(h) == x for h in allh))
+    out = [h for h in set(allh) if not PRIVATE.match(h) and dom(h) != common and not IGNORE_HOSTS.search(h)] if len(set(allh)) > 1 else []
+    if not out:
+        out = [h for h in set(allh) if not PRIVATE.match(h) and not re.match(r"(\d{1,3}\.){3}\d{1,3}$", h)]
+    return sorted(set(out)), f"hosts: {sorted(per.items())[:4]}"
+
+
+def s_mail_subject(q):
+    """The (MIME-encoded) Subject of the newest - or the one described - message in a mailbox, decoded; the value the
+    question asks for from it, or the whole subject."""
+    from email.header import decode_header, make_header
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q)
+    subs = []
+    for mb in mailboxes(users):
+        try:
+            t = open(mb, errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"^Subject:\s*(.*(?:\n[ \t].*)*)", t, re.M):
+            raw = m.group(1).replace("\n", " ")
+            try:
+                dec = str(make_header(decode_header(raw)))
+            except Exception:
+                dec = raw
+            subs.append((mb, raw, dec))
+    if not subs:
+        return [], "no Subject lines in the mailboxes"
+    pick = [x for x in subs if "=?" in x[1]] if re.search(r"encoded|encrypted|scrambled|base64", q, re.I) else subs
+    pick = (pick or subs)[-1:] if re.search(r"newest|latest|last|most recent", q, re.I) else (pick or subs)
+    vals = sorted({pick_from_sentence(q, x[2]) or x[2] for x in pick})
+    return vals, f"subjects: {[x[2] for x in pick][:3]}"
+
+
+CAPTURE_PROGS = r"tcpdump|tshark|dumpcap|wireshark|ngrep|ettercap|snoop"
+
+
+def doas_rules():
+    """(identity, nopass, target, cmd) of every permit rule in doas.conf."""
+    out = []
+    for f in ("/usr/local/etc/doas.conf", "/etc/doas.conf"):
+        try:
+            for l in open(f, errors="replace"):
+                l = l.split("#", 1)[0].strip()
+                m = re.match(r"permit\s+((?:\w+\s+)*?)(:?[\w.-]+)(?:\s+as\s+(\S+))?(?:\s+cmd\s+(\S+))?", l)
+                if m:
+                    out.append((m.group(2), "nopass" in m.group(1).split(), m.group(3) or "root", m.group(4) or ""))
+        except OSError:
+            continue
+    return out
+
+
+def s_doas_account(q):
+    """doas.conf: the account (or :group) a rule lets run the program the question describes, without a password
+    when it says so. Administrators come last."""
+    rules = doas_rules()
+    if not rules:
+        return [], "no doas.conf rules"
+    if re.search(r"packet|captur|sniff|traffic", q, re.I):
+        rules = [r for r in rules if re.search(CAPTURE_PROGS, os.path.basename(r[3]))] or rules
+    else:
+        names = [w for w in re.findall(r"[\w.-]+", q) if which(w)]
+        rules = [r for r in rules if not names or os.path.basename(r[3]) in names] or rules
+    if re.search(r"without (a |asking for a |any )?password|no password|nopass", q, re.I):
+        rules = [r for r in rules if r[1]] or rules
+    admins = readme_admins() | {"root"}
+    group = re.search(r"\bgroup\b", q, re.I)
+    ids = [r[0].lstrip(":") for r in rules if r[0].startswith(":") == bool(group)]
+    ids = [i for i in ids if i not in admins] or ids
+    return sorted(set(ids)), f"doas rules: {rules[:4]}"
+
+
 KINDS = [
+    (r"\bhistory\b.{0,240}\bat\s+\d{1,2}:\d{2}|\bat\s+\d{1,2}:\d{2}\b.{0,160}\bhistory\b", s_history_at_time),
+    (r"(file-?transfer|xferlog|tftp|ftp)\b.{0,60}\blog\b.{0,200}\b(how many|which files?|download|upload)|\blog\b.{0,80}\b(tftp|ftp)\b.{0,120}\b(how many|download)", s_xfer_count),
+    (r"\b(phone|handset|device)\b.{0,80}\bconfig\w*\b.{0,120}\b(call server|sip|proxy|registrar|server)\b", s_phone_server),
+    (r"\bsubject\b.{0,80}\b(encoded|mailbox|message|e-?mail)\b|\b(encoded|mime)\b.{0,40}\bsubject\b|\bencoded-words?\b", s_mail_subject),
+    (r"\bdoas\b", s_doas_account),
     (r"\bcapabilit(y|ies)\b.{0,200}\b(package|copy of)\b|\bcopy of a program\b.{0,200}\bpackage\b", s_cap_copy_package),
     (r"\brsync\b.{0,80}\blog\b|\blog\b.{0,80}\brsync\b", s_rsync_log_file),
     (r"(\brsync\b.{0,60}\bmodules?\b|\bmodules?\b.{0,60}\brsync\b)", s_rsync_module),

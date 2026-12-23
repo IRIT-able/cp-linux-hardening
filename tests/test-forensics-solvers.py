@@ -1050,5 +1050,49 @@ r = solve(f"Someone set file capabilities on a duplicate binary stashed in {d}/v
 eq("capability copy package found", True, r[0] == "s_cap_copy_package" and len(r[1]) >= 1 and all(not x.startswith("/") for x in r[1]))
 fa.sh = real_sh2
 
+# --- TFTP transfer log: how many files an outside address got (only requests that worked)
+real_logs, real_j = fa.logs, fa.journal
+fa.logs = lambda globs: ("Feb  2 05:00:01 gate tftpd[11]: 10.8.0.5: read request for //boot.cfg: success\n"
+                         "Feb  2 05:03:01 gate tftpd[12]: 192.0.2.66: read request for //boot.cfg: success\n"
+                         "Feb  2 05:03:04 gate tftpd[13]: 192.0.2.66: read request for //keys.txt: success\n"
+                         "Feb  2 05:03:09 gate tftpd[14]: 192.0.2.66: read request for //none.bin: File not found\n")
+fa.journal = lambda args="": ""
+eq("tftp outside download count", ("s_xfer_count", ["2"]), solve(
+    "The archived tftp log has a foreign address pulling files. How many files did it download?"))
+fa.logs, fa.journal = real_logs, real_j
+
+# --- shell history with times: the file copied at a given minute (csh "#+EPOCH" lines)
+ACCTS6 = {"perran": _Pw("perran", d + "/home/perran")}
+fa.pwd.getpwnam = lambda n: ACCTS6[n] if n in ACCTS6 else (_ for _ in ()).throw(KeyError(n))
+os.makedirs(d + "/home/perran", exist_ok=True)
+open(d + "/home/perran/.history", "w").write("#+1772351400\nls /data\n#+1772352060\ncp /data/tariffs-2026.ods /mnt/stick/\n#+1772352300\numount /mnt/stick\n")
+fa.home_dirs = lambda: [d + "/home/perran"]
+eq("history at a time: copied file", ("s_history_at_time", ["tariffs-2026.ods"]), solve(
+    "Going by perran's timestamped shell history, which file was copied at 08:01 on 1 March?"))
+fa.home_dirs = real_homes; fa.pwd.getpwnam = real_pwd_nam
+
+# --- device configs: the outside server
+os.makedirs(d + "/srv/prov", exist_ok=True)
+open(d + "/srv/prov/a.xml", "w").write("<cfg><proxy>sip.ourcabs.example</proxy></cfg>")
+open(d + "/srv/prov/b.xml", "w").write("<cfg><proxy>sip.ourcabs.example</proxy></cfg>")
+open(d + "/srv/prov/c.cfg", "w").write("account.1.sip_server = voip.farcall.example\n")
+eq("phone config outside server", ("s_phone_server", ["voip.farcall.example"]), solve(
+    f"A handset configuration under {d}/srv/prov points to a SIP server that is not ours. Which host?"))
+
+# --- encoded mail subject; doas rule for a capture program
+real_mb = fa.mailboxes
+open(d + "/mbox-x", "w").write("From a@x Mon\nSubject: hello\n\nhi\n\nFrom b@x Tue\nSubject: =?UTF-8?B?" +
+                               base64.b64encode("Gate code changed: locker 7731 is open".encode()).decode() + "?=\n\nbody\n")
+fa.mailboxes = lambda users: [d + "/mbox-x"]
+eq("encoded subject value", ("s_mail_subject", ["7731"]), solve(
+    "A MIME encoded-word hides what the latest mail is about. Decode it: what locker number appears?"))
+fa.mailboxes = real_mb
+real_doas, real_admins2 = fa.doas_rules, fa.readme_admins
+fa.doas_rules = lambda: [(":wheel", False, "root", ""), ("ysella", True, "root", "/usr/local/sbin/tshark"), ("gwen", True, "root", "/usr/bin/whoami")]
+fa.readme_admins = lambda: {"student"}
+eq("doas capture account", ("s_doas_account", ["ysella"]), solve(
+    "Which account may sniff network traffic as root through doas without being asked for a password?"))
+fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
