@@ -229,6 +229,13 @@ svc_key() { # normalise a service name for comparison only
   esac
 }
 
+# sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
+sshd_may_use_port() {
+  local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
+  [[ -z $p ]] && return 0
+  grep -qx -- "$1" <<<"$p"
+}
+
 is_protected_service() {
   local k e; k=$(svc_key "$1")
   case $k in *ccs*|*cyberpatriot*|*scoring*|*bluefire*) return 0 ;; esac

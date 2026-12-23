@@ -45,7 +45,7 @@ if [[ ${UFW_PRUNE,,} != no ]]; then
   KEEP=("${RULES[@]}")
   for s in "${REQUIRED_SERVICES[@]}"; do case $s in
     nginx|apache2|httpd|lighttpd) KEEP+=(80 http 443/tcp 443 https "Nginx HTTP" "Nginx HTTPS" "Nginx Full" Apache "Apache Secure" "Apache Full" WWW "WWW Full") ;;
-    ssh|sshd|openssh-server) KEEP+=(22 ssh OpenSSH) ;;
+    ssh|sshd|openssh-server) sshd_may_use_port 22 && KEEP+=(22 ssh OpenSSH) ;;   # a moved SSH port leaves 22 closed
     vsftpd|proftpd|pure-ftpd) KEEP+=(21 ftp) ;;
     samba|smbd) KEEP+=(Samba 139 445) ;;
   esac; done

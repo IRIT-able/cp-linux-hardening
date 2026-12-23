@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Firewall: the stock 22/ssh/OpenSSH allow rules are kept only when sshd listens on port 22 (a README that moved SSH to another port wants 22 closed).
 - forensics-answer.py: a note or log line that is a sentence answers with the word the question asks for (pick_from_sentence); new solvers for a syslog message by tag, a base64 command in a user's shell history (the IP it sent to), and the pf anchor that opens a port (it used to answer that as a port).
 - SSH_FORWARDING (default "no"): AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding no, on Linux and FreeBSD (FreeBSD had none of them).
 - SYSLOG_PIPE_FIX: syslog.conf `|program` actions (FreeBSD) and rsyslog `^program`/omprog actions (Linux) for programs no package installed are commented out.
