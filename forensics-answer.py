@@ -283,8 +283,10 @@ def folders_in(q):
     """Folders the question points at: absolute paths, ~user/..., and "<user>'s <word> folder/share"."""
     out = []
     for m in re.finditer(r"(/[\w.\-/]+)", q):
-        if os.path.isdir(m.group(1)):
-            out.append(m.group(1))
+        for cand in (m.group(1), m.group(1).rstrip(".,;:")):  # "left in /var/tmp/.x." - the full stop is the sentence's
+            if os.path.isdir(cand):
+                out.append(cand)
+                break
     for user, word in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+([\w-]+)\s+(?:folder|directory|share|dir)", q, re.I):
         for h in ("/home/" + user, "/usr/home/" + user):
             for d in glob.glob(os.path.join(h, "*")):
@@ -325,6 +327,12 @@ STOP_SENT = set("a an the of to for on in at by with from as is was were be been
 def example_shape(q):
     """A regex for answers shaped like the question's EXAMPLE when the example is distinctive: letters and digits
     mixed ("HM0000000GB" -> [A-Z]{2}[0-9]{7}[A-Z]{2}), or a long run of digits. None for plain words or short numbers."""
+    full = re.search(r"EXAMPLE:\s*([^)]+?)\s*\)?\s*$", q, re.I)
+    if full and " " in full.group(1) and re.fullmatch(r"[\d][\d\-./: ]*\d", full.group(1)) and len(re.findall(r"\d+", full.group(1))) >= 2:
+        # digit groups with separators, spaces included ("00-00-00 00000000"): the whole example is the shape
+        rx = "".join(r"\d{%d}" % len(run) if run.isdigit() else (r"\s+" if run.isspace() else re.escape(run))
+                     for run in re.findall(r"\d+|\s+|.", full.group(1)))
+        return re.compile(r"(?<![\d])" + rx + r"(?![\d])")
     m = re.search(r"EXAMPLE:\s*([^\s)]+)\s*\)?", q, re.I)
     if not m:
         return None
@@ -543,7 +551,17 @@ def s_cert(q):
 
 def s_hidden_port(q):
     """Port a replaced ss/sockstat/netstat hides: the wrapper's filter, or real-minus-trojan listening ports."""
-    prog = next((n for n in ("ss", "sockstat", "netstat", "lsof") if re.search(r"\b" + n + r"\b", q)), "ss")
+    named = next((n for n in ("ss", "sockstat", "netstat", "lsof", "ps") if re.search(r"\b" + n + r"\b", q)), None)
+    if not named:  # "a doctored copy of a system tool": every usual one, the first that is a wrapper answers
+        for n in ("ss", "netstat", "sockstat", "lsof", "ps"):
+            v, why = hidden_port_in(n)
+            if v:
+                return v, why
+        return [], "no ss/netstat/sockstat/lsof/ps wrapper found"
+    return hidden_port_in(named)
+
+
+def hidden_port_in(prog):
     path = which(prog) or ("/usr/bin/" + prog)
     try:
         data = open(path, "rb").read()
@@ -553,8 +571,8 @@ def s_hidden_port(q):
     ev = []
     real = re.findall(r"(/[\w./-]*\.?" + re.escape(prog) + r"[\w.-]*real[\w.-]*|/[\w./-]*\." + re.escape(prog) + r"[\w.-]*)", text)
     ports = set()
-    if real and os.path.isfile(real[0]):
-        args = ["-4", "-l"] if FREEBSD else ["-tlnH"]
+    if real and os.path.isfile(real[0]) and prog in ("ss", "sockstat", "netstat"):
+        args = ["-4", "-l"] if prog == "sockstat" else ["-tln"] if prog == "netstat" else ["-tlnH"]
         a = sh([real[0]] + args)
         b = sh([path] + args)
         pa = set(re.findall(r"[:.](\d{2,5})\s", a))
@@ -1932,11 +1950,51 @@ def s_dns_zone_ip(q):
     return sorted(ips), "; ".join(ev[:3]) or "no local zone with an outside address"
 
 
+def s_sasl_after_fail(q):
+    """The mailbox (SASL user name) an address finally signed in to after failing on many, from the mail log."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    text = all_logs(["mail.log", "maillog", "mail.info", "mail.warn"], rotated_only=rotated)
+    fails, ok = {}, []
+    for l in text.splitlines():
+        ipm = re.search(r"\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+)\]", l)
+        um = re.search(r"sasl_username=([^\s,]+)", l)
+        if not ipm:
+            continue
+        ip = ipm.group(1)
+        if re.search(r"SASL \w+ authentication failed|auth failed|authentication failure", l, re.I):
+            fails[ip] = fails.get(ip, 0) + 1
+        elif um and fails.get(ip, 0) >= 2:
+            ok.append((ip, um.group(1)))
+        elif re.search(r"imap-login: Login: user=<([^>]+)>", l) and fails.get(ip, 0) >= 2:
+            ok.append((ip, re.search(r"user=<([^>]+)>", l).group(1)))
+    vals = sorted({u for _, u in ok})
+    return vals, f"sign-ins after failures: {ok[:3]}" if ok else f"no sign-in after failures (failing addresses: {list(fails)[:3]})"
+
+
+def s_alias_pipe(q):
+    """The mail alias whose messages are piped into a program (from no package first)."""
+    hits = []
+    for f in ("/etc/aliases", "/etc/mail/aliases", "/usr/local/etc/postfix/aliases", "/etc/postfix/aliases"):
+        if not os.path.isfile(f):
+            continue
+        for l in open(f, errors="replace").read().splitlines():
+            m = re.match(r"\s*([^#:\s]+)\s*:\s*(.*)$", l)
+            if not m or "|" not in m.group(2):
+                continue
+            pm = re.search(r"\|\s*\"?\s*(/[^\s\",]+)", m.group(2))
+            prog = pm.group(1) if pm else ""
+            hits.append((not (prog and is_pkg_path(prog)), m.group(1), prog))
+    odd = [h for h in hits if h[0]] or hits
+    return sorted({h[1] for h in odd}), f"aliases that pipe to a program: {[(a, p) for _, a, p in hits][:4]}" if hits else "no alias pipes to a program"
+
+
 KINDS = [
     (r"(dns|query).{0,200}(long|random).{0,200}(domain|names)|carr(y|ied) data out through dns|dns tunnel", s_dns_tunnel_domain),
     (r"(shell|bash|command|terminal) history.{0,200}(upload|sent|send|posted|copied|packed)", s_history_upload_host),
     (r"(mail|mailbox|message).{0,200}attach.{0,200}\bport\b|\bport\b.{0,160}attach", s_mail_attachment_port),
     (r"zone.{0,200}(dns|bind|named|local configuration).{0,200}(\bIP\b|address)|(dns|bind|named).{0,120}zone.{0,200}(\bIP\b|address)", s_dns_zone_ip),
+    (r"\bsasl\b|mail log.{0,200}(fail\w*|sign\w*).{0,200}(mailbox|user)", s_sasl_after_fail),
+    (r"(mail|messages?) (sent|addressed) to .{0,80}(program|command|script)|alias.{0,120}(program|pipe|command)|(program|pipe).{0,120}alias", s_alias_pipe),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
@@ -1975,7 +2033,7 @@ KINDS = [
     (r"history log.{0,80}package|package.{0,80}(installed|history)", s_apt_hist),
     (r"recently opened|USB stick|removable", s_recent_media),
     (r"(note|comment|message|tag).{0,40}not (part of|in) the|extended attribute|xattr", s_xattr),
-    (r"(replaced|trojan|modified).{0,80}hides?.{0,30}port|hides? one .{0,20}port", s_hidden_port),
+    (r"(replaced|trojan|modified|doctored|tampered|altered|fake|copy of a system tool).{0,120}hides?|hides? one .{0,20}port", s_hidden_port),
     (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
     (r"download.{0,80}(script|file).{0,80}(host ?name|from which host|domain)|history.{0,80}(host ?name|domain)", s_history_host),
     (r"certificate.{0,160}(\bOU=|\bO=|organi[sz]ation|\bCN=|common name)|(\bOU=|\bO=|organi[sz]ation|\bCN=|common name).{0,160}certificate", s_cert),

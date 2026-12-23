@@ -309,6 +309,19 @@ for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-dow
   if ! is_apply; then would "remove hook script $f"
   elif forensics_gate "remove $f"; then fix "remove hook script $f (from no package; copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
 done
+# Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
+# runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
+for f in /usr/lib/python3/dist-packages/*.pth /usr/local/lib/python3*/dist-packages/*.pth /usr/lib/python3*/site-packages/*.pth \
+         /usr/local/lib/python3*/site-packages/*.pth /home/*/.local/lib/python3*/site-packages/*.pth /root/.local/lib/python3*/site-packages/*.pth; do
+  [[ -f $f ]] || continue
+  owned "$f" && continue
+  is_protected_path "$f" && continue
+  pth_runs_code "$f" || continue
+  report "Python .pth file from no package runs code at every python start: $f: $(grep -E '^[[:space:]]*import' "$f" | head -1 | cut -c1-120)"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f"
+  elif forensics_gate "remove $f"; then fix "remove Python start-up hook $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
+done
 for f in /etc/modprobe.d/*.conf; do [[ -f $f ]] && hook_case "modprobe command" "$f" '^[[:space:]]*(install|remove)[[:space:]]'; done
 # LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
 # commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.

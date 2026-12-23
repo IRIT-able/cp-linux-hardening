@@ -460,6 +460,9 @@ bind_opts_user_fix() {
   if [[ $l =~ -u[[:space:]]+[A-Za-z0-9_]+ ]]; then sed -E 's/-u[[:space:]]+[A-Za-z0-9_]+/-u bind/' <<<"$l"
   else sed -E 's/^([[:space:]]*OPTIONS[[:space:]]*=[[:space:]]*"?)/\1-u bind /' <<<"$l"; fi
 }
+# pth_runs_code FILE: true when a Python .pth file has an "import" line that runs a program or code (every python
+# start executes those lines; stock .pth files only add paths or import a package's own hook).
+pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
 
 # sshd_may_use_port PORT: true when sshd's effective config listens on PORT, or when that cannot be read (keep the rule).
 sshd_may_use_port() {
