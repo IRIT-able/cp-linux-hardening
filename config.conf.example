@@ -77,6 +77,7 @@ SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in 
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
 SYSCTL_SYSRQ="0"                 # kernel.sysrq: "0" = magic SysRq key off; "" leaves it; a README may give another value
+SYSCTL_TCP_TIMESTAMPS=""         # "0" when the README says not to reveal the uptime through TCP timestamps; "" leaves them
 
 # ---- Sudoers ----
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
@@ -152,6 +153,9 @@ ACNG_PASSTHROUGH_KEEP="no"       # "yes" only if the README lets apt-cacher-ng t
 ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides debian.org, e.g. (mirror.example.ac.uk)
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
+MURMUR_FIX="yes"                 # mumble-server.ini: no ping answers, user/message limits, Ice on loopback with a write secret, no public list, autoban; 640
+MURMUR_USERS=""                  # the most users at a time the README allows, e.g. "40"; "" keeps at most Murmur's default 100
+MURMUR_REGISTER="no"             # "yes" only if the README wants the server on Mumble's public server list
 PROSODY_FIX="yes"                # Prosody: no account registration from clients, encrypted client/server links, no plain-text password; keys root:prosody 640
 PROSODY_REGISTRATION="no"        # "yes" when the README says people may create their own chat accounts
 RADICALE_FIX="yes"               # /etc/radicale/config: htpasswd sign-in, RADICALE_RIGHTS, no storage hook, masked passwords, no CORS header

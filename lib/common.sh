@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -490,10 +490,22 @@ dconf_read_as() {
 # connection) are commented out and PermitLocalCommand yes becomes no; ProxyCommand / KnownHostsCommand lines whose
 # program no package installed are commented out (a ProxyCommand to a packaged ssh/nc stays).
 ssh_client_stream() {
-  local l k p
+  local l k p off=""
   while IFS= read -r l || [[ -n $l ]]; do
     k=$(sed -E 's/^[[:space:]]*([A-Za-z]+).*/\1/' <<<"$l"); k=${k,,}
     if [[ $l =~ ^[[:space:]]*# ]]; then printf '%s\n' "$l"; continue; fi
+    # A "Match exec" block runs its command every time ssh starts, to test the criterion: one that runs a program from
+    # no package is commented out with its whole block (the next Host or Match line ends it), so the settings in it do
+    # not become global.
+    if [[ $k == host || $k == match ]]; then
+      off=""
+      if [[ $k == match && ${l,,} == *exec* ]]; then
+        p=$(grep -oiE 'exec[[:space:]=]+"?[^"[:space:]]+' <<<"$l" | sed -E 's/^[Ee][Xx][Ee][Cc][[:space:]=]+"?//' | head -1)
+        [[ $p == /* ]] || p=$(command -v "$p" 2>/dev/null)
+        if [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; }; then off="Match exec runs ${p} (from no package)"; fi
+      fi
+    fi
+    if [[ -n $off ]]; then printf '# disabled by cp scripts (%s): %s\n' "$off" "$l"; continue; fi
     case $k in
       localcommand) printf '# disabled by cp scripts (runs a program on every connection): %s\n' "$l"; continue ;;
       permitlocalcommand)
@@ -718,6 +730,51 @@ minidlna_stream() {
       d = v; if (d ~ /^[AVPavp]+,/) sub(/^[^,]*,/, "", d)
       if (index(keep, " " norm(d) " ") == 0) { print "# disabled by cp scripts (not a media folder the README names): " $0; next } }
     { print }' "$1"
+}
+
+# Murmur, the Mumble server (/etc/mumble-server.ini), to stdout. $1 the file, $2 a secret for the control interface.
+# Only the server settings before the first [section] change (the [Ice] section holds Ice's own properties):
+#  - allowping=false: no telling anyone who asks how many people are connected (the server list ping);
+#  - users at most MURMUR_USERS (default 100, Murmur's own default); messageburst at most 5 and messagelimit at most 1
+#    (Murmur's defaults: a client cannot flood a channel);
+#  - the control interface (ice=) listens on 127.0.0.1 only, and asks for icesecretwrite before it changes anything
+#    (a random secret when none is set); no ice line means no control interface, so nothing is added for it;
+#  - registerName/registerPassword/registerUrl/registerHostname/registerLocation are commented out: they list the server
+#    on Mumble's public server list (MURMUR_REGISTER="yes" keeps them);
+#  - autobanAttempts/autobanTimeframe/autobanTime of 0 switch the ban on repeated failed connections off: back to
+#    Murmur's defaults 10, 120 and 300.
+# port, serverpassword and everything else stay.
+murmur_stream() {
+  awk -v secret="$2" -v maxusers="${MURMUR_USERS:-100}" -v reg="${MURMUR_REGISTER:-no}" '
+    function key(l,   k) { k = l; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); return tolower(k) }
+    function val(l,   v) { v = l; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); gsub(/^"|"$/, "", v); return v }
+    function tail_add() {
+      if (added) return; added = 1
+      if (!seen["allowping"]) print "allowping=false"
+      if (ice && !seen["icesecretwrite"]) print "icesecretwrite=" secret
+    }
+    /^[ \t]*\[/ { if (tolower($0) !~ /^[ \t]*\[general\]/) { tail_add(); insec = 1 } else insec = 0; print; next }
+    insec || /^[ \t]*[#;]/ || !/=/ { print; next }
+    {
+      k = key($0); v = val($0); seen[k] = 1
+      if (k == "allowping") { print "allowping=false"; next }
+      if (k == "users" && v ~ /^[0-9]+$/ && v + 0 > maxusers + 0) { print "users=" maxusers; next }
+      if (k == "messageburst" && v ~ /^[0-9]+$/ && v + 0 > 5) { print "messageburst=5"; next }
+      if (k == "messagelimit" && v ~ /^[0-9]+$/ && v + 0 > 1) { print "messagelimit=1"; next }
+      if (k == "ice") {
+        ice = 1; l = $0
+        if (l ~ /-h[ \t]+[^ \t"]+/) gsub(/-h[ \t]+[^ \t"]+/, "-h 127.0.0.1", l)
+        else sub(/tcp/, "tcp -h 127.0.0.1", l)
+        print l; next }
+      if (k == "icesecretwrite" && v == "") { print "icesecretwrite=" secret; next }
+      if (k ~ /^register(name|password|url|hostname|location)$/ && tolower(reg) != "yes") {
+        print "; disabled by cp scripts (lists the server on the public server list): " $0; next }
+      if (k == "autobanattempts" && v == "0") { print "autobanAttempts=10"; next }
+      if (k == "autobantimeframe" && v == "0") { print "autobanTimeframe=120"; next }
+      if (k == "autobantime" && v == "0") { print "autobanTime=300"; next }
+      print
+    }
+    END { tail_add() }' "$1"
 }
 
 # apt-cacher-ng (acng.conf and the other *.conf it reads), to stdout:

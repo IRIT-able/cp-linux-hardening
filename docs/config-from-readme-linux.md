@@ -88,6 +88,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
 | `SYSCTL_SYSRQ` | `"0"` | README needs the magic SysRq key (another value), or `""` to leave it |
+| `SYSCTL_TCP_TIMESTAMPS` | `""` | `"0"` when the README says the machine must not reveal its uptime through TCP timestamps |
 | `RSYNC_HOSTS_ALLOW` | `""` | README names the network allowed to reach the rsync daemon (every module gets "hosts allow") |
 | `RSYNC_LIST` | `"no"` | README wants clients to see the module list: `"yes"` |
 | `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
@@ -150,6 +151,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
+| `MURMUR_FIX` | `"yes"` | mumble-server.ini: no ping answers, user and message limits, the control interface (Ice) on loopback with a write secret, not on the public server list, autoban on, mode 640; restarted and put back if it does not start |
+| `MURMUR_USERS` | `""` | README gives the most users at a time, e.g. `"40"` (default: at most 100) |
+| `MURMUR_REGISTER` | `"no"` | `"yes"` only if the README wants the server on Mumble's public server list |
 | `PROSODY_FIX` | `"yes"` | Prosody (XMPP): no registration from a chat client, encrypted client and server links, no password over a plain link; prosodyctl must load it and the service must restart, or the old files go back |
 | `PROSODY_REGISTRATION` | `"no"` | README says users may sign themselves up from their chat app |
 | `RADICALE_FIX` | `"yes"` | Radicale: htpasswd sign-in when a users file exists, per-owner rights, no storage hook, passwords masked, no Access-Control headers |

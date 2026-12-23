@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Kernel: vm.mmap_rnd_bits and vm.mmap_rnd_compat_bits lowered below the stock strength go back to the x86_64 maximum. New option SYSCTL_TCP_TIMESTAMPS ("0" when the README says not to reveal the uptime).
+- SSH: CBC, RC4 and 3DES ciphers, MD5 and truncated MACs and SHA-1 key exchanges are taken out of the lists in effect (the rest keep their order). In the client settings a Match exec block that runs a program from no package is commented out with its block.
+- Murmur (mumble-server): no ping answers, users at most MURMUR_USERS (default 100), message burst and limit at Murmur's defaults, the control interface (Ice) on loopback with a write secret, not on the public server list (MURMUR_REGISTER), the ban on repeated failed connections back on, and the settings file root:mumble-server 640; restarted and put back if Murmur does not start (MURMUR_FIX).
 - Persistence: /etc/default files (sourced as root by init scripts) are scanned like the other hooks: a line that starts a program from no package, or fills a value by running one, is commented out (HOOK_FIX). Plain VAR=value settings and stock lines that read packaged files stay.
 - Audits: the "what those files say" part leaves out the files the round itself wrote (this toolkit, its logs, state and reports) and desktop runtime and cache files, so its 40 places go to the files a question can be about.
 - Required services: a service that was not running before the step, or that still does not start, gets its last 15 journal lines in the output (FreeBSD: its last lines in /var/log/messages), so the reason it stopped is kept in the run log.

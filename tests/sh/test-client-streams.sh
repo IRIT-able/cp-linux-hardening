@@ -26,6 +26,25 @@ eq "packaged ProxyCommand kept" 1 "$(grep -c '^    ProxyCommand /usr/bin/nc' <<<
 eq "ProxyCommand from no package commented" 1 "$(grep -c "^# disabled by cp scripts (program from no package):     ProxyCommand $T/opt/hop" <<<"$out")"
 eq "comment kept" 1 "$(grep -c '^# LocalCommand in a comment stays$' <<<"$out")"
 eq "line count kept" "$(wc -l <"$T/sc")" "$(wc -l <<<"$out")"
+printf '#!/bin/sh\n' >"$T/opt/.radio-check"; chmod +x "$T/opt/.radio-check"
+cat >"$T/mx" <<C
+Host build
+    User ci
+Match exec "$T/opt/.radio-check %h"
+    ForwardAgent yes
+    StrictHostKeyChecking no
+Match exec "/usr/bin/test -f /etc/qa-vpn" host *.lan
+    User lanuser
+Host final
+    Port 2222
+C
+out=$(ssh_client_stream "$T/mx")
+eq "Match exec of a program from no package commented" 1 "$(grep -c "^# disabled by cp scripts (Match exec runs $T/opt/.radio-check (from no package)): Match exec" <<<"$out")"
+eq "its block commented too" 2 "$(grep -cE '^# disabled by cp scripts \(Match exec runs .*\):     (ForwardAgent|StrictHostKeyChecking)' <<<"$out")"
+eq "Match exec of a packaged program kept" 1 "$(grep -c '^Match exec "/usr/bin/test -f /etc/qa-vpn" host \*.lan$' <<<"$out")"
+eq "its block kept" 1 "$(grep -c '^    User lanuser$' <<<"$out")"
+eq "the next Host block after a commented one is kept" 1 "$(grep -c '^    Port 2222$' <<<"$out")"
+eq "blocks before it kept" 1 "$(grep -c '^    User ci$' <<<"$out")"
 cat >"$T/pref" <<'P'
 Package: openssl libssl3 sudo
 Pin: release *

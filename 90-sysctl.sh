@@ -66,6 +66,9 @@ want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS (bogus ICMP error replies
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
 # SYSCTL_SYSRQ: the magic SysRq key ("0" = off: a console user cannot kill processes or reboot; "" leaves it; a README may name a mask).
 [[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
+# SYSCTL_TCP_TIMESTAMPS: "0" when the README says the machine must not reveal its uptime through TCP timestamps
+# ("" leaves the kernel default 1, which high-speed links use).
+[[ -n ${SYSCTL_TCP_TIMESTAMPS:-} ]] && want net.ipv4.tcp_timestamps "$SYSCTL_TCP_TIMESTAMPS" "TCP timestamps (SYSCTL_TCP_TIMESTAMPS; 0 hides the uptime)" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else
@@ -131,6 +134,20 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
        ! grep -Eq '^[[:space:]]*kernel[./]unprivileged_bpf_disabled[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
       ok "kernel.unprivileged_bpf_disabled = $bpf"
     else want kernel.unprivileged_bpf_disabled "$( [[ $bpf =~ ^[0-9]+$ ]] && (( bpf > 1 )) && echo "$bpf" || echo 1)" "$K" explicit; fi
+  fi
+  # ASLR entropy for mmap (vm.mmap_rnd_bits, and mmap_rnd_compat_bits for 32-bit programs): a lowered value makes
+  # addresses easier to guess (KSPP). Raised to the kernel's x86_64 maximum (32 and 16) when below the stock 28 and 8+;
+  # other architectures have other ranges, so there it is only reported.
+  if [[ $(uname -m) == x86_64 ]]; then
+    for kb in "vm.mmap_rnd_bits 28 32" "vm.mmap_rnd_compat_bits 16 16"; do
+      read -r k lo hi <<<"$kb"; cur=$(sysctl -n "$k" 2>/dev/null) || continue
+      if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= lo )) &&
+         ! grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=[[:space:]]*([0-9]|1[0-9]|2[0-7])[[:space:]]*\$" "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+        ok "$k = $cur"
+      else want "$k" "$hi" "$K (KSPP: full address randomisation strength)" explicit; fi
+    done
+  else
+    for k in vm.mmap_rnd_bits vm.mmap_rnd_compat_bits; do info "$k = $(sysctl -n $k 2>/dev/null) (not x86_64: not changed)"; done
   fi
   # yama ptrace_scope: at least 1 (one process may not read another's memory); never lowered (2/3 stay).
   pt=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)

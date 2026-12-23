@@ -9,7 +9,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 C=/etc/ssh/sshd_config; B=/root/qa-sshd_config; cp -a $C $B
 mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
-printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' >>$C
+printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -22,6 +22,9 @@ eq "ClientAliveInterval" 300 "$(t clientaliveinterval)"
 eq "ClientAliveCountMax" 3 "$(t clientalivecountmax)"
 eq "LoginGraceTime" 60 "$(t logingracetime)"
 eq "MaxSessions" 4 "$(t maxsessions)"
+eq "Ciphers: CBC and 3DES gone, the rest in order" "aes256-ctr,chacha20-poly1305@openssh.com" "$(t ciphers)"
+eq "MACs: MD5 and truncated gone" "hmac-sha2-256" "$(t macs)"
+eq "KexAlgorithms: no SHA-1 group in effect" 0 "$(t kexalgorithms | tr ',' '\n' | grep -cE 'group1-sha1|group14-sha1|group-exchange-sha1')"
 eq "AuthorizedKeysFile written out in the file" 1 "$(grep -cx 'AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2' $C)"
 eq "AuthorizedKeysFile back to the user's .ssh" ".ssh/authorized_keys .ssh/authorized_keys2" "$(/usr/sbin/sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile" {$1=""; sub(/^ /,""); print}')"
 # A value already inside the limit is kept.

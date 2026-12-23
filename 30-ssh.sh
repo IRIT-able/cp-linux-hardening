@@ -54,6 +54,17 @@ want_loglevel() {
   case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
 }
 
+# want_without Key ERE source: a list setting (Ciphers, MACs, KexAlgorithms) loses the algorithms the ERE matches;
+# the rest of the list in effect stays in its order. Nothing changes when none of them is in effect.
+want_without() {
+  local k=$1 re=$2 src=$3 ev nv
+  ev=$(effective "$k"); [[ -n $ev ]] || return 0
+  nv=$(tr ',' '\n' <<<"$ev" | grep -Ev "$re" | paste -sd, -)
+  if [[ $nv == "$ev" ]]; then ok "$k: none of the weak ones in effect"; return; fi
+  [[ -n $nv ]] || { report "$k: every algorithm in effect is weak ($ev) - left alone"; return; }
+  want "$k" "$nv" "$src"
+}
+
 section "Settings"
 # SSH_ROOT_LOGIN: "no" (default), or "prohibit-password" when the README says a device/service signs in as root with
 # a key (a blind practice image had a dome controller doing that; "no" would have locked it out).
@@ -74,6 +85,10 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
+  # CBC-mode ciphers (plaintext recovery attacks), RC4 and 3DES; MD5 and truncated MACs; SHA-1 Diffie-Hellman groups.
+  want_without Ciphers 'cbc|arcfour|3des' "CIS: no CBC, RC4 or 3DES ciphers"
+  want_without MACs 'md5|-96' "CIS: no MD5 or truncated MACs"
+  want_without KexAlgorithms 'group1-sha1|group14-sha1|group-exchange-sha1' "CIS: no SHA-1 key exchange"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.

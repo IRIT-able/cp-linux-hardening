@@ -9,8 +9,14 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 mkdir -p /usr/lib/sysctl.d /etc/sysctl.d
 printf 'net.ipv4.conf.all.secure_redirects = 1\n# note\n' >/usr/lib/sysctl.d/41-qa-early.conf
 printf 'net.ipv4.tcp_syncookies = 0\n' >/etc/sysctl.d/30-qa.conf
-printf 'vm.mmap_min_addr = 4096\n' >>/etc/sysctl.conf
+printf 'vm.mmap_min_addr = 4096\nvm.mmap_rnd_bits = 18\nvm.mmap_rnd_compat_bits = 8\n' >>/etc/sysctl.conf
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
+printf 'SYSCTL_TCP_TIMESTAMPS="0"\n' >>"$W/config.conf"
+# A rootless container cannot read the mmap randomisation keys: a stub answers for them with the x86_64 values a
+# real kernel gives root; every other call goes to the real sysctl.
+mkdir -p "$W/stub"; RS=$(command -v sysctl)
+printf '#!/bin/sh\nif [ "$1" = -n ]; then case "$2" in vm.mmap_rnd_bits) echo 32; exit 0;; vm.mmap_rnd_compat_bits) echo 16; exit 0;; esac; fi\nexec %s "$@"\n' "$RS" >"$W/stub/sysctl"
+chmod +x "$W/stub/sysctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out" 2>&1)
 eq "early /usr/lib file line commented" 1 "$(grep -c '^# disabled by cp scripts: net.ipv4.conf.all.secure_redirects = 1' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "early /etc file line commented" 1 "$(grep -c '^# disabled by cp scripts: net.ipv4.tcp_syncookies = 0' /etc/sysctl.d/30-qa.conf)"
@@ -21,6 +27,12 @@ eq "mmap_min_addr written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_m
 for k in route_localnet proxy_arp accept_local; do
   eq "$k written to sysctl.conf" 1 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.all\.$k[[:space:]]*=[[:space:]]*0" /etc/sysctl.conf)"
 done
+if [[ $(uname -m) == x86_64 ]]; then
+  eq "a lowered mmap_rnd_bits goes to the maximum" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_bits[[:space:]]*=[[:space:]]*32' /etc/sysctl.conf)"
+  eq "the lowered line is gone" 0 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_bits[[:space:]]*=[[:space:]]*18' /etc/sysctl.conf)"
+  eq "a lowered mmap_rnd_compat_bits goes to 16" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_compat_bits[[:space:]]*=[[:space:]]*16' /etc/sysctl.conf)"
+fi
+eq "SYSCTL_TCP_TIMESTAMPS=0 written" 1 "$(grep -Ec '^[[:space:]]*net\.ipv4\.tcp_timestamps[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 eq "sysrq written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 sed -i 's/^SYSCTL_SYSRQ=.*/SYSCTL_SYSRQ=""/' "$W/config.conf"; sed -i '/kernel\.sysrq/d' /etc/sysctl.conf
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out2" 2>&1)

@@ -216,6 +216,38 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "Murmur (Mumble server) settings (MURMUR_FIX)"
+# murmur_stream in lib/common.sh has the rules: no ping answers, user and message limits, the control interface on
+# loopback with a write secret, no public server list, the ban on repeated failures on. The file holds the server
+# password, so it is root:mumble-server 640. Restarted; if Murmur does not come back, the old file is put back.
+mmf=/etc/mumble-server.ini
+if [[ -f $mmf ]]; then
+  mmsec=$(grep -Ei '^[[:space:]]*icesecretwrite[[:space:]]*=[[:space:]]*[^[:space:]]' "$mmf" | head -1 | sed -E 's/^[^=]*=[[:space:]]*//')
+  [[ -n $mmsec ]] || mmsec=$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)
+  if cmp -s <(murmur_stream "$mmf" "$mmsec") "$mmf"; then ok "murmur: no ping answers, limits, Ice on loopback with a secret, not on the public list, autoban on"
+  else
+    diff <(grep -Ev '^[[:space:]]*([#;]|$)' "$mmf") <(murmur_stream "$mmf" "$mmsec" | grep -Ev '^[[:space:]]*([#;]|$)') | grep -E '^<' |
+      sed -E 's/^< //; s/^(icesecret[a-z]*=).*/\1(hidden)/I' | while IFS= read -r l; do report "murmur: $l"; done
+    mm_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$mmf" "$b"
+      edit_file_with "$mmf" murmur_stream "$mmf" "$mmsec" || { rm -f "$b"; return 1; }
+      systemctl try-restart mumble-server 2>/dev/null || true; sleep 2
+      if systemctl is-enabled mumble-server >/dev/null 2>&1 && ! systemctl is-active --quiet mumble-server; then
+        cp -a "$b" "$mmf"; rm -f "$b"; systemctl restart mumble-server 2>/dev/null
+        echo "mumble-server did not start with the new settings - old file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${MURMUR_FIX:-yes} == [Nn][Oo] ]]; then report "murmur settings left (MURMUR_FIX=no)"
+    elif forensics_gate "edit $mmf"; then fix "murmur settings in $mmf (restarted; put back if it does not start)" mm_fix; fi
+  fi
+  m=$(stat -c %a "$mmf")
+  if (( 8#$m & 8#037 )); then
+    if getent group mumble-server >/dev/null; then fix "$mmf: root:mumble-server 640 (was $m; it holds the server password)" eval 'chown root:mumble-server "$mmf" && chmod 640 "$mmf"'
+    else fix "chmod 640 $mmf (was $m)" chmod 640 "$mmf"; fi
+  fi
+fi
+
 section "Prosody chat server settings (PROSODY_FIX)"
 # prosody_stream in lib/common.sh has the rules: no registration from a client, encrypted client and server links,
 # no password over an unencrypted link. The private keys it names (and those in /etc/prosody/certs) become
