@@ -323,7 +323,7 @@ chk /etc/passwd 644 root:root; chk /etc/group 644 root:root; chk /etc/passwd- 64
 chk /etc/sudoers 440 root:root; for f in /etc/sudoers.d/*; do [[ -f $f ]] && chk "$f" 440 root:root; done
 chk /boot/grub/grub.cfg 600; chk /etc/ssh/sshd_config 644 root:root; chk /etc/crontab 644 root:root
 for f in /etc/postfix/main.cf /etc/apache2/apache2.conf /etc/samba/smb.conf /etc/vsftpd.conf /etc/mysql/my.cnf /etc/login.defs /etc/pam.d/common-auth /etc/pam.d/common-password; do chk "$f" 644; done
-find / -xdev -type f -perm -4000 2>/dev/null | while read -r f; do is_pkg_file "$f" || flag 1 "SUID file from no package: $f"; done
+find / -xdev -path "$TMPD" -prune -o -type f -perm -4000 -print 2>/dev/null | while read -r f; do is_pkg_file "$f" || flag 1 "SUID file from no package: $f"; done
 for h in /home/*; do [[ -d $h ]] && { m=$(stat -c %a "$h"); (( 8#$m & 8#007 )) && flag 2 "home directory $h is mode $m"; }; done
 find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | while read -r f; do flag 3 "file with no owner: $f"; done
 grep -D skip -rlIiE '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /home /root /srv /var/www /opt 2>/dev/null \
@@ -408,7 +408,12 @@ else
     if command -v lsattr >/dev/null; then
       lsattr -R -a /etc /root /home /srv /opt /var/www /usr/local /var/spool /boot /usr/bin /usr/sbin /usr/lib/x86_64-linux-gnu/security 2>/dev/null | inv_attrs >>"$TMPD/inv-find"
     else skipped "no lsattr: immutable/append-only attributes not checked"; fi
-    awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | while IFS=$'\t' read -r pr txt; do flag "$pr" "$txt"; done
+    # "@<epoch>" in a finding becomes a date; protected paths (the scoring engine, README items) are left out.
+    awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | while IFS=$'\t' read -r pr txt; do
+      p=${txt#*: }; p=${p%% (*}; is_protected_path "$p" && continue
+      while [[ $txt =~ @([0-9]{9,11}) ]]; do txt=${txt/@${BASH_REMATCH[1]}/$(date -d @"${BASH_REMATCH[1]}" '+%F %T')}; done
+      flag "$pr" "$txt"
+    done
     info "$(awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | wc -l) whole-disk findings"
   fi
 fi

@@ -38,13 +38,16 @@ $NEW.0${TAB}755${TAB}root${TAB}root${TAB}d${TAB}100${TAB}/backdoor
 $NEW.0${TAB}644${TAB}root${TAB}root${TAB}f${TAB}100${TAB}/notes.txt
 $OLD.0${TAB}777${TAB}root${TAB}root${TAB}l${TAB}100${TAB}/usr/bin/awk
 $OLD.0${TAB}755${TAB}root${TAB}root${TAB}f${TAB}100${TAB}/bin/sh
+$OLD.0${TAB}755${TAB}root${TAB}root${TAB}f${TAB}100${TAB}/usr/lib/cups/backend/dnssd
+$NEW.0${TAB}644${TAB}root${TAB}root${TAB}f${TAB}11${TAB}/tmp/.X0-lock
 EOT
 out=$(inv_classify "$T/pkg" "$INST" "/srv/data" <"$T/inv")
 has "SUID on a tool" $'1\tSUID on a shell or tool: /usr/bin/find' "$out"
 has "SUID from no package" $'1\tSUID file from no package: /usr/local/bin/helper' "$out"
 has "SGID in a home" $'1\tSGID file in a user/temp directory: /home/bob/.x/run' "$out"
 hasnt "packaged SUID is quiet" "/usr/bin/passwd" "$out"
-has "unpackaged program in sbin" $'1\tprogram in a system directory that no package installed: /usr/sbin/sshd-helper' "$out"
+has "unpackaged program in sbin" $'1\tprogram in a system directory that no package installed: /usr/sbin/sshd-helper (@'"$NEW"')' "$out"
+has "install-time unpackaged program is P3" $'3\tprogram in a system directory that no package installed: /usr/lib/cups/backend/dnssd' "$out"
 hasnt "packaged program quiet" "/usr/bin/ls" "$out"
 hasnt "usrmerge alias /bin/sh -> packaged" "/bin/sh" "$out"
 has "world-writable system file" $'1\tworld-writable system file: /etc/shadow' "$out"
@@ -65,6 +68,7 @@ hasnt "browser noise skipped" "cache.bin" "$out"
 has "odd top-level dir" $'2\tunusual top-level directory: /backdoor' "$out"
 has "file in /" $'2\tfile in the root directory: /notes.txt' "$out"
 has "late file outside R1 dirs" $'3\tchanged after the install, from no package: /notes.txt' "$out"
+hasnt "X lock file is not a late file" "/tmp/.X0-lock" "$out"
 hasnt "symlink skipped" "/usr/bin/awk" "$out"
 out=$(inv_classify /dev/null "$INST" "" <"$T/inv")
 has "empty package list still classifies" "SUID file from no package: /usr/bin/passwd" "$out"
@@ -99,7 +103,9 @@ has "few repeats listed" "profile.d script from no package: /etc/profile.d/b.sh"
 for i in 6; do printf '1\tmedia file (%s bytes): /home/u/v%s.mp4\n' $i $i >>"$T/flags"; done
 out=$(inv_group "$T/flags")
 has "P1 at 6 grouped with examples" "P1  6x media file (..) (grouped" "$out"
-has "P1 group keeps 5 examples" "/home/u/v5.mp4" "$out"
+has "P1 group lists every path" "/home/u/v6.mp4" "$out"
+printf '1\tprogram in a system directory that no package installed: /usr/lib/x%s\n' 1 2 3 4 5 6 >"$T/flags2"
+has "kind keeps 'no package installed'" "6x program in a system directory that no package installed (grouped" "$(inv_group "$T/flags2")"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

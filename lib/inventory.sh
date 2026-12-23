@@ -63,10 +63,11 @@ inv_classify() {
       # programs outside packages
       if (y == "f" && !pk && (bit(m, 64) || bit(m, 8) || bit(m, 1))) {
         if (p ~ /^\/(usr\/)?(s?bin|lib|lib32|lib64|libx32|libexec)\// && p !~ /^\/usr\/lib\/(modules|python3[^\/]*\/dist-packages|x86_64-linux-gnu\/.*\.cache$)/)
-          print "1\tprogram in a system directory that no package installed: " p " (" strftime_(t) ")"
-        else if (p ~ /^\/(usr\/local|opt)\//) print "2\tprogram from no package: " p " (" strftime_(t) ")"
-        else if (tmpdir(p)) print "1\texecutable in a temp/spool directory: " p " (" strftime_(t) ")"
-        else if (p ~ /^\/etc\// && p !~ /^\/etc\/(cron\.|init\.d|rc[0-6S]\.d|update-motd\.d|profile\.d|network\/if-|NetworkManager\/dispatcher)/) print "2\texecutable in /etc from no package: " p
+          # As old as the install: made by a package script (alternatives, cups backends). Later ones: the author.
+          print (t > inst + 3600 ? "1" : "3") "\tprogram in a system directory that no package installed: " p " (@" t ")"
+        else if (p ~ /^\/(usr\/local|opt)\//) print "2\tprogram from no package: " p " (@" t ")"
+        else if (tmpdir(p)) print "1\texecutable in a temp/spool directory: " p " (@" t ")"
+        else if (p ~ /^\/etc\// && p !~ /^\/etc\/(cron\.|init\.d|rc[0-6S]\.d|update-motd\.d|profile\.d|network\/if-|NetworkManager\/dispatcher|console-setup\/cached_)/) print "2\texecutable in /etc from no package: " p
         else if (homedir(p) && !noise(p)) print "3\texecutable in a home directory: " p
       }
       # hidden entries where nothing hides
@@ -75,8 +76,8 @@ inv_classify() {
         print (p ~ /^\/(tmp|var\/tmp|dev\/shm|etc|bin|sbin|usr\/bin|usr\/sbin|boot)\// ? "1" : "2") "\thidden entry in a system or temp directory: " p " (" u ")"
       # top-level directories that a stock install does not have
       if (p ~ /^\/[^\/]+$/ && y == "d" && n !~ /^(bin|boot|cdrom|dev|etc|home|lib|lib32|lib64|libx32|lost\+found|media|mnt|opt|proc|root|run|sbin|snap|srv|swap|sys|tmp|usr|var)$/)
-        print "2\tunusual top-level directory: " p " (" u ", " strftime_(t) ")"
-      if (p ~ /^\/[^\/]+$/ && y == "f" && n !~ /^(swapfile|swap\.img|vmlinuz.*|initrd\.img.*)$/) print "2\tfile in the root directory: " p " (" u ", " strftime_(t) ")"
+        print "2\tunusual top-level directory: " p " (" u ", @" t ")"
+      if (p ~ /^\/[^\/]+$/ && y == "f" && n !~ /^(swapfile|swap\.img|vmlinuz.*|initrd\.img.*)$/) print "2\tfile in the root directory: " p " (" u ", @" t ")"
       # files the author left in user, temp, web and service directories
       if (y == "f" && p ~ /^\/(home|root|tmp|var\/tmp|srv|opt|var\/www|var\/ftp|mnt|media|usr\/games|usr\/local\/games|dev\/shm)\// && !noise(p) && !pk) {
         if (lp ~ /\.(mp3|mp4|m4a|m4v|wav|wma|wmv|avi|mkv|mov|flac|aac|ogg|oga|ogv|opus|flv|webm|mpg|mpeg|3gp|aiff|mid|midi)$/)
@@ -89,9 +90,8 @@ inv_classify() {
           print "0\t" p   # candidate for a content check (file --mime-type); not a finding by itself
       }
       # changed after the install, from no package, outside the places R1 already lists
-      if (y == "f" && !pk && t > inst + 3600 && p !~ /^\/(etc|usr|var|opt|home|root|srv|boot)\//) late[++nl] = t "\t" p
+      if (y == "f" && !pk && t > inst + 3600 && p !~ /^\/(etc|usr|var|opt|home|root|srv|boot)\// && n !~ /^\.X[0-9]+-lock$/) late[++nl] = t "\t" p
     }
-    function strftime_(s) { return s }   # mawk has no strftime; recon.sh turns epochs into dates when it prints
     END {
       # unowned: only the top of each tree
       last = ""; for (i = 1; i <= nu; i++) { split(unowned[i], a, "\t"); if (last == "" || index(a[1], last "/") != 1) { print "3\tno valid owner/group (" a[2] "): " a[1]; last = a[1] } }
@@ -136,13 +136,13 @@ inv_attrs() {
 # inv_group FLAGS -> the numbered findings list, repeats grouped. FLAGS: "priority<TAB>text" lines, sorted by priority.
 # A kind is the text before its first ": " with paths, numbers and the package name taken out ("differs from package
 # libfoo: /usr/share/x" and "... libbar: /usr/lib/y" are one kind). A kind seen 4+ times (P1: 6+) is printed once with
-# its count and examples (2; P1: 5), so the P1 list stays short enough to read in full and P3 noise shrinks.
+# its count and examples (2; P1: every one, up to 30, so no P1 path is hidden), so the P1 list stays short enough to read in full and P3 noise shrinks.
 inv_group() {
   awk -F'\t' '
-    function key(t) { sub(/: .*/, "", t); gsub(/package [^ :]+/, "package X", t); gsub(/\([^)]*\)/, "(..)", t); gsub(/\/[^ ():,\]]+/, "PATH", t); gsub(/[0-9]+/, "N", t); return t }
+    function key(t) { sub(/: .*/, "", t); sub(/ from package [^ ]+$/, " from package X", t); gsub(/\([^)]*\)/, "(..)", t); gsub(/\/[^ ():,\]]+/, "PATH", t); gsub(/[0-9]+/, "N", t); return t }
     function lim(p) { return p == 1 ? 6 : 4 }
     FNR == 1 { pass++ }
-    pass == 1 { k = $1 SUBSEP key($2); cnt[k]++; if (cnt[k] <= ($1 == 1 ? 5 : 2)) ex[k] = ex[k] (cnt[k] > 1 ? " | " : "") $2; next }
+    pass == 1 { k = $1 SUBSEP key($2); cnt[k]++; if (cnt[k] <= ($1 == 1 ? 30 : 2)) ex[k] = ex[k] (cnt[k] > 1 ? " | " : "") $2; next }
     { k = $1 SUBSEP key($2)
       if (cnt[k] < lim($1)) printf "  %3d  P%s  %s\n", ++i, $1, $2
       else if (!(k in done)) { done[k] = 1; printf "  %3d  P%s  %dx %s (grouped; every one is in the log)   e.g. %s\n", ++i, $1, cnt[k], key($2), ex[k] } }' "$1" "$1"
