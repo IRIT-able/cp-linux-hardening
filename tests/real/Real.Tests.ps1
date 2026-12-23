@@ -55,10 +55,7 @@ Describe 'Real local accounts (CI runner only)' -Skip:(-not $script:Real) {
         Enable-LocalUser $b.Name
         $script:Cfg.Admins = @('cp-test-alice', $env:USERNAME, $b.Name)
         Invoke-UserAudit $Cfg.Admins $Cfg.Users 6>$null
-        $enabled = (Get-LocalUser $b.Name).Enabled
-        if ($env:CP_STRICT -eq '1') { $enabled | Should -BeTrue }
-        elseif ($enabled) { throw 'F-WIN-ADMINDIS no longer reproduces: remove the known-bug mark' }
-        else { Set-ItResult -Skipped -Because 'KNOWN F-WIN-ADMINDIS: Invoke-UserAudit disabled the built-in Administrator the README lists' }
+        (Get-LocalUser $b.Name).Enabled | Should -BeTrue -Because 'the README lists the built-in Administrator as an administrator (F-WIN-ADMINDIS, fixed)'
     }
     It 'Test-CpConfig refuses a config that would delete most accounts, on the real account list' {
         $script:Cfg = @{ Admins = @($env:USERNAME); Users = @() }

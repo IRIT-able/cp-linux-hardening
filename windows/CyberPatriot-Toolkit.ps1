@@ -309,6 +309,8 @@ function Invoke-UserAudit($admins, $users) {
             if (-not $b.Enabled) { Enable-LocalUser $b.Name; Ok "Enabled built-in account $($b.Name) (README: guest stays enabled)" } else { Say "  [=] Guest stays enabled (README)" DarkGreen }
             continue
         }
+        # the README lists the built-in Administrator as an authorized administrator: it stays enabled
+        if ($b.SID.Value -match '-500$' -and $b.Name -in @($admins)) { Say "  [=] Built-in $($b.Name) stays enabled (README lists it as an administrator)" DarkGreen; continue }
         if ($b.Enabled -and $b.Name -ne $env:USERNAME) { Disable-LocalUser $b.Name; Ok "Disabled built-in account $($b.Name)" }
     }
     # Your own account is never changed automatically (an expired password at the next logon would lock the team out).
@@ -347,7 +349,11 @@ function Set-PasswordPolicy {
         EnableGuestAccount    = 0;  LSAAnonymousNameLookup = 0; ForceLogoffWhenHourExpire = 1
     }
     # Don't lock yourself out if you ARE the built-in Administrator.
-    if ($me.Identity.User.Value -notmatch '-500$') { $p.EnableAdminAccount = 0 }
+    # Nor when the README lists the built-in Administrator (by its current name) as an authorized administrator.
+    $builtinAdmin = @(Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { "$($_.SID)" -match '-500$' } | ForEach-Object Name)
+    if (-not $builtinAdmin) { $builtinAdmin = @('Administrator') }
+    $readmeAdmin = @($Cfg.Admins | Where-Object { $_ -in $builtinAdmin })
+    if ($me.Identity.User.Value -notmatch '-500$' -and -not $readmeAdmin) { $p.EnableAdminAccount = 0 }
     if ($Cfg.KeepGuest) { $p.EnableGuestAccount = 1 }   # README: the guest account must stay enabled
     # Config PasswordPolicy overrides single values (README asks for e.g. a 10-character minimum or a 90-day maximum age).
     $pp = $Cfg.PasswordPolicy
@@ -711,6 +717,9 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows\\Installer$', '^AlwaysInstallElevated$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^(AllowUnencryptedTraffic|AllowBasic)$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
+        # Shadow 2 / 4: take over or watch someone's Remote Desktop session without asking them; 1 / 3 ask first
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 2, 1),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^Shadow$', 'eq', 4, 3),
         # unsolicited Remote Assistance offers; Data Execution Prevention off for File Explorer
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fAllowUnsolicited$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoDataExecutionPrevention$', 'ne', 0, 0),
@@ -719,6 +728,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^EnableLUA$', 'eq', 0, 1),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),
+        # where a downloaded file came from is hidden on its Properties page
+        @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^HideZoneInfoOnProperties$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\System$', '^EnableSmartScreen$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^EnableFirewall$', 'eq', 0, 1),
         # Point and Print without a warning or elevation (PrintNightmare), and drivers any user may install
@@ -1006,6 +1017,10 @@ $RmmPattern = 'kaseya|connectwise|screenconnect|labtech|\bltsvc\b|n-able|n-centr
 $BadSoftware += "|$RmmPattern"
 # Seen on the Round 2 images but never "installed": HFS (portable web file server), SharpHound, a planted Minesweeper.
 $BadSoftware += '|\bhfs\b|http file server|sharphound|bloodhound|powersploit|minesweeper|pinball|solitaire|freecell|mahjong|tetris|sudoku|gog galaxy|battle\.net|itch\.io|supertux|wesnoth|openttd'
+# Whole words only (a version number may follow, as in CCleaner64): 'hydra' is not Hydraulic Calculator, 'steam' not Steamship,
+# 'ncat' not Concatenate, 'burp' not Burpee Tracker. A capital after a small letter starts a new word too, so names
+# written together are still found (HydraGTK, ScreenConnectClient, oclHashcat); HYDRAULIC in capitals is one word.
+$BadSoftware = '(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?:' + $BadSoftware + ')(?:\d*)(?-i:(?![a-z])(?<![A-Z](?=[A-Z])))'
 # KEEP = the README requires it, REMOVE = the run would uninstall it, UNKNOWN = neither: decide by hand (Remove-BadSoftware and -Audit both ask this).
 function Get-ProgramVerdict($Name) {
     if (Test-Required $Name) { return 'KEEP' }
@@ -1013,7 +1028,8 @@ function Get-ProgramVerdict($Name) {
     'UNKNOWN'
 }
 function Test-RemoveListed($Name) {
-    foreach ($r in @($Cfg.RemoveSoftware)) { if ($r -and "$Name" -like "*$r*") { return $true } }
+    # plain text, not a wildcard: [ ] * ? in a name are its own characters
+    foreach ($r in @($Cfg.RemoveSoftware)) { if ($r -and "$Name".IndexOf("$r", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }
     $false
 }
 
@@ -1089,7 +1105,9 @@ $SuspectName = 'pass(word|wd)?s?|cred|secret|hack|crack|keygen|backdoor|payload|
 
 # Auto mode deletes media + files named like hacking tools (never inside AppData); everything else is only listed.
 $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john|ophcrack|\bcain\b|hydra|aircrack|metasploit|burp|nessus|keygen|crack|backdoor|payload|exploit|\.torrent$' +
-    '|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|\bhfs\b|winpeas|seatbelt|kerbrute|chisel|ngrok'
+    '|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|\bhfs\b|winpeas|seatbelt|kerbrute|chisel|ngrok' +
+    # NirSoft-style password recovery tools (mail, browser, network, Wi-Fi passwords): password-cracking tools to a README
+    '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.
@@ -1567,7 +1585,8 @@ function Invoke-Forensics {
 # ==============================================================================
 function Resolve-QuestionPath($t) {
     # C:\path\file.ext, or ~user/path/file.ext (= C:\Users\user\path\file.ext)
-    if ($t -match '~(\w[\w.\-]*)[/\\]([^\s"?]+)') { return (Join-Path "$env:SystemDrive\Users\$($matches[1])" ($matches[2].TrimEnd('.', ',') -replace '/', '\')) }
+    # (not after a letter or digit: that is a Windows 8.3 short name such as RUNNER~1 or PROGRA~1, part of a C:\ path)
+    if ($t -match '(?<![\w~])~([A-Za-z_][\w.\-]*)[/\\]([^\s"?]+)') { return (Join-Path "$env:SystemDrive\Users\$($matches[1])" ($matches[2].TrimEnd('.', ',') -replace '/', '\')) }
     if ($t -match '([A-Za-z]:\\[^"?\r\n]+?\.\w{1,5})\b') { return $matches[1] }
     # Only a file name ("the RIPEMD-160 sum of nina.jpg"): use it when exactly one such file exists outside Windows.
     foreach ($m in [regex]::Matches($t, '\b([\w\-]+\.(?:jpe?g|png|gif|bmp|txt|docx?|xlsx?|pdf|zip|mp3|mp4|wav|csv|exe|dll|ps1|bat|cmd|log|ini|xml|html?))\b', 'IgnoreCase')) {
@@ -1907,7 +1926,8 @@ function CanDestroy($What) {
 
 # Is this program / file / rule something the README says must stay?
 function Test-Required($Name) {
-    foreach ($r in @($Cfg.RequiredApps)) { if ($r -and "$Name" -like "*$r*") { return $true } }
+    # plain text, not a wildcard: a required 'Tool [Portable]' must match itself and nothing else
+    foreach ($r in @($Cfg.RequiredApps)) { if ($r -and "$Name".IndexOf("$r", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true } }
     $false
 }
 

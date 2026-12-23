@@ -1,0 +1,28 @@
+# Check of the toolkit's Registry.pol security rules (Get-BadPolEntries 'Security'): weakened entries are found with
+# their safe value, safe ones are left. Runs off Windows too (writes one file under TEMP).
+# Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-PolRules.ps1
+param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
+foreach ($n in 'Read-PolFile', 'Get-BadPolEntries') {
+    $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
+    if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
+}
+$u = [Text.Encoding]::Unicode
+function E($k, $n, [int]$v) { $d = [BitConverter]::GetBytes([uint32]$v)
+    [byte[]]($u.GetBytes("[$k`0;$n`0;") + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + [BitConverter]::GetBytes([uint32]4) + $u.GetBytes(';') + $d + $u.GetBytes(']')) }
+$ts = 'Software\Policies\Microsoft\Windows NT\Terminal Services'
+$pol = Join-Path ([IO.Path]::GetTempPath()) "cp-polrules-$PID.pol"
+try {
+    $cases = @(
+        @{ e = (E $ts 'Shadow' 2); want = 'Shadow=1' }, @{ e = (E $ts 'Shadow' 4); want = 'Shadow=3' },
+        @{ e = (E $ts 'Shadow' 1); want = '' }, @{ e = (E $ts 'Shadow' 3); want = '' },
+        @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 1); want = 'HideZoneInfoOnProperties=0' },
+        @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 0); want = '' },
+        @{ e = (E 'Software\Policies\Microsoft\Windows\LanmanWorkstation' 'AllowInsecureGuestAuth' 1); want = 'AllowInsecureGuestAuth=0' })
+    foreach ($c in $cases) {
+        [IO.File]::WriteAllBytes($pol, ([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0) + $c.e))
+        $got = (@(Get-BadPolEntries 'Security' $pol) | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ','
+        if ($got -ne $c.want) { throw "policy rules: expected '$($c.want)', got '$got'" }
+    }
+    'Registry.pol security rules: Shadow without consent, hidden zone information and insecure guest logons found; safe values left'
+} finally { Remove-Item -LiteralPath $pol -Force -ErrorAction SilentlyContinue }

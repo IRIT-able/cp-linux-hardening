@@ -47,11 +47,9 @@ Describe 'Password and lockout policy (CIS 1.1.x, 1.2.x)' {
         $Sec.MinimumPasswordLength | Should -Be 10
     }
     It 'does not disable the built-in Administrator when the README lists it as an administrator (W-S1)' {
-        Assert-Known 'F-WIN-ADMINDIS2' 'Set-PasswordPolicy writes EnableAdminAccount = 0 unless the run is the built-in account, whatever the README lists' {
-            $Cfg.Admins = @('alice', 'Administrator')
-            Set-PasswordPolicy
-            $Sec.ContainsKey('EnableAdminAccount') -and $Sec.EnableAdminAccount -eq 0 | Should -BeFalse
-        }
+        $Cfg.Admins = @('alice', 'Administrator')
+        Set-PasswordPolicy
+        $Sec.ContainsKey('EnableAdminAccount') -and $Sec.EnableAdminAccount -eq 0 | Should -BeFalse
     }
 }
 

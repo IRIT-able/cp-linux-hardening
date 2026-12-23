@@ -279,9 +279,9 @@ foreach ($q in $questions) {
             try {
                 $r = 'Registry::HKEY_USERS\CP_ReportDefault'
                 foreach ($k in 'Environment', 'Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
-                               'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Control Panel\Desktop') {
+                               'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Control Panel\Desktop') {
                     $p = Get-ItemProperty "$r\$k" -ErrorAction SilentlyContinue; if (-not $p) { continue }
-                    foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and ($k -notmatch 'Desktop|Winlogon|Environment' -or $_.Name -match '(?i)^(SCRNSAVE\.EXE|ScreenSaverIsSecure|Shell|UserInitMprLogonScript)$' -or ($k -eq 'Environment' -and $_.Name -notmatch '^(TEMP|TMP|Path)$')) }) {
+                    foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and ($k -notmatch 'Desktop|Winlogon|Environment|CurrentVersion\\Windows$' -or $_.Name -match '(?i)^(SCRNSAVE\.EXE|ScreenSaverIsSecure|Shell|UserInitMprLogonScript|Load|Run)$' -or ($k -eq 'Environment' -and $_.Name -notmatch '^(TEMP|TMP|Path)$')) }) {
                         W "    DEFAULT PROFILE $k\$($v.Name) = $($v.Value)"
                     }
                 }
@@ -419,6 +419,28 @@ W 'LSA packages (anything besides the Windows ones sees passwords):'
 $lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 foreach ($k in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  $k = $(@($lsa.$k) -join ', ')" }
 W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ')  processes=$(@((Get-MpPreference).ExclusionProcess) -join ', ')  extensions=$(@((Get-MpPreference).ExclusionExtension) -join ', ')"
+# Mail folders of Thunderbird (mbox files: Inbox, Sent, Drafts...) and other mbox/.eml files in profiles: each message's
+# headers and body; a base64 or quoted-printable body is decoded, so a message "sent encoded" can be read.
+function Get-MailMessages([string]$Text) {
+    foreach ($m in ($Text -split '(?m)^From (?=\S.*\d{4}\s*$)') | Where-Object { $_.Trim() }) {
+        $parts = $m -split '\r?\n\r?\n', 2; $head = $parts[0]; $body = if ($parts.Count -gt 1) { $parts[1] } else { '' }
+        $h = @{}; foreach ($l in ($head -replace '\r?\n[ \t]+', ' ') -split '\r?\n') { if ($l -match '^([\w-]+):\s*(.*)$') { $h[$matches[1].ToLower()] = $matches[2] } }
+        if ("$($h['content-transfer-encoding'])" -match '(?i)base64') { try { $body = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($body -replace '\s', ''))) } catch { } }
+        elseif ("$($h['content-transfer-encoding'])" -match '(?i)quoted-printable') { $body = [regex]::Replace(($body -replace '=\r?\n', ''), '=([0-9A-Fa-f]{2})', { param($x) [char][Convert]::ToByte($x.Groups[1].Value, 16) }) }
+        [pscustomobject]@{ From = $h['from']; To = $h['to']; Date = $h['date']; Subject = $h['subject']; Body = ($body.Trim() -replace '\s+', ' ') }
+    }
+}
+W 'Mail folders (Thunderbird mbox and .eml files in profiles; encoded bodies decoded):'
+foreach ($f in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\Mail', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\ImapMail' -Recurse -File -Force -ErrorAction SilentlyContinue |
+                 Where-Object { $_.Extension -in '', '.eml' -and $_.Length -gt 0 -and $_.Length -lt 2MB }) +
+              @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Recurse -File -Force -Filter *.eml -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB)) {
+    $t = try { [IO.File]::ReadAllText($f.FullName) } catch { $null }; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { continue }
+    W "  $($f.FullName)"
+    foreach ($msg in @(Get-MailMessages $t) | Select-Object -First 20) {
+        W "    $($msg.Date) | from $($msg.From) | to $($msg.To) | $($msg.Subject)"
+        if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(300, $msg.Body.Length)))" }
+    }
+}
 W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
 Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object {
     W "  $($_.FullName)"
