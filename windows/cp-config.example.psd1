@@ -131,4 +131,7 @@
     # Wildcard patterns of step names exactly as CP-Run prints them ("--- Network adapters ---"), e.g. 'Network adapters',
     # 'Windows Update policy', 'Windows features*', 'Prohibited files*'. A skipped step changes nothing and is logged.
     SkipSteps = @()
+    # Domain controller: logon scripts (scriptPath) the README authorizes for single accounts. Any other script that is
+    # not the one most accounts share, or that downloads or runs encoded code, is removed from the account by DcDirectory.
+    KeepLogonScripts = @()
 }

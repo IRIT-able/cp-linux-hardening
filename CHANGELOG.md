@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Windows domain controller: DcDirectory removes explicit certificate mappings (altSecurityIdentities) and a user's own logon script when it is not the one most accounts share, or downloads or runs encoded code (new config key KeepLogonScripts keeps one). AdDescription also reads Notes (info) and comment. Registry.pol rules for unsolicited Remote Assistance and Explorer DEP off, in local files and every domain policy. The Netlogon vulnerable-channel (Zerologon) allow list is removed. Forensics-Report lists each domain user's logon script, certificate mappings, Notes and comment. Full-Audit flags them and reads every domain policy's Registry.pol.
 - FreeBSD Redis (REDIS_HARDEN, REDIS_PASSWORD, REDIS_PW_MIN): loopback bind, protected-mode, a password of 16+ characters (generated and saved when none is given), no DEBUG/MODULE commands, redis_user=redis, config 640 root:redis; restart, PING check, rollback. Shared helpers in lib/common.sh.
 - Python .pth files from no package that run code at start-up removed (HOOK_FIX; Linux and FreeBSD). Forensics: SASL sign-in after failures, alias piped to a program, folders named before a full stop, examples with spaced digit groups, a doctored tool not named in the question.
 - PASS_DIFOK (pwquality difok, raised only) and LOCKOUT_DENY (faillock.conf deny lowered only, unlock_time 900, deny= on pam_faillock lines) for README password policies.

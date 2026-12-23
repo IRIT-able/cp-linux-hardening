@@ -2,7 +2,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-FullAuditPol.ps1   (no admin rights; writes only under TEMP)
 param([string]$Audit = (Join-Path (Split-Path $PSScriptRoot) 'Full-Audit.ps1'))
 $src = Get-Content -LiteralPath $Audit -Raw
-$m = [regex]::Match($src, '(?ms)^foreach \(\$pol in "\$env:windir\\System32\\GroupPolicy\\Machine\\Registry\.pol".*?^\}')
+$m = [regex]::Match($src, '(?ms)^\$polFiles = @\("\$env:windir\\System32\\GroupPolicy\\Machine\\Registry\.pol".*?^\}')
 if (-not $m.Success) { throw 'Registry.pol block not found in Full-Audit.ps1' }
 $flags = New-Object System.Collections.Generic.List[string]
 function W($t) { }; function F($t) { $flags.Add("$t") }

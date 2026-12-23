@@ -3,6 +3,26 @@
 # Put a name in Fix only when the summary/audit shows that finding and the README does not need it.
 # Detect blocks are self-contained (Forensics-Report loads this file on its own); Fix blocks use toolkit helpers.
 
+# Users with an explicit certificate mapping (altSecurityIdentities): a certificate issued to someone else signs in as them.
+function Get-ExtraCertMappedUsers { Get-ADUser -LDAPFilter '(altSecurityIdentities=*)' -Properties altSecurityIdentities }
+# Users whose own logon script (scriptPath) is not the one most accounts share, or whose script downloads or runs encoded code.
+# A script the config lists in KeepLogonScripts is kept.
+function Get-ExtraOwnLogonScripts {
+    $all = @(Get-ADUser -LDAPFilter '(scriptPath=*)' -Properties scriptPath)
+    if (-not $all) { return }
+    $common = $all | Group-Object { "$($_.scriptPath)".ToLower() } | Sort-Object Count -Descending | Select-Object -First 1
+    $commonName = if ($common.Count -ge 3) { $common.Name } else { '' }
+    $net = "$env:SystemRoot\SYSVOL\domain\scripts"
+    foreach ($u in $all) {
+        $sp = "$($u.scriptPath)"
+        if ($sp -in @($Cfg.KeepLogonScripts)) { continue }
+        $f = Join-Path $net $sp; $body = if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        $bad = "$body" -match '(?i)DownloadString|DownloadFile|Invoke-WebRequest|iwr |curl |bitsadmin|certutil.*-urlcache|-enc(odedcommand)? |FromBase64String|IEX'
+        if ($bad -or $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Why = $(if ($bad) { 'downloads or runs encoded code' } else { 'not the logon script the other accounts share' }) } }
+    }
+}
+# a password written in an AD text attribute
+$AdPwRx = '(?i)pass|pwd|secret|temp|\d{4,}|\b\S*\d{2,}\S*[!#$%&*@]\S*\b|\b\S*[!#$%&*@]\S*\d{2,}\S*\b'
 $PrivGroupSids = [ordered]@{
     'S-1-5-32-551' = 'Backup Operators'; 'S-1-5-32-547' = 'Power Users'; 'S-1-5-32-556' = 'Network Configuration Operators'
     'S-1-5-32-580' = 'Remote Management Users'; 'S-1-5-32-573' = 'Event Log Readers'; 'S-1-5-32-578' = 'Hyper-V Administrators'
@@ -322,6 +342,8 @@ $Extras = [ordered]@{
                     ForEach-Object { "user may act on behalf of others (constrained delegation): $($_.SamAccountName) -> $($_.'msDS-AllowedToDelegateTo' -join ', ')" }
                 Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { "resource-based delegation set on $($_.Name) (others may act on behalf of users towards it)" }
                 Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { "Kerberos pre-authentication not required (AS-REP roastable): $($_.SamAccountName)" }
+                Get-ExtraCertMappedUsers | ForEach-Object { "explicit certificate mapping (a certificate can sign in as this user): $($_.SamAccountName) = $($_.altSecurityIdentities -join ' | ')" }
+                Get-ExtraOwnLogonScripts | ForEach-Object { "user runs a logon script of its own: $($_.User.SamAccountName) -> $($_.Script) ($($_.Why))" }
                 Get-ExtraRoastableUsers | ForEach-Object { "user with a service principal name (Kerberoastable): $($_.SamAccountName) = $($_.ServicePrincipalName -join ', ')" }
                 Get-ExtraAdminSdHolderAces | ForEach-Object { "AdminSDHolder grants $($_.Rights) to user $($_.Who) (copied to every protected admin account and group)" }
                 Get-ExtraReplicationAces | Group-Object Who | ForEach-Object { "user $($_.Name) may copy every password hash from the domain (DCSync): $(($_.Group | ForEach-Object Right | Sort-Object -Unique) -join ', ') on $dn" } } }
@@ -338,6 +360,8 @@ $Extras = [ordered]@{
             Get-ADUser -LDAPFilter '(msDS-AllowedToDelegateTo=*)' | ForEach-Object { Set-ADUser $_ -Clear 'msDS-AllowedToDelegateTo'; Ok "Constrained delegation removed from $($_.SamAccountName)" }
             Get-ADObject -LDAPFilter '(msDS-AllowedToActOnBehalfOfOtherIdentity=*)' | ForEach-Object { Set-ADObject $_ -Clear 'msDS-AllowedToActOnBehalfOfOtherIdentity'; Ok "Resource-based delegation removed from $($_.Name)" }
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
+            foreach ($u in Get-ExtraCertMappedUsers) { Set-ADUser $u -Clear altSecurityIdentities; Ok "Certificate mapping removed from $($u.SamAccountName) ($($u.altSecurityIdentities -join ' | '))" }
+            foreach ($x in Get-ExtraOwnLogonScripts) { Set-ADUser $x.User -Clear scriptPath; Ok "Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why)); the file in NETLOGON is left for you to check" }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
             $rep = @(Get-ExtraReplicationAces)
@@ -401,11 +425,13 @@ $Extras = [ordered]@{
                 [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding($false))); Ok "LibreOffice macro security set to Very high in $f" } }
     }
     AdDescription = @{
-        Label  = 'A domain account description that contains a password'
+        Label  = 'A domain account description, Notes (info) or comment that contains a password (any domain user can read them)'
         Detect = { if (Get-Command Get-ADUser -ErrorAction SilentlyContinue) {
-                Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object { "$($_.SamAccountName) description: $($_.Description)" } } }
-        Fix    = { Get-ADUser -Filter * -Properties Description | Where-Object { $_.Description -match 'pass|pwd|secret|temp|\d{4,}' } | ForEach-Object {
-                Set-ADUser $_ -Clear Description; Ok "Cleared the description of $($_.SamAccountName) (it contained a password)" } }
+                Get-ADUser -Filter * -Properties Description, info, comment | ForEach-Object { $u = $_
+                    foreach ($a in 'Description', 'info', 'comment') { if ("$($u.$a)" -match $AdPwRx) { "$($u.SamAccountName) ${a}: $($u.$a)" } } } } }
+        Fix    = { Get-ADUser -Filter * -Properties Description, info, comment | ForEach-Object { $u = $_
+                foreach ($a in 'Description', 'info', 'comment') { if ("$($u.$a)" -match $AdPwRx) {
+                    Set-ADUser $u -Clear $a; Ok "Cleared $a of $($u.SamAccountName) (it contained a password): change that password too" } } } }
     }
     TimeProvider = @{
         Label  = 'A Windows Time provider DLL that is not the Windows time DLL'
