@@ -219,8 +219,12 @@ section "Passwords listed in SET_PASSWORDS"
 set_pw() {
   local h
   if h=$(printf '%s' "$2" | openssl passwd -6 -stdin 2>/dev/null) && [[ $h == \$6\$* ]]; then
-    printf '%s:%s\n' "$1" "$h" | chpasswd -e
-  else printf '%s:%s\n' "$1" "$2" | chpasswd; fi
+    printf '%s:%s\n' "$1" "$h" | chpasswd -e || return 1
+  else printf '%s:%s\n' "$1" "$2" | chpasswd || return 1; fi
+  # A new password resets the last-change date, which undoes FORCE_PW_CHANGE's expiry (a README task scored on a
+  # practice image): expire it again.
+  if in_list "$1" "${FORCE_PW_CHANGE[@]}"; then chage -d 0 "$1"; fi
+  return 0
 }
 if ! have_userlists; then
   (( ${#SET_PASSWORDS[@]} )) && report "user lists are empty in the config - no passwords will be changed"

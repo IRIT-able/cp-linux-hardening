@@ -15,6 +15,7 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH; export 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
 . "$HERE/lib/audit.sh"
+. "$HERE/../lib/inventory.sh" 2>/dev/null || inv_group() { awk -F'\t' '{printf "  %3d  P%s  %s\n", ++i, $1, $2}' "$1"; }
 NONET=0; args=()
 for a in "$@"; do [[ $a == --no-net ]] && NONET=1 || args+=("$a"); done
 CP_LOG=$CP_STATE_DIR/cp-full-audit-$(date +%Y%m%d-%H%M%S).txt
@@ -27,6 +28,11 @@ if [[ -f ${CP_CONFIG:-} && -f $HERE/config.conf.example ]] && cmp -s "$CP_CONFIG
 fi
 T0=$(date +%s)
 TMPD=$(mktemp -d "$CP_STATE_DIR/.cp-audit.XXXXXX"); trap 'rm -rf "$TMPD"' EXIT
+# Every section is timed; a section that is skipped or fails says so here and again in the final summary.
+SEC_T=$T0; SEC_N=""
+sec() { local now; now=$(date +%s); [[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $((now - SEC_T)) >>"$TMPD/times"; SEC_N=$1; SEC_T=$now; section "$1"; }
+skipped() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/skipped"; info "SKIPPED: $*"; }
+failed() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/failed"; report "SECTION FAILED: $*"; }
 # Findings go to a file: many checks run inside pipelines (subshells), where a variable would be lost.
 flag() { local p=$1; shift; printf '%s\t%s\n' "$p" "$*" >>"$TMPD/flags"; report "[P$p] $*"; }
 line() { printf '      %s\n' "$*" | tee -a "$CP_LOG"; }
@@ -68,7 +74,7 @@ port_num() { # service name or number -> number (via /etc/services)
 }
 
 # ===================================================================================================================
-section "A1 The author window: when the install ended"
+sec "A1 The author window: when the install ended"
 inst=0
 for f in /var/log/bsdinstall_log /var/log/bsdinstall.log; do [[ -f $f ]] && { inst=$(file_mtime "$f"); line "bsdinstall log $f: $(fdate "$inst")"; break; }; done
 b=$(stat -f %B / 2>/dev/null); [[ $b =~ ^[0-9]+$ ]] && (( b > 0 )) && line "root directory born $(fdate "$b")"
@@ -89,7 +95,7 @@ PKGBASE=0; is_pkgbase && PKGBASE=1
 line "base system from: $( ((PKGBASE)) && echo 'packages (pkgbase): base files are checked against the package database' || echo 'distribution sets: base files are checked by mtime, freebsd-update IDS and etcupdate')"
 
 # ===================================================================================================================
-section "A2 Every file: one pass over the local filesystems (several minutes)"
+sec "A2 Every file: one pass over the local filesystems (several minutes)"
 mapfile -t FSES < <(mount -p 2>/dev/null | awk '$3=="ufs" || $3=="zfs" {print $2}' | sort -u)
 (( ${#FSES[@]} )) || FSES=(/)
 line "filesystems: ${FSES[*]}"
@@ -102,6 +108,7 @@ for fs in "${FSES[@]}"; do
       -exec stat -f "$FMT" {} + 2>/dev/null
 done >"$TMPD/inv"
 info "$(wc -l <"$TMPD/inv" | tr -d ' ') files and directories read"
+[[ -s $TMPD/inv ]] || failed "find listed no files: the whole-disk pass found nothing to check"
 inventory_classify <"$TMPD/inv" >"$TMPD/cls"
 pkg_or_base() { # path: 0 if it belongs to a package or (heuristically) to base
   is_pkg_file "$1" && return 0
@@ -246,7 +253,7 @@ find /usr/home /home /root /srv /usr/local/www /opt /tmp /var/tmp \( -name .cach
   while IFS= read -r f; do is_protected_path "$f" || flag 2 "file with what looks like a password: $f"; done
 
 # ===================================================================================================================
-section "A3 /etc and the base system against the stock release"
+sec "A3 /etc and the base system against the stock release"
 KEYETC='^/etc/(pam\.d/|ssh/|login\.conf$|login\.access$|crontab$|profile$|csh\.|shells$|hosts$|hosts\.allow$|sysctl\.conf$|periodic\.conf$|newsyslog\.conf$|syslog\.conf$|inetd\.conf$|ttys$|auth\.conf$|rc\.conf$|rc$|rc\.subr$|rc\.d/|defaults/|libmap\.conf$|nsswitch\.conf$|ftpusers$|sudoers|group$|devfs\.rules$|fstab$|pf\.conf$|ipfw|mail/aliases$|aliases$|periodic/)'
 if [[ -d /var/db/etcupdate/current/etc ]]; then
   info "-- /etc compared with the stock copy in /var/db/etcupdate/current"
@@ -294,11 +301,12 @@ if (( ! PKGBASE && ! NONET )) && command -v freebsd-update >/dev/null; then
                  *) flag 2 "base file $w differs from the release: $p" ;; esac
     done
     grep -q ', but should' "$TMPD/ids" || line "IDS: $(tail -3 "$TMPD/ids" | tr '\n' ' ')"
-  else line "update.FreeBSD.org is not reachable: freebsd-update IDS skipped"; fi
+  else skipped "update.FreeBSD.org is not reachable: freebsd-update IDS not run"; fi
+elif (( NONET )); then skipped "--no-net: freebsd-update IDS not run"
 fi
 
 # ===================================================================================================================
-section "A4 Packages"
+sec "A4 Packages"
 pkg query -a "%t$TAB%n$TAB%v$TAB%o$TAB%a$TAB%c" 2>/dev/null | sort -n >"$TMPD/pkgs"
 BADORIG='^(games|security|net-p2p|net-im|irc)/'
 BADPKG='(^|-)(hydra|john|hashcat|nmap|zenmap|masscan|nikto|sqlmap|aircrack-ng|ettercap|wireshark|tshark|medusa|ophcrack|kismet|dsniff|netcat|ncat|socat|metasploit|beef|burpsuite|dirb|gobuster|wfuzz|hping[0-9]*|fcrackzip|pdfcrack|crunch|cewl|reaver|bettercap|responder|tcpflow|ngrep|proxychains.*|tor|torsocks|i2p|transmission.*|qbittorrent|deluge|rtorrent|ktorrent|amule|nicotine.*|x11vnc|tightvnc|tigervnc.*|xrdp|telnetd|inetutils|freeciv.*|wesnoth|nethack.*|supertux.*|xmahjongg|gnome-games|kdegames.*|.*-games|minetest.*|0ad|openarena|xonotic|teeworlds|frozen-bubble|neverball)$'
@@ -342,7 +350,7 @@ for f in /etc/pkg/*.conf /usr/local/etc/pkg/repos/*.conf /usr/local/etc/pkg.conf
 done
 
 # ===================================================================================================================
-section "A5 Logs: every file under /var/log, rotations and compressed copies included"
+sec "A5 Logs: every file under /var/log, rotations and compressed copies included"
 find /var/log -type f 2>/dev/null | sort | while IFS= read -r f; do line "$(stat -f '%z bytes  %Sm' "$f")  $f"; done
 AUTH=$TMPD/auth; for f in $(log_family /var/log auth.log); do logcat "$f"; done >"$AUTH"
 MSGS=$TMPD/messages; for f in $(log_family /var/log messages); do logcat "$f"; done >"$MSGS"
@@ -401,7 +409,7 @@ for k in daily_output weekly_output monthly_output daily_status_security_output;
 done
 
 # ===================================================================================================================
-section "A6 Accounts, groups, sudoers, doas"
+sec "A6 Accounts, groups, sudoers, doas"
 have_userlists || info "AUTHORIZED_ADMINS / AUTHORIZED_USERS are empty in the config: accounts are listed, not judged"
 while IFS=: read -r u h uid gid cls chg exp gecos home shell; do
   [[ -z $u || $u == \#* ]] && continue
@@ -492,7 +500,7 @@ for h in /home/* /usr/home/*; do [[ -d $h && ! -L $h ]] || continue; m=$(file_mo
 grep -Ev '^[[:space:]]*(#|$)' /etc/login.access 2>/dev/null | sed 's|^|login.access: |' | show
 
 # ===================================================================================================================
-section "A7 Cron, at, periodic, rc.conf, rc.d, rc.local, inetd"
+sec "A7 Cron, at, periodic, rc.conf, rc.d, rc.local, inetd"
 info "-- cron tables"
 cron_files >"$TMPD/cronfiles"
 while IFS= read -r f; do
@@ -595,7 +603,7 @@ grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf 2>/dev/null | while IFS= read -r l
 done
 
 # ===================================================================================================================
-section "A8 Services and network: listeners, what starts them, connections"
+sec "A8 Services and network: listeners, what starts them, connections"
 listeners >"$TMPD/listen"
 while IFS=$'\t' read -r proto addr cmd pid user; do
   port=$(port_of "$addr")
@@ -638,8 +646,21 @@ grep -Ev '^[[:space:]]*(#|$)' /etc/nsswitch.conf 2>/dev/null | while IFS= read -
 done
 grep -Ev '^[[:space:]]*(#|$)' /etc/hosts.allow 2>/dev/null | sed 's/^/hosts.allow: /' | show
 
+# Redis (the README's database or queue): its settings and who it runs as, read where rc.conf.d hides them.
+if [[ -f /usr/local/etc/redis.conf ]]; then
+  grep -Ev '^[[:space:]]*(#|$)' /usr/local/etc/redis.conf | grep -Ei '^(bind|port|protected-mode|requirepass|enable-|rename-command|dir|dbfilename|loadmodule|user)' | sed -E 's/^(requirepass[[:space:]]+).*/\1(set)/' | sed 's/^/redis: /' | show
+  redis_todo /usr/local/etc/redis.conf 16 | while IFS=$'\t' read -r k v why; do flag 2 "redis: $why"; done
+  for x in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/redis /usr/local/etc/rc.conf.d/redis; do
+    [[ -f $x ]] && grep -E '^[[:space:]]*redis_user=' "$x" | while IFS= read -r l; do line "$x: $l"; grep -q '"\?root"\?' <<<"$l" && flag 1 "redis runs as root ($x: $l)"; done
+  done
+  (( 8#$(stat -f %Lp /usr/local/etc/redis.conf) & 8#027 )) && flag 2 "/usr/local/etc/redis.conf is open to others (mode $(stat -f %Lp /usr/local/etc/redis.conf))"
+fi
+for x in /etc/rc.conf.d/* /usr/local/etc/rc.conf.d/*; do
+  [[ -f $x ]] && grep -Ev '^[[:space:]]*(#|$)' "$x" | sed "s|^|rc.conf.d $(basename "$x"): |" | show
+done
+
 # ===================================================================================================================
-section "A9 Kernel: sysctl, loader.conf, modules"
+sec "A9 Kernel: sysctl, loader.conf, modules"
 line "kernel $(uname -v)"
 SYSCTL_WANT=(security.bsd.see_other_uids=0 security.bsd.see_other_gids=0 security.bsd.see_jail_proc=0 security.bsd.unprivileged_read_msgbuf=0
   security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 kern.randompid='>=1'
@@ -696,7 +717,7 @@ v=$(rc_get kld_list 2>/dev/null); line "rc kld_list = ${v:-unset}"
 for m in $v; do case ${m%.ko} in linux*|if_tap|if_tuntap|if_bridge|dtrace*|fbt|systrace*) flag 2 "rc.conf kld_list loads ${m%.ko} at boot" ;; esac; done
 
 # ===================================================================================================================
-section "A10 PAM and login classes"
+sec "A10 PAM and login classes"
 for f in /etc/pam.d/* /usr/local/etc/pam.d/*; do
   [[ -f $f ]] || continue
   if [[ -f /var/db/etcupdate/current$f ]] && ! cmp -s "$f" "/var/db/etcupdate/current$f"; then
@@ -720,10 +741,10 @@ for c in passwd_format minpasswordlen passwordtime warnpassword umask login-retr
 [[ /etc/login.conf -nt /etc/login.conf.db ]] && flag 2 "/etc/login.conf is newer than login.conf.db: cap_mkdb /etc/login.conf was not run"
 
 # ===================================================================================================================
-section "A11 SSH"
+sec "A11 SSH"
 if command -v sshd >/dev/null; then
   sshd -T 2>/dev/null >"$TMPD/sshd"
-  grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|maxauthtries|port|listenaddress|allowusers|allowgroups|denyusers|usepam|permituserenvironment|hostbasedauthentication|ignorerhosts|authorizedkeysfile|authorizedkeyscommand|gatewayports|allowtcpforwarding|permittunnel|banner|logingracetime|clientaliveinterval|subsystem) ' "$TMPD/sshd" | show
+  grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|strictmodes|maxauthtries|port|listenaddress|allowusers|allowgroups|denyusers|usepam|permituserenvironment|hostbasedauthentication|ignorerhosts|authorizedkeysfile|authorizedkeyscommand|gatewayports|allowtcpforwarding|permittunnel|banner|logingracetime|clientaliveinterval|subsystem) ' "$TMPD/sshd" | show
   sv() { awk -v k="$1" '$1==k {print $2; exit}' "$TMPD/sshd"; }
   [[ $(sv permitrootlogin) == yes ]] && flag 1 "sshd: PermitRootLogin yes"
   [[ $(sv permitrootlogin) == without-password || $(sv permitrootlogin) == prohibit-password ]] && flag 3 "sshd: PermitRootLogin $(sv permitrootlogin)"
@@ -731,7 +752,12 @@ if command -v sshd >/dev/null; then
   [[ $(sv permituserenvironment) == yes ]] && flag 2 "sshd: PermitUserEnvironment yes"
   [[ $(sv hostbasedauthentication) == yes ]] && flag 2 "sshd: HostbasedAuthentication yes"
   [[ $(sv ignorerhosts) == no ]] && flag 2 "sshd: IgnoreRhosts no"
-  [[ $(sv x11forwarding) == yes ]] && flag 3 "sshd: X11Forwarding yes"
+  [[ $(sv x11forwarding) == yes ]] && flag 2 "sshd: X11Forwarding yes"
+  for k in allowagentforwarding allowtcpforwarding gatewayports permittunnel allowstreamlocalforwarding; do
+    v=$(sv "$k"); line "sshd $k = ${v:-unset}"
+    [[ -n $v && $v != no ]] && flag 3 "sshd: $k $v (forwarding; off unless the README needs it)"
+  done
+  [[ $(sv strictmodes) == no ]] && flag 2 "sshd: StrictModes no (key and home permissions not checked)"
   [[ $(sv maxauthtries) =~ ^[0-9]+$ ]] && (( $(sv maxauthtries) > 6 )) && flag 3 "sshd: MaxAuthTries $(sv maxauthtries)"
   [[ $(sv usepam) == no ]] && flag 2 "sshd: UsePAM no"
   [[ -n $(sv authorizedkeyscommand) && $(sv authorizedkeyscommand) != none ]] && flag 1 "sshd: AuthorizedKeysCommand $(sv authorizedkeyscommand)"
@@ -752,7 +778,7 @@ done <"$MASTER_PASSWD"
 [[ -e /etc/hosts.equiv ]] && grep -qEv '^[[:space:]]*(#|$)' /etc/hosts.equiv && flag 1 "/etc/hosts.equiv has entries"
 
 # ===================================================================================================================
-section "A12 Firewall"
+sec "A12 Firewall"
 for k in pf_enable pf_rules pflog_enable firewall_enable firewall_type firewall_script firewall_quiet ipfilter_enable; do line "rc: $k = $(rc_get "$k" 2>/dev/null)"; done
 if command -v pfctl >/dev/null; then
   pfctl -s info 2>/dev/null | head -3 | show
@@ -781,7 +807,7 @@ if kldstat -q -m ipfw 2>/dev/null; then ipfw list 2>/dev/null | show; fi
 line "/etc/hosts.allow: $(grep -Ev '^[[:space:]]*(#|$)' /etc/hosts.allow 2>/dev/null | head -5 | tr '\n' ' ')"
 
 # ===================================================================================================================
-section "A13 Display manager, autostart, browsers"
+sec "A13 Display manager, autostart, browsers"
 for f in /usr/local/etc/lightdm/lightdm.conf /usr/local/etc/lightdm/lightdm.conf.d/*.conf /usr/local/share/lightdm/lightdm.conf.d/*.conf; do
   [[ -f $f ]] || continue
   grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|$f: |" | show
@@ -843,7 +869,7 @@ for f in /usr/local/lib/firefox/distribution/policies.json /usr/local/etc/firefo
 done
 
 # ===================================================================================================================
-section "A14 Shell start-up files, libmap, preload"
+sec "A14 Shell start-up files, libmap, preload"
 RCF=(/etc/profile /etc/csh.cshrc /etc/csh.login /etc/csh.logout /etc/shrc /usr/local/etc/bash.bashrc /usr/local/etc/profile /usr/local/etc/zshrc /etc/login.conf)
 while IFS=: read -r u _ _ _ _ _ _ _ home _; do
   [[ $u == \#* || -z $home || ! -d $home || $home == /nonexistent || $home == /var/empty ]] && continue
@@ -876,7 +902,7 @@ grep -Ev '^[[:space:]]*(#|$)' /etc/ttys 2>/dev/null | awk '$NF=="secure" || $0 ~
 grep -Eq '^console.*insecure' /etc/ttys 2>/dev/null || line "console is secure in /etc/ttys (single-user mode has no password; stock)"
 
 # ===================================================================================================================
-section "A15 Protected items: the scoring engine and what the README requires"
+sec "A15 Protected items: the scoring engine and what the README requires"
 for d in /opt/bluefire /usr/local/bluefire /opt/CyberPatriot /usr/local/etc/rc.d/bluefire_engine /etc/rc.d/bluefire_engine; do
   [[ -e $d ]] || continue
   line "$d: $(stat -f '%Sp %Su:%Sg flags=%Sf %Sm' "$d")"
@@ -905,7 +931,19 @@ for u in "${AUTHORIZED_ADMINS[@]}"; do user_exists "$u" && [[ $(user_hash "$u") 
 for u in "${AUTHORIZED_USERS[@]}"; do user_exists "$u" && [[ $(user_hash "$u") == '*LOCKED*'* ]] && flag 2 "authorized user $u is locked"; done
 
 # ===================================================================================================================
+[[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $(( $(date +%s) - SEC_T )) >>"$TMPD/times"; SEC_N=""
 section "PRIORITISED FINDINGS (P1 likely scored or dangerous, P2 probably, P3 look at it)  - took $(( ($(date +%s) - T0) / 60 )) min"
-[[ -f $TMPD/flags ]] && sort -s -t$'\t' -k1,1n "$TMPD/flags" | awk -F'\t' '!seen[$0]++ {printf "  %3d  P%s  %s\n", ++i, $1, $2}' | tee -a "$CP_LOG"
+# Repeats are grouped (inv_group in lib/inventory.sh): a kind seen 4+ times (P1: 6+) is one line with a count and
+# examples. Every finding is in the log above, one line each.
+if [[ -f $TMPD/flags ]]; then
+  sort -s -t$'\t' -k1,1n "$TMPD/flags" | awk -F'\t' '!seen[$0]++' >"$TMPD/flags-u"
+  for pr in 1 2 3; do printf '      P%s: %s\n' "$pr" "$(awk -F'\t' -v p=$pr '$1==p' "$TMPD/flags-u" | wc -l | tr -d ' ')"; done | tee -a "$CP_LOG"
+  inv_group "$TMPD/flags-u" | tee -a "$CP_LOG"
+fi
+info "section times (seconds):"
+awk -F'\t' '{split($1, a, " "); printf "%s%s=%s", (NR>1?"  ":"      "), a[1], $2} END {print ""}' "$TMPD/times" 2>/dev/null | tee -a "$CP_LOG"
+if [[ -s $TMPD/failed ]]; then report "sections that FAILED:"; sed 's/^/      /' "$TMPD/failed" | tee -a "$CP_LOG"; else ok "no section failed"; fi
+if [[ -s $TMPD/skipped ]]; then info "sections or checks SKIPPED:"; sed 's/^/      /' "$TMPD/skipped" | tee -a "$CP_LOG"; fi
 info "full output: $CP_LOG"
+line "AUDIT COMPLETE: all sections ran, $(( ($(date +%s) - T0) / 60 )) min ($(( $(date +%s) - T0 )) s)"
 cp_done

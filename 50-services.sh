@@ -50,7 +50,17 @@ KNOWN=(nginx apache2 lighttpd tomcat9 vsftpd proftpd pure-ftpd tftpd-hpa atftpd 
        tightvncserver vncserver tor minidlna transmission-daemon ircd-hybrid inspircd znc pptpd ssh)
 disable_unit() {
   systemctl disable --now "$1" || return 1
-  if unit_exists "$1.socket"; then systemctl disable --now "$1.socket"; fi
+  if unit_exists "$1.socket"; then
+    systemctl disable --now "$1.socket"
+    # Stopping the service while its socket was still listening started it again (avahi-daemon): stop it once more.
+    systemctl stop "$1" 2>/dev/null
+  fi
+  # A unit that a socket or D-Bus can start on demand comes back after "disable --now" (avahi-daemon ran again minutes
+  # later on a practice image): masked, so nothing can start it. Also masked when it is still running now.
+  if unit_exists "$1.socket" || [[ -n $(systemctl show -p BusName --value "$1" 2>/dev/null) ]] || systemctl is-active --quiet "$1"; then
+    systemctl mask --now "$1"
+    unit_exists "$1.socket" && systemctl mask --now "$1.socket"
+  fi
   return 0
 }
 seen=" "

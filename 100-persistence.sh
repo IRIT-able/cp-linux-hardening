@@ -300,6 +300,16 @@ for f in /etc/ld.so.conf.d/*.conf; do
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
 for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+# profile.d scripts run for every login shell: one from no package that starts a program from no package is a way
+# back in at each login (the lines are commented out; the rest of the file is kept).
+for f in /etc/profile.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "profile.d script" "$f" '/'; done
+# The display manager runs these as root at every desktop login or logout (LightDM *-script keys, GDM's script folders).
+for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
+  [[ -f $f ]] && hook_case "LightDM login script" "$f" '^[[:space:]]*(session-setup|session-cleanup|greeter-setup|display-setup|display-stopped)-script[[:space:]]*='
+done
+for f in /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do
+  [[ -f $f ]] && hook_case "GDM login script" "$f" '.'
+done
 # run-parts folders run every script in them as root; bash completion files are sourced by every interactive shell.
 # One from no package that starts a program from no package loses those lines (or the whole file when that is all it does).
 for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
@@ -313,7 +323,8 @@ done
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
          /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
          /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
-         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc; do
+         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc \
+         /etc/X11/Xsession.d/* /etc/X11/xinit/xinitrc.d/* /etc/lightdm/lightdm.conf.d/*.sh; do
   [[ -f $f ]] || continue
   owned "$f" && continue
   is_protected_path "$f" && continue
@@ -485,6 +496,21 @@ for d in /lib/x86_64-linux-gnu/security /usr/lib/x86_64-linux-gnu/security; do
   [[ -d $d && ! -L $d ]] || continue
   for f in "$d"/*.so; do [[ -f $f ]] && ! owned "$f" && report "PAM module that belongs to no package: $f"; done
 done
-while IFS= read -r l; do report "/etc/hosts redirects a well-known site: $l"; done < <(
-  grep -Ev '^[[:space:]]*(#|$)' /etc/hosts | grep -Ei 'ubuntu\.com|linuxmint\.com|mozilla|google|microsoft|uscyberpatriot')
+section "/etc/hosts"
+# A name pinned to an outside address sends this machine's traffic for it somewhere else (a business portal, an update
+# or security site). Lines for public addresses, and any line for a well-known site, are commented out. Loopback,
+# private and link-local addresses, 0.0.0.0 blocks and this machine's own addresses stay. Option HOSTS_FIX.
+hb=()
+while IFS=$'\t' read -r n why l; do
+  [[ -n $n ]] || continue
+  hb+=("$n"); report "/etc/hosts line $n ($why): $l"
+done < <(hosts_bad_lines /etc/hosts "$(hostname -I 2>/dev/null)")
+if (( ${#hb[@]} )); then
+  hosts_fix() {
+    local n; backup_file /etc/hosts
+    for n in "${hb[@]}"; do sed -i "${n}s/^/# disabled by cp scripts (name sent to an outside address): /" /etc/hosts; done
+  }
+  if [[ ${HOSTS_FIX:-yes} == [Nn][Oo] ]]; then report "${#hb[@]} /etc/hosts line(s) left (HOSTS_FIX=no)"
+  else fix "comment out ${#hb[@]} /etc/hosts line(s) that send names to outside addresses" hosts_fix; fi
+else ok "/etc/hosts sends no name to an outside address"; fi
 cp_done
