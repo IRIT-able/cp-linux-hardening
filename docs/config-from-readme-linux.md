@@ -153,6 +153,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
+| `MOTION_FIX` | `"yes"` | motion.conf and its camera files: web control only on this machine with no settings to change and no cross-site header, digest login for the stream, no event program or camera file from no package, mode 640; restarted and put back if it does not start |
 | `MURMUR_FIX` | `"yes"` | mumble-server.ini: no ping answers, user and message limits, the control interface (Ice) on loopback with a write secret, not on the public server list, autoban on, mode 640; restarted and put back if it does not start |
 | `MURMUR_USERS` | `""` | README gives the most users at a time, e.g. `"40"` (default: at most 100) |
 | `MURMUR_REGISTER` | `"no"` | `"yes"` only if the README wants the server on Mumble's public server list |

@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -730,6 +730,35 @@ minidlna_stream() {
       d = v; if (d ~ /^[AVPavp]+,/) sub(/^[^,]*,/, "", d)
       if (index(keep, " " norm(d) " ") == 0) { print "# disabled by cp scripts (not a media folder the README names): " $0; next } }
     { print }' "$1"
+}
+
+# motion (/etc/motion/motion.conf and the camera files it reads), to stdout. $1 the file.
+#  - webcontrol_localhost on and webcontrol_parms 0: the web control page answers only this machine and offers no
+#    settings to change (motion's own defaults); webcontrol_cors_header is commented out (other sites could drive it);
+#  - stream_auth_method 1 (basic) or 0 becomes 2 (digest) when a stream_authentication login is set;
+#  - on_* event commands that run a program from no package are commented out (motion runs them for every event);
+#  - a "camera" line that reads a hidden file (a name starting with ".") is commented out: a camera nobody set up.
+# target_dir, stream_port, stream_localhost and the login itself stay.
+motion_stream() {
+  local l k v p
+  local auth; auth=$(grep -Ei '^[[:space:]]*stream_authentication[[:space:]]+[^[:space:]]' "$1" | head -1)
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*([#\;]|$) ]]; then printf '%s\n' "$l"; continue; fi
+    k=$(awk '{print tolower($1)}' <<<"$l"); v=$(awk '{print $2}' <<<"$l")
+    case $k in
+      webcontrol_localhost) [[ ${v,,} == on ]] || { printf '%s\n' "webcontrol_localhost on"; continue; } ;;
+      webcontrol_parms) [[ $v == 0 ]] || { printf '%s\n' "webcontrol_parms 0"; continue; } ;;
+      webcontrol_cors_header) printf '# disabled by cp scripts (lets other web sites use the control page): %s\n' "$l"; continue ;;
+      stream_auth_method) [[ -n $auth && $v != 2 ]] && { printf '%s\n' "stream_auth_method 2"; continue; } ;;
+      on_*)
+        p=$(grep -oE '/[^[:space:]"'\'';|&]+' <<<"$l" | head -1)
+        if [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; }; then
+          printf '# disabled by cp scripts (runs a program from no package): %s\n' "$l"; continue; fi ;;
+      camera)
+        [[ $(basename "$v") == .* ]] && { printf '# disabled by cp scripts (camera read from a hidden file): %s\n' "$l"; continue; } ;;
+    esac
+    printf '%s\n' "$l"
+  done <"$1"
 }
 
 # Murmur, the Mumble server (/etc/mumble-server.ini), to stdout. $1 the file, $2 a secret for the control interface.

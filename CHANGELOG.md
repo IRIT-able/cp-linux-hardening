@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- motion (camera recorder): the web control page answers only this machine and offers no settings, no cross-site header, digest login for the stream, event commands that run a program from no package and cameras read from hidden files commented out (also in camera files), settings files root:motion 640; restarted and put back if motion does not start (MOTION_FIX).
 - Kernel: IPv6 privacy addresses (use_tempaddr 2) and an ICMP error rate limit below 100 back to the default 1000.
 - Persistence: an LD_PRELOAD, LD_LIBRARY_PATH or LD_AUDIT line in PAM's environment files (pam_env.conf, /etc/environment, ~/.pam_environment) is commented out.
 - Desktop: new options DESKTOP_RECENT_MAX_AGE (recently used files forgotten after N days) and MEDIA_AUTOMOUNT ("no": USB drives are not mounted by themselves), locked in the system dconf database.

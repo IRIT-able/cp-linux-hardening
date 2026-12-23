@@ -216,6 +216,43 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "motion (camera recorder) settings (MOTION_FIX)"
+# motion_stream in lib/common.sh has the rules: the web control page only on this machine with no settings to change
+# and no cross-site header, digest login for the stream, no event command and no camera file nobody installed.
+# motion.conf and its camera files (camera lines, conf.d) hold the stream login, so they are root:motion 640.
+# Restarted; if motion does not come back, the old files are put back.
+mof=/etc/motion/motion.conf
+if [[ -f $mof ]]; then
+  mofs=("$mof"); while IFS= read -r c; do [[ -f $c ]] && mofs+=("$c"); done < <(awk 'tolower($1)=="camera"{print $2}' "$mof")
+  for f in /etc/motion/conf.d/*.conf; do [[ -f $f ]] && mofs+=("$f"); done
+  mo_bad=()
+  for f in "${mofs[@]}"; do cmp -s <(motion_stream "$f") "$f" || mo_bad+=("$f"); done
+  if (( ${#mo_bad[@]} == 0 )); then ok "motion: web control local only with no settings, digest stream login, no unknown event program or hidden camera"
+  else
+    for f in "${mo_bad[@]}"; do
+      diff <(grep -Ev '^[[:space:]]*([#;]|$)' "$f") <(motion_stream "$f" | grep -Ev '^[[:space:]]*([#;]|$)') | grep -E '^<' |
+        sed -E 's/^< //; s/^(stream_authentication[[:space:]]+[^:]*:).*/\1(hidden)/' | while IFS= read -r l; do report "motion $f: $l"; done
+    done
+    mo_fix() {
+      local f b; b=$(mktemp -d) || return 1
+      for f in "${mo_bad[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; edit_file_with "$f" motion_stream "$f" || return 1; done
+      systemctl try-restart motion 2>/dev/null || true; sleep 2
+      if systemctl is-enabled motion >/dev/null 2>&1 && ! systemctl is-active --quiet motion; then
+        for f in "${mo_bad[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; systemctl restart motion 2>/dev/null
+        echo "motion did not start with the new settings - old files put back"; return 1
+      fi
+      rm -rf "$b"
+    }
+    if [[ ${MOTION_FIX:-yes} == [Nn][Oo] ]]; then report "motion settings left (MOTION_FIX=no)"
+    elif forensics_gate "edit the motion settings"; then fix "motion settings in ${mo_bad[*]} (restarted; put back if it does not start)" mo_fix; fi
+  fi
+  for f in "${mofs[@]}"; do
+    m=$(stat -c %a "$f"); (( 8#$m & 8#037 )) || continue
+    if getent group motion >/dev/null; then fix "$f: root:motion 640 (was $m; it holds the stream login)" eval 'chown root:motion "$f" && chmod 640 "$f"'
+    else fix "chmod 640 $f (was $m)" chmod 640 "$f"; fi
+  done
+fi
+
 section "Murmur (Mumble server) settings (MURMUR_FIX)"
 # murmur_stream in lib/common.sh has the rules: no ping answers, user and message limits, the control interface on
 # loopback with a write secret, no public server list, the ban on repeated failures on. The file holds the server

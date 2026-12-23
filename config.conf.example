@@ -153,6 +153,7 @@ ACNG_PASSTHROUGH_KEEP="no"       # "yes" only if the README lets apt-cacher-ng t
 ACNG_MIRRORS_KEEP=()             # upstream mirrors the README allows besides debian.org, e.g. (mirror.example.ac.uk)
 MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (not root), only MINIDLNA_MEDIA_DIRS; restarted, put back if it fails
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
+MOTION_FIX="yes"                 # motion.conf + camera files: web control local, no settings, no CORS header, digest stream login, no unknown event program or hidden camera; 640
 MURMUR_FIX="yes"                 # mumble-server.ini: no ping answers, user/message limits, Ice on loopback with a write secret, no public list, autoban; 640
 MURMUR_USERS=""                  # the most users at a time the README allows, e.g. "40"; "" keeps at most Murmur's default 100
 MURMUR_REGISTER="no"             # "yes" only if the README wants the server on Mumble's public server list
