@@ -172,7 +172,11 @@ Chk $lsa EveryoneIncludesAnonymous 0 'Everyone excludes Anonymous'
 Chk $lsa RunAsPPL { param($v) [int]$v -ge 1 } 'LSA protection (RunAsPPL)'
 Chk $lsa DisableDomainCreds { param($v) $true } 'Disable stored domain creds (info)'
 Chk $lsa SCENoApplyLegacyAuditPolicy 1 'Advanced audit policy overrides legacy'
-Chk $lsa RestrictRemoteSAM { param($v) $IsDC -or $v } 'Restrict remote SAM calls (member/workstation)'
+Chk $lsa RestrictRemoteSAM { param($v) $IsDC -or "$v" -eq 'O:BAG:BAD:(A;;RC;;;BA)' } 'Restrict remote SAM calls to administrators (member/workstation)'
+Chk 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' DisableServerHeader { param($v) "$v" -in '1', '2' } 'HTTP.sys sends no Server header'
+foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue) {
+    $c = (Get-ItemProperty $k.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
+    if ($c -and "$c".Trim() -notmatch '(?i)^(customScript\.cmd|not used)$') { F "Service $($k.PSChildName) runs a command when it fails: $c" } }
 Chk "$lsa\MSV1_0" NTLMMinServerSec 537395200 'NTLM SSP server min security (NTLMv2+128-bit)'
 Chk "$lsa\MSV1_0" NTLMMinClientSec 537395200 'NTLM SSP client min security'
 Chk "$lsa\MSV1_0" allownullsessionfallback { param($v) "$v" -in '', '0' } 'No NULL session fallback'

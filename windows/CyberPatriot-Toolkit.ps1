@@ -548,6 +548,11 @@ function Set-SecurityOptions {
     if (-not (@($Cfg.CriticalServices) -match '(?i)^(RemoteAccess|RRAS|routing)')) {
         Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' IPEnableRouter 0 'IP forwarding between network adapters off'
     }
+    # Only administrators may list local accounts and groups over the network. A set value can be planted wide open
+    # (O:BAG:BAD:(A;;RC;;;WD) lets Everyone in), so it is written whatever it holds. A DC does not use it.
+    if (-not $IsDC) { Set-Reg $lsa RestrictRemoteSAM 'O:BAG:BAD:(A;;RC;;;BA)' 'Remote SAM calls: administrators only' String }
+    # HTTP.sys (IIS, WinRM, WebDAV) does not name the web server software in its Server header.
+    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' DisableServerHeader 2 'HTTP.sys sends no Server header'
 
     # Screen saver: 10 min + password on resume, for every loaded user profile.
     Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object {
