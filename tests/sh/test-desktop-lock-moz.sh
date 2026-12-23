@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# 110-apps-desktop.sh: the locked system dconf database also holds lock-on-suspend (Cinnamon and GNOME), read back
+# through dconf itself; and default pref files lose blocklist off, enterprise roots on and cert pinning off.
+# Runs as root in a container.
+if (( EUID != 0 )); then echo "desktop-lock-moz: needs root - tests/run-tests.sh runs it in a container"; exit 0; fi
+command -v dconf >/dev/null || { echo "desktop-lock-moz: dconf not installed - skipped"; exit 0; }
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+pass=0 fail=0
+eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+P=/usr/lib/firefox/defaults/pref; mkdir -p $P; had_pref=0; [[ -e $P/qa-site.js ]] && had_pref=1
+printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lockPref("security.enterprise_roots.enabled", true);' \
+  'pref("security.cert_pinning.enforcement_level", 0);' 'pref("browser.startup.homepage", "about:blank");' >$P/qa-site.js
+W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
+printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
+export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
+mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
+(cd "$W" && yes | bash ./110-apps-desktop.sh --apply >"$W/out" 2>&1)
+rd() { HOME=$W XDG_RUNTIME_DIR=$W DCONF_PROFILE=user dconf read "$1"; }
+eq "Cinnamon lock-on-suspend" true "$(rd /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend)"
+eq "GNOME ubuntu-lock-on-suspend" true "$(rd /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend)"
+eq "lock-enabled still set" true "$(rd /org/gnome/desktop/screensaver/lock-enabled)"
+eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /etc/dconf/db/local.d/locks/00-cp-screenlock)"
+eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
+for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level; do
+  eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
+done
+eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
+(( had_pref )) || rm -f $P/qa-site.js
+echo "desktop-lock-moz: $pass passed, $fail failed"; (( fail == 0 ))

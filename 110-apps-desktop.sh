@@ -150,18 +150,20 @@ section "Screen lock (GNOME and Cinnamon)"
 # practice image). Option SCREEN_LOCK_FIX.
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
          /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay
-         /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen)
+         /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen
+         /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
-    '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' >/etc/dconf/db/local.d/00-cp-screenlock
+    '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
+    '[org/cinnamon/settings-daemon/plugins/power]' 'lock-on-suspend=true' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
   dconf update
 }
@@ -175,7 +177,7 @@ else
     [[ $v == false ]] && report "$u has turned the screen lock off (lock-enabled=false)"
   done
   if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"
-  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
+  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, lock on suspend, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
 
 section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
@@ -223,7 +225,9 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
-MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
+# security.enterprise_roots.enabled=true makes Firefox trust every certificate added to the system store, so a CA a
+# README requires is better added to Firefox itself (policies.json Certificates.Install); MOZ_CFG_FIX="no" keeps it.
+MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|extensions\.blocklist\.enabled"[[:space:]]*,[[:space:]]*false|security\.enterprise_roots\.enabled"[[:space:]]*,[[:space:]]*true|security\.cert_pinning\.enforcement_level"[[:space:]]*,[[:space:]]*0|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
 # README "Firefox must always use a proxy": FIREFOX_PROXY_REQUIRED="yes" also comments out prefs that set no proxy.
 [[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
