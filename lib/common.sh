@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -828,6 +828,34 @@ firebird_db_dirs() {
 # second query language with its own attack surface), log-enabled true (every request in the access log);
 # [subscriber] insecure-skip-verify false (subscriptions check the certificate of the servers they send to). Values that
 # are already right are left as they are.
+# bacula_fd_stream FILE: bacula-fd.conf with every Director block whose Name is not in BACULA_DIRECTORS commented out
+# (an extra director may run backups and restores of every file), and Monitor = yes set in the blocks of the names in
+# BACULA_MONITORS (a monitor may only read the status). BACULA_DIRECTORS empty: no block is commented out.
+bacula_fd_stream() {
+  awk -v keep=" ${BACULA_DIRECTORS[*]} " -v mons=" ${BACULA_MONITORS[*]} " '
+    function flush(   i, drop, ismon, hasmon) {
+      drop = (keep != "  " && index(keep, " " name " ") == 0)
+      ismon = (mons != "  " && index(mons, " " name " ") > 0)
+      for (i = 1; i <= n; i++) {
+        l = buf[i]
+        if (drop) { print "# disabled by cp scripts: " l; continue }
+        if (ismon && tolower(l) ~ /^[ \t]*monitor[ \t]*=/) { if (tolower(l) !~ /=[ \t]*yes[ \t]*$/) l = "  Monitor = yes"; hasmon = 1 }
+        if (ismon && i == n && !hasmon) print "  Monitor = yes"
+        print l
+      }
+      n = 0; name = ""; inb = 0
+    }
+    !inb && tolower($0) ~ /^[ \t]*director[ \t]*\{/ { inb = 1; n = 0 }
+    inb {
+      buf[++n] = $0
+      if (tolower($0) ~ /^[ \t]*name[ \t]*=/) { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[" \t]/, "", v); name = v }
+      if ($0 ~ /^[ \t]*\}/) flush()
+      next
+    }
+    { print }
+    END { if (inb) flush() }' "$1"
+}
+
 influx_conf_stream() {
   local f=$1 sets=() kv
   for kv in "http|pprof-enabled|false" "http|flux-enabled|false" "http|log-enabled|true" "subscriber|insecure-skip-verify|false"; do sets+=("$kv"); done

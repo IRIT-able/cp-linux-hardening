@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 30-ssh.sh: the limits as the real sshd reads them (sshd -T): AuthorizedKeysFile, MaxAuthTries, ClientAliveInterval (0 means
-# never, so it is set), ClientAliveCountMax, LoginGraceTime, MaxSessions. Runs as root in a container with
+# never, so it is set), ClientAliveCountMax, LoginGraceTime, MaxSessions, RequiredRSASize. Runs as root in a container with
 # openssh-server installed (systemctl is a stub).
 if (( EUID != 0 )); then echo "ssh-limits: needs root - tests/run-tests.sh runs it in a container"; exit 0; fi
 command -v sshd >/dev/null || [[ -x /usr/sbin/sshd ]] || { echo "ssh-limits: openssh-server not installed - skipped"; exit 0; }
@@ -9,7 +9,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 C=/etc/ssh/sshd_config; B=/root/qa-sshd_config; cp -a $C $B
 mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
-printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
+printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'RequiredRSASize 1024' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -23,6 +23,7 @@ eq "ClientAliveCountMax" 3 "$(t clientalivecountmax)"
 eq "LoginGraceTime" 60 "$(t logingracetime)"
 eq "MaxSessions" 4 "$(t maxsessions)"
 eq "MaxStartups back to 10:30:100" 10:30:100 "$(t maxstartups)"
+eq "RequiredRSASize raised to 2048" 2048 "$(t requiredrsasize)"
 eq "PermitOpen none" none "$(t permitopen)"
 eq "PermitListen none" none "$(t permitlisten)"
 eq "Ciphers: CBC and 3DES gone, the rest in order" "aes256-ctr,chacha20-poly1305@openssh.com" "$(t ciphers)"
@@ -34,6 +35,7 @@ eq "AuthorizedKeysFile back to the user's .ssh" ".ssh/authorized_keys .ssh/autho
 cp -a $B $C; printf 'ClientAliveInterval 120\n' >>$C
 CP_TS=qa2; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out2" 2>&1)
 eq "ClientAliveInterval 120 kept" 120 "$(t clientaliveinterval)"
+eq "stock default (1024 in OpenSSH 9.x) also raised to 2048" 2048 "$(t requiredrsasize)"
 eq "stock AuthorizedKeysFile kept" 0 "$(grep -c '^AuthorizedKeysFile' $C)"
 mv $B $C
 echo "ssh-limits: $pass passed, $fail failed"; (( fail == 0 ))

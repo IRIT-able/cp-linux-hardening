@@ -846,6 +846,34 @@ if [[ -f $FBC && ${FIREBIRD_FIX,,} != no ]]; then
   fi
 fi
 
+section "Bacula file daemon (BACULA_FIX, BACULA_DIRECTORS, BACULA_MONITORS)"
+# bacula_fd_stream in lib/common.sh: Director blocks the README does not list are commented out and its monitor gets
+# Monitor = yes. bacula-fd.conf holds every director's password, so it loses read access for others (Debian ships it
+# 640 root:bacula). bacula-fd -t must accept the file, and bacula-fd is restarted; the old file is put back otherwise.
+BF=/etc/bacula/bacula-fd.conf
+if [[ -f $BF && ${BACULA_FIX,,} != no ]]; then
+  bf_dirs=$(awk 'tolower($0) ~ /^[ \t]*director[ \t]*\{/ {d=1} d && tolower($0) ~ /^[ \t]*name[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[" \t]/,"",v); printf "%s ", v} /^[ \t]*\}/ {d=0}' "$BF")
+  (( ${#BACULA_DIRECTORS[@]} )) || report "bacula-fd: directors allowed to connect: ${bf_dirs:-none}; set BACULA_DIRECTORS to the README's director(s) and monitor"
+  if cmp -s <(bacula_fd_stream "$BF") "$BF" && ! (( 8#$(stat -c %a "$BF") & 8#007 )); then ok "bacula-fd: only the listed directors (${bf_dirs:-none}), file not readable by others"
+  else
+    diff <(bacula_fd_stream "$BF") "$BF" | grep '^>' | while IFS= read -r l; do report "bacula-fd: $BF: ${l#> }"; done
+    bf_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$BF" "$b"
+      edit_file_with "$BF" bacula_fd_stream "$BF" || { rm -f "$b"; return 1; }
+      chmod o-rwx "$BF"
+      if command -v bacula-fd >/dev/null && ! bacula-fd -t -c "$BF" >/dev/null 2>&1; then
+        cp -a "$b" "$BF"; rm -f "$b"; echo "bacula-fd -t refused the new file - put back"; return 1
+      fi
+      systemctl try-restart bacula-fd 2>/dev/null || true; sleep 3
+      if systemctl is-enabled bacula-fd >/dev/null 2>&1 && ! systemctl is-active --quiet bacula-fd; then
+        cp -a "$b" "$BF"; rm -f "$b"; systemctl restart bacula-fd 2>/dev/null; echo "bacula-fd did not start with the new settings - file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if forensics_gate "edit bacula-fd's settings"; then fix "bacula-fd: only BACULA_DIRECTORS may connect, Monitor = yes for BACULA_MONITORS, $BF not readable by others (bacula-fd -t; restarted)" bf_fix; fi
+  fi
+fi
+
 section "InfluxDB settings (INFLUXDB_FIX)"
 # influx_conf_stream in lib/common.sh (see there); the file loses write access for group and others. influxdb is
 # restarted and the file put back if it does not come back.

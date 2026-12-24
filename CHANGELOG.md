@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH (Linux and FreeBSD): RequiredRSASize is raised to 2048 where sshd has it (OpenSSH 9.1+; the 9.x default is 1024).
+- Bacula (BACULA_FIX, BACULA_DIRECTORS, BACULA_MONITORS): bacula-fd.conf Director blocks the README does not list are commented out, its monitor gets Monitor = yes, and the file loses read access for others; bacula-fd -t must accept it and the daemon is restarted, or the file is put back. With no list the directors are only reported.
 - Forensics: new solvers for the program a package-manager hook runs on every install or removal (dpkg post-/pre-invoke, APT DPkg::Pre-/Post-Invoke) and for the one program a sudo rule lets an account run; a program's own settings now include GNOME Files bookmarks and VS Code settings; a data-file name (.fdb, .sqlite, .csv ...) or a JSON key is no longer taken as a host, and the program's name in the question no longer decides what kind of value is asked for.
 - Desktop (DESKTOP_LOCATION): GNOME location services off and locked in the system dconf database, unless the README needs them.
 - Firebird 3 (FIREBIRD_FIX, FIREBIRD_DB_DIRS): active weak firebird.conf values go back to safe ones (no Legacy_Auth in AuthServer, WireCrypt Enabled, UdfAccess and ExternalFileAccess None, Redirection false), DatabaseAccess is restricted to the database folders, security.db gets RemoteAccess = false in databases.conf, and firebird.conf loses group/other write. The server is restarted and both files put back if it does not come back.

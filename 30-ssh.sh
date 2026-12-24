@@ -93,6 +93,10 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want_maxstartups "CIS: MaxStartups 10:30:60 or the stock 10:30:100"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  # RequiredRSASize (OpenSSH 9.1+; sshd -T prints it only where it exists): RSA keys shorter than 2048 bits are refused.
+  rsa=$(effective requiredrsasize)
+  if [[ $rsa =~ ^[0-9]+$ ]] && (( rsa < 2048 )); then want RequiredRSASize 2048 "NIST SP 800-131A: RSA keys under 2048 bits are too weak"
+  elif [[ -n $rsa ]]; then ok "RequiredRSASize $rsa"; fi
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
   # CBC-mode ciphers (plaintext recovery attacks), RC4 and 3DES; MD5 and truncated MACs; SHA-1 Diffie-Hellman groups.

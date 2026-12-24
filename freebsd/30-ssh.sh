@@ -78,6 +78,10 @@ if on SSH_EXTRA; then
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  # RequiredRSASize (OpenSSH 9.1+; sshd -T prints it only where it exists): RSA keys shorter than 2048 bits are refused.
+  rsa=$(effective requiredrsasize)
+  if [[ $rsa =~ ^[0-9]+$ ]] && (( rsa < 2048 )); then want RequiredRSASize 2048 "NIST SP 800-131A: RSA keys under 2048 bits are too weak"
+  elif [[ -n $rsa ]]; then ok "RequiredRSASize $rsa"; fi
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   # AuthorizedKeysFile: each user's own ~/.ssh/authorized_keys (sshd_config(5) default). A file outside the user's .ssh
   # (a shared folder, /tmp, another account's keys) lets keys be planted where the owner never looks.
