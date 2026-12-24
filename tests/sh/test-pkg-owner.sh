@@ -46,5 +46,14 @@ if [[ $(id -u) == 0 ]] && command -v dpkg-divert >/dev/null && [[ -f /usr/bin/ta
     echo "$pass $fail" >"$T/sub" )
   read -r pass fail <"$T/sub"
   dpkg-divert --quiet --no-rename --package bash --remove /usr/bin/tac
+  # The diverting package ships the path itself (two lists name it): it owns the path, coreutils the copy.
+  printf '/.\n/usr\n/usr/bin\n/usr/bin/tac\n' >/var/lib/dpkg/info/qa-divert.list
+  dpkg-divert --quiet --no-rename --package qa-divert --divert /usr/bin/tac.qa-orig /usr/bin/tac
+  ( unset _DPKG_FILES; declare -A _DPKG_FILES=(); _DPKG_LOADED=0; pkg_cache_load
+    eq "two lists name a diverted path: the diverting package owns it" qa-divert "$(pkg_owner /usr/bin/tac)"
+    eq "two lists name a diverted path: the other package owns the moved-aside copy" coreutils "$(pkg_owner /usr/bin/tac.qa-orig)"
+    echo "$pass $fail" >"$T/sub" )
+  read -r pass fail <"$T/sub"
+  dpkg-divert --quiet --no-rename --package qa-divert --remove /usr/bin/tac; rm -f /var/lib/dpkg/info/qa-divert.list
 else echo "SKIP diversion (needs root and dpkg-divert)"; fi
 echo "pkg-owner: $pass passed, $fail failed"; (( fail == 0 ))

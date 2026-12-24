@@ -2163,8 +2163,16 @@ pkg_cache_load() {
     # Three lines per diversion: the path, where the original went, the diverting package (":" = a local one).
     awk 'NR % 3 == 1 { from = $0 } NR % 3 == 2 { to = $0 } NR % 3 == 0 { print from "\t" to "\t" $0 }' /var/lib/dpkg/diversions >"$t"
     local from to by
+    local orig l
     while IFS=$'\t' read -r from to by; do
-      [[ -n ${_DPKG_FILES[$from]:-} && -z ${_DPKG_FILES[$to]:-} ]] && _DPKG_FILES[$to]=${_DPKG_FILES[$from]}
+      # When the diverting package lists the path too, it owns the path and the other package the moved-aside copy.
+      if [[ $by != : ]] && grep -qxF -- "$from" /var/lib/dpkg/info/"$by".list /var/lib/dpkg/info/"$by":*.list 2>/dev/null; then
+        orig=""
+        for l in $(grep -lxF -- "$from" /var/lib/dpkg/info/*.list 2>/dev/null); do
+          l=${l##*/}; l=${l%.list}; l=${l%%:*}; [[ $l != "$by" ]] && { orig=$l; break; }
+        done
+        _DPKG_FILES[$from]=$by; [[ -n $orig ]] && _DPKG_FILES[$to]=$orig
+      elif [[ -n ${_DPKG_FILES[$from]:-} && -z ${_DPKG_FILES[$to]:-} ]]; then _DPKG_FILES[$to]=${_DPKG_FILES[$from]}; fi
     done <"$t"
   fi
   rm -f "$t"
