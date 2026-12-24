@@ -7119,8 +7119,11 @@ def ev_git(repo):
     out = ev_file("git config", os.path.join(gd, "config"), strip=True)
     # A repo's own config is read when git runs in it, as root here: none of its settings may start a program
     # (signature checks, fsmonitor, hooks, external diff and textconv drivers), and no other config is read.
+    # No fetch either: a repo claiming to be a partial clone would fetch a missing object through its own
+    # remote.*.uploadpack (GIT_NO_LAZY_FETCH, and GIT_ALLOW_PROTOCOL=none for git builds without it).
     env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
-               GIT_CONFIG_GLOBAL="/dev/null", GIT_EXTERNAL_DIFF="", GIT_ASKPASS="/bin/false", SSH_ASKPASS="/bin/false")
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_EXTERNAL_DIFF="", GIT_ASKPASS="/bin/false", SSH_ASKPASS="/bin/false",
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none")
     safe = ["-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "gpg.program=/bin/false",
             "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false", "-c", "core.fsmonitor=false",
             "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "core.pager=cat"]

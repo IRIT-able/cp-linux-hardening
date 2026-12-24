@@ -381,6 +381,26 @@ if shutil.which("git"):
     gout = "\n".join("\n".join(map(str, fa.ev_render(b))) if isinstance(b, dict) else str(b) for b in fa.ev_git(gr))
     check("git: the repo's log is still shown", "first" in gout, gout)
     check("git: no program from the repo's config ran (gpg.program, pager, fsmonitor)", not os.path.exists(mark), gout)
+    # a repo that claims to be a partial clone, with an object missing: git log --stat would fetch it, and
+    # remote.origin.uploadpack would then run a program from the repo's own config
+    pr = f"{d}/gitpartial"
+    os.makedirs(pr)
+    subprocess.run(["git", "init", "-q", pr], env=genv, check=True)
+    w(f"{pr}/f", "1\n")
+    subprocess.run(["git", "-C", pr, "add", "f"], env=genv, check=True)
+    subprocess.run(["git", "-C", pr, "commit", "-q", "-m", "one"], env=genv, check=True)
+    w(f"{pr}/f", "2\n")
+    subprocess.run(["git", "-C", pr, "commit", "-q", "-am", "two"], env=genv, check=True)
+    mark2 = f"{d}/git-fetched-with-a-program"
+    w(f"{d}/bin/fake-upload", f"#!/bin/sh\ntouch {mark2}\nexit 1\n", mode=0o755)
+    for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                 ("remote.origin.url", f"{d}/none"), ("remote.origin.promisor", "true"),
+                 ("remote.origin.uploadpack", f"{d}/bin/fake-upload")):
+        subprocess.run(["git", "-C", pr, "config", k, v], env=genv, check=True)
+    blob = subprocess.run(["git", "-C", pr, "rev-parse", "HEAD~1:f"], env=genv, capture_output=True, text=True).stdout.strip()
+    os.remove(f"{pr}/.git/objects/{blob[:2]}/{blob[2:]}")
+    pout = "\n".join("\n".join(map(str, fa.ev_render(b))) if isinstance(b, dict) else str(b) for b in fa.ev_git(pr))
+    check("git: a partial clone with a missing object fetches nothing (remote.origin.uploadpack)", not os.path.exists(mark2), pout)
 else:
     print("SKIP git evidence (no git)")
 
