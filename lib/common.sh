@@ -176,7 +176,7 @@ cups_alias_stream() {
 # cups_convs_bad FILE -> the active lines of a CUPS .convs file whose filter (4th field) is a program from no package.
 cups_convs_bad() {
   local src dst cost prog rest
-  while read -r src dst cost prog rest; do
+  while read -r src dst cost prog rest || [[ -n $src ]]; do
     [[ -z $src || $src == \#* || $prog != /* ]] && continue
     [[ -e $prog ]] && ! is_pkg_file "$prog" && echo "$src $dst $cost $prog${rest:+ $rest}"
   done <"$1"
@@ -676,11 +676,11 @@ memcached_args_fix() {
 # added at the end.
 memcached_conf_stream() {
   local l opts="" new r w=()
-  while IFS= read -r l; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
+  while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
   new=$(memcached_args_fix "$opts" "$2")
   [[ $(echo $opts) == "$new" ]] && { cat "$1"; return; }
   local seen=" " w
-  while IFS= read -r l; do
+  while IFS= read -r l || [[ -n $l ]]; do
     if [[ $l =~ ^[[:space:]]*(#|$) ]]; then echo "$l"; continue; fi
     read -r -a w <<<"$l"
     case ${w[0]} in

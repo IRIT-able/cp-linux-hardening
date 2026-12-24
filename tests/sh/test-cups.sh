@@ -68,5 +68,7 @@ mkdir -p "$T/lf"; printf '#!/bin/sh\n' >"$T/lf/stash"; chmod 755 "$T/lf/stash"
 is_pkg_file() { [[ $1 != "$T/lf/stash" ]]; }
 printf '# local rules\napplication/pdf application/vnd.cups-pdf 66 pdftopdf\napplication/postscript\tapplication/vnd.cups-postscript  0  %s\n' "$T/lf/stash" >"$T/local.convs"
 eq "convs filter from no package" "application/postscript application/vnd.cups-postscript 0 $T/lf/stash" "$(cups_convs_bad "$T/local.convs")"
+printf 'application/postscript application/vnd.cups-postscript 0 %s' "$T/lf/stash" >"$T/nonl.convs"   # no final newline
+eq "convs: a last line without a newline is read" 1 "$(cups_convs_bad "$T/nonl.convs" | grep -c stash)"
 
 echo "cups: $pass passed, $fail failed"; (( fail == 0 ))

@@ -20,6 +20,10 @@ eq "conf: -A commented out" 1 "$(grep -c '^# -A' <<<"$out")"
 eq "conf: comments and other options kept" 5 "$(grep -cE '^(# memcached default|-d|logfile|-m 64|-u memcache)' <<<"$out")"
 printf '# x\n-m 64\n-l 127.0.0.1\n' >"$T/ok.conf"
 eq "a hardened file is left as it is" "" "$(diff <(memcached_conf_stream "$T/ok.conf" no) "$T/ok.conf")"
+printf -- '-m 64\n-l 127.0.0.1' >"$T/nonl.conf"   # no newline after the last line
+eq "a last line without a newline is kept (-l 127.0.0.1)" 1 "$(memcached_conf_stream "$T/nonl.conf" no | grep -cx -- '-l 127.0.0.1')"
+printf -- '-m 64\n-l 0.0.0.0' >"$T/nonl2.conf"
+eq "a last line without a newline is still fixed (-l 0.0.0.0)" 1 "$(memcached_conf_stream "$T/nonl2.conf" no | grep -cx -- '-l 127.0.0.1')"
 if command -v memcached >/dev/null && [[ -f /etc/memcached.conf ]]; then
   eq "stock /etc/memcached.conf is left as it is" "" "$(diff <(memcached_conf_stream /etc/memcached.conf no) /etc/memcached.conf)"
   memcached_conf_stream "$T/mc.conf" no | grep -vE '^(-d|logfile)' | sed 's/^-p 11211/-p 21299/' >"$T/live.conf"

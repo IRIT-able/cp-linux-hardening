@@ -429,7 +429,7 @@ for f in /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
   # The file is the site's own log rotation, so only the lines that run such a program are commented out.
   hit="" lns=()
   n=0
-  while IFS= read -r l; do
+  while IFS= read -r l || [[ -n $l ]]; do
     n=$((n+1))
     [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
     while read -r p; do
