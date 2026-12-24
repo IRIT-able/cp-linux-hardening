@@ -34,4 +34,12 @@ printf 'minlen = 8\nenforce_for_root = 0\n' >"$PWQ"; pwq_root_set
 eq "enforce_for_root = 0 replaced by enforce_for_root = 1" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root = 1$' "$PWQ") $(grep -c '= *0' "$PWQ")"
 printf 'minlen = 8\nenforce_for_root\n' >"$PWQ"; pwq_root_set
 eq "a bare flag becomes enforce_for_root = 1" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root = 1$' "$PWQ") $(grep -c '^enforce_for_root$' "$PWQ")"
+# credit_want: "at least N" of a class from PASS_MIN_*; a stronger credit already set counts
+eval "$(sed -n '/^credit_want() {/,/^}$/p' "$REPO/20-passwords-pam.sh")"
+eq "credit default -1" "-1" "$(credit_want dcredit)"
+eq "PASS_MIN_DIGITS=2 gives dcredit -2" "-2" "$(PASS_MIN_DIGITS=2 credit_want dcredit)"
+eq "PASS_MIN_OTHER=3 gives ocredit -3" "-3" "$(PASS_MIN_OTHER=3 credit_want ocredit)"
+eq "a bad value falls back to 1" "-1" "$(PASS_MIN_UPPER=x credit_want ucredit)"
+eq "the module compares with the wanted credit" 2 "$(grep -c '(( cur <= want ))' "$REPO/20-passwords-pam.sh")"
+
 echo "$pass passed, $fail failed"; (( fail == 0 ))

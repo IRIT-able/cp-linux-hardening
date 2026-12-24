@@ -142,6 +142,14 @@ fi
 # /etc/security/pwquality.conf is read by pam_pwquality and is what scoring checks look at, whether or not the
 # PAM module is in use yet (a planted minlen = 6 / ucredit = 0 there scored on a practice image).
 PWQ=/etc/security/pwquality.conf
+# credit_want ucredit|lcredit|dcredit|ocredit: the credit for "at least N" of that class: -N from PASS_MIN_UPPER,
+# PASS_MIN_LOWER, PASS_MIN_DIGITS, PASS_MIN_OTHER (README "at least two digits" = PASS_MIN_DIGITS=2), default 1.
+credit_want() {
+  local n
+  case $1 in ucredit) n=${PASS_MIN_UPPER:-1} ;; lcredit) n=${PASS_MIN_LOWER:-1} ;; dcredit) n=${PASS_MIN_DIGITS:-1} ;; *) n=${PASS_MIN_OTHER:-1} ;; esac
+  [[ $n =~ ^[1-9]$ ]] || n=1
+  echo "-$n"
+}
 if [[ -f $PWQ ]]; then
   pwq_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$PWQ"; }
   # enforce_for_root is a flag to libpwquality, which also takes "enforce_for_root = 1"; checkers that read the file
@@ -161,9 +169,9 @@ if [[ -f $PWQ ]]; then
   else fix "$PWQ: minlen = $PASS_MINLEN (was ${cur:-unset})" pwq_set minlen "$PASS_MINLEN"; fi
   if [[ ${PASS_CLASSES,,} != no ]]; then
     for k in ucredit lcredit dcredit ocredit; do
-      cur=$(pwq_get $k)
-      if [[ $cur =~ ^-[1-9]$ ]]; then ok "$PWQ: $k = $cur"
-      else fix "$PWQ: $k = -1 (was ${cur:-unset}): at least one of that character class" pwq_set $k -1; fi
+      cur=$(pwq_get $k); want=$(credit_want $k)
+      if [[ $cur =~ ^-[1-9]$ ]] && (( cur <= want )); then ok "$PWQ: $k = $cur"
+      else fix "$PWQ: $k = $want (was ${cur:-unset}): at least ${want#-} of that character class" pwq_set $k "$want"; fi
     done
     cur=$(pwq_get minclass)
     if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 3 )); then ok "$PWQ: minclass = $cur"
@@ -192,8 +200,9 @@ set_pam_opt 'pam_unix\.so' pam_unix.so remember "$PASS_REMEMBER"
 if grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && [[ ${PASS_CLASSES,,} != no ]]; then
   for k in ucredit lcredit dcredit ocredit; do
     cur=$(awk -v k="$k" '/^[[:space:]]*#/ {next} /pam_pwquality\.so/ {for (i=1;i<=NF;i++) if (index($i,k"=")==1) v=substr($i,length(k)+2)} END{print v}' "$CPW")
-    if [[ $cur =~ ^-[1-9]$ ]]; then ok "pam_pwquality.so has $k=$cur"
-    else fix "set $k=-1 on pam_pwquality.so in $CPW (was ${cur:-unset}): at least one of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" -1)"; fi
+    want=$(credit_want $k)
+    if [[ $cur =~ ^-[1-9]$ ]] && (( cur <= want )); then ok "pam_pwquality.so has $k=$cur"
+    else fix "set $k=$want on pam_pwquality.so in $CPW (was ${cur:-unset}): at least ${want#-} of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" "$want")"; fi
   done
 fi
 # obscure: pam_unix's own check against palindromes, case-only and rotated changes of the old password.

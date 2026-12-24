@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- Passwords (PASS_MIN_UPPER, PASS_MIN_LOWER, PASS_MIN_DIGITS, PASS_MIN_OTHER): "at least N" of a character class sets ucredit/lcredit/dcredit/ocredit to -N in pwquality.conf and on pam_pwquality (default 1); a stronger credit already set stays.
 - Forensics: "which user name" about a program's settings in an account picks the User=/username=/login= value, not the host beside it.
 - lighttpd (LIGHTTPD_HARDEN, Linux and FreeBSD): server.tag without a version, folder listings off (LIGHTTPD_DIR_LISTING), hidden files hidden, no symbolic links followed; aliases of / or a system folder, shell CGI and the status pages (LIGHTTPD_STATUS) are commented out. lighttpd -tt must accept the result and lighttpd restart, or the files are put back.
 - sysctl: with SYSCTL_ACCEPT_RA="no", accept_ra_defrtr is 0 too (no default route from router advertisements).
