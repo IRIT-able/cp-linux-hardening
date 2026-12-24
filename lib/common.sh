@@ -2127,16 +2127,33 @@ _path_spellings() { # path -> SPELLINGS array
   [[ -n $r && $r != "$p" ]] && SPELLINGS+=("$r")
   case $p in /usr/*) SPELLINGS+=("${p#/usr}") ;; *) SPELLINGS+=("/usr$p") ;; esac
 }
-is_pkg_file() { # call directly, not inside $(...), so the cache is kept
-  local l c
-  if (( ! _DPKG_LOADED )); then
-    # Read from a real file: bash reads a pipe one byte at a time, which is several times slower.
-    local t; t=$(mktemp)
-    cat /var/lib/dpkg/info/*.list >"$t" 2>/dev/null
-    while IFS= read -r l; do _DPKG_FILES[$l]=1; done <"$t"
-    rm -f "$t"
-    _DPKG_LOADED=1
+# pkg_cache_load: every packaged file -> its package, once per shell. One awk over all /var/lib/dpkg/info/*.list
+# (the package is the list's name without :arch; a path in several lists goes to the first), then
+# /var/lib/dpkg/diversions: a diverted path keeps the package whose list has it (as dpkg -S answers after its
+# "diversion by" lines), and the moved-aside copy (the "to" name, in no list) goes to that same package. Call it in the parent shell before a loop
+# that runs pkg_owner inside $(...); is_pkg_file and pkg_owner load it themselves when called directly.
+pkg_cache_load() {
+  (( _DPKG_LOADED )) && return 0
+  local t p f
+  # Read from a real file: bash reads a pipe one byte at a time, which is several times slower.
+  t=$(mktemp) || return 1
+  awk 'FNR == 1 { p = FILENAME; sub(/^.*\//, "", p); sub(/\.list$/, "", p); sub(/:.*/, "", p) } $0 != "" && !($0 in seen) { seen[$0] = 1; print p "\t" $0 }' \
+    /var/lib/dpkg/info/*.list >"$t" 2>/dev/null
+  while IFS=$'\t' read -r p f; do _DPKG_FILES[$f]=$p; done <"$t"
+  if [[ -f /var/lib/dpkg/diversions ]]; then
+    # Three lines per diversion: the path, where the original went, the diverting package (":" = a local one).
+    awk 'NR % 3 == 1 { from = $0 } NR % 3 == 2 { to = $0 } NR % 3 == 0 { print from "\t" to "\t" $0 }' /var/lib/dpkg/diversions >"$t"
+    local from to by
+    while IFS=$'\t' read -r from to by; do
+      [[ -n ${_DPKG_FILES[$from]:-} && -z ${_DPKG_FILES[$to]:-} ]] && _DPKG_FILES[$to]=${_DPKG_FILES[$from]}
+    done <"$t"
   fi
+  rm -f "$t"
+  _DPKG_LOADED=1
+}
+is_pkg_file() { # call directly, not inside $(...), so the cache is kept
+  local c
+  pkg_cache_load
   _path_spellings "$1"
   for c in "${SPELLINGS[@]}"; do [[ -n ${_DPKG_FILES[$c]:-} ]] && return 0; done
   return 1
@@ -2145,11 +2162,16 @@ is_pkg_file() { # call directly, not inside $(...), so the cache is kept
 # Such a file is in no package's file list, but it is stock. The hash is the package's own version.
 is_ucf_file() { [[ -f /var/lib/ucf/hashfile ]] && awk -v f="$1" '$2==f {ok=1} END {exit !ok}' /var/lib/ucf/hashfile; }
 ucf_unchanged() { [[ $(md5sum "$1" 2>/dev/null | cut -d' ' -f1) == "$(awk -v f="$1" '$2==f {print $1; exit}' /var/lib/ucf/hashfile 2>/dev/null)" ]]; }
-pkg_owner() { # prints the owning package name (slow; use is_pkg_file for yes/no)
+pkg_owner() { # prints the owning package name; nothing and 1 for a file in no package
   local c out
   _path_spellings "$1"
+  if (( _DPKG_LOADED )); then
+    for c in "${SPELLINGS[@]}"; do [[ -n ${_DPKG_FILES[$c]:-} ]] && { echo "${_DPKG_FILES[$c]}"; return 0; }; done
+    return 1
+  fi
+  # Cache not loaded in this shell (inside $(...) without pkg_cache_load first): ask dpkg, about 1.5 s a file.
   for c in "${SPELLINGS[@]}"; do
-    out=$(dpkg -S "$c" 2>/dev/null | head -1 | cut -d: -f1)
+    out=$(dpkg -S "$c" 2>/dev/null | grep -v '^diversion by ' | head -1 | cut -d: -f1)
     [[ -n $out ]] && { echo "$out"; return 0; }
   done
   return 1

@@ -91,6 +91,7 @@ USUAL=" /usr/bin/sudo /usr/bin/su /usr/bin/passwd /usr/bin/chsh /usr/bin/chfn /u
  /usr/lib/mysql/plugin/auth_pam_tool_dir/auth_pam_tool
  /usr/lib/x86_64-linux-gnu/utempter/utempter /usr/libexec/camel-lock-helper-1.2 /usr/lib/evolution/camel-lock-helper-1.2
  /usr/lib/chromium/chrome-sandbox /usr/sbin/mount.ecryptfs_private /usr/lib/chromium-browser/chrome-sandbox /opt/google/chrome/chrome-sandbox /usr/lib/x86_64-linux-gnu/libexec/kf5/kio/kdesud "
+pkg_cache_load   # pkg_owner runs in $(...) in this loop
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue

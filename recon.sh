@@ -83,6 +83,7 @@ sec "R2 Package files that differ from the package (dpkg --verify of every insta
 wait "$VERIFY_PID" 2>/dev/null
 command -v dpkg >/dev/null || failed "dpkg is missing: package checksums not verified"
 grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
+pkg_cache_load   # pkg_owner below runs in $(...): answer from the loaded file list, not dpkg -S per file
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
   is_protected_path "$path" && continue
@@ -135,6 +136,7 @@ done
 
 # ---------------------------------------------------------------------------------------------------------------
 sec "R4 Listening sockets, their program, package and what starts them"
+pkg_cache_load
 ss -H -tulnp 2>/dev/null | while read -r proto state rq sq local peer rest; do
   pid=$(grep -oP 'pid=\K[0-9]+' <<<"$rest" | head -1); name=$(grep -oP 'users:\(\("\K[^"]+' <<<"$rest" | head -1)
   [[ -n $pid ]] || { line "$proto $local (no process visible)"; continue; }
