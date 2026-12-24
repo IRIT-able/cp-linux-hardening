@@ -58,6 +58,8 @@ want_maxstartups() {
 # LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
 want_loglevel() {
   local ev; ev=$(effective loglevel)
+  # sshd -T can fail (then nothing is "in effect"): the main file's own value counts then.
+  [[ -n $ev ]] || ev=$(file_value loglevel "$CFG")
   # sshd -T prints QUIET as SILENT.
   case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
 }
