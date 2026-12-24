@@ -54,6 +54,12 @@ else
   want net.inet.tcp.syncookies 1 "FreeBSD default"
   want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
   want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
+  # Strong end system model (RFC 1122): a packet is accepted only on the interface that owns its address, so a host
+  # on one network cannot reach services bound to this machine's address on another.
+  want net.inet.ip.rfc1122_strong_es 1 "RFC 1122 strong end system (packets only for the receiving interface's address)"
+  # Router advertisements give a host addresses and routes from any router on the link; a server takes neither
+  # (SYSCTL_ACCEPT_RA="yes" when the README says it gets its IPv6 set-up that way).
+  [[ ${SYSCTL_ACCEPT_RA:-no} == [Yy][Ee][Ss] ]] || want net.inet6.ip6.accept_rtadv 0 "no IPv6 router advertisements"
   if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
     skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
   else
@@ -125,6 +131,8 @@ rwant icmp_log_redirect YES "rc.conf(5)"
 rwant dumpdev NO "bsdinstall hardening menu (no crash dumps: they hold passwords and keys)"
 # The security audit daemon (audit(4)) records logins, privilege use and file access; GENERIC kernels have it.
 [[ ${AUDITD_ENABLE:-yes} == [Nn][Oo] ]] || rwant auditd_enable YES "audit(4): security event log"
+# blacklistd(8) adds a pf block for an address that keeps failing to log in (sshd, ftpd report to it).
+[[ ${BLACKLISTD_ENABLE:-yes} == [Nn][Oo] ]] || rwant blacklistd_enable YES "blacklistd(8): addresses that keep failing to log in are blocked"
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"

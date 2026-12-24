@@ -159,6 +159,8 @@ DOVECOT_HARDEN="yes"             # dovecot: TLS required, no plaintext/logged pa
 DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off); "" leaves them
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
+BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+SYSCTL_ACCEPT_RA="no"            # "yes" when the README says the machine takes its IPv6 set-up from router advertisements
 LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to this when higher
 RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder

@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: net.inet.ip.rfc1122_strong_es 1 and net.inet6.ip6.accept_rtadv 0 (SYSCTL_ACCEPT_RA); rc.conf blacklistd_enable=YES (BLACKLISTD_ENABLE); an ldconfig hints file in /usr/local/libdata/ldconfig from no package goes to the backup folder and ldconfig is re-read.
 - Forensics: a question that starts "<program> in <user>'s account" is answered from that program's own files in the home (host, program, password with *encoded* base64 decoded, library, port, file name; hosts outside the private networks first). New solvers: Snapcast stream program and open tcp port, SANE backends from no package and net.conf hosts, a PROMPT_COMMAND/DEBUG trap's host, a munin plugin's program, sudo's extra secure_path folder, LD_PRELOAD in an account's session files; "previous, compressed log" questions reach the rotated-log solver, which prefers an outside address when asked.
 - Tests: test-forensics-solvers.py ran nothing after an early exit in the middle of the file; every case runs now.
 - Snapcast (SNAPSERVER_FIX, SNAPSERVER_CONTROL_ANY): the control port answers only this machine, the web page serves only the package's web player, process:// and server-mode tcp:// streams are commented out, and the file loses write for others; snapserver is restarted and the old file put back if it does not start.

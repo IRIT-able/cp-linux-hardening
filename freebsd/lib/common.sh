@@ -39,7 +39,7 @@ MEDIA_DELETE="yes"
 # 80 permissions
 PERM_FIX="yes"; WORLD_WRITABLE_FIX="yes"; SUID_FIX="yes"; CHFLAGS_FIX="yes"
 # 90 sysctl / loader / rc.conf
-SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"
+SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_ACCEPT_RA="no"; BLACKLISTD_ENABLE="yes"
 # 100 persistence
 CRON_FIX="yes"; RCLOCAL_FIX="yes"; RCD_FIX="yes"; SHELL_RC_FIX="yes"; KLD_FIX="yes"; LISTENER_KILL="yes"
 KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt)

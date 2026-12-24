@@ -374,6 +374,16 @@ akf=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile"{$1=""; print}')
 [[ -n $akf && $akf != *".ssh/authorized_keys"* ]] && report "sshd AuthorizedKeysFile is unusual:$akf"
 akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2}')
 [[ -n $akc && $akc != none ]] && report "sshd AuthorizedKeysCommand runs $akc"
+# ldconfig(8) reads every hints file in /usr/local/libdata/ldconfig (and ldconfig32) at boot: a folder listed in one
+# from no package is searched for shared libraries before the system's own, so a planted library replaces a real one.
+for f in /usr/local/libdata/ldconfig/* /usr/local/libdata/ldconfig32/*; do
+  [[ -f $f ]] || continue
+  is_pkg_file "$f" && continue
+  report "ldconfig hints file from no package: $f ($(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' '))"
+  [[ ${PERSIST_FIX:-yes} == [Nn][Oo] ]] && continue
+  if ! is_apply; then would "remove $f (ldconfig hints from no package)"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (ldconfig hints from no package; copy in the backup folder; ldconfig re-read)" eval "rm -f -- '$f' && service ldconfig restart >/dev/null 2>&1"; fi
+done
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
 fi
