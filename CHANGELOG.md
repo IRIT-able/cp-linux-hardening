@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- Forensics evidence view: a shown file's user extended attributes (user.xdg.origin.url and the like, where browsers and download tools record a file's source) are printed under its details; Linux through os.listxattr, FreeBSD through lsextattr/getextattr.
 - OpenDKIM (OPENDKIM_FIX, OPENDKIM_INTERNAL): UserID root -> opendkim, a UMask that leaves files usable by others -> 007, rsa-sha1 -> rsa-sha256, MinimumKeyBits under 1024 -> 1024, RequireSafeKeys on, SoftwareHeader off, InternalHosts for every address -> the README's network (reported without it); checked with opendkim -n, restarted, restored on failure. DKIM key folders 700 and private keys 600.
 - nbd-server (NBD_FIX, NBD_READONLY_EXPORTS): runs as nbd instead of root, allowlist off, prerun/postrun of a program from no package commented out, an export of a system folder or file commented out, the README's read-only exports set readonly, authfile lines for every address commented out, image files and configs lose group/other write. Restarted, files restored if it does not start.
 - Firefox: prefs that turn off add-on updates or the built-in HSTS preload list, or lower security.sandbox.content.level below 4, are commented out.

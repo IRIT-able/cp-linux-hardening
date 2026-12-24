@@ -343,6 +343,19 @@ out = show("In the gadget's archived logs, which csv went to a public IP?")
 check("an older, compressed log no program names: rotated logs shown, decompressed", "list-0042.csv -> 198.51.100.40" in out, out)
 fa.EV_CACHE.pop("known", None)
 
+# ---------------- a file's user extended attributes (where a download came from)
+xf = w(f"{homes['wrenna']}/Downloads/chart-pack.tar", "TARDATA\n")
+try:
+    os.setxattr(xf, "user.xdg.origin.url", b"https://files.qa-mirror.example/pack/chart-pack.tar")
+    have_x = True
+except (OSError, AttributeError):
+    have_x = False
+if have_x:
+    out = show(f"Look at {xf}: what does it say about its source?")
+    check("extended attributes of a shown file", "xattr user.xdg.origin.url = https://files.qa-mirror.example/pack/chart-pack.tar" in out, out)
+else:
+    print("SKIP extended attributes (the test folder's file system has none)")
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

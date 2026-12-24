@@ -6644,6 +6644,29 @@ def ev_meta(path):
     return m
 
 
+def ev_xattrs(path):
+    """A file's user extended attributes as lines ("xattr user.xdg.origin.url = ..."): browsers and download tools record
+    where a file came from there. Linux through os.listxattr, FreeBSD through lsextattr/getextattr; nothing else."""
+    out = []
+    def show(name, val):
+        txt = val.decode("utf-8", "replace") if isinstance(val, bytes) else str(val)
+        txt = "".join(c if c.isprintable() else "." for c in txt.strip())
+        out.append(f"xattr {name} = {txt[:300]}")
+    try:
+        if hasattr(os, "listxattr"):
+            for n in sorted(os.listxattr(path, follow_symlinks=False))[:12]:
+                if n.startswith("user."):
+                    show(n, os.getxattr(path, n, follow_symlinks=False))
+        elif shutil.which("lsextattr"):
+            r = subprocess.run(["lsextattr", "-q", "user", path], capture_output=True, text=True, timeout=5)
+            for n in r.stdout.split()[:12]:
+                g = subprocess.run(["getextattr", "-q", "user", n, path], capture_output=True, timeout=5)
+                show("user." + n, g.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return out
+
+
 def ev_block(what, path, body=None, head=None, tail=None, see=None, keep="head"):
     return {"what": what, "path": path, "head": head or [], "body": body or [], "tail": tail or [], "see": see, "keep": keep}
 
@@ -6876,7 +6899,7 @@ def ev_file(what, path, strip=False, keep="head", transform=None):
     """Blocks for one file: metadata, then text, a binary summary, SQLite tables or decoded mail."""
     if ev_skipped(path):
         return []
-    head = [ev_meta(path)]
+    head = [ev_meta(path)] + ev_xattrs(path)
     why = ev_secret(path)
     if why:
         return [ev_block(what, path, head=head + [f"(not printed: {why})"])]
