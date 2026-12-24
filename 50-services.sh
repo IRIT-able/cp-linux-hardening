@@ -158,6 +158,26 @@ else
       augenrules --load || systemctl restart auditd || echo "the rules load at the next start"
       return 0
     }
+    # auditd.conf (auditd_conf_stream in lib/common.sh) and plugins.d: an active plugin whose program is from no package
+    # gets every record (active = no). auditd reads both again on SIGHUP (its unit refuses a manual stop).
+    AC2=/etc/audit/auditd.conf; aud_plug=()
+    for f in /etc/audit/plugins.d/*.conf; do
+      [[ -f $f ]] || continue
+      grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes' "$f" || continue
+      p=$(awk -F= 'tolower($1) ~ /^[ \t]*path[ \t]*$/ { v = $2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f" </dev/null)
+      [[ $p == /* ]] || continue
+      if [[ ! -e $p ]] || ! is_pkg_file "$p"; then aud_plug+=("$f"); report "audit plugin $f hands every record to $p (from no package)"; fi
+    done
+    if [[ ${AUDITD_CONF_FIX,,} != no && -f $AC2 ]] && { ! cmp -s <(auditd_conf_stream "$AC2") "$AC2" || (( ${#aud_plug[@]} )); }; then
+      diff <(auditd_conf_stream "$AC2") "$AC2" | grep '^>' | while IFS= read -r l; do report "auditd: $AC2: ${l#> }"; done
+      auditd_conf_fix() {
+        local f; edit_file_with "$AC2" auditd_conf_stream "$AC2" || return 1
+        for f in "${aud_plug[@]}"; do backup_file "$f"; sed -E -i 's/^([[:space:]]*active[[:space:]]*=[[:space:]]*)[Yy][Ee][Ss]/\1no/' "$f"; done
+        auditctl --signal reload 2>/dev/null || pkill -HUP -x auditd 2>/dev/null || true
+        return 0
+      }
+      if forensics_gate "edit auditd's settings"; then fix "auditd.conf keeps every record${aud_plug[*]:+; plugins from no package off: ${aud_plug[*]}} (reloaded)" auditd_conf_fix; fi
+    elif [[ -f $AC2 ]]; then ok "auditd.conf keeps every record; no audit plugin from no package"; fi
     if [[ -f $AR ]] && (( ${#aud_files[@]} == 0 )); then ok "audit rules are in $AR"
     elif [[ ${LOG_FIX,,} == no ]]; then report "no audit rules for accounts, sudo and log-in settings${aud_files[*]:+; auditing switched off in ${aud_files[*]}} (LOG_FIX=no)"
     else fix "audit rules for accounts, sudo, log-in settings, start-up files in $AR${aud_files[*]:+; auditing was switched off in ${aud_files[*]}}" audit_rules_write; fi

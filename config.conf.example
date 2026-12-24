@@ -270,6 +270,7 @@ UFW_HARDEN="yes"
 # rsyslog, AppArmor and a time service switched back on when they were turned off.
 LOG_FIX="yes"
 AUDITD_INSTALL="yes"             # install auditd with rules for accounts, sudo, log-in settings and start-up files
+AUDITD_CONF_FIX="yes"            # auditd.conf: write_logs yes, flush not NONE, num_logs 5+, ROTATE, no IGNORE actions, log_group root/adm; plugins from no package off
 CTRL_ALT_DEL_OFF="yes"           # Ctrl-Alt-Del at the console does not restart the machine
 # Kernel options in GRUB's settings that switch protections off (mitigations=off, nokaslr, apparmor=0, audit=0 ...): taken out.
 GRUB_FIX="yes"
