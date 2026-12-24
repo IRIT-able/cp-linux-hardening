@@ -595,7 +595,8 @@ radicale_stream() {
 # A setting is changed where it is set (every file under DIR), else added to conf.d/99-cp-hardening.conf (or the
 # main file when there is no conf.d); doveconf must show the new values and the service must restart, or DIR is
 # restored. Also: !include / !include_try lines that read a hidden file or one outside DIR are commented out, and
-# the TLS private key (ssl_key = <file) is made root's, mode 600.
+# the TLS private key (ssl_key = <file) is made root's, mode 600 (640 when its group is ssl-cert, which other services
+# read it through).
 dovecot_harden() {
   local dir=$1 restart=$2 active=$3 dv_ver dv_plain dv_plain_want kv k want cur todo=() f inc
   dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
@@ -659,9 +660,17 @@ dovecot_harden() {
   local key; key=$(doveconf -h ssl_key 2>/dev/null); key=${key#<}
   [[ -L $key ]] && key=$(readlink -f "$key" 2>/dev/null || realpath "$key" 2>/dev/null)
   if [[ -f $key ]]; then
-    local m; m=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null)
-    dv_key_mode() { chown root "$1" && chmod 600 "$1"; }
-    [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#077 )) && fix "chmod 600 $key, owner root (Dovecot's TLS private key was mode $m)" dv_key_mode "$key"
+    local m g; m=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null); g=$(stat -c %G "$key" 2>/dev/null || stat -f %Sg "$key" 2>/dev/null)
+    # A key whose group is ssl-cert (Debian's snakeoil key and others it shares) stays readable by that group: other
+    # services (PostgreSQL, Exim, FreeRADIUS...) read it through ssl-cert. Only write for the group and all access
+    # for others go. Any other key becomes root's 600 (Dovecot reads it as root before it drops privileges).
+    if [[ $g == ssl-cert ]]; then
+      dv_key_mode() { chown root "$1" && chmod g-wx,o-rwx "$1"; }
+      [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#037 )) && fix "chmod g-wx,o-rwx $key, owner root (Dovecot's TLS private key was mode $m; group ssl-cert keeps read)" dv_key_mode "$key"
+    else
+      dv_key_mode() { chown root "$1" && chmod 600 "$1"; }
+      [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#077 )) && fix "chmod 600 $key, owner root (Dovecot's TLS private key was mode $m)" dv_key_mode "$key"
+    fi
   fi
   return 0
 }

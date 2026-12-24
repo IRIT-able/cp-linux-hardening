@@ -37,7 +37,10 @@ eq "protocols as the README says" imap "$(doveconf -h protocols)"
 eq "stray include commented" 1 "$(grep -c '^# disabled by cp scripts (reads a stray settings file): !include_try /var/lib/qa/.extra.conf' $D/dovecot.conf)"
 eq "stock includes kept" 1 "$(grep -c '^!include conf.d/\*.conf' $D/dovecot.conf)"
 eq "doveconf -n accepts the result" 0 "$(doveconf -n >/dev/null 2>&1; echo $?)"
-[[ -f $key ]] && eq "TLS key 600" 600 "$(stat -c %a "$key")"
+if [[ -f $key ]]; then
+  if [[ $(stat -c %G "$key") == ssl-cert ]]; then eq "TLS key: others lose read, group ssl-cert keeps it (640)" 640 "$(stat -c %a "$key")"
+  else eq "TLS key 600" 600 "$(stat -c %a "$key")"; fi
+fi
 # dovecot does not come back: everything is put back
 rm -rf $D; tar -C / -xf /root/qa-dovecot.tar; printf 'ssl = no\n' >$D/conf.d/90-qa.conf
 CP_TS=qa2; (cd "$W" && QA_DOWN=1 yes | QA_DOWN=1 bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)
