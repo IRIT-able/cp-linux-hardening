@@ -889,7 +889,9 @@ smtpd_conf_stream() {
     /^[ \t]*match[ \t]/ {
       l = $0; gsub(/"/, "", l)
       if (match(l, /[ \t]action[ \t]+[^ \t]+/)) { a = substr(l, RSTART, RLENGTH); sub(/^[ \t]*action[ \t]+/, "", a); if (index(bad, " " a " ")) { quiet($0); next } }
-      if (l ~ /[ \t]from[ \t]+(any|src[ \t]+(0\.0\.0\.0\/0|::\/0))([ \t]|$)/ && l ~ /[ \t]for[ \t]+any([ \t]|$)/) { quiet($0); next }
+      # "auth" (not "!auth") means the sender logged in: authenticated submission, not an open relay.
+      au = (l ~ /[ \t]auth([ \t]|$)/ || l ~ /[ \t]auth[ \t]+</)
+      if (!au && l ~ /[ \t]from[ \t]+(any|src[ \t]+(0\.0\.0\.0\/0|::\/0))([ \t]|$)/ && l ~ /[ \t]for[ \t]+any([ \t]|$)/) { quiet($0); next }
     }
     { print }' "$1"
 }
