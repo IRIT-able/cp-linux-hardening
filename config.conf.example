@@ -187,6 +187,7 @@ DNSDIST_KEEP_SPOOF="no"          # "yes" when the README wants dnsdist to answer
 F2B_FIX="yes"                    # fail2ban: ignoreip, bantime/findtime >= 600, maxretry <= 5, no ignorecommand, destemail, dbfile on disk, sshd jail on
 F2B_IGNOREIP=()                  # the README's spared addresses, e.g. (127.0.0.1/8 ::1 10.58.0.0/24); empty: outside addresses are dropped
 F2B_DESTEMAIL=""                 # the README's report address; empty: an address outside this machine becomes root@localhost
+HITCH_FIX="yes"                  # hitch: TLS 1.2/1.3, no weak ciphers, prefer-server-ciphers, sni-nomatch-abort, syslog, log-level >= 1, pem files 640
 COLLECTD_FIX="yes"               # collectd: Forward false, no outside Server, SecurityLevel None raised, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
 COLLECTD_SERVERS=()              # hosts the README says collectd sends to; empty = only private, loopback and .lan/.local hosts
 COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign when an AuthFile is set)
