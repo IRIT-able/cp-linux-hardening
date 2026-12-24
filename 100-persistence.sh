@@ -153,10 +153,23 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
 
-# A .path unit (systemd.path(5)) from no package starts its service whenever a watched file or folder changes. When
-# that service runs a program no package installed, both are removed: "changing the data starts an unknown program"
-# is a trigger nobody set up through a package. A required service, PERSIST_UNIT_FIX=no or a packaged program
-# leaves them (reported above).
+# A .path unit (systemd.path(5)) from no package starts its service whenever a watched file or folder changes. A
+# business's own script (a scan inbox, an import folder) looks just like that, so a service running a program from
+# no package is only reported, and both units are removed only when that program is gone or looks like a backdoor:
+# it opens a listener or a shell, downloads and runs something, has a hidden name, lives in /tmp, /var/tmp or
+# /dev/shm, or others can write to it. A required service, PERSIST_UNIT_FIX=no or a packaged program leaves them.
+path_prog_why() { # program ExecStart-line: prints why the program looks like a backdoor, nothing when it does not
+  local p=$1 l=$2 m
+  [[ -e $p ]] || { echo "the program no longer exists"; return; }
+  case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return ;; esac
+  [[ $p == */.* ]] && { echo "it has a hidden name"; return; }
+  m=$(stat -c %a "$p" 2>/dev/null); [[ -n $m ]] && (( 8#$m & 8#002 )) && { echo "others can write to it"; return; }
+  if grep -Eq "$LISTEN_RE" <<<"$l" || { [[ -f $p ]] && (( $(stat -c %s "$p" 2>/dev/null || echo 0) < 1048576 )) && grep -Iq . "$p" 2>/dev/null && grep -Eq "$LISTEN_RE" "$p"; }; then
+    echo "it opens a listener or a shell"; return
+  fi
+  local dl='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
+  if grep -Eq "$dl" <<<"$l" || { [[ -f $p ]] && grep -Iq . "$p" 2>/dev/null && grep -Eq "$dl" "$p"; }; then echo "it downloads and runs something"; fi
+}
 path_unit_remove() { # path-unit-file service-unit-file
   local pu svc; pu=$(basename "$1"); svc=$(basename "$2")
   systemctl disable --now "$pu" 2>/dev/null; systemctl stop "$svc" 2>/dev/null
@@ -174,9 +187,11 @@ for f in /etc/systemd/system/*.path; do
   [[ $prog == */* ]] || prog=$(command -v "$prog" 2>/dev/null) || continue
   [[ -e $prog ]] && owned "$prog" && continue
   report "$f starts $su on file changes, which runs $prog (from no package)"
+  why=$(path_prog_why "$prog" "$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$sf")")
+  [[ -n $why ]] || { info "$prog may be the business's own script - read it; the units stay"; continue; }
   [[ ${PERSIST_UNIT_FIX,,} == no ]] && continue
-  if ! is_apply; then would "remove $f and $sf (a file change starts $prog, from no package)"
-  elif forensics_gate "remove $f and $su"; then fix "remove path unit $(basename "$f") and $su (a file change starts $prog, from no package)" path_unit_remove "$f" "$sf"; fi
+  if ! is_apply; then would "remove $f and $sf (a file change starts $prog: $why)"
+  elif forensics_gate "remove $f and $su"; then fix "remove path unit $(basename "$f") and $su (a file change starts $prog: $why)" path_unit_remove "$f" "$sf"; fi
 done
 
 # ---------- boot and login scripts ----------
