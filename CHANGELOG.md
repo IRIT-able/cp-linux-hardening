@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: a question that starts "<program> in <user>'s account" is answered from that program's own files in the home (host, program, password with *encoded* base64 decoded, library, port, file name; hosts outside the private networks first). New solvers: Snapcast stream program and open tcp port, SANE backends from no package and net.conf hosts, a PROMPT_COMMAND/DEBUG trap's host, a munin plugin's program, sudo's extra secure_path folder, LD_PRELOAD in an account's session files; "previous, compressed log" questions reach the rotated-log solver, which prefers an outside address when asked.
+- Tests: test-forensics-solvers.py ran nothing after an early exit in the middle of the file; every case runs now.
 - Snapcast (SNAPSERVER_FIX, SNAPSERVER_CONTROL_ANY): the control port answers only this machine, the web page serves only the package's web player, process:// and server-mode tcp:// streams are commented out, and the file loses write for others; snapserver is restarted and the old file put back if it does not start.
 - SANE (SANE_FIX, SANE_NET_KEEP): saned.conf lines that let every host scan (+, 0.0.0.0/0) are commented out and the file loses write for others; net.conf scanner hosts the README does not name are commented out; a backend list in dll.d that no package installed goes to the backup folder.
 - Kernel: net.ipv4.conf.all.forwarding and net.ipv4.conf.default.forwarding held at 0 with ip_forward (unless ALLOW_IP_FORWARD), so a new interface does not start forwarding.

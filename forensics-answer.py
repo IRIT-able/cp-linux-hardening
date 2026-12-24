@@ -5302,11 +5302,14 @@ def s_rotated_log_ip(q):
             if account:
                 best += [(sc, u, f, l) for u in re.findall(r"\b(?:user ?name|user|account)(?:\s*[=:]\s*|\s+)([a-z_][a-z0-9_.-]*)", l, re.I) if u.lower() not in STOP_SENT]
                 continue
-            for m in re.finditer(r"\b(?:from|by|src|source|client)\s+(?:host\s+)?(" + IPV4_RE.pattern[2:-2] + r")", l, re.I):
+            for m in re.finditer(r"\b(?:from|by|src|source|client|peer)\s*:?\s*\"?\[?(?:::ffff:)?(?:host\s+)?(" + IPV4_RE.pattern[2:-2] + r")", l, re.I):
                 best.append((sc + 1, m.group(1), f, l))
             best += [(sc, ip, f, l) for ip in ips if not ip.startswith(("127.", "0."))]
     if not best:
         return [], f"no IP in {len(files)} rotated log(s)"
+    # "outside the office" / "not the contractor's server": an address off the private networks is the one asked for.
+    if re.search(r"\b(outside|not the|not one of|stranger|external|foreign)\b", q, re.I):
+        best = [(b[0] + (3 if not PRIVATE_RE.match(b[1]) else 0),) + b[1:] for b in best]
     top = max(b[0] for b in best)
     if top < 2:
         return [], f"no rotated log line matches the question: {best[:2]}"
@@ -5856,7 +5859,262 @@ def s_ldso_dir(q):
     return vals, "; ".join(ev[:4]) or "no extra folder in ld.so.conf"
 
 
+
+# ---- "<program> in <user>'s account ...": a value from that program's own files in the home -------------------------
+APP_ALIASES = {"s3cmd": [".s3cfg"], "gnupg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"], "gpg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"],
+               "pulseaudio": [".config/pulse/"], "pulse": [".config/pulse/"], "xsane": [".sane/xsane/"], "yt-dlp": ["yt-dlp"],
+               "youtube-dl": ["youtube-dl"], "ncftp": [".ncftp/"], "lftp": [".lftp", "lftp/"], "msmtp": ["msmtp"],
+               "wget": [".wgetrc"], "curl": [".curlrc"], "npm": [".npmrc"], "pip": ["pip/pip.conf", ".pip/"], "git": [".gitconfig", ".config/git/"]}
+APP_RE = r"^\s*(?:the\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
+
+
+def app_files(app, home, cap=64 * 1024):
+    """The program's own settings files in a home: a path that names it (letters and digits only), or a known alias."""
+    key = re.sub(r"[^a-z0-9]", "", app.lower())
+    aliases = APP_ALIASES.get(app.lower(), [])
+    out = []
+    for f in files_under([home]):
+        rel = os.path.relpath(f, home)
+        flat = re.sub(r"[^a-z0-9]", "", rel.lower())
+        if not ((len(key) >= 3 and key in flat) or any(a in rel for a in aliases)):
+            continue
+        try:
+            if os.path.getsize(f) > cap or os.path.islink(f):
+                continue
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        if "\0" not in t:
+            out.append((f, t))
+    return out
+
+
+def app_hosts(text):
+    text = re.sub(r"%\([^)]*\)s\.?", "", text)  # s3cmd's %(bucket)s. prefix
+    hosts = []
+    for h in HOST_RE.findall(text):
+        hl = h.lower()
+        if IGNORE_HOSTS.search(hl) or re.search(r"\.(conf|cfg|ini|json|rc|txt|log|sh|py|so|db|kdbx|xml|desktop|list|pa)$", hl):
+            continue
+        hosts.append(hl)
+    hosts += IPV4_RE.findall(text)
+    # %(bucket)s.s3.example.com leaves "s.s3.example.com": a name that ends in another found name is that name.
+    return [h for h in dict.fromkeys(hosts) if not any(o != h and h.endswith("." + o) and h.count(".") - o.count(".") == 1
+                                                         and len(h.split(".")[0]) <= 2 for o in hosts)]
+
+
+def s_app_account_value(q):
+    """A host, program, password, library, port or file name from the named account's settings of the program the
+    question starts with ("XSane in lucy's account ... which host?"). Lines that share the question's words count
+    more; "outside"/"not the ...'s" puts hosts off the private networks first."""
+    m = re.search(APP_RE, q, re.I)
+    if not m:
+        return [], "the question does not start with a program in an account"
+    app = m.group(1)
+    homes = named_homes(q)
+    if not homes:
+        return [], "no home of the account the question names"
+    files = [x for h in homes for x in app_files(app, h)]
+    if not files:
+        return [], f"no settings file of {app} in {homes}"
+    words = q_words(q) - set(re.findall(r"[a-z0-9]+", app.lower()))
+    outside = re.search(r"\b(outside|not the|not one of|external|other than|stranger|rival)\b", q, re.I)
+    cands = {}
+
+    def add(v, line, extra=0):
+        lw = set(re.findall(r"[a-z][a-z0-9]+", line.lower()))
+        sc = len(words & lw) + extra
+        if outside and not PRIVATE_RE.match(v.split(":")[0]) and not v.startswith("/"):
+            sc += 2
+        cands[v] = max(cands.get(v, -1), sc)
+
+    ql = q.lower()
+    for f, t in files:
+        lines = t.splitlines()
+        for i, l in enumerate(lines):
+            ctx = l + " " + (lines[i - 1] if i else "")  # a value on the line after its key (xsane.rc)
+            if re.search(r"\bpassword\b", ql):
+                for e in re.findall(r"\*encoded\*([A-Za-z0-9+/=]{4,})", l):
+                    try:
+                        add(base64.b64decode(e + "=" * (-len(e) % 4)).decode(), ctx, 3 if app_hosts(l) else 0)
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+                for v in re.findall(r"(?i)\b(?:pass(?:word|wd)?|secret)\b[\"']?\s*[=:]\s*[\"']?([^\s\"',;]+)", l):
+                    if not v.startswith("*encoded*"):
+                        add(v, ctx, 1)
+            elif re.search(r"\blibrary\b", ql):
+                for v in re.findall(r"(/[\w./+-]+\.so(?:\.\d+)*)\b", l):
+                    add(v, ctx, 1)
+            elif re.search(r"\bport\b", ql):
+                for v in re.findall(r"(?i)\bport\b\s*[=: ]\s*(\d{2,5})\b", l):
+                    add(v, ctx, 1)
+                if re.search(r"module-native-protocol-tcp", l) and not re.search(r"\bport=", l):
+                    add("4713", ctx, 2)  # the module's own default
+            elif re.search(r"\b(program|script|command)\b", ql):
+                for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):
+                    if re.search(r"\.(conf|cfg|ini|json|log|txt|csv|db)$", v) or re.search(r"(?i)(dir|folder|path|location|download)[\w-]*[\"']?\s*[=:]?\s*[\"']?$", l.split(v)[0][-40:]):
+                        continue
+                    add(v, ctx, 2 if re.search(r"(?i)script|exec|command|program|run|hook|done", l) else 0)
+            elif re.search(r"\b(called|file name|filename|which file)\b", ql):
+                for v in re.findall(r"(/[\w./+ -]*?[\w-]+\.[A-Za-z0-9]{2,6})\b", l):
+                    add(os.path.basename(v), ctx, (2 if "/media/" in v and re.search(r"\b(usb|stick|removable)\b", ql) else 0)
+                        + (1 if re.search(r"(?i)last|active|recent", l) else 0))
+            elif re.search(r"\b(host|server|address|domain)\b", ql):
+                for v in app_hosts(l):
+                    add(v, ctx, 1)
+    if not cands:
+        return [], f"{app} files {[f for f, _ in files][:4]}: no value of the kind asked"
+    top = max(cands.values())
+    best = sorted(v for v, s in cands.items() if s == top)
+    return best, f"{app} files {[f for f, _ in files][:4]}; candidates {sorted(cands.items(), key=lambda x: -x[1])[:5]}"
+
+
+# ---- a home file that preloads a library into every program --------------------------------------------------------------
+def s_home_preload(q):
+    """LD_PRELOAD set in the named account's start-up or session files (.pam_environment, .profile, .bashrc,
+    environment.d ...): the library it loads; /etc/ld.so.preload when no account is named."""
+    if re.search(r"\blogin class\b|\bcups\b|\bfilters?\b|\bbackends?\b", q, re.I):
+        return [], "a login class or CUPS question has its own solver"
+    homes = named_homes(q)
+    out, where = [], []
+    files = ["/etc/ld.so.preload", "/etc/environment"] if not homes else []
+    for h in homes:
+        files += [os.path.join(h, n) for n in (".pam_environment", ".profile", ".bashrc", ".bash_profile", ".zshrc", ".zshenv",
+                                               ".xsessionrc", ".xprofile", ".config/plasma-workspace/env")]
+        files += sorted(glob.glob(os.path.join(h, ".config/environment.d/*")))
+    for f in files:
+        try:
+            t = open(f, errors="replace").read(64 * 1024)
+        except OSError:
+            continue
+        hits = re.findall(r"(/[\w./+-]+\.so(?:\.\d+)*)", "\n".join(l for l in t.splitlines() if "LD_PRELOAD" in l or f.endswith("ld.so.preload")))
+        if hits:
+            out += hits
+            where.append(f)
+    return list(dict.fromkeys(out)), f"LD_PRELOAD in {where[:4] or files[:4]}"
+
+
+# ---- Snapcast streams --------------------------------------------------------------------------------------------------
+def s_snap_stream(q):
+    """snapserver.conf stream sources: "runs a program" -> the process:// program; "takes sound from any machine" /
+    "port" -> the port of a server-mode tcp:// source."""
+    f = "/etc/snapserver.conf"
+    try:
+        srcs = re.findall(r"(?m)^\s*(?:source|stream)\s*=\s*(\S+)", open(f, errors="replace").read())
+    except OSError:
+        return [], "no /etc/snapserver.conf"
+    if re.search(r"\b(program|runs|command)\b", q, re.I) and not re.search(r"\bport\b", q, re.I):
+        out = [re.sub(r"\?.*", "", s[len("process://"):]) for s in srcs if s.startswith("process://")]
+        return out, f"process:// sources {out}"
+    if re.search(r"\bport\b", q, re.I):
+        out = [m.group(1) for s in srcs if s.startswith("tcp://") and "mode=client" not in s
+               for m in [re.match(r"tcp://[^:/?]*:(\d+)", s)] if m]
+        return out, f"server-mode tcp:// sources {out}"
+    return [], f"sources {srcs[:5]}"
+
+
+# ---- SANE ----------------------------------------------------------------------------------------------------------------
+SANE_DIR = "/etc/sane.d"
+
+
+def s_sane_backend(q):
+    """A SANE backend that did not come with SANE: the names in a dll.d file no package installed."""
+    out, seen = [], []
+    for f in sorted(glob.glob(os.path.join(SANE_DIR, "dll.d", "*"))):
+        seen.append(f)
+        if is_pkg_path(f):
+            continue
+        out += [l.strip() for l in open(f, errors="replace") if l.strip() and not l.lstrip().startswith("#")]
+    return sorted(set(out)), f"dll.d files {seen[:6]}"
+
+
+def s_sane_net_host(q):
+    """A host SANE's net backend looks for scanners on (net.conf); hosts off the private networks first."""
+    try:
+        lines = [l.strip() for l in open(os.path.join(SANE_DIR, "net.conf"), errors="replace")]
+    except OSError:
+        return [], "no net.conf"
+    hosts = [l for l in lines if l and not l.startswith("#") and "=" not in l and l not in ("localhost", "127.0.0.1", "::1")]
+    if re.search(r"\b(outside|external|not the)\b", q, re.I):
+        hosts = outside_first(hosts)
+        hosts = [h for h in hosts if not PRIVATE_RE.match(h)] or hosts
+    return hosts, f"net.conf hosts {hosts[:5]}"
+
+
+# ---- a shell hook that sends each command line away ------------------------------------------------------------------
+SHELL_HOOK_FILES = ["/etc/profile", "/etc/bash.bashrc", "/etc/environment", "/etc/zsh/zshrc", "/etc/zshrc"]
+
+
+def s_shell_hook_host(q):
+    """The host a PROMPT_COMMAND or DEBUG trap in a system shell start-up file sends the typed commands to."""
+    files = SHELL_HOOK_FILES + sorted(glob.glob("/etc/profile.d/*")) + sorted(glob.glob("/etc/environment.d/*"))
+    out, where = [], []
+    for f in files:
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.splitlines():
+            if re.search(r"^\s*((export\s+)?PROMPT_COMMAND=|trap\s)", l):
+                hs = app_hosts(re.sub(r"/dev/(tcp|udp)/", " ", l))
+                if hs:
+                    out += hs
+                    where.append(f)
+    return list(dict.fromkeys(outside_first(out))), f"PROMPT_COMMAND / DEBUG trap lines in {where[:4]}"
+
+
+# ---- munin-node plugins -----------------------------------------------------------------------------------------------------
+MUNIN_PLUGIN_DIR = "/etc/munin/plugins"
+STOCK_BIN_RE = re.compile(r"^/(usr/)?(s?bin)/|^/usr/share/munin/|^/usr/lib/munin/")
+
+
+def s_munin_plugin_prog(q):
+    """A munin-node plugin that did not come with munin (not a link into the package's plugin folder, or a file no
+    package installed): the programs it starts that are not the system's own."""
+    out, odd = [], []
+    for p in sorted(glob.glob(os.path.join(MUNIN_PLUGIN_DIR, "*"))):
+        tgt = os.path.realpath(p)
+        if os.path.islink(p) and (tgt.startswith(("/usr/share/munin/", "/usr/lib/munin/")) and is_pkg_path(tgt)):
+            continue
+        odd.append(p)
+        try:
+            t = open(tgt, errors="replace").read(64 * 1024)
+        except OSError:
+            continue
+        for l in t.splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            out += [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l) if not STOCK_BIN_RE.match(v)
+                    and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))]
+    return list(dict.fromkeys(out)), f"plugins not linked to munin's own: {odd[:5]}"
+
+
+# ---- sudo's secure_path ------------------------------------------------------------------------------------------------------
+STOCK_PATH_DIRS = {"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/snap/bin"}
+
+
+def s_sudo_secure_path(q):
+    """A folder sudo's secure_path adds to the system's own (sudoers and sudoers.d)."""
+    out, seen = [], []
+    for f in ["/etc/sudoers"] + sorted(glob.glob("/etc/sudoers.d/*")):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for v in re.findall(r"(?m)^\s*Defaults\b[^\n#]*\bsecure_path\s*=\s*\"?([^\"\n]+)", t):
+            seen.append((f, v))
+            out += [d.rstrip("/") for d in v.split(":") if d and d.rstrip("/") not in STOCK_PATH_DIRS]
+    return list(dict.fromkeys(out)), f"secure_path lines {seen[:4]}"
+
+
 KINDS = [
+    (r"\bsnap(server|cast)\b.{0,120}\bstreams?\b|\bstreams?\b.{0,120}\bsnap(server|cast)\b", s_snap_stream),
+    (r"\bSANE\b.{0,80}\bbackend\b", s_sane_backend),
+    (r"\b(load|preload)s?\b.{0,40}\b(an? )?(extra|another|one more|additional)\b.{0,20}\blibrary\b", s_home_preload),
+    (r"\bSANE\b.{0,120}\b(look|search)\w*\b.{0,40}\bscanners?\b.{0,80}\b(machine|host|server)\b", s_sane_net_host),
+    (r"\b(every|each)\b.{0,40}\bshell\b.{0,80}\b(sends?|passes|copies|forwards)\b.{0,60}\bcommand", s_shell_hook_host),
+    (r"\bmunin(-node)?\b.{0,60}\bplugin\b.{0,160}\b(program|starts|runs)\b", s_munin_plugin_prog),
+    (r"\bsudo\b.{0,80}\b(looks? for|searches)\b.{0,40}\bprograms?\b.{0,80}\b(folder|directory)\b", s_sudo_secure_path),
     (r"\baudit (log|daemon|trail)\b.{0,240}\b(hex|hexadecimal|proctitle|command line)|\bauditd\b.{0,240}\bcommand", s_audit_proctitle),
     (r"\bhistory\b.{0,300}\b(printer|print queue|queue)\b.{0,200}\b(host|server|address)\b", s_history_printer_host),
     (r"\bapt\b.{0,40}\bhistory\b.{0,240}\b(signature|unauthenticated|insecure)|\b(signature|unauthenticated)\b.{0,240}\bapt\b.{0,40}\bhistory\b", s_apt_hist),
@@ -6046,7 +6304,9 @@ KINDS = [
     (r"which package|what package|package (name|provides)", s_package),
     (r"which user.*(cron|schedul|backdoor)|whose crontab", s_cron_user),
     (r"\b(dnsmasq|dns|name server|named|bind)\b.{0,80}\blog\b.{0,240}\b(asking|asked|quer\w+|look(ed|s|ing)? up)\b", s_dns_query_repeat),
-    (r"\brotated\b.{0,40}\bcompressed\b.{0,240}\b(address|IP|account|user)\b|\bcompressed\b.{0,40}\brotated\b.{0,240}\b(address|IP|account|user)\b", s_rotated_log_ip),
+    (r"\brotated\b.{0,40}\bcompressed\b.{0,240}\b(address|IP|account|user)\b|\bcompressed\b.{0,40}\brotated\b.{0,240}\b(address|IP|account|user)\b|"
+     r"\b(previous|older|earlier|last)\b,?\s+compressed\s+log\b.{0,240}\b(address|IP)\b", s_rotated_log_ip),
+    (APP_RE, s_app_account_value),
 ]
 
 
