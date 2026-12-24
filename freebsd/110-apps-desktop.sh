@@ -299,26 +299,14 @@ else info "nginx is not installed or not reviewed"; fi
 section "PHP"
 PI=$LE/php.ini
 if [[ -f $PI || -f $LE/php.ini-production ]]; then
-  php_apply() { # key=value...
-    local kv
-    if [[ ! -f $PI ]]; then cp -p "$LE/php.ini-production" "$PI" || return 1; fi
-    for kv in "$@"; do edit_with "$PI" flat_set_stream "$PI" "${kv%%=*}" "${kv%%=*} = ${kv#*=}" || return 1; done
-    svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
-    svc_running apache24 && { apachectl configtest && service apache24 graceful; }
-    return 0
-  }
-  todo=()
+
   [[ -f $PI ]] || info "$PI does not exist (PHP runs on built-in defaults, expose_php On); it is created from php.ini-production"
-  for kv in expose_php=Off allow_url_include=Off display_errors=Off; do
-    cur=""; [[ -f $PI ]] && cur=$(flat_get "$PI" "${kv%%=*}")
-    [[ ${cur,,} == off || ${cur} == 0 ]] && { ok "php: ${kv%%=*} = $cur"; continue; }
-    todo+=("$kv")
-  done
+  if [[ ! -f $PI && ${PHP_HARDEN,,} != no ]]; then fix "create $PI from php.ini-production" cp -p "$LE/php.ini-production" "$PI"; fi
   [[ -f $PI ]] && info "php: allow_url_fopen = $(flat_get "$PI" allow_url_fopen), disable_functions = $(flat_get "$PI" disable_functions)"
-  if (( ${#todo[@]} )); then
-    if [[ ${PHP_HARDEN,,} == no ]]; then report "php: ${todo[*]} not set (PHP_HARDEN=no)"
-    else fix "php: ${todo[*]} in $PI, then reload php-fpm / apache24 if they run" php_apply "${todo[@]}"; fi
-  fi
+  # The same rules as on Linux (php_harden_run in lib/common.sh): php.ini and the PHP-FPM pools.
+  bsd_php_reload() { svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
+    svc_running apache24 && { apachectl configtest && service apache24 graceful; }; return 0; }
+  php_harden_run bsd_php_reload "$PI" -- "$LE"/php-fpm.d/*.conf
 else info "PHP is not installed"; fi
 
 section "vsftpd"

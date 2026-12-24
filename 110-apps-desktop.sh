@@ -1279,13 +1279,17 @@ if command -v mysql >/dev/null && { is_protected_service mysql || systemctl is-a
     else fix "drop dangerous database account(s): $(echo "$mysql_bad" | tr '\n' ' ')" mysql_drop; fi
   fi
 fi
-for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini; do
-  [[ -f $F ]] || continue
-  show php "$F" expose_php "Off"
-  show php "$F" allow_url_include "Off"
-  show php "$F" allow_url_fopen "Off"
-  show php "$F" display_errors "Off"
-done
+section "PHP and PHP-FPM (PHP_HARDEN)"
+# php.ini (every SAPI) and the PHP-FPM pools: see php_harden_run in lib/common.sh. allow_url_fopen is only shown: many
+# applications fetch from web addresses with it.
+php_reload() {
+  local u; for u in $(systemctl list-units --type=service --state=active --no-legend 'php*-fpm.service' 2>/dev/null | awk '{print $1}'); do
+    systemctl reload "$u" 2>/dev/null || systemctl restart "$u" 2>/dev/null; done
+  systemctl is-active --quiet apache2 2>/dev/null && { apache2ctl configtest >/dev/null 2>&1 && systemctl reload apache2; }
+  return 0
+}
+php_harden_run php_reload /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini -- /etc/php/*/fpm/pool.d/*.conf
+for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini; do [[ -f $F ]] && show php "$F" allow_url_fopen "Off"; done
 for F in /etc/postgresql/*/main/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*\btrust\b' "$F" | while IFS= read -r l; do info "postgresql trusts without a password: $F:$l"; done
 done

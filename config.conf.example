@@ -228,6 +228,8 @@ RABBITMQ_MGMT_REMOTE="no"        # "yes" when the README needs the management pa
 BITLBEE_FIX="yes"                # BitlBee: own account, no plain-text OperPassword, no Proxy, file and saved accounts private
 BITLBEE_AUTHMODE=""              # the README's AuthMode (Registered or Closed); replaces AuthMode = Open
 BITLBEE_PROXY="no"               # "yes" when the README says the gateway must use its Proxy
+PHP_HARDEN="yes"                 # php.ini: expose_php/display_errors/allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies; PHP-FPM pools: only .php, no security overrides
+PHPFPM_ALLOWED_CLIENTS=""        # PHP-FPM listen.allowed_clients from the README (the web server's address), e.g. "10.0.0.20"
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
 CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
 CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): other server/pool/peer lines go

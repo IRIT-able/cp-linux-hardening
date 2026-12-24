@@ -557,6 +557,97 @@ bitlbee_stream() {
     { print }' "$1"
 }
 
+# php.ini hardening, to stdout. $1 the file. expose_php Off (the version is not sent in every reply), display_errors
+# Off (errors are not shown to visitors), allow_url_include Off (no code included from web addresses), cgi.fix_pathinfo 0
+# (no guessing a script from the rest of the path), session.cookie_httponly 1 (scripts in the page cannot read the
+# session cookie). The active line is changed; with none, the first commented one ("; key = ...") is replaced, else the
+# line is added at the end. Values already safe are left. Other lines unchanged.
+php_ini_stream() {
+  awk '
+    function want(k) { return k == "expose_php" ? "Off" : k == "display_errors" ? "Off" : k == "allow_url_include" ? "Off" : \
+                              k == "cgi.fix_pathinfo" ? "0" : "1" }
+    function weak(k, v) { v = tolower(v); gsub(/["'\'' \t]/, "", v)
+      if (k == "cgi.fix_pathinfo") return v != "0"
+      if (k == "session.cookie_httponly") return v !~ /^(1|on|true|yes)$/
+      if (k == "display_errors") return v !~ /^(0|off|false|no|stderr)$/
+      return v !~ /^(0|off|false|no)$/ }
+    function kv(l, a) { sub(/^[ \t;]*/, "", l); if (l !~ /^[A-Za-z_.]+[ \t]*=/) return ""; a = l; sub(/[ \t]*=.*/, "", a); return a }
+    BEGIN { split("expose_php display_errors allow_url_include cgi.fix_pathinfo session.cookie_httponly", K, " ")
+            for (i in K) WANT[K[i]] = 1 }
+    { L[NR] = $0; k = kv($0)
+      if (k in WANT) { if ($0 ~ /^[ \t]*;/) { if (!(k in COM)) COM[k] = NR } else ACT[k] = NR } }
+    END {
+      for (k in WANT) {
+        if (k in ACT) { v = L[ACT[k]]; sub(/^[^=]*=/, "", v); sub(/[ \t]*;.*/, "", v); if (weak(k, v)) L[ACT[k]] = k " = " want(k) }
+        else if (k == "allow_url_include") continue
+        else if (k in COM) L[COM[k]] = k " = " want(k)
+        else ADD[k] = 1
+      }
+      for (i = 1; i <= NR; i++) print L[i]
+      for (k in ADD) print k " = " want(k)
+    }' "$1"
+}
+# PHP-FPM pool file hardening, to stdout. $1 the file, $2 the README's allowed clients (PHPFPM_ALLOWED_CLIENTS) or
+# empty. security.limit_extensions naming anything but .php -> ".php" (otherwise an uploaded picture with PHP in it runs);
+# a pool's php_value/php_admin_value/php_flag/php_admin_flag for a security setting php.ini decides (auto_prepend_file,
+# auto_append_file, allow_url_include, allow_url_fopen, display_errors, expose_php, disable_functions, disable_classes,
+# open_basedir, cgi.fix_pathinfo, session.cookie_httponly, session.use_strict_mode, enable_dl) commented out; with $2,
+# listen.allowed_clients set to it in every pool that listens on a TCP port.
+php_fpm_pool_stream() {
+  awk -v ac="$2" '
+    function flush() { if (cur != "" && tcp && ac != "" && !acdone) print "listen.allowed_clients = " ac; tcp = 0; acdone = 0 }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); cur = $0; print; next }
+    /^[ \t]*;/ || !/=/ { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    k == "listen" && v ~ /^([0-9.]+:|\[[0-9a-fA-F:]*\]:)?[0-9]+$/ { tcp = 1 }
+    k == "listen.allowed_clients" && ac != "" { acdone = 1; if (v != ac) { print "listen.allowed_clients = " ac; next } }
+    k == "security.limit_extensions" { n = split(v, E, /[ \t]+/); bad = 0
+      for (i = 1; i <= n; i++) if (E[i] != "" && E[i] !~ /^\.php[0-9]?$/) bad = 1
+      if (bad) { print "security.limit_extensions = .php"; next } }
+    k ~ /^php_(admin_)?(value|flag)\[/ { s = k; sub(/^[^[]*\[/, "", s); sub(/\].*/, "", s)
+      if (s ~ /^(auto_prepend_file|auto_append_file|allow_url_include|allow_url_fopen|display_errors|expose_php|disable_functions|disable_classes|open_basedir|cgi\.fix_pathinfo|session\.cookie_httponly|session\.use_strict_mode|enable_dl)$/) { print "; " $0; next } }
+    { print }
+    END { flush() }' "$1"
+}
+# php_fpm_test: "php-fpm -t" with the first php-fpm binary found (Debian php-fpmX.Y, FreeBSD php-fpm); 0 when none.
+php_fpm_test() {
+  local b; for b in /usr/local/sbin/php-fpm /usr/sbin/php-fpm[0-9]* /usr/sbin/php-fpm; do [[ -x $b ]] && { "$b" -t >/dev/null 2>&1; return; }; done
+  return 0
+}
+
+# php_harden_run RELOADFN INI... -- POOL...: php.ini files through php_ini_stream and PHP-FPM pool files through
+# php_fpm_pool_stream (PHPFPM_ALLOWED_CLIENTS). The changed files are kept aside; when php-fpm -t refuses the result
+# they come back. Then RELOADFN reloads PHP-FPM and the web server. PHP_HARDEN=no only reports.
+php_harden_run() {
+  local reload=$1 f mode=ini; shift
+  local ini=() pool=() chg=()
+  for f in "$@"; do [[ $f == -- ]] && { mode=pool; continue; }; [[ -f $f ]] || continue
+    if [[ $mode == ini ]]; then ini+=("$f"); diff -q <(php_ini_stream "$f") "$f" >/dev/null || chg+=("ini:$f")
+    else pool+=("$f"); diff -q <(php_fpm_pool_stream "$f" "${PHPFPM_ALLOWED_CLIENTS:-}") "$f" >/dev/null || chg+=("pool:$f"); fi
+  done
+  for f in "${pool[@]}"; do
+    awk '!/^[ \t]*;/ && $0 ~ /^[ \t]*listen[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); if (v ~ /^[0-9]+$|^(0\.0\.0\.0|\[::\]):/) print v }' "$f" | grep -q . &&
+      ! grep -Eq '^[[:space:]]*listen\.allowed_clients[[:space:]]*=' "$f" && [[ -z ${PHPFPM_ALLOWED_CLIENTS:-} ]] &&
+      report "$f: PHP-FPM listens on every address with no listen.allowed_clients - set PHPFPM_ALLOWED_CLIENTS to the README's web server"
+  done
+  (( ${#chg[@]} )) || { (( ${#ini[@]} + ${#pool[@]} )) && ok "PHP: expose_php, display_errors, allow_url_include, cgi.fix_pathinfo, httponly cookies and the PHP-FPM pools as they should be"; return 0; }
+  if [[ ${PHP_HARDEN:-yes} == [Nn][Oo] ]]; then report "PHP settings left (PHP_HARDEN=no): ${chg[*]}"; return 0; fi
+  _php_apply() {
+    local bak c f; bak=$(mktemp -d) || return 1
+    for c in "${chg[@]}"; do f=${c#*:}; cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for c in "${chg[@]}"; do f=${c#*:}
+      if [[ $c == ini:* ]]; then edit_file_with "$f" php_ini_stream "$f" || return 1
+      else edit_file_with "$f" php_fpm_pool_stream "$f" "${PHPFPM_ALLOWED_CLIENTS:-}" || return 1; fi
+    done
+    if ! php_fpm_test; then
+      for c in "${chg[@]}"; do f=${c#*:}; cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
+      rm -rf "$bak"; echo "php-fpm -t refused the new settings - files restored"; return 1
+    fi
+    rm -rf "$bak"; "$reload"; return 0
+  }
+  fix "PHP: expose_php Off, display_errors Off, allow_url_include Off, cgi.fix_pathinfo 0, httponly session cookies; PHP-FPM pools: only .php runs, no pool override of php.ini security settings${PHPFPM_ALLOWED_CLIENTS:+, allowed clients $PHPFPM_ALLOWED_CLIENTS} (${chg[*]})" _php_apply
+}
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol
