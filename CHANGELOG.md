@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- Forensics: "which user name" about a program's settings in an account picks the User=/username=/login= value, not the host beside it.
 - lighttpd (LIGHTTPD_HARDEN, Linux and FreeBSD): server.tag without a version, folder listings off (LIGHTTPD_DIR_LISTING), hidden files hidden, no symbolic links followed; aliases of / or a system folder, shell CGI and the status pages (LIGHTTPD_STATUS) are commented out. lighttpd -tt must accept the result and lighttpd restart, or the files are put back.
 - sysctl: with SYSCTL_ACCEPT_RA="no", accept_ra_defrtr is 0 too (no default route from router advertisements).
 - Firefox: prefs that turn off the warning before a secure page posts a form over HTTP, or the insecure password box warning, are commented out.

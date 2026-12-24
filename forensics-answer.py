@@ -6064,14 +6064,17 @@ def s_app_account_value(q):
     ql = (q[:m.start()] + " " + q[m.end():]).lower()  # "<program> [program|client] in <user>'s account" itself
     # "... runs a command that downloads a script from a server ... Which host?": the asked-for kind wins over words
     # earlier in the story
-    ask = re.search(r"\b(?:which|what(?: is the)?)\s+(host|server|address|domain|program|script|command|port|password|secret|library|file)\b", q, re.I)
+    ask = re.search(r"\b(?:which|what(?: is the)?)\s+(user ?name|login name|account name|host|server|address|domain|program|script|command|port|password|secret|library|file)\b", q, re.I)
     if ask:
         ql = ask.group(0).lower()
     for f, t in files:
         lines = t.splitlines()
         for i, l in enumerate(lines):
             ctx = l + " " + (lines[i - 1] if i else "")  # a value on the line after its key (xsane.rc)
-            if re.search(r"\bpassword\b", ql):
+            if re.search(r"\b(user ?name|login name|account name)\b", ql):
+                for v in re.findall(r"(?i)^\s*[\"']?(?:user(?:name)?|login|account|auth[-_]?user)[\"']?\s*[=:]\s*[\"']?([^\s\"',;@]+)", l):
+                    add(v, ctx, 2)
+            elif re.search(r"\bpassword\b", ql):
                 for e in re.findall(r"\*encoded\*([A-Za-z0-9+/=]{4,})", l):
                     try:
                         add(base64.b64decode(e + "=" * (-len(e) % 4)).decode(), ctx, 3 if app_hosts(l) else 0)

@@ -2177,5 +2177,15 @@ got, _why = fa.s_app_account_value("tmux in osric's account runs a command each 
 eq("tmux: which host, although a command runs", ["get.paneloader.test"], got[:1])
 fa.named_homes = _old
 
+# "with which user name" picks the login, not the host on the line above it
+_h3 = tempfile.mkdtemp(prefix="unq-")
+os.makedirs(f"{_h3}/home/osric/.config/evolution/sources", exist_ok=True)
+open(f"{_h3}/home/osric/.config/evolution/sources/a1.source", "w").write("[Authentication]\nHost=imap.postbarn.test\nUser=night.clerk42\nPort=993\n")
+_old = fa.named_homes
+fa.named_homes = lambda q: [f"{_h3}/home/osric"]
+got, _why = fa.s_app_account_value("Evolution in osric's account: what is the user name in its saved sign-in?")
+eq("app settings: which user name", ["night.clerk42"], got[:1])
+fa.named_homes = _old
+
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)
