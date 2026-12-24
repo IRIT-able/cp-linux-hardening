@@ -1177,6 +1177,11 @@ if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
   for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
 fi
 
+section "fail2ban settings (F2B_FIX, F2B_IGNOREIP, F2B_DESTEMAIL)"
+# fail2ban_harden in lib/common.sh for /etc/fail2ban (never jail.conf / fail2ban.conf: the package's files, which
+# the .local and .d files override).
+[[ ${F2B_FIX,,} != no ]] && fail2ban_harden
+
 section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
 # dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf.
 [[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf

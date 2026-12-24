@@ -47,7 +47,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -1298,6 +1298,75 @@ tinc_host_stream() {
 # commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
 # without it the host files are only listed. RESTART is a command that restarts tincd when it runs and fails when it
 # does not come back; then every file is put back. Shared by Linux and FreeBSD 50-services.sh.
+# fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL: one fail2ban jail or main file (ini: [section], key = value,
+# # and ; comments) with
+# - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it entries outside loopback and the
+#   private networks are dropped;
+# - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher;
+# - an ignorecommand line commented out (a program deciding whom to spare);
+# - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it an address outside this machine becomes root@localhost;
+# - dbfile = :memory: back to /var/lib/fail2ban/fail2ban.sqlite3 (bans are forgotten at every restart otherwise);
+# - enabled = false in the [sshd] jail back to true when SSHJAIL is yes (SSH is a required service).
+fail2ban_conf_stream() {
+  awk -v ign="$2" -v dest="$3" -v sshjail="$4" '
+    function secs(v,  n, u) { n = v; u = v; sub(/[a-z]+$/, "", n); sub(/^[0-9.]+/, "", u)
+      if (n !~ /^[0-9.]+$/) return -1
+      if (u == "" || u == "s") return n + 0; if (u ~ /^m/) return n * 60; if (u ~ /^h/) return n * 3600; if (u ~ /^d/) return n * 86400; if (u ~ /^w/) return n * 604800; return -1 }
+    function okip(a) { return a ~ /^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|fe80:|fc|fd|localhost$)/ }
+    /^[ \t]*\[[^]]+\]/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); print; next }
+    /^[ \t]*[#;]/ || !/=/ { print; next }
+    {
+      k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
+      if (k == "ignoreip") {
+        if (ign != "") { print "ignoreip = " ign; next }
+        n = split(v, a, /[ \t,]+/); out = ""
+        for (i = 1; i <= n; i++) if (a[i] != "" && okip(a[i])) out = out (out == "" ? "" : " ") a[i]
+        if (out == "") out = "127.0.0.1/8 ::1"
+        print "ignoreip = " out; next
+      }
+      if (k == "bantime" || k == "findtime") { t = secs(v); if (t >= 0 && t < 600) { print k " = 600"; next } }
+      if (k == "maxretry" && v ~ /^[0-9]+$/ && v + 0 > 5) { print k " = 5"; next }
+      if (k == "ignorecommand" && v != "") { print "# disabled by cp scripts (a program decides whom to spare): " $0; next }
+      if (k == "destemail") {
+        if (dest != "") { print "destemail = " dest; next }
+        if (v !~ /@(localhost|localhost\.localdomain)$/ && v !~ /^[a-z_][a-z0-9_-]*$/) { print "destemail = root@localhost"; next }
+      }
+      if (k == "dbfile" && v == ":memory:") { print "dbfile = /var/lib/fail2ban/fail2ban.sqlite3"; next }
+      if (k == "enabled" && sec == "sshd" && sshjail == "yes" && v ~ /^(false|no|0|off)$/) { print "enabled = true"; next }
+      print
+    }' "$1" </dev/null
+}
+
+# fail2ban_harden: fail2ban_conf_stream over jail.local, jail.d/*, fail2ban.local and fail2ban.d/*; fail2ban-client -t
+# must accept the result; fail2ban is restarted when it ran, and the files put back if it does not come back.
+fail2ban_harden() {
+  local d=/etc/fail2ban f files=() chg=() sj=no b
+  [[ -d $d ]] || return 0
+  in_list sshd "${REQUIRED_SERVICES[@]}" || in_list ssh "${REQUIRED_SERVICES[@]}" && sj=yes
+  for f in "$d"/jail.local "$d"/jail.d/*.conf "$d"/jail.d/*.local "$d"/fail2ban.local "$d"/fail2ban.d/*.conf "$d"/fail2ban.d/*.local; do [[ -f $f ]] && files+=("$f"); done
+  for f in "${files[@]}"; do cmp -s <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" || chg+=("$f"); done
+  if (( ${#chg[@]} == 0 )); then ok "fail2ban: ignoreip, bantime/findtime/maxretry, no ignorecommand, destemail, dbfile on disk"; return 0; fi
+  for f in "${chg[@]}"; do diff <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" | grep '^<' | while IFS= read -r l; do report "fail2ban: $f: ${l#< }"; done; done
+  (( ${#F2B_IGNOREIP[@]} )) || report "fail2ban: set F2B_IGNOREIP to the README's addresses (default: loopback and private networks are kept)"
+  fail2ban_fix() {
+    b=$(mktemp -d) || return 1
+    for f in "${chg[@]}"; do cp -p "$f" "$b/$(echo "$f" | tr / _)"; done
+    for f in "${chg[@]}"; do backup_file "$f"; fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj" >"$f.cp-new" && put_back "$f.cp-new" "$f" || return 1; done
+    if command -v fail2ban-client >/dev/null 2>&1 && ! fail2ban-client -t >/dev/null 2>&1; then
+      for f in "${chg[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; echo "fail2ban-client -t refused the edited settings - files put back"; return 1
+    fi
+    if systemctl is-active --quiet fail2ban 2>/dev/null; then
+      systemctl restart fail2ban 2>/dev/null; sleep 3
+      if ! systemctl is-active --quiet fail2ban; then
+        for f in "${chg[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done; systemctl restart fail2ban 2>/dev/null; rm -rf "$b"
+        echo "fail2ban did not come back with the new settings - files put back"; return 1
+      fi
+    fi
+    rm -rf "$b"
+  }
+  if forensics_gate "edit fail2ban's settings"; then fix "fail2ban: ignoreip, bantime/findtime >= 600, maxretry <= 5, ignorecommand off, destemail, dbfile on disk, sshd jail on (${chg[*]})" fail2ban_fix; fi
+}
+
 # dnsdist_conf_stream FILE KEEPSPOOF: dnsdist.conf (Lua, "--" comments) with these lines commented out:
 # - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
 # - setACL/addACL that let in every address (0.0.0.0/0, ::/0);
