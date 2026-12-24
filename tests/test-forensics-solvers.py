@@ -2021,7 +2021,8 @@ fa.MUNIN_PLUGIN_DIR = d + "/muninqa"; os.makedirs(fa.MUNIN_PLUGIN_DIR); os.maked
 open(d + "/munstock/cpu", "w").write("#!/bin/sh\n/usr/bin/awk '{print}' /proc/stat\n")
 os.symlink(d + "/munstock/cpu", fa.MUNIN_PLUGIN_DIR + "/cpu")
 open(fa.MUNIN_PLUGIN_DIR + "/qa_temps", "w").write("#!/bin/sh\n# graph\n/usr/bin/printf 'temp.value 1\\n'\n/srv/qa/tools/pull-temps \"$1\"\n"
-                                                  ". /usr/lib/os-release\n")  # a data file it reads (exists, cannot be run) is not a program
+                                                  ". /usr/lib/os-release\n"  # a data file it reads (exists, cannot be run) is not a program
+                                                  "HZ=$(grep HZ /usr/src/linux/include/asm/param.h)\n")  # nor a header that is not installed
 fa.is_pkg_path = lambda p: "munstock" in p
 real_rp = fa.os.path.realpath
 fa.os.path.realpath = lambda p: "/usr/share/munin/plugins/cpu" if p.endswith("/cpu") else real_rp(p)

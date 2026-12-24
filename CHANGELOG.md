@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: the munin plugin solver no longer gives a source, header or document path (one a stock plugin names but that is not installed), and a program that is on the disk and can be run comes before a path that is not there.
 - SSH: X11UseLocalhost yes (with SSH_EXTRA).
 - NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS): nrpe.cfg and every nrpe.d drop-in get dont_blame_nrpe, allow_bash_command_substitution and allow_weak_random_seed 0 and ssl_version TLSv1.2+; allowed_hosts loses any-address entries and, with NRPE_ALLOWED_HOSTS, every host not listed; a command that passes the caller's $ARGn$ on is commented out; NRPE_OPTS loses -n; the files lose group/other write. nagios-nrpe-server is restarted and the files put back if it does not come back.
 - SSH (Linux and FreeBSD): RequiredRSASize is raised to 2048 where sshd has it (OpenSSH 9.1+; the 9.x default is 1024).

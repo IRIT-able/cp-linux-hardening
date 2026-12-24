@@ -6134,8 +6134,14 @@ def s_munin_plugin_prog(q):
             out += [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l) if not STOCK_BIN_RE.match(v)
                     and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))
                     # a program: a path that exists must be a file that can be run (not a header or data file it reads)
-                    and not (os.path.exists(v) and not (os.path.isfile(v) and os.access(v, os.X_OK)))]
-    return list(dict.fromkeys(out)), f"plugins not linked to munin's own: {odd[:5]}"
+                    and not (os.path.exists(v) and not (os.path.isfile(v) and os.access(v, os.X_OK)))
+                    # nor a source, header or document path (a stock plugin's comment-free text may name one)
+                    and not v.startswith(("/usr/src/", "/usr/include/", "/usr/share/doc/"))
+                    and not re.search(r"\.(h|c|hpp|txt|md|html?|conf|cfg|ini|json|xml|log)$", v)]
+    out = list(dict.fromkeys(out))
+    # a program that is on the disk and can be run beats a path that is not there
+    there = [v for v in out if os.path.isfile(v) and os.access(v, os.X_OK)]
+    return there or out, f"plugins not linked to munin's own: {odd[:5]}"
 
 
 # ---- package-manager hooks: dpkg post-invoke / pre-invoke and APT's DPkg::Pre-/Post-Invoke ------------------------------
