@@ -198,6 +198,32 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "SANE scanner sharing settings (SANE_FIX)"
+# saned shares this machine's scanners with the hosts in saned.conf; net.conf makes every scan program look for
+# scanners on other hosts; dll.conf and dll.d list the backends (driver libraries) SANE loads. Streams in lib/common.sh.
+if [[ -d /etc/sane.d ]]; then
+  for pair in "/etc/sane.d/saned.conf:saned_conf_stream" "/etc/sane.d/net.conf:sane_net_stream"; do
+    f=${pair%%:*} st=${pair#*:}
+    [[ -f $f ]] || continue
+    if cmp -s <("$st" "$f") "$f"; then ok "$f: no host the README does not name"; continue; fi
+    diff <("$st" "$f") "$f" | grep -E '^>' | while IFS= read -r l; do report "$f: ${l#> }"; done
+    if [[ ${SANE_FIX,,} == no ]]; then report "$f left (SANE_FIX=no)"
+    elif forensics_gate "edit $f"; then fix "$f: comment out hosts the README does not name" edit_file_with "$f" "$st" "$f"; fi
+  done
+  # A backend file in dll.d that no package installed makes SANE load a library the system did not ship with.
+  for f in /etc/sane.d/dll.d/*; do
+    [[ -f $f ]] || continue
+    is_pkg_file "$f" && continue
+    is_protected_path "$f" && continue
+    report "SANE backend list from no package: $f ($(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' '))"
+    if [[ ${SANE_FIX,,} == no ]]; then continue
+    elif ! is_apply; then would "remove $f (SANE backend list from no package)"
+    elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (SANE backend list from no package; copy in the backup folder)" rm -f -- "$f"; fi
+  done
+  f=/etc/sane.d/saned.conf
+  [[ -f $f ]] && { m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; }
+fi
+
 section "FreeRADIUS settings (RADIUS_FIX)"
 # radiusd_conf_stream, radius_eap_stream and radius_users_stream in lib/common.sh. clients.conf (the access points'
 # shared secrets) goes to root:freerad 640. freeradius -C must accept the result, or every file is put back.
