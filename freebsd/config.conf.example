@@ -160,6 +160,9 @@ DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
 BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
+GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create their own Gitea accounts
+GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
 THTTPD_FIX="yes"                 # thttpd.conf: dir= not /, chroot, cgipat only /cgi-bin/*, logfile not /dev/null, not root; hidden cgi-bin programs from no package moved aside
 THTTPD_LOG=""                    # thttpd's log when the README names one ("" = /var/log/thttpd.log)
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted

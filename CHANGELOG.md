@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Gitea (Linux and FreeBSD; GITEA_FIX, GITEA_REGISTRATION, GITEA_PUBLIC_VIEW): in app.ini INSTALL_LOCK, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH at least PASS_MINLEN, no sign-up and sign-in to view (unless the README keeps them), no migrations from the local networks, no profiler, webhooks only to outside hosts when they could reach this machine; custom templates from no package lose lines that load a script, style or frame from another server; gitea is restarted and everything put back if it does not come back.
 - Forensics evidence view: words that are one part of many system names (journal, system, server, network...) no longer stand for a program, and "the name server" / "DNS server" / "resolver" show every DNS server installed.
 - FreeBSD: thttpd hardening (THTTPD_FIX, THTTPD_LOG): dir= / becomes its web folder, nochroot becomes chroot, cgipat keeps only /cgi-bin/ patterns, logfile=/dev/null becomes a real log, user=root becomes www; restarted and restored if it does not come back; a hidden program from no package in its cgi-bin folder is removed (copy in the backup). net.inet.icmp.tstamprepl 0 and tcp/udp log_in_vain on. ng_netflow, ng_ipfw and ng_ksocket join the default kernel modules to unload.
 - Forensics: a hidden program in a web server's cgi-bin folder that no package installed (its file name); a host-trust question asked as a machine that logs in without a password; a doas question about reading any file picks the rule whose command reads files.

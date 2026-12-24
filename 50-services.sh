@@ -819,6 +819,32 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   fi
 fi
 
+section "Gitea settings (GITEA_FIX)"
+# gitea_ini_stream and gitea_template_stream in lib/common.sh (see there). gitea is restarted and every file put back
+# if it does not come back.
+GI=""; for f in /etc/gitea/app.ini /etc/gitea/conf/app.ini /var/lib/gitea/custom/conf/app.ini; do [[ -f $f ]] && { GI=$f; break; }; done
+if [[ -n $GI && ${GITEA_FIX,,} != no ]]; then
+  gt_tmpl=(); while IFS= read -r -d '' t; do ! cmp -s <(gitea_template_stream "$t") "$t" && ! is_pkg_file "$t" && gt_tmpl+=("$t"); done < <(
+    find "$(dirname "$GI")/templates" "$(dirname "$(dirname "$GI")")/templates" /var/lib/gitea/custom/templates -name '*.tmpl' -type f -print0 2>/dev/null)
+  if cmp -s <(gitea_ini_stream "$GI") "$GI" && (( ${#gt_tmpl[@]} == 0 )); then ok "gitea: installation locked, no sign-up, sign-in to view, no web hooks, no profiler, no outside scripts"
+  else
+    diff <(gitea_ini_stream "$GI") "$GI" | grep '^>' | while IFS= read -r l; do report "gitea: $GI: ${l#> }"; done
+    for t in "${gt_tmpl[@]}"; do report "gitea: $t loads something from another server"; done
+    gt_fix() {
+      local b t; b=$(mktemp -d) || return 1; for t in "$GI" "${gt_tmpl[@]}"; do cp -a "$t" "$b/$(echo "$t" | tr / _)"; done
+      edit_file_with "$GI" gitea_ini_stream "$GI" || return 1
+      for t in "${gt_tmpl[@]}"; do edit_file_with "$t" gitea_template_stream "$t" || return 1; done
+      systemctl try-restart gitea 2>/dev/null || true; sleep 3
+      if systemctl is-enabled gitea >/dev/null 2>&1 && ! systemctl is-active --quiet gitea; then
+        for t in "$GI" "${gt_tmpl[@]}"; do cp -a "$b/$(echo "$t" | tr / _)" "$t"; done; rm -rf "$b"
+        systemctl restart gitea 2>/dev/null; echo "gitea did not start with the new settings - files put back"; return 1
+      fi
+      rm -rf "$b"
+    }
+    if forensics_gate "edit Gitea's settings"; then fix "Gitea settings in $GI and its custom templates (restarted; put back if it does not start)" gt_fix; fi
+  fi
+fi
+
 section "Netatalk (AFP) settings (NETATALK_FIX)"
 # afp_conf_stream in lib/common.sh. netatalk is restarted and the old file put back if it does not come back.
 AF=/etc/netatalk/afp.conf

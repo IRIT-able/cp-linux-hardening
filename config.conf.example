@@ -161,6 +161,9 @@ SANE_NET_KEEP=()                 # scanner hosts the README lets this machine us
 SNAPSERVER_FIX="yes"             # snapserver.conf: control port on 127.0.0.1, doc_root the package's web player, process:// and server-mode tcp:// streams off; restarted, put back if it fails
 SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use snapserver's control port (1705)
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
+GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create their own Gitea accounts
+GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
 NETATALK_FIX="yes"               # Netatalk afp.conf: no guest/cleartext uam, save password = no, follow symlinks = no, admin group off, no volume of /
 NETATALK_HOSTS_ALLOW=""          # "hosts allow" from the README, e.g. "10.93.0.0/16"
 NETATALK_ADMIN_GROUP=""          # the "admin group" the README keeps, if any

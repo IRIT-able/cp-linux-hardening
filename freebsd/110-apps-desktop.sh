@@ -474,6 +474,32 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "Gitea (GITEA_FIX)"
+# The same rules as on Linux (gitea_ini_stream, gitea_template_stream in lib/common.sh): installation locked, no
+# sign-up and nothing shown before sign-in (GITEA_REGISTRATION / GITEA_PUBLIC_VIEW "yes" keep them), no git hooks
+# through the web, passwords at least PASS_MINLEN, no migrations from the local networks, no profiler, webhooks only to
+# outside hosts; custom templates (from no package) lose lines that load a script, style or frame from another server.
+# gitea is restarted and everything restored if it does not come back.
+GI=""; for f in "$LE/gitea/conf/app.ini" "$LE/gitea/app.ini"; do [[ -f $f ]] && { GI=$f; break; }; done
+if [[ -n $GI && ${GITEA_FIX,,} != no ]]; then
+  gt_tmpl=(); while IFS= read -r -d '' t; do ! is_pkg_file "$t" && ! cmp -s <(gitea_template_stream "$t") "$t" && gt_tmpl+=("$t"); done < <(
+    find "$(dirname "$(dirname "$GI")")/templates" /var/db/gitea/custom/templates -name '*.tmpl' -type f -print0 2>/dev/null)
+  gt_apply() {
+    edit_with "$GI" gitea_ini_stream "$GI" || return 1
+    local t; for t in "${gt_tmpl[@]}"; do edit_with "$t" gitea_template_stream "$t" || return 1; done
+    if svc_restart_ok gitea restart; then return 0; fi
+    echo "gitea did not come back with the new settings; restoring"; restore "$GI" "${gt_tmpl[@]}"; svc_restart_ok gitea restart; return 1
+  }
+  ch=$(diff <(gitea_ini_stream "$GI") "$GI" | grep -c '^<')
+  for t in "${gt_tmpl[@]}"; do ch=$((ch + $(diff <(gitea_template_stream "$t") "$t" | grep -c '^>'))); done
+  if (( ch == 0 )); then ok "gitea: installation locked, no sign-up, sign-in to view, no web hooks, no profiler, no outside scripts"
+  else
+    diff <(gitea_ini_stream "$GI") "$GI" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    for t in "${gt_tmpl[@]}"; do diff <(gitea_template_stream "$t") "$t" | grep '^>' | sed "s|^|      $t: |" | tee -a "$CP_LOG"; done
+    fix "gitea: $ch setting(s) in $GI and its custom templates (restarted; restored if it does not come back)" gt_apply
+  fi
+fi
+
 section "thttpd (THTTPD_FIX)"
 # thttpd_stream in lib/common.sh: its own web folder only, chroot, CGI only from /cgi-bin/, a real log, not root.
 # thttpd is restarted and the file restored if it does not come back. A hidden file (a name starting with a dot) from
