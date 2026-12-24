@@ -16,12 +16,17 @@ function Get-ExtraOwnLogonScripts {
     foreach ($u in $all) {
         $sp = "$($u.scriptPath)"
         if ($sp -in @($Cfg.KeepLogonScripts)) { continue }
-        $f = Join-Path $net $sp; $body = if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        $f = Join-Path $net $sp; $here = Test-Path -LiteralPath $f
+        $body = if ($here) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        # A NETLOGON script that is no longer there (another fix quarantined it, or it was deleted) runs nothing useful, and a
+        # file with that name put back later would run at sign-in: the account's pointer goes too.
+        $gone = -not $here -and $sp -notmatch '^(\\\\|[A-Za-z]:)'
         $bad = "$body" -match '(?i)DownloadString|DownloadFile|Invoke-WebRequest|iwr |curl |bitsadmin|certutil.*-urlcache|-enc(odedcommand)? |FromBase64String|IEX'
         $users = @($all | Where-Object { "$($_.scriptPath)".ToLower() -eq $sp.ToLower() }).Count
         # Removed only when it is clear: the script downloads or runs encoded code, or most accounts share one script and
         # this one belongs to a single account. Anything else (no common script, or one shared by two people) is reported.
         if ($bad) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'downloads or runs encoded code' } }
+        elseif ($gone -and $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'its script is no longer in NETLOGON (removed or quarantined)' } }
         elseif ($commonName -and $sp.ToLower() -ne $commonName -and $users -eq 1) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'not the logon script the other accounts share' } }
         elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
     }
