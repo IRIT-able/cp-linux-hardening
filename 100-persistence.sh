@@ -162,13 +162,28 @@ path_prog_why() { # program ExecStart-line: prints why the program looks like a 
   local p=$1 l=$2 m
   [[ -e $p ]] || { echo "the program no longer exists"; return; }
   case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return ;; esac
-  [[ $p == */.* ]] && { echo "it has a hidden name"; return; }
-  m=$(stat -c %a "$p" 2>/dev/null); [[ -n $m ]] && (( 8#$m & 8#002 )) && { echo "others can write to it"; return; }
-  if grep -Eq "$LISTEN_RE" <<<"$l" || { [[ -f $p ]] && (( $(stat -c %s "$p" 2>/dev/null || echo 0) < 1048576 )) && grep -Iq . "$p" 2>/dev/null && grep -Eq "$LISTEN_RE" "$p"; }; then
+  # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
+  [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return; }
+  m=$(stat -L -c %a "$p" 2>/dev/null); [[ -n $m ]] && (( 8#$m & 8#002 )) && { echo "others can write to it"; return; }
+  if grep -Eq "$LISTEN_RE" <<<"$l" || { [[ -f $p ]] && (( $(stat -L -c %s "$p" 2>/dev/null || echo 0) < 1048576 )) && grep -Iq . "$p" 2>/dev/null && grep -Eq "$LISTEN_RE" "$p"; }; then
     echo "it opens a listener or a shell"; return
   fi
-  local dl='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
+  # the shell after the pipe must end there: "| sha256sum" or "| shuf" is no shell
+  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([[:space:];|&)]|$)'
   if grep -Eq "$dl" <<<"$l" || { [[ -f $p ]] && grep -Iq . "$p" 2>/dev/null && grep -Eq "$dl" "$p"; }; then echo "it downloads and runs something"; fi
+}
+# path_exec_prog UNIT-FILE: the program of the first ExecStart= line (prefix characters -@:+! dropped, a quoted path
+# unquoted). Prints nothing and returns 1 when the path cannot be read safely: an unclosed quote or a % specifier.
+path_exec_prog() {
+  local v q
+  v=$(awk '/^[ \t]*ExecStart[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/^[-@:+!]+/, "", v); print v; exit }' "$1")
+  [[ -n $v ]] || return 1
+  case $v in
+    \"*|\'*) q=${v:0:1}; v=${v:1}; [[ $v == *"$q"* ]] || return 1; v=${v%%"$q"*} ;;
+    *) v=${v%%[[:space:]]*} ;;
+  esac
+  [[ $v == *%* ]] && return 1
+  printf '%s\n' "$v"
 }
 path_unit_remove() { # path-unit-file service-unit-file
   local pu svc; pu=$(basename "$1"); svc=$(basename "$2")
@@ -177,14 +192,17 @@ path_unit_remove() { # path-unit-file service-unit-file
   systemctl daemon-reload 2>/dev/null; return 0
 }
 for f in /etc/systemd/system/*.path; do
-  [[ -f $f ]] || continue; owned "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
   su=$(awk -F= '/^[ \t]*Unit[ \t]*=/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f"); [[ -n $su ]] || su=$(basename "${f%.path}").service
   sf=/etc/systemd/system/$su; [[ -f $sf ]] || continue
-  owned "$sf" && continue
+  owned "$sf" && continue; is_protected_path "$sf" && continue
   is_protected_service "${su%.service}" && continue
-  prog=$(awk -F= '/^[ \t]*ExecStart[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/^[-@:+!]+/, "", v); sub(/[ \t].*/, "", v); print v; exit }' "$sf")
-  [[ -n $prog ]] || continue
+  if ! prog=$(path_exec_prog "$sf"); then
+    grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$sf" && report "$f starts $su on file changes; its ExecStart line cannot be read safely (quote or % specifier) - read it; the units stay"
+    continue
+  fi
   [[ $prog == */* ]] || prog=$(command -v "$prog" 2>/dev/null) || continue
+  is_protected_path "$prog" && continue
   [[ -e $prog ]] && owned "$prog" && continue
   report "$f starts $su on file changes, which runs $prog (from no package)"
   why=$(path_prog_why "$prog" "$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$sf")")
@@ -352,7 +370,7 @@ hook_case() { # label file ERE
 }
 for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/lib/systemd/system-generators /run/systemd/system-generators; do
   for f in "$d"/*; do
-    [[ -f $f ]] || continue; owned "$f" && continue
+    [[ -f $f ]] || continue; is_pkg_file "$f" && continue
     report "systemd generator from no package (runs as root at every boot and daemon-reload): $f"
     [[ ${HOOK_FIX,,} == no ]] && continue
     if ! is_apply; then would "remove systemd generator $f"
@@ -383,7 +401,7 @@ for f in /etc/systemd/system/*.d/*.conf /etc/systemd/system/*.service /etc/syste
 done
 [[ -f /etc/anacrontab ]] && hook_case "anacron job" /etc/anacrontab '^[[:space:]]*[0-9@]'
 for f in /etc/ld.so.conf.d/*.conf; do
-  [[ -f $f ]] || continue; owned "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
   bad=$(grep -Ev '^[[:space:]]*(#|$|include)' "$f" | grep -E '^[[:space:]]*/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$)' | tr '\n' ' ')
   [[ -n $bad ]] || continue
   report "$f (from no package) adds a library search path in a data/temp directory: $bad"
@@ -542,6 +560,31 @@ for f in /etc/security/pam_env.conf /etc/environment /home/*/.pam_environment /r
   [[ ${HOOK_FIX,,} == no ]] && continue
   forensics_gate "edit $f" && fix "$f: loader variable commented out" ldenv_comment "$f" && HOOKS_CHANGED=1
 done
+# A unit or drop-in under /etc/systemd/system that no package installed and that sets LD_PRELOAD, LD_LIBRARY_PATH or
+# LD_AUDIT in Environment= makes the service load that library first, every time it starts (a stock system sets
+# none): the line is commented out (HOOK_FIX), systemd reloaded, and the service restarted when it ran; the file is
+# put back if the service does not come back.
+UNIT_LD_RE='^[[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)='
+unit_ld_fix() { # file unit
+  local f=$1 u=$2 b; b=$(mktemp) || return 1; cp -p "$f" "$b"
+  backup_file "$f"
+  safe_sed "$f" true "s/^([[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]\"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=.*)$/# disabled by cp scripts (loads a library into the service): \1/" || { rm -f "$b"; return 1; }
+  systemctl daemon-reload 2>/dev/null
+  if systemctl is-active --quiet "$u" 2>/dev/null; then
+    systemctl restart "$u" 2>/dev/null; sleep 2
+    if ! systemctl is-active --quiet "$u"; then cp -p "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -f "$b"; echo "$u did not come back - $f put back"; return 1; fi
+  fi
+  rm -f "$b"
+}
+for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf; do
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
+  grep -Eq "$UNIT_LD_RE" "$f" || continue
+  if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; else u=${f##*/}; fi
+  report "$f makes $u load a library first: $(grep -Em1 "$UNIT_LD_RE" "$f")"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out the loader variable"
+  elif forensics_gate "edit $f"; then fix "$f: loader variable commented out ($u restarted when it ran)" unit_ld_fix "$f" "$u"; fi
+done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
 # desktop login, a quiet way to persist (MITRE ATT&CK T1546.004), so it is commented out, or the file removed when that
@@ -569,7 +612,7 @@ if command -v getcap >/dev/null 2>&1; then
 fi
 # Desktop autostart entries (system-wide and per user) run at every graphical sign-in.
 for f in /etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desktop /root/.config/autostart/*.desktop; do
-  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
   p=$(unowned_prog "$(grep -m1 -E '^[[:space:]]*Exec[[:space:]]*=' "$f")") || continue
   report "autostart entry $f runs $p (from no package) at every desktop sign-in"
   [[ ${HOOK_FIX,,} == no ]] && continue
@@ -579,7 +622,7 @@ done
 # polkit local authority (.pkla) granting every user (unix-user:* / unix-group:*) administrative actions without a
 # password: removed when from no package. JavaScript rules that return YES are reported.
 for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/*/*.pkla; do
-  [[ -f $f ]] || continue; owned "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
   grep -qE '^[[:space:]]*Identity[[:space:]]*=.*unix-(user|group):\*' "$f" || continue
   grep -qE '^[[:space:]]*Result(Any|Inactive|Active)[[:space:]]*=[[:space:]]*yes' "$f" || continue
   report "polkit rule $f lets every user do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password"
@@ -589,7 +632,7 @@ for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/
 done
 # The vendor folders (/usr/share, /usr/local/share) are read the same way: a rule no package installed there is planted.
 for f in /etc/polkit-1/rules.d/*.rules /usr/share/polkit-1/rules.d/*.rules /usr/local/share/polkit-1/rules.d/*.rules; do
-  [[ -f $f ]] || continue; owned "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
   grep -q 'polkit.Result.YES' "$f" || continue
   report "polkit JavaScript rule from no package returns YES: $f"
   [[ ${HOOK_FIX,,} == no ]] && continue
@@ -598,7 +641,7 @@ for f in /etc/polkit-1/rules.d/*.rules /usr/share/polkit-1/rules.d/*.rules /usr/
 done
 # systemd-tmpfiles recreates files at every boot. A drop-in from no package that writes a sudoers file is a backdoor.
 for f in /etc/tmpfiles.d/*.conf /usr/lib/tmpfiles.d/*.conf /run/tmpfiles.d/*.conf; do
-  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
   # z/Z/m/M lines that give a file a set-UID or set-GID mode (e.g. "z /usr/bin/env 4755 root root -") put the bit
   # back at every boot after the SUID clean-up removed it.
   if grep -Eq '^[[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]]|$)' "$f" && ! grep -Eq 'sudoers' "$f"; then
@@ -617,7 +660,7 @@ done
 # A system-bus service or policy from no package can start a program as root on request.
 for f in /usr/share/dbus-1/system-services/*.service /usr/share/dbus-1/services/*.service \
          /etc/dbus-1/system-services/*.service /etc/dbus-1/services/*.service /etc/dbus-1/system.d/*.conf; do
-  [[ -f $f ]] || continue; owned "$f" && continue; is_protected_path "$f" && continue
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
   report "D-Bus service or policy from no package: $f"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove D-Bus file $f"

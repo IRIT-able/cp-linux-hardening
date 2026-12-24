@@ -23,6 +23,21 @@ printf '[Path]\nPathChanged=/srv/qa/tmp\n' >$U/qa-tmp.path
 printf '[Service]\nType=oneshot\nExecStart=/var/tmp/.qa/hook\n' >$U/qa-tmp.service
 printf '[Path]\nPathChanged=/srv/qa/req\n' >$U/qa-keep.path
 printf '[Service]\nExecStart=/usr/local/lib/qa/push /srv/qa/req\n' >$U/qa-keep.service
+# business jobs that must stay: a symlink to a 755 script, a quoted path, a dot folder on the way, a checksum or shuf
+# after a pipe (no shell); a % specifier is reported, not followed
+mkdir -p /opt/qa/.venv/bin; printf '#!/bin/sh\ncp -a /srv/qa/a /srv/qa/b\n' >/opt/qa/.venv/bin/sync-job; chmod 755 /opt/qa/.venv/bin/sync-job
+ln -sf /usr/local/lib/qa/file-scans /usr/local/lib/qa/link-job
+printf '#!/bin/sh\ncurl -s https://files.example/list.txt | sha256sum >/srv/qa/sum\nbase64 -d /srv/qa/x | shuf >/srv/qa/y\n' >/usr/local/lib/qa/check-job; chmod 755 /usr/local/lib/qa/check-job
+mkdir -p "/opt/qa/my jobs"; printf '#!/bin/sh\ntrue\n' >"/opt/qa/my jobs/run"; chmod 755 "/opt/qa/my jobs/run"
+for n in venv link check quoted spec; do printf '[Path]\nPathChanged=/srv/qa/%s\n' $n >$U/qa-$n.path; done
+printf '[Service]\nExecStart=/opt/qa/.venv/bin/sync-job\n' >$U/qa-venv.service
+printf '[Service]\nExecStart=/usr/local/lib/qa/link-job\n' >$U/qa-link.service
+printf '[Service]\nExecStart=/usr/local/lib/qa/check-job\n' >$U/qa-check.service
+printf '[Service]\nExecStart="/opt/qa/my jobs/run" --now\n' >$U/qa-quoted.service
+printf '[Service]\nExecStart=/opt/qa/%%p-run\n' >$U/qa-spec.service
+# the scoring engine's own units stay even when they look like the cases above (program gone)
+printf '[Path]\nPathChanged=/srv/qa/score\n' >$U/qa-rescore.path
+printf '[Service]\nExecStart=/opt/bluefire-qa/gone-engine\n' >$U/qa-rescore.service
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(qa-keep)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -37,5 +52,10 @@ eq "a business's own script from no package: units stay" 1 "$( [[ -e $U/qa-scans
 eq "... and it is reported" 1 "$(grep -c 'qa-scans.path starts qa-scans.service on file changes' "$W/out")"
 eq "a program that no longer exists: units removed" 0 "$( [[ -e $U/qa-gone.path || -e $U/qa-gone.service ]] && echo 1 || echo 0)"
 eq "a hidden program in /var/tmp: units removed" 0 "$( [[ -e $U/qa-tmp.path || -e $U/qa-tmp.service ]] && echo 1 || echo 0)"
+for n in venv link check quoted spec; do eq "business job qa-$n stays" 1 "$( [[ -e $U/qa-$n.path && -e $U/qa-$n.service ]] && echo 1 || echo 0)"; done
+eq "a % specifier is reported, not followed" 1 "$(grep -c 'qa-spec.path starts qa-spec.service on file changes; its ExecStart line cannot be read safely' "$W/out")"
+rm -f $U/qa-venv.* $U/qa-link.* $U/qa-check.* $U/qa-quoted.* $U/qa-spec.*; rm -rf /opt/qa
+eq "the scoring engine's own path unit stays" 1 "$( [[ -e $U/qa-rescore.path && -e $U/qa-rescore.service ]] && echo 1 || echo 0)"
+rm -f $U/qa-rescore.*
 rm -f $U/qa-in.path $U/qa-copy.service $U/qa-keep.path $U/qa-keep.service $U/qa-scans.path $U/qa-scans.service; rm -rf /usr/local/lib/qa /var/tmp/.qa
 echo "path-unit: $pass passed, $fail failed"; (( fail == 0 ))
