@@ -507,7 +507,7 @@ nbd_allow_stream() { sed -E 's@^([[:space:]]*(0\.0\.0\.0/0|::/0|0/0)[[:space:]]*
 # anywhere is signed as the lettershop's own, so it is reported).
 opendkim_stream() {
   awk -v svc="$2" -v ih="$3" '
-    function bad_umask(u) { if (u !~ /^0?[0-7]{3}$/) return 0; return substr(u, length(u), 1) != "7" }
+    function bad_umask(u) { if (u !~ /^0?[0-7][0-7][0-7]$/) return 0; return substr(u, length(u), 1) != "7" }
     /^[ \t]*#/ || NF < 2 { print; next }
     { k = tolower($1); ind = $0; sub(/[^ \t].*/, "", ind); sep = $0; sub(/^[ \t]*[^ \t]+/, "", sep); sub(/[^ \t].*/, "", sep) }
     k == "userid" && ($2 == "root" || $2 ~ /^root:/ || $2 == "0") && svc != "" { print ind $1 sep svc; next }

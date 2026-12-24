@@ -139,7 +139,7 @@ done < <(find -H /etc /usr/local/etc /usr/local/bin /usr/local/sbin /usr/share/s
 section "Device permissions (devfs.conf, devfs.rules)"
 # bpf (packet capture), mem/kmem/io (all memory, raw I/O) and pf are root's (mode 0600 by default). A devfs.conf
 # "perm" line or a devfs.rules "mode" that opens them to other users lets anyone read the network traffic or memory.
-DEVFS_RE='^[[:space:]]*perm[[:space:]]+(bpf[0-9*]*|mem|kmem|io|pf|klog|devstat)[[:space:]]+0?[0-7]{2}[1-7]([[:space:]]|$)|^[[:space:]]*add[[:space:]].*path[[:space:]]+["'"'"']?(bpf[0-9*]*|mem|kmem|io|pf)["'"'"']?[[:space:]].*mode[[:space:]]+0?[0-7]{2}[1-7]([[:space:]]|$)'
+DEVFS_RE='^[[:space:]]*perm[[:space:]]+(bpf[0-9*]*|mem|kmem|io|pf|klog|devstat)[[:space:]]+0?[0-7][0-7][1-7]([[:space:]]|$)|^[[:space:]]*add[[:space:]].*path[[:space:]]+["'"'"']?(bpf[0-9*]*|mem|kmem|io|pf)["'"'"']?[[:space:]].*mode[[:space:]]+0?[0-7]{2}[1-7]([[:space:]]|$)'
 nd=0
 for f in /etc/devfs.conf /etc/devfs.rules; do
   [[ -f $f ]] || continue
