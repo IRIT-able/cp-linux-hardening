@@ -769,21 +769,31 @@ uwsgi_programs() {
         p = x; b = x; sub(/^.*\//, "", b); if (b !~ /^(sh|bash|dash|ksh|zsh|env|exec|nohup|setsid|nice|sudo|perl|ruby|python[0-9.]*|php[0-9.]*)$/) break }
       if (p != "") print p "\t" V }' "$@" /dev/null </dev/null
 }
-# SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS: required_score above 6 goes back to the
-# default 5.0; trusted_networks or internal_networks of every address (0/0) is commented out (then every relay is
-# trusted and forged Received lines pass); allow_user_rules 1 goes back to 0; whitelist_from / welcomelist_from
-# (no check that the sender is real: anyone can forge the From) are commented out; a loadplugin that names a .pm
-# file in BADPLUGINS (no package installed it) is commented out.
+# SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS BADRULES: required_score above 6 goes back to
+# the default 5.0; every address (0/0) leaves trusted_networks or internal_networks, the other networks of the line
+# stay (with 0/0 every relay is trusted and forged Received lines pass); allow_user_rules goes back to 0;
+# whitelist_from / welcomelist_from (no check that the sender is real: anyone can forge the From) are commented out; a
+# loadplugin that names a .pm file in BADPLUGINS (no package installed it) is commented out, with the rules in
+# BADRULES (sa_plugin_rules) that need it. A "# comment" at the end of a line is not part of the value.
 sa_cf_stream() {
-  awk -v badp=" $2 " '
-    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t].*/, "", k); k = tolower(k); v = t; sub(/^[^ \t]+[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+  awk -v badp=" $2 " -v badr=" ${3:-} " '
+    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t].*/, "", k); k = tolower(k); v = t; sub(/^[^ \t]+[ \t]*/, "", v); sub(/^#.*|[ \t]+#.*/, "", v); sub(/[ \t]+$/, "", v) }
     t ~ /^#/ { print; next }
-    k == "required_score" || k == "required_hits" { if (v ~ /^[0-9.]+$/ && v + 0 > 6) { print "# cp scripts: was " $0; print k " 5.0"; next } }
-    k == "trusted_networks" || k == "internal_networks" { if (v ~ /(^|[ \t])!?0(\.0\.0\.0)?\/0([ \t]|$)/ || v ~ /(^|[ \t])::\/0([ \t]|$)/) { print "# disabled by cp scripts: " $0; next } }
-    k == "allow_user_rules" { if (v !~ /^0/) { print "# cp scripts: was " $0; print "allow_user_rules 0"; next } }
+    k == "required_score" || k == "required_hits" { if (v !~ /^[0-9.]+$/ || v + 0 > 6) { print "# cp scripts: was " $0; print k " 5.0"; next } }
+    k == "trusted_networks" || k == "internal_networks" { n = split(v, a, /[ \t]+/); keep = ""; cut = 0
+      for (i = 1; i <= n; i++) if (a[i] ~ /^(0(\.0\.0\.0)?|\[?::\]?)\/0$/) cut = 1; else keep = keep " " a[i]
+      if (cut) { if (keep == "") print "# disabled by cp scripts: " $0; else { print "# cp scripts: was " $0; print k keep }; next } }
+    k == "allow_user_rules" { if (tolower(v) !~ /^(0|no)$/) { print "# cp scripts: was " $0; print "allow_user_rules 0"; next } }
     k == "whitelist_from" || k == "welcomelist_from" { print "# disabled by cp scripts: " $0; next }
     k == "loadplugin" { n = split(v, a, /[ \t]+/); if (n >= 2 && index(badp, " " a[2] " ")) { print "# disabled by cp scripts: " $0; next } }
-    { print }' "$1"
+    k ~ /^(header|body|rawbody|full|uri|score|describe|tflags|priority)$/ { split(v, a, /[ \t]+/); if (a[1] != "" && index(badr, " " a[1] " ")) { print "# disabled by cp scripts (needs a plugin that is off): " $0; next } }
+    { print }' "$1" </dev/null
+}
+# sa_plugin_rules PLUGINS FILE...: the names of the rules whose eval: function one of the PLUGINS (.pm files) registers.
+sa_plugin_rules() {
+  local pl=$1 r fn pm; shift
+  while read -r r fn; do for pm in $pl; do [[ -f $pm ]] && grep -Eq "register_eval_rule[^;]*[\"']$fn[\"']" "$pm" && { printf '%s ' "$r"; break; }; done
+  done < <(awk '!/^[ \t]*#/ && match($0, /[ \t]eval:[A-Za-z0-9_]+/) { print $2, substr($0, RSTART + 6, RLENGTH - 6) }' "$@" /dev/null </dev/null)
 }
 # spamd_default_stream FILE ALLOWED: the OPTIONS line of /etc/default/spamd (or spamassassin) without --allow-tell
 # / -l (anyone allowed to connect could teach spamd what is spam); --allowed-ips / -A of every address becomes
