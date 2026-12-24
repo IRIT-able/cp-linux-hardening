@@ -701,7 +701,7 @@ for f in /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.d/*.conf; d
   [[ -f $f ]] || continue
   grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|$f: |" | show
   grep -Eo '^[[:space:]]*[A-Za-z0-9_.-]+_load[[:space:]]*=[[:space:]]*"?[Yy][Ee][Ss]' "$f" | sed -E 's/_load.*//; s/^[[:space:]]*//' | while read -r m; do
-    case $m in linux*|if_tap|if_tuntap|if_bridge|if_gre|if_gif|dtrace*|fbt|systrace*|mac_portacl|ipfw_nat|netgraph|ng_*|vmm|nmdm|pty|uhid|cuse|sem|aio) flag 2 "$f loads kernel module $m at boot" ;;
+    case $m in linux*|if_tap|if_tuntap|if_bridge|if_gre|if_gif|if_wg|dtrace*|fbt|systrace*|mac_portacl|ipfw_nat|netgraph|ng_*|vmm|nmdm|pty|uhid|cuse|sem|aio) flag 2 "$f loads kernel module $m at boot" ;;
       kernel|cpu_microcode|cpuctl|coretemp|amdtemp|zfs|opensolaris|i915kms|amdgpu|radeonkms|drm|fusefs|tmpfs|vboxguest|virtio*|pf|pflog|ipfw|acpi_*|snd_*|if_*|cryptodev|aesni|nullfs|linprocfs|fdescfs|tcp_bbr|cc_*|hw.*) line "loads $m" ;;
       *) flag 3 "$f loads kernel module $m at boot" ;;
     esac
@@ -723,10 +723,10 @@ awk '$1 ~ /^[0-9]+$/ && $3 ~ /^0x/ { if ($NF ~ /^\(\//) print $(NF-1); else prin
   elif [[ $where != /boot/kernel/* ]]; then is_pkg_file "$where" && line "$m from package $(pkg_owner "$where")" || flag 1 "kernel module $m loaded from outside /boot/kernel and from no package: $where"
   elif (( PKGBASE )) && ! is_pkg_file "$where"; then flag 1 "kernel module $where is not from base"
   elif (( ! PKGBASE )) && (( $(file_mtime "$where") > ${BREF:-0} + 86400 )); then flag 2 "kernel module $where is newer than the base system"; fi
-  case ${m%.ko} in linux|linux64|linux_common|if_tap|if_tuntap|if_bridge|if_gre|if_gif|dtraceall|dtrace|fbt|systrace*|profile|mac_portacl|netgraph) flag 2 "kernel module ${m%.ko} is loaded (needed?)" ;; esac
+  case ${m%.ko} in linux|linux64|linux_common|if_tap|if_tuntap|if_bridge|if_gre|if_gif|if_wg|dtraceall|dtrace|fbt|systrace*|profile|mac_portacl|netgraph) flag 2 "kernel module ${m%.ko} is loaded (needed?)" ;; esac
 done
 v=$(rc_get kld_list 2>/dev/null); line "rc kld_list = ${v:-unset}"
-for m in $v; do case ${m%.ko} in linux*|if_tap|if_tuntap|if_bridge|if_gre|if_gif|dtrace*|fbt|systrace*) flag 2 "rc.conf kld_list loads ${m%.ko} at boot" ;; esac; done
+for m in $v; do case ${m%.ko} in linux*|if_tap|if_tuntap|if_bridge|if_gre|if_gif|if_wg|dtrace*|fbt|systrace*) flag 2 "rc.conf kld_list loads ${m%.ko} at boot" ;; esac; done
 
 # ===================================================================================================================
 sec "A10 PAM and login classes"
