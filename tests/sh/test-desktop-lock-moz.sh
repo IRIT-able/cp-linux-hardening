@@ -17,7 +17,8 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'pref("network.auth.subresource-http-auth-allow", 2);' 'pref("network.auth.subresource-http-auth-allow", 1);' \
   'pref("browser.safebrowsing.blockedURIs.enabled", false);' 'pref("security.fileuri.strict_origin_policy", false);' \
   'pref("browser.safebrowsing.downloads.remote.block_potentially_unwanted", false);' 'pref("network.http.referer.defaultPolicy", 3);' \
-  'pref("network.http.referer.defaultPolicy", 2);' 'pref("security.mixed_content.upgrade_display_content", false);' >$P/qa-site.js
+  'pref("network.http.referer.defaultPolicy", 2);' 'pref("security.mixed_content.upgrade_display_content", false);' \
+  'lockPref("security.tls.hello_downgrade_check", false);' 'pref("security.dialog_enable_delay", 0);' 'pref("security.dialog_enable_delay", 700);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -37,7 +38,8 @@ eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/deskto
 for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \
   signon.management.page.breach-alerts.enabled security.ssl.enable_ocsp_stapling dom.block_download_insecure \
   media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled \
-  browser.safebrowsing.blockedURIs.enabled security.fileuri.strict_origin_policy browser.safebrowsing.downloads.remote.block_potentially_unwanted security.mixed_content.upgrade_display_content; do
+  browser.safebrowsing.blockedURIs.enabled security.fileuri.strict_origin_policy browser.safebrowsing.downloads.remote.block_potentially_unwanted security.mixed_content.upgrade_display_content \
+  security.tls.hello_downgrade_check; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
 eq "cross-site password prompts (2) commented out, same-site only (1) kept" "1 1" "$(grep -c '^// disabled by cp scripts: .*subresource-http-auth-allow", 2' $P/qa-site.js) $(grep -c '^pref("network.auth.subresource-http-auth-allow", 1)' $P/qa-site.js)"
@@ -47,6 +49,7 @@ mkdir -p /etc/firefox/policies; printf '{"policies": {"DisableTelemetry": true, 
 (cd "$W" && CP_TS=qa2 yes | bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)
 eq "a planted policy turning it off ends with it on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
 eq "full-address referrer (3) commented out, the default (2) kept" "1 1" "$(grep -c '^// disabled.*referer.defaultPolicy", 3' $P/qa-site.js) $(grep -c '^pref("network.http.referer.defaultPolicy", 2)' $P/qa-site.js)"
+eq "dialog delay 0 commented, 700 kept" "1 1" "$(grep -c '^// disabled.*dialog_enable_delay", 0' $P/qa-site.js) $(grep -c '^pref("security.dialog_enable_delay", 700)' $P/qa-site.js)"
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
 eq "sideloaded add-ons enabled (0): commented; 15 kept" "1 1" "$(grep -c '^// disabled.*autoDisableScopes", 0' $P/qa-site.js) $(grep -c '^pref("extensions.autoDisableScopes", 15)' $P/qa-site.js)"
 eq "camera allowed (1): commented; blocked (2) kept" "1 1" "$(grep -c '^// disabled.*default.camera", 1' $P/qa-site.js) $(grep -c '^pref("permissions.default.camera", 2)' $P/qa-site.js)"

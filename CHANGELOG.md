@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Firefox autoconfig prefs: security.tls.hello_downgrade_check false and a security.dialog_enable_delay under 500 ms are commented out like the other prefs that turn security off.
 - Firefox policy (FIREFOX_CARD_AUTOFILL): AutofillCreditCardEnabled false, so card numbers are neither saved nor filled in, unless the README allows it.
 - Forensics: the munin plugin solver no longer gives a source, header or document path (one a stock plugin names but that is not installed), and a program that is on the disk and can be run comes before a path that is not there.
 - SSH: X11UseLocalhost yes (with SSH_EXTRA).
