@@ -1428,56 +1428,76 @@ fi
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "uWSGI settings (UWSGI_FIX)"
 # uWSGI app files in /etc/uwsgi/apps-enabled (lib/common.sh uwsgi_ini_stream): not as root, no raw-protocol TCP
-# socket beside the app's HTTP socket, no stats server, request logging on, no pythonpath in a folder anyone can write
-# to, no attach-daemon/exec/hook/cron program that no package installed. uWSGI is restarted, and the files come back
-# if it does not start. The app folders and the settings folders lose write access for group and others.
+# socket for other machines beside the app's HTTP socket, the stats server on this machine only, request logging on,
+# no pythonpath in a folder anyone can write to, and no attach-daemon/exec/hook/cron program that looks like a backdoor
+# (prog_bad_why; any other program from no package is only reported, it may be the app's own worker). uWSGI is
+# restarted when it ran, and the files come back if an app that ran does not start. The settings folders lose write
+# access for group and others; the app's own folder only for others (the app or its editors may write there by group).
 if [[ -d /etc/uwsgi/apps-enabled ]]; then
   uw_files=(); for f in /etc/uwsgi/apps-enabled/*.ini; do [[ -f $f ]] && uw_files+=("$f"); done
   uw_runas=""; id www-data >/dev/null 2>&1 && uw_runas=www-data
-  uw_bp=""; uw_bd=""
+  uw_bp=""; uw_bd=""; uw_kp=""; uw_left=0
   if (( ${#uw_files[@]} )); then
-    while read -r k v; do
-      p=${v%%[[:space:]]*}; [[ -n $p ]] || continue
-      if [[ $k =~ ^(pythonpath|python-path|pp)$ ]]; then
-        case $p in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*) uw_bd+="$p " ;;
-          *) [[ -d $p ]] && (( 8#$(stat -c %a "$p") & 8#002 )) && uw_bd+="$p " ;; esac
-        continue
-      fi
-      q=$p; [[ $q == */* ]] || q=$(command -v "$q" 2>/dev/null) || continue
-      [[ -e $q ]] && is_pkg_file "$q" && continue
-      uw_bp+="$p "; report "uWSGI starts $p ($k) - from no package"
-    done < <(awk '!/^[ \t]*[#;]/ && /=/ { k = $0; sub(/^[ \t]+/, "", k); sub(/[ \t]*=.*/, "", k); k = tolower(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v)
-      if (k ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|cron2?|unique-cron|legion-cron|mule|pythonpath|python-path|pp)$/ || k ~ /^(exec|hook)-/) print k, v }' "${uw_files[@]}" /dev/null </dev/null)
+    while read -r p; do
+      case $p in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*) uw_bd+="$p " ;;
+        *) [[ -d $p ]] && (( 8#$(stat -c %a "$p") & 8#002 )) && uw_bd+="$p " ;; esac
+    done < <(awk "$UWSGI_AWK"' kv($0) && K ~ /^(pythonpath|python-path|pp)$/ { print V }' "${uw_files[@]}" </dev/null)
+    while IFS=$'\t' read -r p v; do
+      q=$p; [[ $q == */* ]] || q=$(command -v "$q" 2>/dev/null) || q=$p
+      is_protected_path "$v" && continue
+      uw_own=1; [[ -e $q ]] && is_pkg_file "$q" && uw_own=0
+      why=$(prog_bad_why "$q" "$v")
+      if [[ -n $why ]]; then uw_bp+="$v"$'\n'; report "uWSGI starts $q: $why"
+      elif (( uw_own )); then report "uWSGI starts $q, from no package - read it; it stays (it may be the app's own)"; fi
+    done < <(uwsgi_programs "${uw_files[@]}")
+    # A web server here may reach the raw socket by this machine's own address: that port must keep listening there.
+    while IFS=$'\t' read -r f p; do
+      grep -RhosE "[][A-Za-z0-9_.:-]*:$p([^0-9]|\$)" /etc/nginx /etc/apache2 /etc/lighttpd /etc/haproxy /etc/caddy 2>/dev/null | grep -qvE '^(127\.|localhost:|\[::1\])' && uw_kp+="$p "
+    done < <(uwsgi_raw_ports "${uw_files[@]}")
   fi
-  uw_chg=(); for f in "${uw_files[@]}"; do diff -q <(uwsgi_ini_stream "$f" "$uw_runas" "$uw_bp" "$uw_bd") "$f" >/dev/null || uw_chg+=("$f"); done
+  uw_stream() { uwsgi_ini_stream "$1" "$uw_runas" "$uw_bp" "$uw_bd" "$uw_kp"; }
+  uw_chg=(); for f in "${uw_files[@]}"; do cmp -s <(uw_stream "$f") "$f" || uw_chg+=("$f"); done
   for f in "${uw_files[@]}"; do
-    awk '!/^[ \t]*[#;]/ && /^[ \t]*(socket|uwsgi-socket)[ \t]*=.*:[0-9]+[ \t]*$/ {found=1} /^[ \t]*(http-socket|https-socket|http|https)[ \t]*=/ {serve=1} END {exit !(found && !serve)}' "$f" &&
-      report "$f: uWSGI's raw protocol on a TCP port is the only socket - bind it to 127.0.0.1 or a unix socket by hand"
+    while IFS=$'\t' read -r _ p; do uw_left=1
+      report "$f: other machines can reach uWSGI's raw protocol on TCP port $p, and it may be how a web server reaches the app - bind it to 127.0.0.1 or a unix socket by hand if no other machine needs it"
+    done < <(uwsgi_raw_ports <(uw_stream "$f"))
   done
+  uw_alive() { local p; p=$(cat "/run/uwsgi/app/$1/pid" 2>/dev/null) && [[ -n $p ]] && kill -0 "$p" 2>/dev/null; }
   uw_fix() {
-    local bak f was=0; bak=$(mktemp -d) || return 1
+    local bak f n was=0 bad="" ran=(); bak=$(mktemp -d) || return 1
     systemctl is-active --quiet uwsgi 2>/dev/null && was=1
-    for f in "${uw_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${uw_chg[@]}"; do edit_file_with "$f" uwsgi_ini_stream "$f" "$uw_runas" "$uw_bp" "$uw_bd" || return 1; done
-    systemctl restart uwsgi 2>/dev/null; sleep 2
-    if (( was )) && ! systemctl is-active --quiet uwsgi; then
-      for f in "${uw_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
-      systemctl restart uwsgi 2>/dev/null; rm -rf "$bak"; echo "uWSGI did not start with the new settings - files restored"; return 1
+    for f in "${uw_files[@]}"; do n=$(basename "$f" .ini); uw_alive "$n" && ran+=("$n"); done
+    files_save "$bak" "${uw_chg[@]}" || { rm -rf "$bak"; return 1; }
+    for f in "${uw_chg[@]}"; do edit_file_with "$f" uw_stream "$f" || { files_back "$bak" "${uw_chg[@]}"; rm -rf "$bak"; return 1; }; done
+    if (( was )); then
+      systemctl restart uwsgi 2>/dev/null; sleep 3
+      systemctl is-active --quiet uwsgi || bad=uwsgi
+      for n in "${ran[@]}"; do uw_alive "$n" || bad+=" $n"; done
+      if [[ -n $bad ]]; then
+        files_back "$bak" "${uw_chg[@]}"; rm -rf "$bak"
+        systemctl restart uwsgi 2>/dev/null; echo "uWSGI did not start with the new settings ($bad) - files restored"; return 1
+      fi
     fi
     rm -rf "$bak"
   }
   if (( ${#uw_chg[@]} )); then
     if [[ ${UWSGI_FIX:-yes} == [Nn][Oo] ]]; then report "uWSGI settings left (UWSGI_FIX=no): ${uw_chg[*]}"
-    else fix "uWSGI: root account, raw TCP socket, stats server, logging, writable pythonpath, unknown daemons in ${uw_chg[*]} (restarted)" uw_fix; fi
-  elif (( ${#uw_files[@]} )); then ok "uWSGI: not root, no raw TCP socket beside HTTP, no stats server, logging on"; fi
+    else fix "uWSGI: root account, raw TCP socket, stats server, logging, writable pythonpath, backdoor programs in ${uw_chg[*]} (restarted when it ran)" uw_fix; fi
+  elif (( ${#uw_files[@]} && ! uw_left )); then ok "uWSGI: not root, no raw TCP socket for other machines, no open stats server, logging on"; fi
   if [[ ${UWSGI_FIX:-yes} != [Nn][Oo] ]]; then
-    uw_perm=(/etc/uwsgi /etc/uwsgi/apps-enabled /etc/uwsgi/apps-available "${uw_files[@]}")
-    while read -r v; do [[ -n $v ]] || continue; uw_perm+=("$v"); [[ -f $v ]] && uw_perm+=("$(dirname "$v")"); done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(wsgi-file|module-file|wsgi)[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${uw_files[@]}" /dev/null 2>/dev/null </dev/null)
-    for p in "${uw_perm[@]}"; do
-      [[ -e $p && ! -L $p ]] || continue
-      case $p in /|/usr|/usr/*|/bin|/sbin|/lib*|/srv|/opt|/var|/home|/tmp|/var/tmp) continue ;; esac
-      m=$(stat -c %a "$p"); (( 8#$m & 8#022 )) && fix "chmod go-w $p (uWSGI settings or app code, was $m)" chmod go-w "$p"
-    done
+    uw_perm() { # mask path...
+      local k=$1 p m; shift
+      for p in "$@"; do
+        p=$(readlink -f "$p") && [[ -e $p ]] || continue
+        case $p in /|/usr|/usr/*|/bin|/sbin|/lib*|/srv|/opt|/var|/home|/tmp|/var/tmp) continue ;; esac
+        m=$(stat -c %a "$p"); if (( 8#$m & 8#$k )); then
+          if [[ $k == 022 ]]; then fix "chmod go-w $p (uWSGI settings, was $m)" chmod go-w "$p"; else fix "chmod o-w $p (uWSGI app code, was $m)" chmod o-w "$p"; fi
+        fi
+      done
+    }
+    uw_perm 022 /etc/uwsgi /etc/uwsgi/apps-enabled /etc/uwsgi/apps-available "${uw_files[@]}"
+    uw_app=(); while read -r v; do [[ -n $v ]] || continue; uw_app+=("$v"); [[ -f $v ]] && uw_app+=("$(dirname "$v")"); done < <(awk "$UWSGI_AWK"' kv($0) && K ~ /^(wsgi-file|module-file|wsgi)$/ { print V }' "${uw_files[@]}" /dev/null 2>/dev/null </dev/null)
+    uw_perm 002 "${uw_app[@]}"
   fi
 fi
 

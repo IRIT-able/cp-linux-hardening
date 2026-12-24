@@ -686,34 +686,88 @@ memcached_args_fix() {
   [[ -z $seen_l && $remote != yes ]] && out=("-l" "127.0.0.1" "${out[@]}")
   echo "${out[*]}"
 }
-# uwsgi_ini_stream FILE RUNAS BADPROGS BADPATHS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened, uWSGI's
-# own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
-# otherwise); "socket" on a TCP port (uWSGI's raw protocol, which runs any app or file it is handed) is commented out
-# when an http-socket, http or a unix socket still serves the app, else only reported; a stats server is commented
-# out; disable-logging true goes back to false; a pythonpath in BADPATHS (a folder anyone can write to) and an
-# attach-daemon / exec-* / hook-* / cron line whose program is in BADPROGS (no package installed it) are commented out.
+# files_save DIR FILE...: a copy of each file's content for files_back, read through a symlink (sites and apps are
+# often linked in from an "available" folder; cp -a would save only the link). The real file goes to the backup folder.
+files_save() {
+  local b=$1 f; shift
+  for f in "$@"; do [[ -f $f ]] || continue; backup_file "$(readlink -f "$f")"; cp -pL "$f" "$b/$(tr / _ <<<"$f")" || return 1; done
+}
+# files_back DIR FILE...: the saved content written back through the link; a file that is gone comes back as it was.
+files_back() {
+  local b=$1 f s; shift
+  for f in "$@"; do s=$b/$(tr / _ <<<"$f"); [[ -f $s ]] || continue; if [[ -e $f ]]; then cat "$s" >"$f"; else cp -p "$s" "$f"; fi; done
+}
+# prog_bad_why PROGRAM [COMMAND]: why a program from no package looks like a backdoor; nothing when it may be the
+# business's own (then it is only reported).
+prog_bad_why() {
+  local p=$1 l=${2:-} m dl='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
+  is_protected_path "$p" && return 0
+  if grep -Eq "$LISTEN_RE|$dl" <<<"$l"; then echo "it opens a listener or a shell, or downloads and runs something"; return 0; fi
+  [[ -e $p ]] || return 0
+  case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return 0 ;; esac
+  [[ $p == */.* ]] && { echo "it has a hidden name"; return 0; }
+  m=$(stat -Lc %a "$p" 2>/dev/null || stat -Lf %Lp "$p"); (( 8#$m & 8#002 )) && { echo "others can write to it"; return 0; }
+  if [[ -f $p ]] && (( $(wc -c <"$p") < 1048576 )) && LC_ALL=C grep -Iq . "$p" && grep -Eq "$LISTEN_RE|$dl" "$p"; then
+    echo "it opens a listener or a shell, or downloads and runs something"
+  fi
+  return 0
+}
+# uwsgi_ini_stream FILE RUNAS BADCMDS BADPATHS KEEPPORTS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened,
+# uWSGI's own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
+# otherwise); "socket" on a TCP port other machines can reach (uWSGI's raw protocol, which runs any app or file it is
+# handed) moves to 127.0.0.1 when an http socket still serves other machines, unless its port is in KEEPPORTS (a web
+# server's settings name it on this machine's own address); a stats server moves to 127.0.0.1; disable-logging goes
+# back to false; a pythonpath in BADPATHS (a folder anyone can write to) and an attach-daemon / exec-* / hook-* / cron
+# / mule line whose value is in BADCMDS (one per line) are commented out. Sockets on the machine itself, unix sockets
+# and shared-socket (http = =0 needs it) stay.
+UWSGI_AWK='
+    function kv(l,  t) { t = l; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t); if (t == "" || t ~ /^[#;\[]/) return 0
+      if (t !~ /=/) { K = tolower(t); V = "true"; return K ~ /^[a-z0-9-]+$/ }
+      K = t; sub(/[ \t]*=.*/, "", K); K = tolower(K); V = t; sub(/^[^=]*=[ \t]*/, "", V); return 1 }
+    function here(v) { return v !~ /:[0-9]+$/ || v ~ /^(127\.[0-9.]+|localhost|\[::1\]):[0-9]+$/ }
+    function raw() { return K ~ /^(socket|uwsgi-socket)$/ && !here(V) }
+    function port(v) { sub(/^.*:/, "", v); return v }
+    function isprog() { return K ~ /attach.*daemon2?$|cron2?$|^mule$|^(exec|hook)-/ }'
 uwsgi_ini_stream() {
-  awk -v runas="$2" -v badp=" $3 " -v badd=" $4 " '
-    function kv(l,  t) { t = l; sub(/^[ \t]+/, "", t); if (t ~ /^[#;]/ || t !~ /=/) return 0
-      K = t; sub(/[ \t]*=.*/, "", K); K = tolower(K); V = t; sub(/^[^=]*=[ \t]*/, "", V); sub(/[ \t]+$/, "", V); return 1 }
-    function prog(v,  p) { p = v; sub(/^[ \t]+/, "", p); sub(/[ \t].*/, "", p); return p }
+  UW_BAD="$3" awk -v runas="$2" -v badd=" $4 " -v keepp=" ${5:-} " "$UWSGI_AWK"'
     { L[NR] = $0 }
     END {
-      serve = 0
-      for (i = 1; i <= NR; i++) if (kv(L[i])) {
-        if (K ~ /^(http-socket|https-socket|http|https|http11-socket|fastcgi-socket)$/) serve = 1
-        if (K ~ /^(socket|uwsgi-socket)$/ && V !~ /:[0-9]+$/) serve = 1 }
+      for (i = 1; i <= NR; i++) if (kv(L[i]) && K ~ /^(http|https|http11)(-socket)?$/ && (V !~ /^(127\.|localhost:|\[::1\]:)/)) serve = 1
+      bad = "\n" ENVIRON["UW_BAD"] "\n"
       for (i = 1; i <= NR; i++) {
         l = L[i]
         if (!kv(l)) { print l; continue }
         if (K ~ /^(uid|gid)$/ && V ~ /^(root|0)$/ && runas != "") { print "# cp scripts: was " l; print K " = " runas; continue }
-        if (K ~ /^(socket|uwsgi-socket|shared-socket)$/ && V ~ /:[0-9]+$/ && serve) { print "# disabled by cp scripts: " l; continue }
-        if (K ~ /^(stats|stats-server|stats-http)$/) { print "# disabled by cp scripts: " l; continue }
+        if ((raw() && serve && !index(keepp, " " port(V) " ")) || (K ~ /^stats(-server)?$/ && !here(V))) { print "# cp scripts: was " l; print K " = 127.0.0.1:" port(V); continue }
         if (K == "disable-logging" && tolower(V) ~ /^(true|1|yes|on)$/) { print "# cp scripts: was " l; print "disable-logging = false"; continue }
         if (K ~ /^(pythonpath|python-path|pp)$/ && index(badd, " " V " ")) { print "# disabled by cp scripts: " l; continue }
-        if (K ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|exec-|hook-|cron2?$|unique-cron|legion-cron|mule$)/ || K ~ /^(exec|hook)-/) {
-          p = prog(V); if (p != "" && index(badp, " " p " ")) { print "# disabled by cp scripts: " l; continue } }
-        print l } }' "$1"
+        if (isprog() && V != "" && index(bad, "\n" V "\n")) { print "# disabled by cp scripts: " l; continue }
+        print l } }' "$1" </dev/null
+}
+# uwsgi_raw_ports FILE...: "FILE<tab>PORT" for each active raw-protocol socket other machines can reach.
+uwsgi_raw_ports() { awk "$UWSGI_AWK"' kv($0) && raw() { print FILENAME "\t" port(V) }' "$@" /dev/null </dev/null; }
+# uwsgi_programs FILE...: "PROGRAM<tab>VALUE" for each line that starts a program, by each option's own syntax: a
+# pidfile, a legion name or cron's times come before the command, attach-daemon2 has cmd=..., a hook only runs "exec:".
+# The program after an interpreter or wrapper (sh, python3, env ...) is the one that counts.
+uwsgi_programs() {
+  awk "$UWSGI_AWK"'
+    function drop(v, n) { while (n-- > 0) sub(/^[^ \t]+[ \t]*/, "", v); return v }
+    function cmd(  c, n) {
+      c = V
+      if (K == "mule") return (c ~ /^\//) ? c : ""
+      if (K ~ /^hook-/) { if (c !~ /^exec:/) return ""; return substr(c, 6) }
+      if (K == "attach-daemon2") { if (!match(c, /(^|,)(cmd|command|exec)=/)) return ""; c = substr(c, RSTART + RLENGTH); sub(/,[a-z]+=.*/, "", c); return c }
+      n = 0; if (K ~ /legion/) n++; if (K ~ /smart/) n++
+      c = drop(c, n)
+      if (K ~ /cron2$/ && c ~ /^[^ \t]*=/) c = drop(c, 1)
+      if (K ~ /cron2?$/) c = drop(c, 5)
+      return c }
+    kv($0) && isprog() {
+      n = split(cmd(), w, /[ \t]+/); p = ""
+      for (i = 1; i <= n; i++) { x = w[i]; gsub(/["\047]/, "", x)
+        if (x == "" || x ~ /^-/ || x ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+        p = x; b = x; sub(/^.*\//, "", b); if (b !~ /^(sh|bash|dash|ksh|zsh|env|exec|nohup|setsid|nice|sudo|perl|ruby|python[0-9.]*|php[0-9.]*)$/) break }
+      if (p != "") print p "\t" V }' "$@" /dev/null </dev/null
 }
 # SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS: required_score above 6 goes back to the
 # default 5.0; trusted_networks or internal_networks of every address (0/0) is commented out (then every relay is
