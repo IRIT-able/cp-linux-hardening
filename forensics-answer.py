@@ -6062,6 +6062,11 @@ def s_app_account_value(q):
 
     # the program's own name ("the Files program") does not say what kind of value is asked for
     ql = (q[:m.start()] + " " + q[m.end():]).lower()  # "<program> [program|client] in <user>'s account" itself
+    # "... runs a command that downloads a script from a server ... Which host?": the asked-for kind wins over words
+    # earlier in the story
+    ask = re.search(r"\b(?:which|what(?: is the)?)\s+(host|server|address|domain|program|script|command|port|password|secret|library|file)\b", q, re.I)
+    if ask:
+        ql = ask.group(0).lower()
     for f, t in files:
         lines = t.splitlines()
         for i, l in enumerate(lines):
@@ -6084,7 +6089,7 @@ def s_app_account_value(q):
                 if re.search(r"module-native-protocol-tcp", l) and not re.search(r"\bport=", l):
                     add("4713", ctx, 2)  # the module's own default
             elif re.search(r"\b(program|script|command)\b", ql):
-                for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):
+                for v in re.findall(r"(?<![\w.~:/-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):  # not the path part of a URL
                     if re.search(r"\.(conf|cfg|ini|json|log|txt|csv|db)$", v) or re.search(r"(?i)(dir|folder|path|location|download)[\w-]*[\"']?\s*[=:]?\s*[\"']?$", l.split(v)[0][-40:]):
                         continue
                     add(v, ctx, 2 if re.search(r"(?i)script|exec|command|program|run|hook|done", l) else 0)
