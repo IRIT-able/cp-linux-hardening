@@ -15,7 +15,8 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'pref("media.navigator.permission.disabled", true);' 'pref("permissions.default.camera", 1);' 'pref("permissions.default.camera", 2);' \
   'pref("security.data_uri.block_toplevel_data_uri_navigations", false);' 'pref("app.shield.optoutstudies.enabled", true);' \
   'pref("network.auth.subresource-http-auth-allow", 2);' 'pref("network.auth.subresource-http-auth-allow", 1);' \
-  'pref("browser.safebrowsing.blockedURIs.enabled", false);' >$P/qa-site.js
+  'pref("browser.safebrowsing.blockedURIs.enabled", false);' 'pref("security.fileuri.strict_origin_policy", false);' \
+  'pref("browser.safebrowsing.downloads.remote.block_potentially_unwanted", false);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -25,13 +26,15 @@ rd() { HOME=$W XDG_RUNTIME_DIR=$W DCONF_PROFILE=user dconf read "$1"; }
 eq "Cinnamon lock-on-suspend" true "$(rd /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend)"
 eq "GNOME ubuntu-lock-on-suspend" true "$(rd /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend)"
 eq "Cinnamon lock screen takes no keyboard shortcuts" false "$(rd /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts)"
+eq "GNOME screen saver starts by itself when idle" true "$(rd /org/gnome/desktop/screensaver/idle-activation-enabled)"
+eq "idle-activation-enabled is locked" 1 "$(grep -cx /org/gnome/desktop/screensaver/idle-activation-enabled /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "lock-enabled still set" true "$(rd /org/gnome/desktop/screensaver/lock-enabled)"
 eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
 for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \
   signon.management.page.breach-alerts.enabled security.ssl.enable_ocsp_stapling dom.block_download_insecure \
   media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled \
-  browser.safebrowsing.blockedURIs.enabled; do
+  browser.safebrowsing.blockedURIs.enabled security.fileuri.strict_origin_policy browser.safebrowsing.downloads.remote.block_potentially_unwanted; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
 eq "cross-site password prompts (2) commented out, same-site only (1) kept" "1 1" "$(grep -c '^// disabled by cp scripts: .*subresource-http-auth-allow", 2' $P/qa-site.js) $(grep -c '^pref("network.auth.subresource-http-auth-allow", 1)' $P/qa-site.js)"

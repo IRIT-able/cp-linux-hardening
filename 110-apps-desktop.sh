@@ -152,15 +152,16 @@ SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensa
          /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay
          /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen
          /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend
-         /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts)
+         /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts
+         /org/gnome/desktop/screensaver/idle-activation-enabled /org/cinnamon/desktop/screensaver/idle-activation-enabled)
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' '' \
+  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' 'idle-activation-enabled=true' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
-    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' '' \
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' 'idle-activation-enabled=true' '' \
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
@@ -254,11 +255,13 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
+# security.fileuri.strict_origin_policy false lets a local page read every other local file; and turning off Safe
+# Browsing's check of downloads (block_potentially_unwanted, block_uncommon) lets unwanted programs through.
 # network.auth.subresource-http-auth-allow 2 lets an image or frame from another site open a password prompt
 # (a phishing vector; Firefox's default is 1, same site only). browser.safebrowsing.*.enabled covers blockedURIs too.
 # security.enterprise_roots.enabled=true makes Firefox trust every certificate added to the system store, so a CA a
 # README requires is better added to Firefox itself (policies.json Certificates.Install); MOZ_CFG_FIX="no" keeps it.
-MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[A-Za-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|security\.data_uri\.block_toplevel_data_uri_navigations"[[:space:]]*,[[:space:]]*false|app\.shield\.optoutstudies\.enabled"[[:space:]]*,[[:space:]]*true|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|extensions\.blocklist\.enabled"[[:space:]]*,[[:space:]]*false|security\.enterprise_roots\.enabled"[[:space:]]*,[[:space:]]*true|security\.cert_pinning\.enforcement_level"[[:space:]]*,[[:space:]]*0|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0|signon\.management\.page\.breach-alerts\.enabled"[[:space:]]*,[[:space:]]*false|security\.ssl\.enable_ocsp_stapling"[[:space:]]*,[[:space:]]*false|dom\.block_download_insecure"[[:space:]]*,[[:space:]]*false|extensions\.autoDisableScopes"[[:space:]]*,[[:space:]]*0[[:space:]]*\)|network\.auth\.subresource-http-auth-allow"[[:space:]]*,[[:space:]]*2[[:space:]]*\)|media\.navigator\.permission\.disabled"[[:space:]]*,[[:space:]]*true|permissions\.default\.(camera|microphone|geo|desktop-notification)"[[:space:]]*,[[:space:]]*1[[:space:]]*\))'
+MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[A-Za-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|security\.data_uri\.block_toplevel_data_uri_navigations"[[:space:]]*,[[:space:]]*false|app\.shield\.optoutstudies\.enabled"[[:space:]]*,[[:space:]]*true|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|extensions\.blocklist\.enabled"[[:space:]]*,[[:space:]]*false|security\.enterprise_roots\.enabled"[[:space:]]*,[[:space:]]*true|security\.cert_pinning\.enforcement_level"[[:space:]]*,[[:space:]]*0|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0|signon\.management\.page\.breach-alerts\.enabled"[[:space:]]*,[[:space:]]*false|security\.ssl\.enable_ocsp_stapling"[[:space:]]*,[[:space:]]*false|dom\.block_download_insecure"[[:space:]]*,[[:space:]]*false|extensions\.autoDisableScopes"[[:space:]]*,[[:space:]]*0[[:space:]]*\)|network\.auth\.subresource-http-auth-allow"[[:space:]]*,[[:space:]]*2[[:space:]]*\)|security\.fileuri\.strict_origin_policy"[[:space:]]*,[[:space:]]*false|browser\.safebrowsing\.downloads\.remote\.block_[a-z_]+"[[:space:]]*,[[:space:]]*false|media\.navigator\.permission\.disabled"[[:space:]]*,[[:space:]]*true|permissions\.default\.(camera|microphone|geo|desktop-notification)"[[:space:]]*,[[:space:]]*1[[:space:]]*\))'
 # README "Firefox must always use a proxy": FIREFOX_PROXY_REQUIRED="yes" also comments out prefs that set no proxy.
 [[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
