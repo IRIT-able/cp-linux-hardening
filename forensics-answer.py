@@ -4186,6 +4186,7 @@ def s_mail_subject(q):
 
 
 CAPTURE_PROGS = r"tcpdump|tshark|dumpcap|wireshark|ngrep|ettercap|snoop"
+READ_PROGS = r"cat|less|more|head|tail|view|vi|vim|nano|ee|dd|base64|xxd|od|hexdump|strings|cp|tac|nl|sort|uniq|grep|zcat|bzcat"
 
 
 def doas_rules():
@@ -4203,6 +4204,31 @@ def doas_rules():
     return out
 
 
+CGI_DIRS = ["/usr/lib/cgi-bin", "/var/www/cgi-bin", "/var/www/*/cgi-bin", "/usr/local/www/*/cgi-bin", "/usr/local/www/cgi-bin",
+            "/usr/local/www/*/*/cgi-bin", "/srv/*/cgi-bin", "/srv/www/*/cgi-bin", "/usr/share/*/cgi-bin"]
+
+
+def s_cgi_program(q):
+    """A program in a web server's cgi-bin folder that no package installed (a hidden one first when the question says
+    hidden): its file name. A web server named in the question narrows the folders to its own."""
+    dirs = sorted({d for g in CGI_DIRS for d in glob.glob(g) if os.path.isdir(d)})
+    named = [w for w in re.findall(r"[a-z][\w-]{2,}", q.lower()) if w not in ("bin", "cgi", "the", "folder", "program", "hidden")]
+    own = [d for d in dirs if any(w in d.lower().split("/") for w in named)]
+    dirs = own or dirs
+    found = []
+    for d in dirs:
+        for dp, _dns, fns in os.walk(d):
+            for f in fns:
+                p = os.path.join(dp, f)
+                if os.path.isfile(p) and not is_pkg_path(p):
+                    found.append(p)
+    if not found:
+        return [], f"no program from no package in {dirs[:4]}"
+    if re.search(r"\bhidden\b", q, re.I):
+        found = [p for p in found if os.path.basename(p).startswith(".")] or found
+    return sorted({os.path.basename(p) for p in found}), f"cgi programs from no package: {found[:4]}"
+
+
 def s_doas_account(q):
     """doas.conf: the account (or :group) a rule lets run the program the question describes, without a password
     when it says so. Administrators come last."""
@@ -4211,6 +4237,8 @@ def s_doas_account(q):
         return [], "no doas.conf rules"
     if re.search(r"packet|captur|sniff|traffic", q, re.I):
         rules = [r for r in rules if re.search(CAPTURE_PROGS, os.path.basename(r[3]))] or rules
+    elif re.search(r"\bread (any|every|all|other)\b[^.?]*\bfiles?\b|\bread (any|every) file\b", q, re.I):
+        rules = [r for r in rules if re.fullmatch(READ_PROGS, os.path.basename(r[3]))] or rules
     else:
         names = [w for w in re.findall(r"[\w.-]+", q) if which(w)]
         rules = [r for r in rules if not names or os.path.basename(r[3]) in names] or rules
@@ -6158,7 +6186,8 @@ KINDS = [
     (r"\bpam_exec\b|\bPAM file\b.{0,200}\b(program|script)\b|\bpassword\b.{0,120}\bfed to\b.{0,40}\bprogram\b", s_pam_exec_prog),
     (r"\bperiodic\b.{0,160}\b(local script|_local|\.local)\b|\b(daily|weekly|monthly)_local\b", s_periodic_local),
     (r"\blogin class\b.{0,200}\b(folder|director\w+|path)\b|\blogin\.conf\b.{0,120}\bpath\b|\bENV_(SU)?PATH\b", s_login_class_path),
-    (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b", s_host_trust),
+    (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b"
+     r"|\b(machine|host|computer)\b[^.?]{0,60}\blog (in|on)\b[^.?]{0,30}\bwithout (a |any |asking for a )?password\b(?![^?]*\b(account|user)\?)", s_host_trust),
     (r"\bat\s*\(1\)|\b(at|cron) (spool|job|queue)\b.{0,200}\b(base64|decod\w*|encoded)\b|\bspool\b.{0,120}\bjob\b.{0,160}\b(base64|decod\w*)\b", s_spool_decoded),
     (r"\bftpd\b.{0,240}\b(deleted|removed|renamed|uploaded|downloaded|erased)\b|-l given twice\b.{0,240}\b(deleted|removed|uploaded)\b", s_ftpd_session_op),
     (r"\brclone\b", s_rclone),
@@ -6180,6 +6209,7 @@ KINDS = [
     (r"(file-?transfer|xferlog|tftp|ftp)\b.{0,60}\blog\b.{0,200}\b(how many|which files?|download|upload)|\blog\b.{0,80}\b(tftp|ftp)\b.{0,120}\b(how many|download)", s_xfer_count),
     (r"\b(phone|handset|device)\b.{0,80}\bconfig\w*\b.{0,120}\b(call server|sip|proxy|registrar|server)\b", s_phone_server),
     (r"\bsubject\b.{0,80}\b(encoded|mailbox|message|e-?mail)\b|\b(encoded|mime)\b.{0,40}\bsubject\b|\bencoded-words?\b", s_mail_subject),
+    (r"\bcgi-bin\b[^?]*\b(file name|filename|program|script|called|named)\b|\b(file name|program|script)\b[^?]*\bcgi-bin\b", s_cgi_program),
     (r"\bdoas\b", s_doas_account),
     (r"\bcapabilit(y|ies)\b.{0,200}\b(package|copy of)\b|\bcopy of a program\b.{0,200}\bpackage\b", s_cap_copy_package),
     (r"\brsync\b.{0,80}\blog\b|\blog\b.{0,80}\brsync\b", s_rsync_log_file),

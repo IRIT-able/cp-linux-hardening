@@ -2049,6 +2049,31 @@ eq("older compressed log, the outside address", ("s_rotated_log_ip", ["203.0.113
     "An older, compressed log of the node shows connections overnight from somewhere outside the site network. Which IP?"))
 fa.files_under = real_fu
 
+# --- doas: the rule that lets an account read files as root; host trust asked as "log in without a password"; a CGI
+# program no package installed
+real_doas, real_admins2 = fa.doas_rules, fa.readme_admins
+fa.doas_rules = lambda: [(":wheel", False, "root", ""), ("bryher", True, "root", ""), ("_relay", True, "root", "/usr/bin/head")]
+fa.readme_admins = lambda: {"student"}
+eq("doas file reader", ("s_doas_account", ["_relay"]), solve(
+    "Through doas, one account can read every file on the system as root and is never asked for a password. Name it."))
+fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+os.makedirs(d + "/home/morwen", exist_ok=True)
+open(d + "/home/morwen/.rhosts", "w").write("relay.qa-outside.example morwen\n")
+real_named = fa.named_homes
+fa.named_homes = lambda q: [d + "/home/morwen"]
+eq("trust asked as a password-less login", ("s_host_trust", ["relay.qa-outside.example"]), solve(
+    "A computer outside the office can log in to morwen's account without a password. Which host is it?"))
+fa.named_homes = real_named
+os.makedirs(d + "/www/qaserve/cgi-bin", exist_ok=True)
+for n in ("counter.cgi", ".probe.sh"):
+    open(d + "/www/qaserve/cgi-bin/" + n, "w").write("#!/bin/sh\n")
+real_cgi, real_pkg = fa.CGI_DIRS, fa.is_pkg_path
+fa.CGI_DIRS = [d + "/www/*/cgi-bin"]
+fa.is_pkg_path = lambda p: p.endswith("counter.cgi")
+eq("hidden CGI program from no package", ("s_cgi_program", [".probe.sh"]), solve(
+    "What is the file name of the hidden script in qaserve's cgi-bin folder that runs whatever it is sent?"))
+fa.CGI_DIRS, fa.is_pkg_path = real_cgi, real_pkg
+
 shutil.rmtree(d)
 
 print("ok" if not fails else f"{fails} failure(s)")
