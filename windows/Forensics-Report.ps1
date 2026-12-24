@@ -424,7 +424,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
             if ($_.comment) { W "      comment: $($_.comment)" }
         }
     W 'Privileged domain groups:'
-    foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins', 'Administrators', 'Account Operators', 'Backup Operators', 'Server Operators', 'Print Operators', 'DnsAdmins', 'Group Policy Creator Owners', 'Remote Desktop Users') {
+    foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins', 'Administrators', 'Account Operators', 'Backup Operators', 'Server Operators', 'Print Operators', 'DnsAdmins', 'Group Policy Creator Owners', 'Key Admins', 'Enterprise Key Admins', 'Remote Desktop Users') {
         $m = @((Get-ADGroup $g -Properties member -ErrorAction SilentlyContinue).member | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' })
         if ($m) { W ("  {0,-30} {1}" -f $g, ($m -join ', ')) }
     }

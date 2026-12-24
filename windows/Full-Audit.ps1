@@ -85,6 +85,11 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
         $r = @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | ForEach-Object SamAccountName)
         W "  [recursive] ${g}: $($r -join ', ')"
     }
+    # Key Admins and Enterprise Key Admins are empty in a stock domain: a member can write msDS-KeyCredentialLink onto other
+    # accounts (shadow credentials) and then sign in as them.
+    foreach ($g in 'Key Admins', 'Enterprise Key Admins') {
+        foreach ($u in @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | Where-Object objectClass -eq 'user')) { F "$g contains $($u.SamAccountName) (empty in a stock domain; can add shadow credentials to other accounts)" }
+    }
     $pre = Get-ADGroup 'Pre-Windows 2000 Compatible Access' -Properties Members
     if ($pre.Members -match 'S-1-1-0|S-1-5-7|Everyone|Anonymous') { F "Pre-Windows 2000 Compatible Access contains Everyone/Anonymous" }
     Sec 'AD COMPUTERS, DOMAIN, TRUSTS, OBJECT ACLS'
