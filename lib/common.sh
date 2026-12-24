@@ -1343,11 +1343,11 @@ hitch_harden() {
 
 # fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL: one fail2ban jail or main file (ini: [section], key = value,
 # # and ; comments) with
-# - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it entries outside loopback and the
-#   private networks are dropped;
+# - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it the line stays and outside entries are
+#   only reported (fail2ban_harden);
 # - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher;
 # - an ignorecommand line commented out (a program deciding whom to spare);
-# - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it an address outside this machine becomes root@localhost;
+# - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it the line stays and is only reported;
 # - dbfile = :memory: back to /var/lib/fail2ban/fail2ban.sqlite3 (bans are forgotten at every restart otherwise);
 # - enabled = false in the [sshd] jail back to true when SSHJAIL is yes (SSH is a required service).
 fail2ban_conf_stream() {
@@ -1355,25 +1355,15 @@ fail2ban_conf_stream() {
     function secs(v,  n, u) { n = v; u = v; sub(/[a-z]+$/, "", n); sub(/^[0-9.]+/, "", u)
       if (n !~ /^[0-9.]+$/) return -1
       if (u == "" || u == "s") return n + 0; if (u ~ /^m/) return n * 60; if (u ~ /^h/) return n * 3600; if (u ~ /^d/) return n * 86400; if (u ~ /^w/) return n * 604800; return -1 }
-    function okip(a) { return a ~ /^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|fe80:|fc|fd|localhost$)/ }
     /^[ \t]*\[[^]]+\]/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); print; next }
     /^[ \t]*[#;]/ || !/=/ { print; next }
     {
       k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
-      if (k == "ignoreip") {
-        if (ign != "") { print "ignoreip = " ign; next }
-        n = split(v, a, /[ \t,]+/); out = ""
-        for (i = 1; i <= n; i++) if (a[i] != "" && okip(a[i])) out = out (out == "" ? "" : " ") a[i]
-        if (out == "") out = "127.0.0.1/8 ::1"
-        print "ignoreip = " out; next
-      }
+      if (k == "ignoreip" && ign != "") { print "ignoreip = " ign; next }
       if (k == "bantime" || k == "findtime") { t = secs(v); if (t >= 0 && t < 600) { print k " = 600"; next } }
       if (k == "maxretry" && v ~ /^[0-9]+$/ && v + 0 > 5) { print k " = 5"; next }
       if (k == "ignorecommand" && v != "") { print "# disabled by cp scripts (a program decides whom to spare): " $0; next }
-      if (k == "destemail") {
-        if (dest != "") { print "destemail = " dest; next }
-        if (v !~ /@(localhost|localhost\.localdomain)$/ && v !~ /^[a-z_][a-z0-9_-]*$/) { print "destemail = root@localhost"; next }
-      }
+      if (k == "destemail" && dest != "") { print "destemail = " dest; next }
       if (k == "dbfile" && v == ":memory:") { print "dbfile = /var/lib/fail2ban/fail2ban.sqlite3"; next }
       if (k == "enabled" && sec == "sshd" && sshjail == "yes" && v ~ /^(false|no|0|off)$/) { print "enabled = true"; next }
       print
@@ -1388,9 +1378,22 @@ fail2ban_harden() {
   in_list sshd "${REQUIRED_SERVICES[@]}" || in_list ssh "${REQUIRED_SERVICES[@]}" && sj=yes
   for f in "$d"/jail.local "$d"/jail.d/*.conf "$d"/jail.d/*.local "$d"/fail2ban.local "$d"/fail2ban.d/*.conf "$d"/fail2ban.d/*.local; do [[ -f $f ]] && files+=("$f"); done
   for f in "${files[@]}"; do cmp -s <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" || chg+=("$f"); done
-  if (( ${#chg[@]} == 0 )); then ok "fail2ban: ignoreip, bantime/findtime/maxretry, no ignorecommand, destemail, dbfile on disk"; return 0; fi
+  # users, networks and addresses the README does not name are reported, never changed without its values
+  local l a
+  for f in "${files[@]}"; do
+    if (( ${#F2B_IGNOREIP[@]} == 0 )); then
+      while IFS= read -r l; do
+        for a in ${l//,/ }; do [[ $a =~ ^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|fe80:|f[cd]|localhost$) ]] || report "fail2ban: $f spares $a (ignoreip) - an outside address? set F2B_IGNOREIP to the README's list"; done
+      done < <(awk -F= 'tolower($1) ~ /^[ \t]*ignoreip[ \t]*$/ { print $2 }' "$f")
+    fi
+    if [[ -z $F2B_DESTEMAIL ]]; then
+      while IFS= read -r l; do
+        l=${l//[[:space:]]/}; [[ $l == *@* && $l != *@localhost && $l != *@localhost.localdomain ]] && report "fail2ban: $f sends its reports to $l (destemail) - set F2B_DESTEMAIL to the README's address"
+      done < <(awk -F= 'tolower($1) ~ /^[ \t]*destemail[ \t]*$/ { print $2 }' "$f")
+    fi
+  done
+  if (( ${#chg[@]} == 0 )); then ok "fail2ban: bantime/findtime/maxretry, no ignorecommand, dbfile on disk, sshd jail"; return 0; fi
   for f in "${chg[@]}"; do diff <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" | grep '^<' | while IFS= read -r l; do report "fail2ban: $f: ${l#< }"; done; done
-  (( ${#F2B_IGNOREIP[@]} )) || report "fail2ban: set F2B_IGNOREIP to the README's addresses (default: loopback and private networks are kept)"
   fail2ban_fix() {
     b=$(mktemp -d) || return 1
     for f in "${chg[@]}"; do cp -p "$f" "$b/$(echo "$f" | tr / _)"; done
