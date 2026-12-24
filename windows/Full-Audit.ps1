@@ -8,6 +8,15 @@ $flags = New-Object System.Collections.Generic.List[string]
 $OS = Get-CimInstance Win32_OperatingSystem
 $IsDC = $OS.ProductType -eq 2
 $IsServer = $OS.ProductType -ne 1
+# Files under folders given by wildcard paths. "Get-ChildItem 'C:\Users\*\Documents' -Recurse" treats the last part of a wildcard
+# path as a name filter and finds nothing below it, so resolve the folders first and recurse into each one by its literal path.
+function Get-FilesUnder([string[]]$Path, [string]$Filter = '*', [int]$Depth = -1) {
+    foreach ($d in @(Get-Item -Path $Path -Force -ErrorAction SilentlyContinue | Where-Object PSIsContainer)) {
+        $a = @{ LiteralPath = $d.FullName; Recurse = $true; File = $true; Force = $true; Filter = $Filter; ErrorAction = 'SilentlyContinue' }
+        if ($Depth -ge 0) { $a.Depth = $Depth }
+        Get-ChildItem @a
+    }
+}
 function W($t) { "$t" | Out-File $out -Append -Encoding utf8; Write-Host $t }
 # Each section's time and errors are listed at the end. A failing command records an error for its section and the audit goes on.
 $secLog = New-Object System.Collections.Generic.List[object]; $script:cur = $null
@@ -402,7 +411,7 @@ foreach ($sc in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.
 $sys32 = "$env:windir\"
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs' -ErrorAction SilentlyContinue | ForEach-Object { $e = "$(Reg $_.PSPath StartExe)"; if (-not $e) { $e = "$(Reg $_.PSPath ATExe)" }
     $x = [Environment]::ExpandEnvironmentVariables($e); if ($x -match '[\\/]' -and -not $x.StartsWith($sys32, [StringComparison]::OrdinalIgnoreCase)) { F "Accessibility tool $($_.PSChildName) starts $e (outside the Windows folder)" } }
-foreach ($f in @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Recurse -File -Force -Depth 2 -ErrorAction SilentlyContinue)) {
+foreach ($f in @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Depth 2)) {
     $a = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^full address\s*:' }) | Select-Object -First 1; if ($a) { F "Saved RDP file $($f.FullName) -> $("$a".Trim())" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' | ForEach-Object { F "SilentProcessExit $($_.PSChildName) -> $(Reg $_.PSPath MonitorProcess)" }
 foreach ($b in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe', 'EaseOfAccessDialog.exe') {

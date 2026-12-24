@@ -14,6 +14,15 @@ $ErrorActionPreference = 'SilentlyContinue'
 $out = Join-Path $QuestionDir ("Forensics-Report-{0:HHmmss}.txt" -f (Get-Date))
 $skip = '\\Windows\\(WinSxS|servicing|assembly|Installer)\\|\\AppData\\Local\\(Microsoft|Packages)\\|\\cp-quarantine\\'
 $lines = New-Object Collections.Generic.List[string]
+# Files under folders given by wildcard paths. "Get-ChildItem 'C:\Users\*\Documents' -Recurse" treats the last part of a wildcard
+# path as a name filter and finds nothing below it, so resolve the folders first and recurse into each one by its literal path.
+function Get-FilesUnder([string[]]$Path, [string]$Filter = '*', [int]$Depth = -1) {
+    foreach ($d in @(Get-Item -Path $Path -Force -ErrorAction SilentlyContinue | Where-Object PSIsContainer)) {
+        $a = @{ LiteralPath = $d.FullName; Recurse = $true; File = $true; Force = $true; Filter = $Filter; ErrorAction = 'SilentlyContinue' }
+        if ($Depth -ge 0) { $a.Depth = $Depth }
+        Get-ChildItem @a
+    }
+}
 function W($t = '') { $lines.Add("$t") }
 
 function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
@@ -460,9 +469,9 @@ function Get-MailMessages([string]$Text) {
     }
 }
 W 'Mail folders (Thunderbird mbox and .eml files in profiles; encoded bodies decoded):'
-foreach ($f in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\Mail', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\ImapMail' -Recurse -File -Force -ErrorAction SilentlyContinue |
+foreach ($f in @(Get-FilesUnder 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\Mail', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\ImapMail' |
                  Where-Object { $_.Extension -in '', '.eml' -and $_.Length -gt 0 -and $_.Length -lt 2MB }) +
-              @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Recurse -File -Force -Filter *.eml -ErrorAction SilentlyContinue | Where-Object Length -lt 2MB)) {
+              @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.eml | Where-Object Length -lt 2MB)) {
     $t = try { [IO.File]::ReadAllText($f.FullName) } catch { $null }; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { continue }
     W "  $($f.FullName)"
     foreach ($msg in @(Get-MailMessages $t) | Select-Object -First 20) {
@@ -471,7 +480,7 @@ foreach ($f in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\
     }
 }
 W 'Saved Remote Desktop connection files (.rdp) in the user folders (where they connect, and as whom):'
-foreach ($f in @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Recurse -File -Force -Depth 2 -ErrorAction SilentlyContinue)) {
+foreach ($f in @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Depth 2)) {
     $l = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(full address|alternate full address|username|gatewayhostname|remoteapplicationprogram|alternate shell)\s*:' })
     W "  $($f.FullName)   $(($l | ForEach-Object { $_.Trim() }) -join ' | ')"
 }
