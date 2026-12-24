@@ -253,6 +253,11 @@ else
         else report "$f: $esc (shell escape) for $who: $line"; fi
         continue
       fi
+      if ev=$(sudo_env_keep_risky "$line"); then
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that passes $ev to commands run as root: $line" sudoers_comment "$f" "$line"
+        else report "$f: passes $ev to commands run as root: $line"; fi
+        continue
+      fi
       if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
         if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
         else report "$f: weakened default: $line"; fi

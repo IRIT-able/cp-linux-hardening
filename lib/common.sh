@@ -1339,6 +1339,18 @@ pg_apply() { # version cluster key=value ...
   fi
   rm -rf "$bak"
 }
+# A sudoers Defaults line whose env_keep (=, +=) passes a variable that makes a shell or interpreter run a file it
+# names, or changes how one starts, into root's environment: prints the first such variable. BASH_ENV/ENV run a file
+# at every shell start; the others load code into Python, Perl, Ruby, Node, glibc's converters or a traced shell.
+SUDO_ENV_RISKY="BASH_ENV ENV LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH PYTHONSTARTUP PYTHONHOME PERL5LIB PERL5OPT PERLLIB RUBYLIB RUBYOPT NODE_OPTIONS NODE_PATH GCONV_PATH SHELLOPTS BASHOPTS PS4 GIT_EXEC_PATH"
+sudo_env_keep_risky() {
+  [[ $1 =~ ^[[:space:]]*Defaults[^[:space:]]*[[:space:]] ]] || return 1
+  local v w l; l=$(sed -nE 's/.*env_keep[[:space:]]*[+]?=[[:space:]]*(.*)/\1/p' <<<"$1"); [[ -n $l ]] || return 1
+  l=${l//[\",]/ }
+  for w in $l; do for v in $SUDO_ENV_RISKY; do [[ $w == "$v" ]] && { echo "$v"; return 0; }; done; done
+  return 1
+}
+
 
 # squid (110-apps-desktop.sh). squid_open_lines FILE: active "http_access allow all" lines (every client let through).
 squid_open_lines() { grep -nE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+all[[:space:]]*(#.*)?$' "$1" 2>/dev/null; }

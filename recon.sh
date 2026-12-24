@@ -206,7 +206,7 @@ done
 # environment passed to root). A rule that gives a shell-escape program to everyone or to a group is a root shell.
 grep -rnE '^[[:space:]]*Defaults' /etc/sudoers /etc/sudoers.d 2>/dev/null | while IFS= read -r l; do
   line "sudo default: $l"
-  grep -Eq 'timestamp_timeout[[:space:]]*=[[:space:]]*-|visiblepw|!env_reset|env_keep.*(LD_|PYTHONPATH|PERL5LIB)|!authenticate|setenv|!use_pty.*!requiretty' <<<"$l" && flag 1 "sudoers weakened default: $l"
+  grep -Eq 'timestamp_timeout[[:space:]]*=[[:space:]]*-|visiblepw|!env_reset|env_keep.*(LD_|PYTHON|PERL|BASH_ENV|[^A-Z_]ENV[^A-Z_]|RUBY|NODE_|GCONV|SHELLOPTS|BASHOPTS|PS4)|!authenticate|setenv|!use_pty.*!requiretty' <<<"$l" && flag 1 "sudoers weakened default: $l"
 done
 grep -rnE '^[[:space:]]*(ALL|%[A-Za-z0-9_-]+)[[:space:]].*=.*/(less|more|man|vi|vim|nano|ed|emacs|find|awk|gawk|perl|python[0-9.]*|ruby|lua|php|node|bash|sh|dash|zsh|env|tar|zip|rsync|git|tee|cp|dd|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|xargs|nmap|gdb|strace|script|openssl|wget|curl|psql|mysql|sqlite3)([[:space:],]|$)' /etc/sudoers /etc/sudoers.d 2>/dev/null |
   grep -vE ':[[:space:]]*%(sudo|admin|wheel)[[:space:]]' | while IFS= read -r l; do flag 1 "sudo gives a shell-escape program to everyone or a group: $l"; done
