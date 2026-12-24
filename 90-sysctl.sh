@@ -113,7 +113,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
   # Packets from the network to 127.0.0.0/8 services (route_localnet), answering ARP for other hosts (proxy_arp) and
   # accepting packets that claim one of this host's own addresses (accept_local): all off in the kernel default.
-  N="network hardening (kernel default 0; a practice image planted 1)"
+  N="network hardening (kernel default 0; 1 weakens it)"
   for k in route_localnet proxy_arp accept_local; do
     want net.ipv4.conf.all.$k 0 "$N" explicit
     want net.ipv4.conf.default.$k 0 "$N" explicit
@@ -141,7 +141,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     want net.ipv6.conf.default.accept_ra_defrtr 0 "no default route from router advertisements on new interfaces" explicit
   fi
   # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
-  # address in a stable IPv6 address does not follow the machine around (a practice image planted 0).
+  # address in a stable IPv6 address does not follow the machine around (RFC 8981; 0 turns it off).
   want net.ipv6.conf.all.use_tempaddr 2 "$N (IPv6 privacy addresses)" explicit
   want net.ipv6.conf.default.use_tempaddr 2 "$N (IPv6 privacy addresses, new interfaces)" explicit
   # The ICMP error rate limit (ms between replies; kernel default 1000). Below 100 the host can be used to flood with

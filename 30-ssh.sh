@@ -186,7 +186,7 @@ if (( RELOAD )); then
 fi
 section "SSH client settings (ssh_config, users' ~/.ssh/config)"
 # A LocalCommand runs a program each time someone connects out with ssh; a ProxyCommand from no package runs one in
-# its place. Both are how a practice image keeps code running; ssh_client_stream (lib/common.sh) has the rules.
+# its place. Both are ways to keep code running at every login; ssh_client_stream (lib/common.sh) has the rules.
 cf=(); for f in /etc/ssh/ssh_config /etc/ssh/ssh_config.d/*.conf; do [[ -f $f ]] && cf+=("$f"); done
 for h in $(awk -F: '$6 ~ "^/(home|root)" {print $6}' /etc/passwd | sort -u) /root; do [[ -f $h/.ssh/config ]] && cf+=("$h/.ssh/config"); done
 nc=0

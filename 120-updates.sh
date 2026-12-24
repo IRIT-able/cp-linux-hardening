@@ -78,8 +78,8 @@ for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
   fix "$f: comment out the apt setting that turns signature checks off ($(grep -Eio 'Allow[A-Za-z]+' <(grep -Ei "$APT_UNSAFE_RE" "$f") | sort -u | tr '\n' ' '))" aconf_off "$f"
 done
 
-# APT pins with a negative Pin-Priority keep a package from ever being installed or updated, which is how a practice
-# image (or an attacker) stops security fixes. Such stanzas are commented out unless the README keeps the pin for
+# APT pins with a negative Pin-Priority keep a package from ever being installed or updated, which is how an intruder
+# stops security fixes. Such stanzas are commented out unless the README keeps the pin for
 # every package it names (APT_PIN_KEEP). apt-mark holds do the same and are reported.
 for f in /etc/apt/preferences /etc/apt/preferences.d/*; do
   [[ -f $f ]] || continue

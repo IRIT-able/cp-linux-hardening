@@ -1678,8 +1678,8 @@ fa.all_logs = real_all_logs
 
 # --- calendars, the audit log, alternatives, mail clients, known_hosts, Radicale's hook, PolicyKit outside /etc
 real_named, real_homes, real_all_logs, real_pkg = fa.named_homes, fa.home_dirs, fa.all_logs, fa.is_pkg_path
-os.makedirs(d + "/cal/collection-root/bertil/practice")
-open(d + "/cal/collection-root/bertil/practice/evt1.ics", "w").write(
+os.makedirs(d + "/cal/collection-root/bertil/rehearsal")
+open(d + "/cal/collection-root/bertil/rehearsal/evt1.ics", "w").write(
     "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Sectional\r\nORGANIZER:mailto:bertil@larkhill-band.example\r\n"
     "ATTENDEE;CN=Mo;ROLE=REQ-PARTICIPANT:mailto:mo@larkhill-band.example\r\n"
     "ATTENDEE;CN=Visitor;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:quentin.vale@north\r\n wick-mail.example\r\n"
@@ -1687,7 +1687,7 @@ open(d + "/cal/collection-root/bertil/practice/evt1.ics", "w").write(
 redirect("/var/lib/radicale/collections", d + "/cal")
 fa.named_homes = lambda q: []
 eq("ics attendee from outside, folded line", ("s_ics_attendee", ["quentin.vale@northwick-mail.example"]), solve(
-    "A practice in the band's shared calendar held for bertil has an attendee who is not a member. Lines in the "
+    "A rehearsal in the band's shared calendar held for bertil has an attendee who is not a member. Lines in the "
     "calendar file are folded. Which address was asked to come? ( EXAMPLE: someone@example.org )"))
 restore()
 
