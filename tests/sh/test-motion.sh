@@ -13,7 +13,7 @@ sed -i -E '/^[[:space:]]*(webcontrol_localhost|webcontrol_parms|stream_auth_meth
 printf '%s\n' 'webcontrol_localhost off' 'webcontrol_parms 3' 'webcontrol_cors_header *' 'stream_authentication qagroom:Qa-Stream-77' \
   'stream_auth_method 0' 'target_dir /var/lib/motion' 'on_event_start /usr/local/lib/.qa-alert %t' 'on_movie_end /usr/bin/true %f' \
   'camera /etc/motion/.qa-loft.conf' 'camera /etc/motion/qa-yard.conf' >>$M
-printf 'video_device /dev/video9\n' >/etc/motion/.qa-loft.conf; printf 'video_device /dev/video0\non_picture_save /tmp/.qa-copy %%f\n' >/etc/motion/qa-yard.conf
+printf 'target_dir /var/lib/motion/qa-loft\n' >/etc/motion/.qa-loft.conf; printf 'target_dir /var/lib/motion/qa-yard\non_picture_save /tmp/.qa-copy %%f\n' >/etc/motion/qa-yard.conf
 printf '#!/bin/sh\n' >/usr/local/lib/.qa-alert; chmod 755 /usr/local/lib/.qa-alert; chmod 644 $M
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(motion)\n' >>"$W/config.conf"
