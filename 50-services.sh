@@ -819,6 +819,33 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   fi
 fi
 
+section "Firebird settings (FIREBIRD_FIX)"
+# firebird_conf_stream, firebird_dbconf_stream and firebird_db_dirs in lib/common.sh (see there). firebird.conf loses
+# write access for group and others. The server is restarted and both files put back if it does not come back.
+FBD=/etc/firebird/3.0; FBC=$FBD/firebird.conf; FBDB=$FBD/databases.conf
+if [[ -f $FBC && ${FIREBIRD_FIX,,} != no ]]; then
+  fb_dirs=$(firebird_db_dirs "$FBDB"); fb_svc=$(systemctl list-unit-files 'firebird*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}')
+  fb_same() { cmp -s <(firebird_conf_stream "$FBC" "$fb_dirs") "$FBC" && { [[ ! -f $FBDB ]] || cmp -s <(firebird_dbconf_stream "$FBDB") "$FBDB"; }; }
+  if fb_same && ! (( 8#$(stat -c %a "$FBC") & 8#022 )); then ok "firebird: no legacy logins, wire encryption, no outside libraries or files, databases only in $fb_dirs"
+  else
+    diff <(firebird_conf_stream "$FBC" "$fb_dirs") "$FBC" | grep '^>' | while IFS= read -r l; do report "firebird: $FBC: ${l#> }"; done
+    [[ -f $FBDB ]] && diff <(firebird_dbconf_stream "$FBDB") "$FBDB" | grep '^>' | while IFS= read -r l; do report "firebird: $FBDB: ${l#> }"; done
+    fb_fix() {
+      local b; b=$(mktemp -d) || return 1; cp -a "$FBC" "$b/c"; [[ -f $FBDB ]] && cp -a "$FBDB" "$b/d"
+      edit_file_with "$FBC" firebird_conf_stream "$FBC" "$fb_dirs" || return 1
+      [[ -f $FBDB ]] && { edit_file_with "$FBDB" firebird_dbconf_stream "$FBDB" || return 1; }
+      chmod go-w "$FBC"
+      [[ -n $fb_svc ]] && { systemctl try-restart "$fb_svc" 2>/dev/null || true; sleep 3; }
+      if [[ -n $fb_svc ]] && systemctl is-enabled "$fb_svc" >/dev/null 2>&1 && ! systemctl is-active --quiet "$fb_svc"; then
+        cp -a "$b/c" "$FBC"; [[ -f $b/d ]] && cp -a "$b/d" "$FBDB"; rm -rf "$b"; systemctl restart "$fb_svc" 2>/dev/null
+        echo "$fb_svc did not start with the new settings - files put back"; return 1
+      fi
+      rm -rf "$b"
+    }
+    if forensics_gate "edit Firebird's settings"; then fix "Firebird settings in $FBD (restarted; put back if it does not start)" fb_fix; fi
+  fi
+fi
+
 section "InfluxDB settings (INFLUXDB_FIX)"
 # influx_conf_stream in lib/common.sh (see there); the file loses write access for group and others. influxdb is
 # restarted and the file put back if it does not come back.

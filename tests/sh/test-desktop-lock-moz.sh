@@ -30,6 +30,8 @@ eq "Cinnamon lock screen takes no keyboard shortcuts" false "$(rd /org/cinnamon/
 eq "GNOME screen saver starts by itself when idle" true "$(rd /org/gnome/desktop/screensaver/idle-activation-enabled)"
 eq "idle-activation-enabled is locked" 1 "$(grep -cx /org/gnome/desktop/screensaver/idle-activation-enabled /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "lock-enabled still set" true "$(rd /org/gnome/desktop/screensaver/lock-enabled)"
+eq "GNOME location services off" false "$(rd /org/gnome/system/location/enabled)"
+eq "location services locked" 1 "$(grep -cx /org/gnome/system/location/enabled /etc/dconf/db/local.d/locks/00-cp-location 2>/dev/null)"
 eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /etc/dconf/db/local.d/locks/00-cp-screenlock)"
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
 for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \

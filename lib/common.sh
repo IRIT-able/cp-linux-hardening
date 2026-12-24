@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -784,6 +784,43 @@ gitea_ini_stream() {
   cur=$(awk -F= '/^[ \t]*\[/ {s=$0} s ~ /\[webhook\]/ && $1 ~ /^[ \t]*ALLOWED_HOST_LIST[ \t]*$/ {v=$2} END {gsub(/[ \t]/,"",v); print tolower(v)}' "$f")
   [[ $cur =~ (^|,)(\*|all|loopback|private) ]] && sets+=("webhook|ALLOWED_HOST_LIST|external")
   ini_set_stream "$f" "${sets[@]}"
+}
+
+# Firebird 3 firebird.conf, to stdout. $1 the file, $2 the folders DatabaseAccess may open (";"-separated). Active
+# weak values only (the stock file leaves these commented at safe defaults, firebird.conf's own notes): Legacy_Auth
+# dropped from AuthServer (plain-text-equivalent logins), WireCrypt Disabled -> Enabled, UdfAccess and
+# ExternalFileAccess Full -> None (no outside libraries or files), Redirection on -> false; DatabaseAccess (default
+# Full: any file on the disk can be opened as a database) -> "Restrict $2" when $2 is given.
+firebird_conf_stream() {
+  awk -v dirs="$2" '
+    function key(l) { sub(/[ \t]*=.*/, "", l); gsub(/^[ \t]+/, "", l); return l }
+    function val(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "AuthServer" && v ~ /Legacy_Auth/ { n = split(v, a, /[ \t]*,[ \t]*/); o = ""
+      for (i = 1; i <= n; i++) if (a[i] != "Legacy_Auth" && a[i] != "") o = o (o == "" ? "" : ", ") a[i]
+      print "AuthServer = " (o == "" ? "Srp" : o); next }
+    k == "WireCrypt" && tolower(v) == "disabled" { print "WireCrypt = Enabled"; next }
+    (k == "UdfAccess" || k == "ExternalFileAccess") && tolower(v) == "full" { print k " = None"; next }
+    k == "Redirection" && tolower(v) ~ /^(1|true|yes|on)$/ { print "Redirection = false"; next }
+    k == "DatabaseAccess" { if (dirs != "" && v !~ /^(None|Restrict)/) { print "DatabaseAccess = Restrict " dirs; da = 1; next } da = 1 }
+    { print }
+    END { if (!da && dirs != "") print "DatabaseAccess = Restrict " dirs }' "$1"
+}
+# Firebird databases.conf, to stdout: RemoteAccess = false in the security.db block (its users and password hashes are
+# then not readable over the network; the stock setting).
+firebird_dbconf_stream() {
+  awk '/^[ \t]*security\.db[ \t]*=/ { s = 1 } s && /^[ \t]*}/ { s = 0 }
+       s && /^[ \t]*RemoteAccess[ \t]*=/ && tolower($0) !~ /=[ \t]*(false|0|no)[ \t]*$/ { sub(/=.*/, "= false") } { print }' "$1"
+}
+# The folders Firebird's databases live in: the data folder, every aliased path in databases.conf (no $(...) ones), and
+# folders holding *.fdb files under /srv, /opt and /var/lib/firebird. FIREBIRD_DB_DIRS (";"-separated) replaces them.
+firebird_db_dirs() {
+  [[ -n ${FIREBIRD_DB_DIRS:-} ]] && { echo "$FIREBIRD_DB_DIRS"; return; }
+  { [[ -d /var/lib/firebird/3.0/data ]] && echo /var/lib/firebird/3.0/data
+    [[ -f $1 ]] && awk -F= '/^[ \t]*#/ || !/=/ {next} {v=$2; gsub(/^[ \t]+|[ \t]+$/,"",v); if (v ~ /^\// && v !~ /\$\(/) print v}' "$1" | xargs -r -n1 dirname
+    find /srv /opt /var/lib/firebird -maxdepth 5 -name '*.fdb' -type f 2>/dev/null | xargs -r -n1 dirname
+  } | awk 'NF && !seen[$0]++' | paste -sd';'
 }
 
 # InfluxDB 1.x influxd.conf (TOML), to stdout. $1 the file. Through ini_set_stream: [http] auth-enabled true (unless

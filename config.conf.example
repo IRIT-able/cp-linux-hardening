@@ -161,6 +161,8 @@ SANE_NET_KEEP=()                 # scanner hosts the README lets this machine us
 SNAPSERVER_FIX="yes"             # snapserver.conf: control port on 127.0.0.1, doc_root the package's web player, process:// and server-mode tcp:// streams off; restarted, put back if it fails
 SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use snapserver's control port (1705)
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+FIREBIRD_FIX="yes"               # Firebird 3: no Legacy_Auth, WireCrypt on, no UDF/external files, no Redirection, DatabaseAccess Restrict, security.db RemoteAccess false
+FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separated ("" = the data folder, databases.conf paths and *.fdb folders found)
 INFLUXDB_FIX="yes"               # InfluxDB 1.x influxd.conf: auth-enabled, no pprof, no Flux, log-enabled, subscriber insecure-skip-verify false; file not group/other-writable
 INFLUXDB_AUTH="yes"              # "no" when the README says InfluxDB clients do not log in
 GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
@@ -245,6 +247,7 @@ TFTP_UPLOADS="no"                # "yes" only when the README lets devices uploa
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.
 UPGRADE_MODE="targeted"
 UPGRADE_PACKAGES=()              # README: "make sure X is up to date" -> its package here (kernel: linux-generic)
+DESKTOP_LOCATION="no"            # "yes" when the README lets programs ask the desktop for its location (GNOME location services)
 DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
 DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recently used files are forgotten after that long (locked)
 MEDIA_AUTOMOUNT=""               # "no" when the README says USB drives must not be mounted by themselves (automount=false, locked)

@@ -182,6 +182,25 @@ else
   else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, lock on suspend, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
 
+section "Location services (GNOME; DESKTOP_LOCATION)"
+# /org/gnome/system/location/enabled=false, locked in the system dconf database like the screen lock: programs cannot
+# ask the desktop where the machine is (GeoClue). DESKTOP_LOCATION="yes" (the README needs it) leaves it alone.
+LOC_KEYS=(/org/gnome/system/location/enabled)
+location_off() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/system/location]' 'enabled=false' >/etc/dconf/db/local.d/00-cp-location
+  printf '%s\n' "${LOC_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-location
+  dconf update
+}
+if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ ${DESKTOP_LOCATION:-no} == [Yy][Ee][Ss] ]]; then info "location services left as they are (DESKTOP_LOCATION=yes)"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-location ]] && grep -qx 'enabled=false' /etc/dconf/db/local.d/00-cp-location 2>/dev/null &&
+     grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null; then ok "location services off and locked for every user (system dconf)"
+else fix "location services off for every user (/org/gnome/system/location/enabled=false, locked; dconf update)" location_off; fi
+
 section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
 # DESKTOP_RECENT_FILES="no" (the README says the PC must not keep a list of recently used files): remember-recent-files
 # false, locked in the system dconf database like the screen lock, so a user's own value cannot turn it back on.

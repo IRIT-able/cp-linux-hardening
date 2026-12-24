@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Desktop (DESKTOP_LOCATION): GNOME location services off and locked in the system dconf database, unless the README needs them.
+- Firebird 3 (FIREBIRD_FIX, FIREBIRD_DB_DIRS): active weak firebird.conf values go back to safe ones (no Legacy_Auth in AuthServer, WireCrypt Enabled, UdfAccess and ExternalFileAccess None, Redirection false), DatabaseAccess is restricted to the database folders, security.db gets RemoteAccess = false in databases.conf, and firebird.conf loses group/other write. The server is restarted and both files put back if it does not come back.
 - Forensics: the munin plugin solver keeps only paths that can be run; a data or header file a plugin reads is no longer given as the program it starts.
 - FreeBSD: periodic daily/weekly/monthly reports mailed to an address off this machine go back to root (PERIODIC_MAIL_KEEP keeps one); login.conf nologin goes back to /var/run/nologin; net.inet.ip.portrange.randomized 1; a weak kern.elf32.aslr.pie_enable in loader.conf is fixed. SSH (Linux and FreeBSD): HostbasedUsesNameFromPacketOnly no.
 - InfluxDB 1.x (Linux and FreeBSD; INFLUXDB_FIX, INFLUXDB_AUTH): influxd.conf gets auth-enabled true, pprof-enabled false, flux-enabled false, log-enabled true and [subscriber] insecure-skip-verify false, and loses write access for group and others; on FreeBSD influxd_user=root goes back to influxd. The service is restarted and the file put back if it does not come back.
