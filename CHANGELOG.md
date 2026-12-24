@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows DC: when a logon script is removed from an account because its file is already gone from NETLOGON, the log no longer tells you to check the file in NETLOGON.
 - Windows (DC): an account's own logon script whose file is no longer in NETLOGON (another fix had already quarantined it, or it was deleted) now loses its scriptPath too, instead of being left as "no logon script is shared by 3 or more accounts". A missing UNC or drive path is still only reported. Test-DcAccountChecks.ps1 covers it.
 - Windows: when the AccessibilityAT fix removes a registration, a validly signed program that is not Microsoft's and lives under Program Files (a real screen reader or magnifier) now keeps its file; only the registration goes. Unsigned programs, and programs outside Program Files, are still quarantined. New test windows/tests/Test-AtSignedPrograms.ps1.
 - Windows forensics report: browser history entries keep the page title that SQLite stores right after the URL, spaces included, so a file name or phrase that is only in the title (an upload page) shows up. New test windows/tests/Test-HistoryTitles.ps1.

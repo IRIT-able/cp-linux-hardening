@@ -43,6 +43,7 @@ try {
     $script:users = @([pscustomobject]@{ SamAccountName = 'v'; scriptPath = 'pull.cmd' }, [pscustomobject]@{ SamAccountName = 'u'; scriptPath = '\\fs1\logon\map.cmd' })
     $r = @(Get-ExtraOwnLogonScripts)
     if (-not @($r | Where-Object { $_.Remove -and $_.Script -eq 'pull.cmd' })) { throw 'logon scripts: a script gone from NETLOGON was not set for removal' }
+    if (-not @($r | Where-Object { $_.Gone -and $_.Script -eq 'pull.cmd' })) { throw 'logon scripts: a script gone from NETLOGON is not marked as gone, so the log would send the user to look for it' }
     if (@($r | Where-Object { $_.Remove -and $_.Script -like '\\*' })) { throw 'logon scripts: a UNC logon script was set for removal' }
     if (-not @(Get-ExtraCertMappedUsers)) { throw 'certificate mappings: not found' }
     foreach ($t in 'New starter, pwd Abc#2041', 'reset to Winter9876', 'login: Qx!77z') { if ($t -notmatch $AdPwRx) { throw "AD text password not matched: $t" } }

@@ -26,7 +26,7 @@ function Get-ExtraOwnLogonScripts {
         # Removed only when it is clear: the script downloads or runs encoded code, or most accounts share one script and
         # this one belongs to a single account. Anything else (no common script, or one shared by two people) is reported.
         if ($bad) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'downloads or runs encoded code' } }
-        elseif ($gone -and $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'its script is no longer in NETLOGON (removed or quarantined)' } }
+        elseif ($gone -and $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Gone = $true; Why = 'its script is no longer in NETLOGON (removed or quarantined)' } }
         elseif ($commonName -and $sp.ToLower() -ne $commonName -and $users -eq 1) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'not the logon script the other accounts share' } }
         elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
     }
@@ -471,7 +471,7 @@ $Extras = [ordered]@{
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
             foreach ($u in Get-ExtraCertMappedUsers) { Set-ADUser $u -Clear altSecurityIdentities; Ok "Certificate mapping removed from $($u.SamAccountName) ($($u.altSecurityIdentities -join ' | '))" }
             foreach ($x in Get-ExtraOwnLogonScripts) { if (-not $x.Remove) { Warn "Logon script $($x.Script) of $($x.User.SamAccountName) left in place ($($x.Why)): check it against the README"; continue }
-                Set-ADUser $x.User -Clear scriptPath; Ok "Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why)); the file in NETLOGON is left for you to check" }
+                Set-ADUser $x.User -Clear scriptPath; Ok ("Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why))" + $(if ($x.Gone) { '' } else { '; the file in NETLOGON is left for you to check' })) }
             foreach ($u in Get-ExtraRoastableUsers) {
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
             $rep = @(Get-ExtraReplicationAces)
