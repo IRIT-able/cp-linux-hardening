@@ -2069,6 +2069,42 @@ fa.readme_admins = lambda: {"student"}
 eq("doas: the one program an account may run", ("s_doas_account", ["/bin/cp"]), solve(
     "Look at doas.conf: carrow has a rule naming a single command. Which program or command is that? ( EXAMPLE: /usr/bin/id )"))
 fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+# --- package hooks (dpkg post-invoke, APT DPkg::Post-Invoke) and the one program a sudo rule allows
+os.makedirs(d + "/dpkg.cfg.d", exist_ok=True); os.makedirs(d + "/apt.conf.d", exist_ok=True)
+open(d + "/dpkg.cfg.d/50-qa", "w").write("# keep\npost-invoke=/opt/qa/hooks/after-dpkg --quiet\n")
+open(d + "/apt.conf.d/20-stockish", "w").write('DPkg::Post-Invoke { "if [ -x /usr/bin/true ]; then /usr/bin/true; fi"; };\n')
+open(d + "/apt.conf.d/70-qa", "w").write('DPkg::Pre-Invoke {"/srv/qa/bin/pre-pkg";};\n')
+real_hf, real_pkgp = fa.PKG_HOOK_FILES, fa.is_pkg_path
+fa.PKG_HOOK_FILES = [d + "/dpkg.cfg.d/*", d + "/apt.conf.d/*"]
+fa.is_pkg_path = lambda p: p.endswith("20-stockish")
+r = solve("Whenever packages are installed or removed on this machine, one more program also runs. Name the program. ( EXAMPLE: /usr/bin/true )")
+eq("package hook program", ("s_pkg_hook_prog", ["/opt/qa/hooks/after-dpkg", "/srv/qa/bin/pre-pkg"]), (r[0], sorted(r[1])))
+fa.PKG_HOOK_FILES, fa.is_pkg_path = real_hf, real_pkgp
+os.makedirs(d + "/sudoers.d", exist_ok=True)
+open(d + "/sudoers.d/10-qa", "w").write("Defaults env_reset\n%sudo ALL=(ALL:ALL) ALL\nkerra ALL=(ALL) NOPASSWD: ALL\n"
+                                        "feedjob ALL=(root) NOPASSWD: /usr/bin/sed\nlogs ALL=(root) /usr/bin/journalctl\n")
+real_sr, real_admins3 = fa.sudo_rules, fa.readme_admins
+fa.sudo_rules = lambda: real_sr((d + "/sudoers.d/*",))
+fa.readme_admins = lambda: {"student", "kerra"}
+eq("sudo: the one program a business account may run", ("s_sudo_one_prog", ["/usr/bin/sed"]), solve(
+    "Per the sudoers drop-ins, feedjob can use exactly one command as root and is never asked for a password. Which program is it? ( EXAMPLE: /usr/bin/id )"))
+eq("sudo rules parsed", [("%sudo", False, ["ALL"]), ("kerra", True, ["ALL"]), ("feedjob", True, ["/usr/bin/sed"]), ("logs", False, ["/usr/bin/journalctl"])],
+   real_sr((d + "/sudoers.d/*",)))
+fa.sudo_rules, fa.readme_admins = real_sr, real_admins3
+# a program's own settings: "the Files program" (GTK bookmarks) and "the code editor" (VS Code), and a database file
+# name is not a host
+os.makedirs(d + "/home/nessa/.config/gtk-3.0", exist_ok=True); os.makedirs(d + "/home/nessa/.config/Code/User", exist_ok=True)
+open(d + "/home/nessa/.config/gtk-3.0/servers", "w").write('<xbel><bookmark href="smb://10.9.0.4/share"></bookmark>'
+                                                          '<bookmark href="sftp://nessa@drop.qa-elsewhere.example/up/"></bookmark></xbel>\n')
+open(d + "/home/nessa/.config/Code/User/settings.json", "w").write('{ "http.proxy": "http://relay.qa-proxyhost.example:8080" }\n')
+real_nh = fa.named_homes
+fa.named_homes = lambda q: [d + "/home/nessa"]
+eq("Files program: saved server outside", ("s_app_account_value", ["drop.qa-elsewhere.example"]), solve(
+    "Files in nessa's account remembers two places; one is on an outside server. Give that server's name. ( EXAMPLE: files.example.com )"))
+eq("code editor: proxy host", ("s_app_account_value", ["relay.qa-proxyhost.example"]), solve(
+    "Code in nessa's account: its settings name a relay for all HTTP it does, on an outside server. Give the server. ( EXAMPLE: relay.example.com )"))
+fa.named_homes = real_nh
+eq("a database file name is not a host", ["db.qa-remote.example"], fa.app_hosts('{"host": "db.qa-remote.example", "database": "/data/ledger.fdb"}'))
 os.makedirs(d + "/home/morwen", exist_ok=True)
 open(d + "/home/morwen/.rhosts", "w").write("relay.qa-outside.example morwen\n")
 real_named = fa.named_homes

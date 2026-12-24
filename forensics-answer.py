@@ -5903,8 +5903,13 @@ def s_ldso_dir(q):
 APP_ALIASES = {"s3cmd": [".s3cfg"], "gnupg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"], "gpg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"],
                "pulseaudio": [".config/pulse/"], "pulse": [".config/pulse/"], "xsane": [".sane/xsane/"], "yt-dlp": ["yt-dlp"],
                "youtube-dl": ["youtube-dl"], "ncftp": [".ncftp/"], "lftp": [".lftp", "lftp/"], "msmtp": ["msmtp"],
-               "wget": [".wgetrc"], "curl": [".curlrc"], "npm": [".npmrc"], "pip": ["pip/pip.conf", ".pip/"], "git": [".gitconfig", ".config/git/"]}
-APP_RE = r"^\s*(?:the\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
+               "wget": [".wgetrc"], "curl": [".curlrc"], "npm": [".npmrc"], "pip": ["pip/pip.conf", ".pip/"], "git": [".gitconfig", ".config/git/"],
+               # GNOME Files (Nautilus) keeps its bookmarks and saved server connections in GTK's own files
+               "files": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"], "nautilus": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"],
+               # "the code editor": Visual Studio Code and its builds
+               "code": [".config/Code/User/", ".config/VSCodium/User/", ".config/Code - OSS/User/"],
+               "vscode": [".config/Code/User/"], "vscodium": [".config/VSCodium/User/"]}
+APP_RE = r"^\s*(?:the\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app|editor|browser|tool))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
 
 
 def app_files(app, home, cap=64 * 1024):
@@ -5930,10 +5935,12 @@ def app_files(app, home, cap=64 * 1024):
 
 def app_hosts(text):
     text = re.sub(r"%\([^)]*\)s\.?", "", text)  # s3cmd's %(bucket)s. prefix
+    text = re.sub(r'"[\w.-]+"\s*:', " ", text)  # a JSON key such as "http.proxy": is not a host
     hosts = []
     for h in HOST_RE.findall(text):
         hl = h.lower()
-        if IGNORE_HOSTS.search(hl) or re.search(r"\.(conf|cfg|ini|json|rc|txt|log|sh|py|so|db|kdbx|xml|desktop|list|pa)$", hl):
+        if IGNORE_HOSTS.search(hl) or re.search(r"\.(conf|cfg|ini|json|rc|txt|log|sh|py|so|db|kdbx|xml|desktop|list|pa|fdb|gdb|sqlite3?|mdb|accdb|"
+                                                 r"csv|xlsx?|ods|odt|docx?|pdf|zip|gz|tgz|bak|pem|crt|key|png|jpe?g)$", hl):
             continue
         hosts.append(hl)
     hosts += IPV4_RE.findall(text)
@@ -5967,7 +5974,8 @@ def s_app_account_value(q):
             sc += 2
         cands[v] = max(cands.get(v, -1), sc)
 
-    ql = q.lower()
+    # the program's own name ("the Files program") does not say what kind of value is asked for
+    ql = (q[:m.start()] + " " + q[m.end():]).lower()  # "<program> [program|client] in <user>'s account" itself
     for f, t in files:
         lines = t.splitlines()
         for i, l in enumerate(lines):
@@ -6130,6 +6138,76 @@ def s_munin_plugin_prog(q):
     return list(dict.fromkeys(out)), f"plugins not linked to munin's own: {odd[:5]}"
 
 
+# ---- package-manager hooks: dpkg post-invoke / pre-invoke and APT's DPkg::Pre-/Post-Invoke ------------------------------
+PKG_HOOK_FILES = ["/etc/dpkg/dpkg.cfg", "/etc/dpkg/dpkg.cfg.d/*", "/etc/apt/apt.conf", "/etc/apt/apt.conf.d/*"]
+
+
+def pkg_hook_cmds(files=None):
+    """(file, command) of every dpkg pre-/post-invoke and APT DPkg::Pre-/Post-Invoke (and Pre-Install-Pkgs) command."""
+    out = []
+    for f in sorted({x for g in (files or PKG_HOOK_FILES) for x in glob.glob(g)}):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.splitlines():
+            l = l.strip()
+            if l.startswith(("#", "//")):
+                continue
+            m = re.match(r"(?i)(?:pre|post)-invoke\s*=?\s*(.+)$", l)
+            if m:
+                out.append((f, m.group(1).strip()))
+                continue
+            for c in re.findall(r'(?i)DPkg::(?:Pre|Post)-(?:Invoke|Install-Pkgs)\s*\{?\s*((?:"[^"]*"\s*;?\s*)+)', l):
+                out += [(f, x) for x in re.findall(r'"([^"]*)"', c)]
+    return out
+
+
+def s_pkg_hook_prog(q):
+    """The program a package-manager hook runs on every install or removal, from a hook line that no package wrote first
+    (the stock hooks stay last): the absolute programs it names that are not the system's own."""
+    planted, stock = [], []
+    for f, c in pkg_hook_cmds():
+        progs = [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", c) if not STOCK_BIN_RE.match(v)
+                 and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))]
+        (stock if is_pkg_path(f) else planted).extend(progs)
+    vals = list(dict.fromkeys(planted or stock))
+    return vals, f"package hooks: {pkg_hook_cmds()[:4]}"
+
+
+# ---- sudoers: the one program a rule lets an account run -------------------------------------------------------------------
+def sudo_rules(files=("/etc/sudoers", "/etc/sudoers.d/*")):
+    """(who, nopass, commands) of every user rule in sudoers (aliases and Defaults left out)."""
+    out = []
+    for f in sorted({x for g in files for x in glob.glob(g)}):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.replace("\\\n", " ").splitlines():
+            l = l.split("#", 1)[0].strip()
+            m = re.match(r"([%\w.+-]+)\s+[^=\s]+\s*=\s*(?:\([^)]*\)\s*)?(.*)$", l)
+            if not m or m.group(1) in ("Defaults", "User_Alias", "Cmnd_Alias", "Host_Alias", "Runas_Alias") or l.startswith("Defaults"):
+                continue
+            rest = m.group(2); nopass = bool(re.search(r"\bNOPASSWD:", rest))
+            cmds = [c.strip() for c in re.sub(r"\b(NO)?(PASSWD|EXEC|SETENV|LOG_INPUT|LOG_OUTPUT):", "", rest).split(",") if c.strip()]
+            out.append((m.group(1), nopass, cmds))
+    return out
+
+
+def s_sudo_one_prog(q):
+    """"An account may run one program as root (without a password) through sudo": the program of the rule that names
+    one command, an account the README does not list as an administrator first, the account the question names first."""
+    want_np = bool(re.search(r"without (a |asking for a |any )?password|no password|nopasswd|"
+                             r"never (typing|giving|entering|being asked for|asked for) (a |any )?password", q, re.I))
+    admins = readme_admins() | {"root"}
+    who = {w.lower() for w in re.findall(r"[\w.-]+", q)}
+    rules = [r for r in sudo_rules() if len(r[2]) == 1 and r[2][0] != "ALL" and (r[1] or not want_np)]
+    named = [r for r in rules if r[0].lstrip("%").lower() in who]
+    rules = named or [r for r in rules if r[0].lstrip("%") not in admins] or rules
+    return list(dict.fromkeys(r[2][0].split()[0] for r in rules)), f"sudo rules with one command: {rules[:4]}"
+
+
 # ---- sudo's secure_path ------------------------------------------------------------------------------------------------------
 STOCK_PATH_DIRS = {"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/snap/bin"}
 
@@ -6156,6 +6234,8 @@ KINDS = [
     (r"\b(every|each)\b.{0,40}\bshell\b.{0,80}\b(sends?|passes|copies|forwards)\b.{0,60}\bcommand", s_shell_hook_host),
     (r"\bmunin(-node)?\b.{0,60}\bplugin\b.{0,160}\b(program|starts|runs)\b", s_munin_plugin_prog),
     (r"\bsudo\b.{0,80}\b(looks? for|searches)\b.{0,40}\bprograms?\b.{0,80}\b(folder|directory)\b", s_sudo_secure_path),
+    (r"\bpackages?\b.{0,40}\b(installed|removed|upgraded)\b.{0,120}\b(one more|another|extra|also)\b.{0,40}\b(program|command)\b.{0,20}\bruns?\b", s_pkg_hook_prog),
+    (r"(?=.*\bwhich (program|command)\b)(?!.*\bdoas\b).*\b(may|can|allowed to|able to)\b.{0,30}\b(run|start|use)\b.{0,20}\bone\b.{0,20}\b(program|command)\b.{0,20}\bas root\b", s_sudo_one_prog),
     (r"\baudit (log|daemon|trail)\b.{0,240}\b(hex|hexadecimal|proctitle|command line)|\bauditd\b.{0,240}\bcommand", s_audit_proctitle),
     (r"\bhistory\b.{0,300}\b(printer|print queue|queue)\b.{0,200}\b(host|server|address)\b", s_history_printer_host),
     (r"\bapt\b.{0,40}\bhistory\b.{0,240}\b(signature|unauthenticated|insecure)|\b(signature|unauthenticated)\b.{0,240}\bapt\b.{0,40}\bhistory\b", s_apt_hist),

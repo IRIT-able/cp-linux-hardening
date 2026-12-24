@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: new solvers for the program a package-manager hook runs on every install or removal (dpkg post-/pre-invoke, APT DPkg::Pre-/Post-Invoke) and for the one program a sudo rule lets an account run; a program's own settings now include GNOME Files bookmarks and VS Code settings; a data-file name (.fdb, .sqlite, .csv ...) or a JSON key is no longer taken as a host, and the program's name in the question no longer decides what kind of value is asked for.
 - Desktop (DESKTOP_LOCATION): GNOME location services off and locked in the system dconf database, unless the README needs them.
 - Firebird 3 (FIREBIRD_FIX, FIREBIRD_DB_DIRS): active weak firebird.conf values go back to safe ones (no Legacy_Auth in AuthServer, WireCrypt Enabled, UdfAccess and ExternalFileAccess None, Redirection false), DatabaseAccess is restricted to the database folders, security.db gets RemoteAccess = false in databases.conf, and firebird.conf loses group/other write. The server is restarted and both files put back if it does not come back.
 - Forensics: the munin plugin solver keeps only paths that can be run; a data or header file a plugin reads is no longer given as the program it starts.
