@@ -48,9 +48,9 @@ ini_get() {
     in_s { n = index($0, "="); kk = n ? substr($0, 1, n - 1) : $0; if (tolower(trim(kk)) == tolower(k)) v = n ? trim(substr($0, n + 1)) : "true" }
     END { print v }' "$1"
 }
-# ini_set_stream file section key value [sep] -> stdout. Replaces the key (active, or the first commented copy) in
+# ini_kv_set_stream file section key value [sep] -> stdout. Replaces the key (active, or the first commented copy) in
 # the section, adds it at the end of the section, or adds the section at the end of the file. sep defaults to "=".
-ini_set_stream() {
+ini_kv_set_stream() {
   awk -v s="$2" -v k="$3" -v v="$4" -v sep="${5:-=}" '
     function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
     function keyof(line,   n, kk) { kk = line; sub(/^[ \t]*[#;]?[ \t]*/, "", kk); n = index(kk, "="); if (n) kk = substr(kk, 1, n - 1); return tolower(trim(kk)) }

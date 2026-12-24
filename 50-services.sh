@@ -1132,6 +1132,10 @@ if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
       local b; b=$(mktemp) || return 1; cp -a "$IX" "$b"
       edit_file_with "$IX" influx_conf_stream "$IX" || { rm -f "$b"; return 1; }
       chmod go-w "$IX"
+      # Stopped, it is not restarted (try-restart): influxd's own config check judges the file instead.
+      if ! systemctl is-active --quiet influxdb 2>/dev/null && command -v influxd >/dev/null && ! influxd config -config "$IX" >/dev/null 2>&1; then
+        cp -a "$b" "$IX"; rm -f "$b"; echo "influxd config refuses the new settings - file put back"; return 1
+      fi
       systemctl try-restart influxdb 2>/dev/null || true; sleep 3
       if systemctl is-enabled influxdb >/dev/null 2>&1 && ! systemctl is-active --quiet influxdb; then
         cp -a "$b" "$IX"; rm -f "$b"; systemctl restart influxdb 2>/dev/null; echo "influxdb did not start with the new settings - file put back"; return 1

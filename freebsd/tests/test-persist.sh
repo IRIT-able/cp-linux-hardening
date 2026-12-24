@@ -57,15 +57,15 @@ quick
 EOF
 eq "ini_get" 1 "$(ini_get "$T/my.cnf" mysqld local-infile)"
 eq "ini_get absent" "" "$(ini_get "$T/my.cnf" client local-infile)"
-ini_set_stream "$T/my.cnf" mysqld local-infile 0 " = " >"$T/m1"
+ini_kv_set_stream "$T/my.cnf" mysqld local-infile 0 " = " >"$T/m1"
 eq "ini_set replace" 0 "$(ini_get "$T/m1" mysqld local-infile)"
-ini_set_stream "$T/m1" mysqld bind-address 127.0.0.1 " = " >"$T/m2"
+ini_kv_set_stream "$T/m1" mysqld bind-address 127.0.0.1 " = " >"$T/m2"
 eq "ini_set from comment" 127.0.0.1 "$(ini_get "$T/m2" mysqld bind-address)"
 eq "ini_set comment replaced in place" "bind-address = 127.0.0.1" "$(sed -n 5p "$T/m2")"
-ini_set_stream "$T/m2" mysqld skip-name-resolve 1 " = " >"$T/m3"
+ini_kv_set_stream "$T/m2" mysqld skip-name-resolve 1 " = " >"$T/m3"
 eq "ini_set add in section" 1 "$(ini_get "$T/m3" mysqld skip-name-resolve)"
 eq "ini_set add before blank" "skip-name-resolve = 1" "$(sed -n 8p "$T/m3")"
-ini_set_stream "$T/m3" 'Seat:*' allow-guest false >"$T/m4"
+ini_kv_set_stream "$T/m3" 'Seat:*' allow-guest false >"$T/m4"
 eq "ini_set new section" $'[Seat:*]\nallow-guest=false' "$(tail -2 "$T/m4")"
 eq "ini other sections kept" 3306 "$(ini_get "$T/m4" client port)"
 cat >"$T/lightdm.conf" <<'EOF'
@@ -75,8 +75,8 @@ cat >"$T/lightdm.conf" <<'EOF'
 allow-guest=true
 autologin-user=student
 EOF
-ini_set_stream "$T/lightdm.conf" 'Seat:*' allow-guest false >"$T/l1"
-ini_set_stream "$T/l1" 'Seat:*' greeter-hide-users true >"$T/l2"
+ini_kv_set_stream "$T/lightdm.conf" 'Seat:*' allow-guest false >"$T/l1"
+ini_kv_set_stream "$T/l1" 'Seat:*' greeter-hide-users true >"$T/l2"
 eq "lightdm guest" false "$(ini_get "$T/l2" 'Seat:*' allow-guest)"
 eq "lightdm hide" true "$(ini_get "$T/l2" 'Seat:*' greeter-hide-users)"
 eq "lightdm autologin kept" student "$(ini_get "$T/l2" 'Seat:*' autologin-user)"

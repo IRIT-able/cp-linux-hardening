@@ -59,7 +59,7 @@ if [[ -d $LD ]]; then
     cur=""; [[ -f $LDC ]] && cur=$(ini_get "$LDC" 'Seat:*' "$k")
     if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
     if [[ ${DM_HARDEN,,} == no ]]; then report "LightDM $k is ${cur:-unset}${bad:+ (also set in ${bad[*]})} - DM_HARDEN=no"; continue; fi
-    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
+    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_kv_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
     fix "LightDM: $k=$want in [Seat:*] of $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset}; applies at the next greeter)" lset "$LDC" "${bad[@]}"
   done
 else
@@ -355,7 +355,7 @@ if [[ -f $SC ]] && reviewed samba_server samba; then
   done < <(smb_sections)
   smb_apply() {
     local e t; t=$(mktemp) || return 1; cp -p "$SC" "$t"
-    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
+    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_kv_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; left unchanged"; rm -f "$t"; return 1; fi
     backup_file "$SC"; cat "$t" >"$SC"; rm -f "$t"
     svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "$SC"; svc_restart_ok samba_server restart; return 1; }
@@ -392,7 +392,7 @@ if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
     for e in "$@"; do
       IFS='|' read -r f k v <<<"$e"
       if [[ $v == DROP ]]; then edit_with "$f" awk -v k="$k" '{t = $0; gsub(/[ \t]/, "", t)} t == k || index(t, k "=") == 1 {print "# disabled by cp scripts: " $0; next} {print}' "$f" || return 1
-      else edit_with "$f" ini_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
+      else edit_with "$f" ini_kv_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
       touched+=("$f")
     done
     if svc_restart_ok mysql-server restart; then return 0; fi
@@ -488,6 +488,10 @@ if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
     edit_with "$IX" influx_conf_stream "$IX" || return 1
     chmod go-w "$IX"
     [[ $ix_user == root ]] && id influxd >/dev/null 2>&1 && { rc_set influxd_user influxd || return 1; }
+    # Stopped, it is not restarted: influxd's own config check judges the file instead.
+    if ! svc_running influxd && command -v influxd >/dev/null && ! influxd config -config "$IX" >/dev/null 2>&1; then
+      echo "influxd config refuses the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root; return 1
+    fi
     if svc_restart_ok influxd restart; then return 0; fi
     echo "influxd did not come back with the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root
     svc_restart_ok influxd restart; return 1
