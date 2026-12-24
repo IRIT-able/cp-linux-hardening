@@ -58,6 +58,10 @@ NFS_EXPORTS=(/srv/loomdata/)
 eq "exports: only the README folder stays" \
   '/srv/loomdata -ro -mapall=nobody -network 192.0.2.0/25|# disabled by cp scripts (a folder the README does not export): /srv/pub -ro' \
   "$(exports_stream "$T/exports" | grep -v 'root rights' | grep -v '^# NFS' | paste -sd'|' -)"
+NFS_EXPORTS=(/srv/shared /usr/home)
+eq "exports: a README share with -maproot=root stays, as -maproot=nobody" 1 "$(exports_stream "$T/exports" | grep -cx '/srv/shared -maproot=nobody')"
+eq "exports: -maproot=0 on a README share becomes -maproot=nobody" 1 "$(exports_stream "$T/exports" | grep -cx '/usr/home -alldirs -maproot=nobody 198.51.100.4')"
+eq "exports: no README share is commented out" 0 "$(exports_stream "$T/exports" | grep -cE '^# disabled.*(/srv/shared|/usr/home)')"
 NFS_EXPORTS=(); NFS_MAPROOT_KEEP=yes
 eq "exports: NFS_MAPROOT_KEEP keeps the root line" 1 "$(exports_stream "$T/exports" | grep -c '^/srv/shared -maproot=root$')"
 NFS_MAPROOT_KEEP=no

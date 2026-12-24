@@ -40,8 +40,9 @@ ftpchroot_stream() {
 }
 
 # /etc/exports (exports(5)): a line with -maproot=root (or 0) gives every client's root full root rights on the
-# export, so it is commented out unless NFS_MAPROOT_KEEP="yes"; with NFS_EXPORTS (the README's folders) given, a line
-# for any other folder is commented out too. Lines with "-maproot=nobody", "-mapall=" or no -maproot stay. Arg: file.
+# export: for a folder the README exports (NFS_EXPORTS) it becomes -maproot=nobody and the share stays; any other such
+# line is commented out, unless NFS_MAPROOT_KEEP="yes". With NFS_EXPORTS given, a line for any other folder is
+# commented out too. Lines with "-maproot=nobody", "-mapall=" or no -maproot stay. Arg: file.
 exports_stream() {
   awk -v keep="${NFS_EXPORTS[*]:-}" -v maproot="${NFS_MAPROOT_KEEP:-no}" '
     BEGIN { nk = split(keep, K, " "); for (i = 1; i <= nk; i++) { k = K[i]; sub(/\/+$/, "", k); KP[k] = 1 } }
@@ -53,6 +54,8 @@ exports_stream() {
         if ($i !~ /^\//) inpaths = 0
         if (inpaths && nk) { p = $i; sub(/\/+$/, "", p); if (!(p in KP)) other = 1 }
       }
+      if (root && nk && !other) {   # a README share: kept, without root rights for root on the client
+        l = $0; gsub(/-(maproot|r)=(root|0)(:[^ \t]*)?/, "-maproot=nobody", l); print l; next }
       if (root) { print "# disabled by cp scripts (root on the client keeps root rights): " $0; next }
       if (other) { print "# disabled by cp scripts (a folder the README does not export): " $0; next }
       print
