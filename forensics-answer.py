@@ -6873,20 +6873,22 @@ def ev_render(b):
 
 # ---- reading files
 def ev_raw(path, cap=4_000_000):
-    """Bytes of a file, decompressed when it is .gz .bz2 .xz or .zst (rotated logs)."""
+    """Bytes of a file, decompressed when it is .gz .bz2 .xz or .zst (rotated logs), or compressed without the
+    extension (by its first bytes). A damaged compressed file gives its raw bytes instead of an error."""
     import lzma
-    if path.endswith(".gz"):
-        with gzip.open(path, "rb") as f:
-            return f.read(cap)
-    if path.endswith(".bz2"):
-        with bz2.open(path, "rb") as f:
-            return f.read(cap)
-    if path.endswith(".xz"):
-        with lzma.open(path, "rb") as f:
-            return f.read(cap)
+    import zlib
+    bad = (OSError, EOFError, lzma.LZMAError, zlib.error, ValueError)
+    for ext, opener in ((".gz", gzip.open), (".bz2", bz2.open), (".xz", lzma.open)):
+        if path.endswith(ext):
+            try:
+                with opener(path, "rb") as f:
+                    return f.read(cap)
+            except bad:
+                break
     if path.endswith(".zst"):
         r = subprocess.run(["zstdcat", "-q", path], capture_output=True, timeout=30)
-        return r.stdout[:cap]
+        if r.returncode == 0:
+            return r.stdout[:cap]
     with open(path, "rb") as f:
         raw = f.read(cap)
     # A compressed file without the extension (a GnuCash book is gzip-compressed XML): by its first bytes.
@@ -6895,7 +6897,7 @@ def ev_raw(path, cap=4_000_000):
             try:
                 with opener(path, "rb") as f:
                     return f.read(cap)
-            except (OSError, EOFError, lzma.LZMAError):
+            except bad:
                 break
     return raw
 

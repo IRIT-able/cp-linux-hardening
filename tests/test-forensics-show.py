@@ -414,6 +414,14 @@ out = "\n".join(map(str, fa.ev_render(fa.ev_file("file in the home of tobiah", b
 check("gzip file without .gz: decompressed text shown", "Gorse Lane Supplies" in out and "-418.20" in out and "not text" not in out, out)
 check("... with zcat in the hint", f"zcat {book}" in fa.ev_see(book) or "zcat" in fa.ev_see(book), fa.ev_see(book))
 
+# a damaged compressed file (bad deflate data after a gzip header): raw bytes, no error
+for nm in ("broken.bin", "broken.log.gz"):
+    bp = w(f"{d}/home/tobiah/{nm}", b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + b"\xff" * 64)
+    try:
+        r = fa.ev_raw(bp)
+        check(f"damaged gzip {nm}: raw bytes, no error", r.startswith(b"\x1f\x8b"))
+    except Exception as e:
+        check(f"damaged gzip {nm}: raw bytes, no error", False, f"{type(e).__name__}: {e}")
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
