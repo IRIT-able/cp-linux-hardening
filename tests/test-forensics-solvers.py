@@ -1385,7 +1385,7 @@ os.makedirs(T5 + "/home/morwen/Mail", exist_ok=True)
 open(T5 + "/home/morwen/Mail/invoice-overdue.eml", "w").write(
     "Received: from mx.example.net (mx.example.net [192.0.2.20])\n\tby inbox.example.org; Mon, 1 Feb 2027 09:00:03 +0000\n"
     "Received: from laptop (unknown [198.51.100.144])\n\tby mx.example.net; Mon, 1 Feb 2027 09:00:01 +0000\n"
-    "From: \"Pottery Treasurer\" <treasurer@kilnworks.example>\nSubject: Overdue invoice\n\nPay today.\n")
+    "From: \"Club Treasurer\" <treasurer@kilnworks.example>\nSubject: Overdue invoice\n\nPay today.\n")
 fa.named_homes = lambda q: ["/home/morwen"]
 eq("oldest Received header IP", ("s_received_oldest", ["198.51.100.144"]), solve(
     "A message in morwen's mail folder pretends to be from the treasurer. Its first Received header (the bottom one) gives the sender's IP address. Which?"))
@@ -1428,8 +1428,8 @@ eq("menu entry sends a copy", ("s_desktop_entry_host", ["up.glaze-thief.example"
 os.makedirs(T5 + "/home/morwen/.config/libreoffice/4/user", exist_ok=True)
 open(T5 + "/home/morwen/.config/libreoffice/4/user/registrymodifications.xcu", "w").write(
     '<oor:items>\n<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo[\'PickList\']/ItemList"><node oor:name="file:///srv/glazes/book.ods" oor:op="replace"/></item>\n'
-    '<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo[\'PickList\']/ItemList"><node oor:name="sftp://kilns.rival-pottery.example/in/prices.ods" oor:op="replace"/></item>\n</oor:items>\n')
-eq("LibreOffice recent network host", ("s_lo_recent_host", ["kilns.rival-pottery.example"]), solve(
+    '<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo[\'PickList\']/ItemList"><node oor:name="sftp://kilns.rival-shop.example/in/prices.ods" oor:op="replace"/></item>\n</oor:items>\n')
+eq("LibreOffice recent network host", ("s_lo_recent_host", ["kilns.rival-shop.example"]), solve(
     "morwen's LibreOffice recent documents list shows a spreadsheet opened from a server outside the works. Which host?"))
 os.makedirs(T5 + "/etc/xrdp", exist_ok=True)
 os.makedirs(T5 + "/opt/kilnmon", exist_ok=True); open(T5 + "/opt/kilnmon/screen-tap", "w").write("#!/bin/sh\n")
@@ -1481,7 +1481,7 @@ import gzip as _gz
 os.makedirs(d + "/tp/log", exist_ok=True); os.makedirs(d + "/tp/etc", exist_ok=True)
 with _gz.open(d + "/tp/log/tinyproxy.log.2.gz", "wt") as g:
     g.write("CONNECT   Mar 03 08:00:01.100 [77]: Connect (file descriptor 5): 172.20.4.11\n"
-            "CONNECT   Mar 03 08:00:01.104 [77]: Request (file descriptor 5): CONNECT news.quarry.example:443 HTTP/1.1\n"
+            "CONNECT   Mar 03 08:00:01.104 [77]: Request (file descriptor 5): CONNECT news.site.example:443 HTTP/1.1\n"
             "CONNECT   Mar 03 22:15:40.900 [77]: Connect (file descriptor 8): 172.20.4.63\n"
             "CONNECT   Mar 03 22:15:40.903 [77]: Request (file descriptor 8): CONNECT relay.kilnpost.example:587 HTTP/1.1\n")
 open(d + "/tp/etc/tinyproxy.conf", "w").write("Port 8888\n#Upstream http old.example:3128\nUpstream http hop.slatecove.example:8080\n")
@@ -1554,7 +1554,7 @@ fa.browser_dbs = lambda h: ["/h/morvah/.mozilla/firefox/x.default/places.sqlite"
 fa.history_urls = lambda db: ["https://www.kilnworks.example/orders", "https://www.kiln-works.example/pay?o=7",
                               "https://forecast.met.example/today"]
 eq("look-alike host", ("s_lookalike_host", ["www.kiln-works.example"]), solve(
-    "morvah's browser history shows a fake shop page copied from the pottery's own site. Which host was the look-alike? ( EXAMPLE: www.example.org )"))
+    "morvah's browser history shows a fake shop page copied from the shop's own site. Which host was the look-alike? ( EXAMPLE: www.example.org )"))
 fa.named_homes, fa.browser_dbs, fa.history_urls = real_named, real_dbs, real_urls
 
 # --- scp target in a FreeBSD sh history; a labelled phrase; a rotated note's code with an example shape
