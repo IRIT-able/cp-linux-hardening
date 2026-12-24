@@ -142,6 +142,28 @@ else
   [[ ${SSH_EXTRA:-yes} == [Nn][Oo] ]] || { fix "comment out AuthorizedKeysCommand $akc_prog (from no package)" akc_fix && is_apply && RELOAD=1; }
 fi
 
+# AcceptEnv: names a client may set in the session. Library and interpreter variables (LD_PRELOAD, PYTHONPATH,
+# BASH_ENV, ...) run the client's own code in a login limited to one command; they are taken out (lib/common.sh).
+section "AcceptEnv"
+ae_bad=""; ae_files=()
+for f in "$CFG" "$(dirname "$CFG")"/sshd_config.d/*.conf; do
+  [[ -f $f ]] || continue
+  b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+  [[ -n $b ]] && { ae_bad+="$f: $b; "; ae_files+=("$f"); }
+done
+ae_fix() {
+  local f t b
+  for f in "${ae_files[@]}"; do
+    b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+    backup_file "$f"; t=$(mktemp) || return 1
+    ssh_acceptenv_stream "$f" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done
+  if ! "$SSHD" -t -f "$CFG"; then echo "sshd -t failed after the AcceptEnv edit; restoring"; cp -a "$CP_BACKUP$(dirname "$CFG")/." "$(dirname "$CFG")/"; return 1; fi
+}
+if [[ -z $ae_bad ]]; then ok "AcceptEnv passes no library or interpreter variables"
+elif [[ ${SSH_EXTRA,,} == no ]]; then report "AcceptEnv lets clients set: $ae_bad"
+else fix "take library/interpreter variables out of AcceptEnv ($ae_bad)" ae_fix && is_apply && RELOAD=1; fi
+
 section "Other values in effect (report only)"
 for k in passwordauthentication kbdinteractiveauthentication pubkeyauthentication usepam port listenaddress allowusers denyusers allowgroups authorizedkeysfile; do
   v=$(effective "$k"); [[ -n $v ]] && info "$k $v"

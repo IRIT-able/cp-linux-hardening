@@ -80,9 +80,8 @@ case ${SSH_ROOT_LOGIN:-no} in no|prohibit-password|without-password) ;; *) repor
 want PermitRootLogin "${SSH_ROOT_LOGIN:-no}" "answer keys"
 want PermitEmptyPasswords no "OpenSSH default; not in the keys, untested for score"
 if [[ ${SSH_EXTRA,,} != no ]]; then
-  # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
-  # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
-  want PermitUserEnvironment no "CIS; scored on a practice image"
+  # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too.
+  want PermitUserEnvironment no "CIS: users' own ~/.ssh/environment could set LD_PRELOAD for sshd's child"
   want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
@@ -158,6 +157,28 @@ else
   if [[ ${SSH_EXTRA,,} == no ]]; then :
   else fix "comment out AuthorizedKeysCommand ${akc_prog:-$akc} (from no package)" akc_fix && is_apply && RELOAD=1; fi
 fi
+
+# AcceptEnv: names a client may set in the session. Library and interpreter variables (LD_PRELOAD, PYTHONPATH,
+# BASH_ENV, ...) run the client's own code in a login limited to one command; they are taken out (lib/common.sh).
+section "AcceptEnv"
+ae_bad=""; ae_files=()
+for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
+  [[ -f $f ]] || continue
+  b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+  [[ -n $b ]] && { ae_bad+="$f: $b; "; ae_files+=("$f"); }
+done
+ae_fix() {
+  local f t b
+  for f in "${ae_files[@]}"; do
+    b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+    backup_file "$f"; t=$(mktemp) || return 1
+    ssh_acceptenv_stream "$f" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done
+  if ! sshd -t; then echo "sshd -t failed after the AcceptEnv edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
+}
+if [[ -z $ae_bad ]]; then ok "AcceptEnv passes no library or interpreter variables"
+elif [[ ${SSH_EXTRA,,} == no ]]; then report "AcceptEnv lets clients set: $ae_bad"
+else fix "take library/interpreter variables out of AcceptEnv ($ae_bad)" ae_fix && is_apply && RELOAD=1; fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"

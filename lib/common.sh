@@ -2348,6 +2348,36 @@ ssh_set_in() { # file key value -> stdout
     END { if (!done) print k " " v }' "$1"
 }
 
+# sshd AcceptEnv: variables a client may send into the login session. Names a program loads code or settings from
+# (the dynamic linker's LD_*, PYTHON*, PERL5*, RUBY*, NODE_*, BASH_ENV, ENV, IFS, PATH, ...) let a user who may
+# only run one forced command run anything; a wildcard that matches one of them counts too. Those names are
+# taken out of every AcceptEnv line; a line left with no names is commented out. LANG, LC_* and the like stay.
+ssh_acceptenv_bad() { # names... -> the dangerous ones, space separated
+  awk -v names="$*" '
+    function g2re(t,  r, i, c) { r = "^"; for (i = 1; i <= length(t); i++) { c = substr(t, i, 1)
+        if (c == "*") r = r ".*"; else if (c == "?") r = r "."; else if (c ~ /[A-Za-z0-9_]/) r = r c; else r = r "\\" c }
+      return r "$" }
+    BEGIN { ns = split("LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH PYTHONSTARTUP PYTHONHOME PERL5LIB PERL5OPT PERLLIB RUBYOPT RUBYLIB NODE_OPTIONS NODE_PATH BASH_ENV ENV SHELLOPTS BASHOPTS PS4 PROMPT_COMMAND IFS PATH GCONV_PATH JAVA_TOOL_OPTIONS _JAVA_OPTIONS", s, " ")
+      n = split(names, a, /[ \t]+/); out = ""
+      for (i = 1; i <= n; i++) { t = a[i]; gsub(/"/, "", t); if (t == "") continue; bad = 0
+        if (toupper(t) ~ /^(LD_|PYTHON|PERL5|PERLLIB|RUBY|NODE_|JAVA_TOOL|_JAVA)/) bad = 1
+        else { re = g2re(t); for (j = 1; j <= ns; j++) if (s[j] ~ re) { bad = 1; break } }
+        if (bad) out = out (out == "" ? "" : " ") t }
+      print out }'
+}
+ssh_acceptenv_stream() { # sshd_config file -> stdout without the dangerous AcceptEnv names
+  awk -v bad=" $2 " '
+    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t=].*/, "", k) }
+    tolower(k) != "acceptenv" { print; next }
+    { rest = substr(t, length(k) + 1); sub(/^[ \t]*=?[ \t]*/, "", rest); n = split(rest, a, /[ \t]+/); keep = ""; drop = ""
+      for (i = 1; i <= n; i++) { x = a[i]; gsub(/"/, "", x); if (x == "") continue
+        if (index(bad, " " x " ")) drop = drop " " x; else keep = keep " " x }
+      if (drop == "") { print; next }
+      if (keep == "") { print "# disabled by cp scripts: " $0; next }
+      print "# cp scripts took" drop " out of: " $0
+      print "AcceptEnv" keep }' "$1"
+}
+
 # cron_install <cron file> <new content file>
 # User crontabs go through crontab(1): cron only rereads the spool when it is told to, so writing the file
 # directly leaves the old job running (the Debian netcat backdoor kept respawning for this reason).
