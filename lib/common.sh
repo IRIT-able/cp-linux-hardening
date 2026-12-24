@@ -1369,54 +1369,123 @@ tinc_name() {
   if [[ $n == '$HOST' ]]; then n=$(hostname); n=${n:0:31}; n=${n//[^A-Za-z0-9]/_}; elif [[ $n == '$'* ]]; then n=""; fi
   printf '%s' "$n"
 }
-# dnsdist_conf_stream FILE KEEPSPOOF: dnsdist.conf (Lua, "--" comments) with these lines commented out:
+# dnsdist_conf_stream FILE KEEPSPOOF WHAT OFFLOGGERS: dnsdist.conf (Lua, "--" comments; a statement may go over several
+# lines) with these statements commented out:
 # - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
-# - setACL/addACL that let in every address (0.0.0.0/0, ::/0);
-# - TeeAction (a copy of every question to another server), and RemoteLogAction/DnstapLogAction/remote loggers that
-#   send to an address outside the private networks;
-# - SpoofAction/SpoofCNAMEAction/SpoofRawAction (dnsdist answering a name with an address of its own) unless KEEPSPOOF
-#   is yes (DNSDIST_KEEP_SPOOF, when the README wants local answers).
+# - setACL/addACL that let in every address (0.0.0.0/0, ::/0, a half of all with /1); the other networks of the
+#   statement stay. Without setACL dnsdist answers this machine and the private networks;
+# - TeeAction (a copy of every question to another server) and remote loggers that send to an address outside the
+#   private networks, with the actions that use such a logger;
+# - SpoofAction to an outside address and SpoofCNAME/Raw/SVCAction (dnsdist answering a name itself) unless KEEPSPOOF is
+#   yes (DNSDIST_KEEP_SPOOF, when the README wants local answers). 0.0.0.0, :: and 127.x block a name and stay.
+# WHAT: "" the new file; "open" the same for the first two only; "report" a line for each statement that stays and
+# should be looked at; "loggers" the names of the loggers turned off (OFFLOGGERS of the other files); "include" the
+# folders of includeDirectory.
 dnsdist_conf_stream() {
-  awk -v keepspoof="${2,,}" '
-    function lo(a) { return a ~ /^["\047]?(\[?::1\]?|127\.|localhost)/ }
-    function priv(a) { return a ~ /^["\047]?(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|\[?::1\]?|localhost|fd)/ }
-    function arg1(l, f,  t) { t = l; sub("^.*" f "[ \t]*\\([ \t]*", "", t); sub(/[,)].*/, "", t); return t }
-    {
-      l = $0
-      if (l ~ /^[ \t]*--/) { print; next }
-      why = ""
-      if (l ~ /controlSocket[ \t]*\(/ && !lo(arg1(l, "controlSocket"))) why = "console reachable from other machines"
-      else if (l ~ /(^|[^A-Za-z])webserver[ \t]*\(/ && !lo(arg1(l, "webserver"))) why = "web server reachable from other machines"
-      else if (l ~ /(set|add)ACL[ \t]*\(/ && l ~ /0\.0\.0\.0\/0|::\/0/) why = "lets in every address"
-      else if (l ~ /TeeAction[ \t]*\(/) why = "sends a copy of every question to another server"
-      else if (l ~ /(RemoteLogAction|DnstapLogAction|newRemoteLogger|newFrameStreamTcpLogger|newFrameStreamUnixLogger)[ \t]*\(/ && match(l, /["\047][0-9a-fA-F.:\[\]]+["\047]/) && !priv(substr(l, RSTART, RLENGTH))) why = "sends questions to an outside server"
-      else if (l ~ /Spoof(CNAME|Raw|SVC)?Action[ \t]*\(/ && keepspoof != "yes") why = "answers a name with an address of its own"
-      if (why != "") print "-- disabled by cp scripts (" why "): " l; else print l
+  awk -v keepspoof="${2,,}" -v what="${3:-}" -v off=" ${4:-} " '
+    function lo(a) { return a ~ /^(\[?::1\]?(:[0-9]+)?$|127\.|localhost)/ }
+    function priv(a) { return lo(a) || a ~ /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|\[?f[cd][0-9a-fA-F][0-9a-fA-F]:|\[?fe80:)/ }
+    # The code of a line: comments out; D is the depth of open brackets after it, INC an open --[[ comment.
+    function code(l,   i, c, q, o) { o = ""; q = ""
+      for (i = 1; i <= length(l); i++) { c = substr(l, i, 1)
+        if (INC) { if (substr(l, i, 2) == "]]") { INC = 0; i++ }; continue }
+        if (q != "") { o = o c; if (c == "\\") { i++; o = o substr(l, i, 1) } else if (c == q) q = ""; continue }
+        if (substr(l, i, 4) == "--[[") { INC = 1; i += 3; continue }
+        if (substr(l, i, 2) == "--") break
+        if (c == "\"" || c == "\047") q = c; else if (c ~ /[({]/) D++; else if (c ~ /[)}]/) D--
+        o = o c }
+      return o }
+    # The number of calls that stand side by side in a statement (setKey only serves the console).
+    function calls(t,   i, c, d, n) { gsub(/"[^"]*"|\047[^\047]*\047/, "", t); gsub(/setKey[ \t]*\([^)]*\)/, "", t); d = n = 0
+      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c == "(") d++; else if (c == ")" && --d == 0) n++ }
+      return n }
+    function args(t, f,   i, c, d, r) { if (!match(t, f "[ \t]*\\(")) return ""; t = substr(t, RSTART + RLENGTH); d = 1; r = ""
+      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c ~ /[({]/) d++; else if (c ~ /[)}]/ && --d == 0) break; r = r c }
+      return r }
+    # The first argument as a text: a string, or a variable set to a string before; UNKNOWN when it is neither.
+    function first(a) { sub(/^[ \t]+/, "", a); UNKNOWN = 0
+      if (a ~ /^"[^"]*"[ \t]*(,|$)/ || a ~ /^\047[^\047]*\047[ \t]*(,|$)/) { a = substr(a, 2); sub(/["\047].*/, "", a); return a }
+      sub(/[ \t]*,.*/, "", a); sub(/[ \t]+$/, "", a); if (a in VAL) return VAL[a]; UNKNOWN = 1; return "" }
+    function strings(a, S,   n) { n = 0; while (match(a, /"[^"]*"|\047[^\047]*\047/)) { S[++n] = substr(a, RSTART + 1, RLENGTH - 2); a = substr(a, RSTART + RLENGTH) } return n }
+    function name(t) { sub(/^[ \t]*(local[ \t]+)?/, "", t); if (t !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[^=]/) return ""; sub(/[ \t]*=.*/, "", t); return t }
+    function usesoff(t,   n, i, w) { n = split(off, w, /[ \t]+/); for (i = 1; i <= n; i++) if (w[i] != "" && t ~ ("(^|[^A-Za-z0-9_])" w[i] "([^A-Za-z0-9_]|$)")) return 1; return 0 }
+    function judge(t,   a, n, i, S, x, out) {
+      why = look = repl = ""
+      if ((x = name(t)) != "") { a = t; sub(/^[^=]*=[ \t]*/, "", a); a = first(a); if (!UNKNOWN) VAL[x] = a }
+      if (t ~ /controlSocket[ \t]*\(/) { a = first(args(t, "controlSocket")); if (UNKNOWN) look = "the address of the console cannot be read here"; else if (!lo(a)) why = "console reachable from other machines" }
+      else if (t ~ /(^|[^A-Za-z])webserver[ \t]*\(/) { a = first(args(t, "webserver")); if (UNKNOWN) look = "the address of the web server cannot be read here"; else if (!lo(a)) why = "web server reachable from other machines" }
+      else if (t ~ /(set|add)ACL(FromFile)?[ \t]*\(/) { a = args(t, "(set|add)ACL(FromFile)?"); n = strings(a, S)
+        x = first(a); if (!UNKNOWN && n == 0) { n = 1; S[1] = x }
+        if (n == 0 || t ~ /ACLFromFile/) look = "the networks of this ACL cannot be read here"
+        out = ""; for (i = 1; i <= n; i++) if (S[i] ~ /^[0-9A-Fa-f:.]+\/[01]$/) why = "lets in every address"; else out = out (out == "" ? "" : ", ") "\"" S[i] "\""
+        if (why != "" && out != "") repl = "setACL({" out "})" }
+      if (what != "open" && why == "" && look == "") {
+        if (t ~ /TeeAction[ \t]*\(/) { a = first(args(t, "TeeAction")); if (UNKNOWN || (priv(a) && !lo(a))) look = "a copy of the questions goes to another server"; else if (!lo(a)) why = "sends a copy of every question to another server" }
+        else if (t ~ /(newRemoteLogger|newFrameStreamTcpLogger)[ \t]*\(/) { a = first(args(t, "(newRemoteLogger|newFrameStreamTcpLogger)"))
+          if (UNKNOWN) look = "the address of this logger cannot be read here"; else if (!priv(a)) { why = "sends questions to an outside server"; if ((x = name(t)) != "") { off = off x " "; if (what == "loggers") print x } } }
+        else if (t ~ /(RemoteLog|DnstapLog)[A-Za-z]*Action[ \t]*\(/ && usesoff(t)) why = "sends questions to an outside server"
+        else if (keepspoof != "yes" && t ~ /Spoof(CNAME|Raw|SVC)Action[ \t]*\(/) why = "answers a name with an address of its own"
+        else if (keepspoof != "yes" && t ~ /SpoofAction[ \t]*\(/) { a = args(t, "SpoofAction"); n = strings(a, S); x = first(a); if (n == 0 && !UNKNOWN) { n = 1; S[1] = x }
+          if (n == 0) look = "the address of this answer cannot be read here"
+          for (i = 1; i <= n; i++) if (S[i] !~ /^(0\.0\.0\.0|::)$/ && !lo(S[i])) { if (priv(S[i])) look = "answers a name with an address of its own (DNSDIST_KEEP_SPOOF=yes when the README wants it)"; else why = "answers a name with an address of its own" }
+          if (why != "") look = "" }
+      }
+      if (t ~ /(^|[^A-Za-z_])(dofile|loadfile|require)[ \t]*\(?/) look = "reads another file that is not checked"
+      if (why != "" && calls(t) > 1) { look = why ", on a line with other statements"; why = repl = "" }
+    }
+    { L[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i = j + 1) {
+        D = 0; t = ""
+        for (j = i; j <= NR; j++) { t = t " " code(L[j]); if (D <= 0 && !INC) break }
+        if (j > NR) j = NR
+        judge(t)
+        if (what == "include") { if (t ~ /includeDirectory[ \t]*\(/) { a = first(args(t, "includeDirectory")); if (!UNKNOWN) print a } }
+        else if (what == "report") { if (look != "") { gsub(/[ \t]+/, " ", t); print look ":" t } }
+        else if (what != "loggers") {
+          for (n = i; n <= j; n++) print (why == "" || L[n] ~ /^[ \t]*(--.*)?$/) ? L[n] : (repl != "" ? "-- cp scripts: was " : "-- disabled by cp scripts (" why "): ") L[n]
+          if (repl != "") print repl }
+      }
     }' "$1" </dev/null
 }
 
-# dnsdist_harden CONF: dnsdist_conf_stream on CONF; dnsdist --check-config must accept the result; dnsdist is
-# restarted when it ran, and the file put back if it does not come back.
+# dnsdist_harden CONF: dnsdist_conf_stream on CONF and the *.conf files of its includeDirectory folders; dnsdist
+# --check-config must accept the result (else only the console, web server and ACL are closed, and the run says what is
+# left); dnsdist is restarted when it ran, and the files put back if it does not come back.
 dnsdist_harden() {
-  local c=$1 new d
+  local c=$1 d f l left=0 files=() chg=() ks=${DNSDIST_KEEP_SPOOF:-no} dis=""
   [[ -f $c ]] || return 0
-  new=$(mktemp) || return 1
-  dnsdist_conf_stream "$c" "${DNSDIST_KEEP_SPOOF:-no}" >"$new"
-  if cmp -s "$new" "$c"; then rm -f "$new"; ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
-  diff "$new" "$c" | grep '^<' | while IFS= read -r d; do report "dnsdist: $c: ${d#< }"; done
-  if command -v dnsdist >/dev/null 2>&1 && ! dnsdist --check-config -C "$new" >/dev/null 2>&1; then
-    report "dnsdist: the edited $c does not pass dnsdist --check-config - left as it is"; rm -f "$new"; return 0
-  fi
+  files=("$c"); while IFS= read -r d; do for f in "$d"/*.conf; do [[ -f $f ]] && files+=("$f"); done; done < <(dnsdist_conf_stream "$c" "$ks" include)
+  for f in "${files[@]}"; do dis+=" $(dnsdist_conf_stream "$f" "$ks" loggers | tr '\n' ' ')"; done
+  for f in "${files[@]}"; do
+    cmp -s <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" || chg+=("$f")
+    while IFS= read -r l; do left=1; report "dnsdist: $f: $l"; done < <(dnsdist_conf_stream "$f" "$ks" report "$dis")
+  done
+  if (( ${#chg[@]} == 0 )); then (( left )) || ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
+  for f in "${chg[@]}"; do diff <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" | grep '^<' | while IFS= read -r d; do report "dnsdist: $f: ${d#< }"; done; done
+  dnsdist_check() { ! command -v dnsdist >/dev/null 2>&1 || dnsdist --check-config -C "$c" >/dev/null 2>&1; }
+  dnsdist_write() { local f; for f in "${chg[@]}"; do edit_file_with "$f" dnsdist_conf_stream "$f" "$ks" "$1" "$dis" || return 1; done; }
+  dd_left=0
   dnsdist_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    backup_file "$c"; put_back "$new" "$c" || { rm -f "$b"; return 1; }
-    if systemctl is-active --quiet dnsdist 2>/dev/null; then
-      systemctl restart dnsdist 2>/dev/null; sleep 2
-      if ! systemctl is-active --quiet dnsdist; then cp -p "$b" "$c"; systemctl restart dnsdist 2>/dev/null; rm -f "$b"; echo "dnsdist did not come back with the new settings - file put back"; return 1; fi
+    local b was=0; b=$(mktemp -d) || return 1; files_save "$b" "${chg[@]}" || { rm -rf "$b"; return 1; }
+    systemctl is-active --quiet dnsdist 2>/dev/null && was=1
+    if ! dnsdist_write "" || ! dnsdist_check; then
+      files_back "$b" "${chg[@]}"; dd_left=1
+      if ! dnsdist_write open || ! dnsdist_check; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; echo "dnsdist --check-config rejects the edited settings - files put back"; return 1; fi
     fi
-    rm -f "$b"
+    if (( was )); then
+      systemctl restart dnsdist 2>/dev/null; sleep 2
+      if ! systemctl is-active --quiet dnsdist; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; systemctl restart dnsdist 2>/dev/null; echo "dnsdist did not come back with the new settings - files put back"; return 1; fi
+    fi
+    rm -rf "$b"
   }
-  if forensics_gate "edit dnsdist's settings in $c"; then fix "dnsdist $c: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix; else rm -f "$new"; fi
+  if forensics_gate "edit dnsdist's settings in $c"; then
+    fix "dnsdist ${chg[*]}: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix
+    case $dd_left in
+      1) end_warn "dnsdist: copied questions, outside loggers and spoofed answers listed above are STILL in effect (--check-config fails without them) - take them out of $c by hand; the console, web server and ACL are closed" ;;
+      2) end_warn "dnsdist: everything listed above is STILL in effect - edit $c by hand (dnsdist --check-config shows errors)" ;;
+    esac
+  fi
 }
 
 # tacplus_conf_stream FILE BADPROGS KEEP: tac_plus.conf with

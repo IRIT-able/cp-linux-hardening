@@ -1187,7 +1187,7 @@ if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
 fi
 
 section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
-# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf.
+# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf and the folders it includes.
 [[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf
 
 section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
