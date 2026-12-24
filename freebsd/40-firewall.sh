@@ -65,6 +65,16 @@ if [[ $FW == pf ]]; then
     for n in $TCP_S $UDP_S; do
       grep '^PORT ' <<<"$an" | while read -r _ p; do [[ $(port_number "$p") == "$n" ]] && echo hit; done | grep -q hit || { need=1; why+=("no pass rule for required port $n"); }
     done
+    # An anchor loaded from its own file can let in ports that pf.conf itself does not show; the rewrite drops it.
+    while read -r anm af; do
+      [[ -f $af ]] || continue
+      aa=$(pf_inbound "$af")
+      grep -qx ANY <<<"$aa" && { need=1; why+=("anchor $anm ($af) has a pass-in rule without a port"); }
+      while read -r _ p; do
+        n=$(port_number "$p"); [[ -z $n ]] && n=$p
+        [[ $allowed == *" $n "* ]] || { need=1; why+=("anchor $anm ($af) lets in port $p, which no required service uses"); }
+      done < <(grep '^PORT ' <<<"$aa")
+    done < <(pf_anchor_files "$PFC")
   fi
   if (( ! need )); then ok "$PFC denies inbound by default and lets in only the required ports"
   elif on PF_REWRITE; then

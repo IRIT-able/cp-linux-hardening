@@ -49,6 +49,14 @@ EOF
   return 0
 }
 
+# pf_anchor_files file -> "NAME FILE" for every 'load anchor "NAME" from "FILE"' line in the ruleset; an anchor's
+# pass rules live in FILE, where pf_inbound on pf.conf alone never sees them.
+pf_anchor_files() {
+  awk '{ sub(/#.*/, "") } /^[ \t]*load[ \t]+anchor[ \t]/ {
+    l = $0; sub(/^[ \t]*load[ \t]+anchor[ \t]+/, "", l); n = l; sub(/[ \t].*/, "", n); gsub(/"/, "", n)
+    f = l; sub(/^.*[ \t]from[ \t]+/, "", f); gsub(/["\t ]/, "", f); if (n != "" && f != "") print n " " f }' "$1" </dev/null
+}
+
 # pf_inbound file -> analysis lines: "BLOCK" if a default block-in-all rule exists, "ANY" if a pass-in rule has no
 # port (and is not ICMP), "PORT n" per port a pass-in rule admits (macros expanded; names are left as names).
 pf_inbound() {
