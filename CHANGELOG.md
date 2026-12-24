@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Passwords (20): new option PASS_MIN_CLASS (default 3) for pwquality minclass; the README's "all four kinds of character" = 4. Raised only.
 - SSH (Linux and FreeBSD, SSH_EXTRA): PrintLastLog yes, so every login shows the previous one.
 - FreeBSD pf (40): an anchor that pf.conf loads from its own file ("load anchor ... from ...") is checked like pf.conf itself; a pass-in rule there for a port no required service uses, or without a port, makes pf.conf be rewritten (the new one loads no anchor).
 - tinc (50, Linux and FreeBSD; TINC_FIX, TINC_NODES): for each network folder, tinc.conf gets StrictSubnets yes and KeyExpire at most 3600, the node's own host file loses Cipher/Digest none and gets MACLength at least 4, private keys become 600, a line in tinc-up/tinc-down/host-up/subnet-up and the like that runs a program from no package is commented out, and with TINC_NODES any other host file is moved aside (without it the nodes are listed). tincd is restarted when it ran, and everything put back if it does not come back.

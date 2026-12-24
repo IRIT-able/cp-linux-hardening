@@ -185,9 +185,9 @@ if [[ -f $PWQ ]]; then
       if [[ $cur =~ ^-[1-9]$ ]] && (( cur <= want )); then ok "$PWQ: $k = $cur"
       else fix "$PWQ: $k = $want (was ${cur:-unset}): at least ${want#-} of that character class" pwq_set $k "$want"; fi
     done
-    cur=$(pwq_get minclass)
-    if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 3 )); then ok "$PWQ: minclass = $cur"
-    else fix "$PWQ: minclass = 3 (was ${cur:-unset}): at least three character classes" pwq_set minclass 3; fi
+    cur=$(pwq_get minclass); mc=${PASS_MIN_CLASS:-3}; [[ $mc =~ ^[1-4]$ ]] || mc=3
+    if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= mc )); then ok "$PWQ: minclass = $cur"
+    else fix "$PWQ: minclass = $mc (was ${cur:-unset}): at least $mc character classes" pwq_set minclass "$mc"; fi
   fi
   # difok: characters that must differ from the old password (README "differ in at least N"). Raised only.
   cur=$(pwq_get difok)

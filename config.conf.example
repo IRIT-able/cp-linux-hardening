@@ -79,6 +79,7 @@ PASS_MIN_UPPER=1                 # with PASS_CLASSES: at least this many capital
 PASS_MIN_LOWER=1                 # at least this many small letters (lcredit)
 PASS_MIN_DIGITS=1                # at least this many digits (dcredit): "at least two digits" = 2
 PASS_MIN_OTHER=1                 # at least this many symbols (ocredit)
+PASS_MIN_CLASS=3                 # with PASS_CLASSES: minclass, how many of the four classes a password needs; the README's "all four kinds" = 4 (raised only)
 ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a snapshot first)
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
