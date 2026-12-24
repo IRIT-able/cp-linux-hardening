@@ -686,9 +686,6 @@ memcached_args_fix() {
   [[ -z $seen_l && $remote != yes ]] && out=("-l" "127.0.0.1" "${out[@]}")
   echo "${out[*]}"
 }
-# /etc/memcached.conf (Debian: one option per line, # comments), to stdout, through memcached_args_fix. $1 the file,
-# $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
-# added at the end.
 # uwsgi_ini_stream FILE RUNAS BADPROGS BADPATHS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened, uWSGI's
 # own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
 # otherwise); "socket" on a TCP port (uWSGI's raw protocol, which runs any app or file it is handed) is commented out
@@ -752,6 +749,9 @@ spamd_default_stream() {
       if (ch) { print "# cp scripts: was " $0; print "OPTIONS=" qc out qc; next } }
     { print }' "$1"
 }
+# /etc/memcached.conf (Debian: one option per line, # comments), to stdout, through memcached_args_fix. $1 the file,
+# $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
+# added at the end.
 memcached_conf_stream() {
   local l opts="" new r w=()
   while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
