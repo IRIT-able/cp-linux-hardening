@@ -2466,10 +2466,13 @@ sudo_mailer_unknown() {
   [[ -e $m ]] && is_pkg_file "$m" && return 1
   printf '%s\n' "$m"
 }
-# sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
-# line left empty is commented out).
+# sudo_mailer_ere PROGRAM: the ERE for "mailerpath=PROGRAM" (quoted or not), for sudo_drop_default_stream.
+sudo_mailer_ere() { local e; e=$(sed -E 's/[].*+?(){}|$[]/[&]/g' <<<"$1"); printf 'mailerpath[[:space:]]*=[[:space:]]*"?%s"?' "$e"; }
+# sudo_drop_default_stream FILE [ERE]: the file with those options (or the options matching ERE) taken out of every
+# active Defaults line (a Defaults line left empty is commented out).
 sudo_drop_default_stream() {
-  awk -v weak="^(${SUDO_WEAK_ERE//\[\[:space:\]\]/[ \t]})\$" '
+  local ere=${2:-$SUDO_WEAK_ERE}
+  awk -v weak="^(${ere//\[\[:space:\]\]/[ \t]})\$" '
     /^[ \t]*Defaults/ {
       hd = $0; match(hd, /^[ \t]*Defaults[^ \t]*[ \t]*/); pre = substr(hd, 1, RLENGTH); rest = substr(hd, RLENGTH + 1)
       n = split(rest, o, ","); out = ""; drop = 0

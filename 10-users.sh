@@ -268,13 +268,18 @@ sudoers_comment() { # file line: comment out that exact active line
 }
 sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(^|[[:space:]:=,])SETENV:[[:space:]]*/\1/g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
+  sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(^|[[:space:]:=,)])SETENV:[[:space:]]*/\1/g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
   if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_secure_path() { # file line: the stock secure_path in place of that line
   local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   awk -v l="$l" -v n='Defaults\tsecure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
     '$0 == l && !d { print "# disabled by cp scripts: " $0; print n; d=1; next } {print}' "$f" >"$t"
+  if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
+sudoers_drop_mailer() { # file program: only that mailerpath option out of its Defaults line (the rest stays)
+  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  sudo_drop_default_stream "$f" "$(sudo_mailer_ere "$2")" >"$t"
   if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
@@ -325,7 +330,7 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
       continue
     fi
     if mp=$(sudo_mailer_unknown "$line"); then
-      if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out mailerpath=$mp (a program no package installed; sudo runs its mailer as root): $line" sudoers_comment "$f" "$line"
+      if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$mp"
       else report "$f: sudo mails through $mp, which no package installed: $line"; fi
       continue
     fi
@@ -335,7 +340,7 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
       continue
     fi
     case $line in
-      *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,]SETENV:*)
+      *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,\)]SETENV:*)
         if [[ $f == /etc/sudoers.d/* && ! $line =~ NOPASSWD:[[:space:]]*ALL ]] && is_pkg_file "$f"; then
           info "$f (shipped by a package): no-password rule for one command: $line"
         elif [[ ${SUDOERS_FIX,,} != no ]]; then

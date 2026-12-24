@@ -15,7 +15,7 @@ eq "a Defaults line without mailerpath" "" "$(sudo_mailer_unknown 'Defaults mail
 if (( EUID == 0 )) && command -v visudo >/dev/null; then
   mkdir -p /usr/local/lib/qa; printf '#!/bin/sh\ncat >/dev/null\n' >/usr/local/lib/qa/mailer; chmod 755 /usr/local/lib/qa/mailer
   sm=$(command -v sendmail || echo /bin/cat)
-  printf 'Defaults mailerpath=/usr/local/lib/qa/mailer\n%%qaops ALL=(root) SETENV: /usr/bin/uptime\n%%qaops ALL=(root) NOSETENV: /usr/bin/id\n' >/etc/sudoers.d/40-qa
+  printf 'Defaults mailerpath=/usr/local/lib/qa/mailer\nDefaults logfile=/var/log/qa-sudo.log, mailerpath=/usr/local/lib/qa/mailer, mail_badpass\n%%qaops ALL=(root) SETENV: /usr/bin/uptime\n%%qaops ALL=(root) NOSETENV: /usr/bin/id\n%%qaops ALL=(ALL)SETENV:/usr/bin/whoami\n' >/etc/sudoers.d/40-qa
   printf 'Defaults mailerpath=%s\n' "$sm" >/etc/sudoers.d/41-qa-ok; chmod 440 /etc/sudoers.d/40-qa /etc/sudoers.d/41-qa-ok
   groupadd -f qaops
   W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
@@ -24,6 +24,8 @@ if (( EUID == 0 )) && command -v visudo >/dev/null; then
   eq "visudo accepts the result" 0 "$(visudo -cq >/dev/null 2>&1; echo $?)"
   eq "the unknown mailer is commented out" 1 "$(grep -c '^# disabled by cp scripts: Defaults mailerpath=/usr/local/lib/qa/mailer' /etc/sudoers.d/40-qa)"
   eq "SETENV taken out of the rule" 1 "$(grep -cx '%qaops ALL=(root) /usr/bin/uptime' /etc/sudoers.d/40-qa)"
+  eq "mailerpath taken out alone: the other options of its line stay" 1 "$(grep -cx 'Defaults logfile=/var/log/qa-sudo.log, mail_badpass' /etc/sudoers.d/40-qa)"
+  eq "SETENV right after the runas list is taken out too" 1 "$(grep -cx '%qaops ALL=(ALL)/usr/bin/whoami' /etc/sudoers.d/40-qa)"
   eq "NOSETENV kept" 1 "$(grep -cx '%qaops ALL=(root) NOSETENV: /usr/bin/id' /etc/sudoers.d/40-qa)"
   if [[ $sm != /bin/cat ]]; then eq "a packaged mailer stays" 1 "$(grep -cx "Defaults mailerpath=$sm" /etc/sudoers.d/41-qa-ok)"; fi
   rm -f /etc/sudoers.d/40-qa /etc/sudoers.d/41-qa-ok; rm -rf /usr/local/lib/qa; groupdel qaops 2>/dev/null

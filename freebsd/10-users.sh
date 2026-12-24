@@ -225,7 +225,12 @@ sudoers_comment() { # file line: comment out that exact active line
 }
 sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
+  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,)])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,)]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
+  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
+sudoers_drop_mailer() { # file program: only that mailerpath option out of its Defaults line (the rest stays)
+  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  sudo_drop_default_stream "$f" "$(sudo_mailer_ere "$2")" >"$t"
   if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
@@ -259,7 +264,7 @@ else
         continue
       fi
       if mp=$(sudo_mailer_unknown "$line"); then
-        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out mailerpath=$mp (a program no package installed; sudo runs its mailer as root): $line" sudoers_comment "$f" "$line"
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$mp"
         else report "$f: sudo mails through $mp, which no package installed: $line"; fi
         continue
       fi
@@ -269,7 +274,7 @@ else
         continue
       fi
       case $line in
-        *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,]SETENV:*)
+        *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,\)]SETENV:*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV/!authenticate): $line" sudoers_strip "$f"
           else report "$f: no-password rule: $line"; fi ;;
         Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
