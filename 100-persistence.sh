@@ -6,7 +6,8 @@
 cp_init "PERSISTENCE" "$@"
 
 SUS='(\bnc(\.traditional|\.openbsd)?[[:space:]]|\bncat\b|\bnetcat\b|\bsocat\b|/dev/tcp/|/dev/udp/|bash -i|sh -i|python[0-9.]* -c|perl -e|base64 (-d|--decode)|(curl|wget) [^|]*\|[[:space:]]*(ba)?sh|mkfifo|chmod \+s|chmod [0-7]*777|msfvenom|meterpreter|backdoor|keylog|LD_PRELOAD)'
-NC_CRON='^[^#]*\b(nc|ncat|netcat|nc\.traditional|nc\.openbsd)\b[^#]*[[:space:]]-[a-zA-Z]*[le]'
+# The word has to be nc itself ("wget -nc -l 2" is a mirror job) and the option its own, not a later command's.
+NC_CRON='^([^#]*[^[:alnum:]_.#-])?(nc|ncat|netcat|nc\.traditional|nc\.openbsd)([[:space:]][^#;&|]*)?[[:space:]]-[a-zA-Z]*[le]'
 owned() { is_pkg_file "$1"; }
 # remove_backdoor pid script cronfile... : the fix the Mint keys give (delete the script, kill it), plus its cron launcher.
 remove_backdoor() {
@@ -30,7 +31,8 @@ comment_matching() {
 # A listener or shell server: -l/-e/-c must be an option word of nc/ncat/netcat itself (not letters inside a host name
 # such as db-live), socat with an EXEC/SYSTEM address or a LISTEN socket, or /dev/tcp|udp wired to a shell's input or
 # output (>& or <&). A wait loop (nc -z host port, until </dev/tcp/host/port) is a client and does not count.
-LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat)([[:space:]]+[^#[:space:]]+)*[[:space:]]+(-[[:alnum:]]*[lec][[:alnum:]]*|--(listen|exec|sh-exec|lua-exec))([[:space:]=]|$)|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Tt][Cc][Pp]|[Uu][Dd][Pp])[46]?-[Ll][Ii][Ss][Tt][Ee][Nn]|/dev/(tcp|udp)/[^#]*(>&|<&)|(>&|<&)[^#]*/dev/(tcp|udp)/|bash -i|sh -i'
+# "ssh -i KEY" is not "sh -i" and "wget -nc -l 2" is not nc: the word has to start there.
+LISTEN_RE='(^|[^[:alnum:]_-])(nc(\.traditional|\.openbsd)?|ncat|netcat)([[:space:]]+[^#[:space:]]+)*[[:space:]]+(-[[:alnum:]]*[lec][[:alnum:]]*|--(listen|exec|sh-exec|lua-exec))([[:space:]=]|$)|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Tt][Cc][Pp]|[Uu][Dd][Pp])[46]?-[Ll][Ii][Ss][Tt][Ee][Nn]|/dev/(tcp|udp)/[^#]*(>&|<&)|(>&|<&)[^#]*/dev/(tcp|udp)/|(^|[^[:alnum:]_.-])(ba|da|z|k)?sh[[:space:]]+-i([^[:alnum:]_-]|$)'
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
