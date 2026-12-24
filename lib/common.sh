@@ -1579,8 +1579,10 @@ collectd_conf_stream() {
 # collectd_exec_programs FILE...: the program of every active Exec/NotificationExec line, one per line.
 collectd_exec_programs() { awk '!/^[ \t]*#/ && /^[ \t]*(Notification)?Exec[ \t]/ { n = split($0, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); v = a[k]; gsub(/"/, "", v); if (v != "") print v }' "$@" </dev/null; }
 # auditd_conf_stream FILE: auditd.conf with the settings that let records be lost put back to Debian's own values:
-# write_logs yes, flush not NONE, num_logs at least 5, max_log_file_action ROTATE when it would stop or ignore,
-# space_left_action SYSLOG and admin_space_left_action/disk_full_action/disk_error_action SUSPEND when IGNORE, log_group
+# write_logs yes, local_events yes, log_format not NOLOG (the old way to write nothing), flush not NONE, num_logs at
+# least 5, max_log_file_action ROTATE when it would stop or ignore, space_left_action SYSLOG and
+# admin_space_left_action/disk_full_action/disk_error_action SUSPEND when IGNORE (ROTATE and SYSLOG stay: with them
+# auditd goes on writing), log_group
 # root or adm (adm when another group may read the records), plugin_dir /etc/audit/plugins.d. log_file is never touched.
 auditd_conf_stream() {
   awk '
@@ -1588,11 +1590,13 @@ auditd_conf_stream() {
     /^[ \t]*#/ || $0 !~ /=/ { print; next }
     { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); u = toupper(v); k = tolower(k) }
     k == "write_logs" && u != "YES" { kv(k, "yes"); next }
+    k == "local_events" && u != "YES" { kv(k, "yes"); next }
+    k == "log_format" && u == "NOLOG" { kv(k, "ENRICHED"); next }
     k == "flush" && u == "NONE" { kv(k, "INCREMENTAL_ASYNC"); next }
     k == "num_logs" && (v !~ /^[0-9]+$/ || v + 0 < 5) { kv(k, 5); next }
     k == "max_log_file_action" && u != "ROTATE" && u != "KEEP_LOGS" { kv(k, "ROTATE"); next }
     k == "space_left_action" && u == "IGNORE" { kv(k, "SYSLOG"); next }
-    (k == "admin_space_left_action" || k == "disk_full_action" || k == "disk_error_action") && (u == "IGNORE" || u == "SYSLOG" || u == "ROTATE") { kv(k, "SUSPEND"); next }
+    (k == "admin_space_left_action" || k == "disk_full_action" || k == "disk_error_action") && u == "IGNORE" { kv(k, "SUSPEND"); next }
     k == "log_group" && v != "root" && v != "adm" { kv(k, "adm"); next }
     k == "plugin_dir" && v !~ /^\/etc\/audit\/plugins\.d\/?$/ { kv(k, "/etc/audit/plugins.d"); next }
     { print }' "$1" </dev/null

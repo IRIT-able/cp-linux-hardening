@@ -159,21 +159,26 @@ else
       return 0
     }
     # auditd.conf (auditd_conf_stream in lib/common.sh) and plugins.d: an active plugin whose program is from no package
-    # gets every record (active = no). auditd reads both again on SIGHUP (its unit refuses a manual stop).
+    # gets every record (active = no). auditd reads both again on SIGHUP (its unit refuses a manual stop), but
+    # local_events only when it starts: then it gets SIGTERM and is started again.
     AC2=/etc/audit/auditd.conf; aud_plug=()
     for f in /etc/audit/plugins.d/*.conf; do
       [[ -f $f ]] || continue
       grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes' "$f" || continue
       p=$(awk -F= 'tolower($1) ~ /^[ \t]*path[ \t]*$/ { v = $2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f" </dev/null)
-      [[ $p == /* ]] || continue
+      [[ $p == /* ]] && ! is_protected_path "$p" && ! is_protected_path "$f" || continue
       if [[ ! -e $p ]] || ! is_pkg_file "$p"; then aud_plug+=("$f"); report "audit plugin $f hands every record to $p (from no package)"; fi
     done
     if [[ ${AUDITD_CONF_FIX,,} != no && -f $AC2 ]] && { ! cmp -s <(auditd_conf_stream "$AC2") "$AC2" || (( ${#aud_plug[@]} )); }; then
       diff <(auditd_conf_stream "$AC2") "$AC2" | grep '^>' | while IFS= read -r l; do report "auditd: $AC2: ${l#> }"; done
       auditd_conf_fix() {
-        local f; edit_file_with "$AC2" auditd_conf_stream "$AC2" || return 1
+        local f again=0; grep -Eiq '^[[:space:]]*local_events[[:space:]]*=[[:space:]]*no' "$AC2" && pgrep -x auditd >/dev/null && again=1
+        edit_file_with "$AC2" auditd_conf_stream "$AC2" || return 1
         for f in "${aud_plug[@]}"; do backup_file "$f"; sed -E -i 's/^([[:space:]]*active[[:space:]]*=[[:space:]]*)[Yy][Ee][Ss]/\1no/' "$f"; done
-        auditctl --signal reload 2>/dev/null || pkill -HUP -x auditd 2>/dev/null || true
+        if (( again )); then
+          pkill -TERM -x auditd; sleep 2; systemctl start auditd; sleep 1
+          pgrep -x auditd >/dev/null || { echo "auditd does not run again with the new settings"; return 1; }
+        else auditctl --signal reload 2>/dev/null || pkill -HUP -x auditd 2>/dev/null || true; fi
         return 0
       }
       if forensics_gate "edit auditd's settings"; then fix "auditd.conf keeps every record${aud_plug[*]:+; plugins from no package off: ${aud_plug[*]}} (reloaded)" auditd_conf_fix; fi
