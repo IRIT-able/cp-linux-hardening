@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- nbd-server (NBD_FIX, NBD_READONLY_EXPORTS): runs as nbd instead of root, allowlist off, prerun/postrun of a program from no package commented out, an export of a system folder or file commented out, the README's read-only exports set readonly, authfile lines for every address commented out, image files and configs lose group/other write. Restarted, files restored if it does not start.
 - Firefox: prefs that turn off add-on updates or the built-in HSTS preload list, or lower security.sandbox.content.level below 4, are commented out.
 - sudoers: Defaults !sudoedit_checkdir and sudoedit_follow are taken out like the other weakened defaults (sudoedit could edit any file through a writable folder or a link).
 - Passwords (PASS_MIN_UPPER, PASS_MIN_LOWER, PASS_MIN_DIGITS, PASS_MIN_OTHER): "at least N" of a character class sets ucredit/lcredit/dcredit/ocredit to -N in pwquality.conf and on pam_pwquality (default 1); a stronger credit already set stays.

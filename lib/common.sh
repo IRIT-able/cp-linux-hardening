@@ -463,6 +463,42 @@ ini_set_stream() {
     END { flush(cur); for (sec in SEC) if (!(sec in SEEN)) { print ""; print "[" sec "]"; flush(sec) } }' "$f"
 }
 
+# nbd-server settings (nbd-server(5)), to stdout. $1 the file, $2 "main" for /etc/nbd-server/config (with [generic]),
+# $3 the service account (nbd) or empty, $4 newline-separated prerun/postrun programs from no package, $5 the exports
+# kept read-only (NBD_READONLY_EXPORTS). [generic]: user/group root -> the service account, allowlist true -> false
+# (any client could list every export). An export: prerun/postrun of a program in $4 commented out, readonly set to
+# true when $5 names it, and a whole export of a system folder or file (/etc, /root, /boot, /proc, /sys, /var/lib ...)
+# commented out.
+nbd_stream() {
+  awk -v main="$2" -v svc="$3" -v bad="$4" -v ro=" $5 " '
+    BEGIN { n = split(bad, B, "\n"); for (i = 1; i <= n; i++) if (B[i] != "") BAD[B[i]] = 1 }
+    function val(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    function key(l) { sub(/[ \t]*=.*/, "", l); sub(/^[ \t]+/, "", l); return tolower(l) }
+    function flush(   i, sys) {
+      sys = (cur != "" && tolower(cur) != "generic" && expname ~ /^\/(etc|root|boot|proc|sys|var\/(lib|log|backups|mail|spool|db))(\/|$)/)
+      for (i = 1; i <= nl; i++) print (sys && L[i] !~ /^[ \t]*(#|$)/ ? "# " L[i] : L[i])
+      if (!sys && cur != "" && tolower(cur) != "generic" && index(ro, " " cur " ") && !rodone) print "\treadonly = true"
+      nl = 0; expname = ""; rodone = 0
+    }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); cur = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); L[++nl] = $0; next }
+    /^[ \t]*[#;]/ || !/=/ { L[++nl] = $0; next }
+    {
+      k = key($0); v = val($0); line = $0; ind = $0; sub(/[^ \t].*/, "", ind)
+      if (tolower(cur) == "generic" && main == "main") {
+        if ((k == "user" || k == "group") && v == "root" && svc != "") line = ind k " = " svc
+        else if (k == "allowlist" && tolower(v) ~ /^(true|yes|1)$/) line = ind "allowlist = false"
+      } else if (cur != "") {
+        if (k == "exportname") expname = v
+        if (k == "prerun" || k == "postrun") { p = v; sub(/[ \t].*/, "", p); if (p in BAD) line = "# " $0 }
+        if (k == "readonly" && index(ro, " " cur " ")) { if (tolower(v) !~ /^(true|yes|1)$/) line = ind "readonly = true"; rodone = 1 }
+      }
+      L[++nl] = line
+    }
+    END { flush() }' "$1"
+}
+# nbd-server authfile lines that let every address attach (0.0.0.0/0, ::/0), commented out. $1 the file.
+nbd_allow_stream() { sed -E 's@^([[:space:]]*(0\.0\.0\.0/0|::/0|0/0)[[:space:]]*)$@# \1@' "$1"; }
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol

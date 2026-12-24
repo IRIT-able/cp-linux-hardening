@@ -747,6 +747,49 @@ if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
   [[ -z $XRDP_GROUP ]] && info "XRDP_GROUP is not set - if the README names who may start remote desktop sessions, set it (TerminalServerUsers)"
 fi
 
+section "nbd-server settings (NBD_FIX)"
+# nbd-server(5): the server runs as its own account, does not hand every client the list of exports, runs no
+# prerun/postrun program that no package installed, offers no system folder or file, and the README's read-only
+# exports (NBD_READONLY_EXPORTS) are read-only; an authfile line for every address is commented out, and an image
+# file anyone may write loses that. nbd-server is restarted, and the files come back if it does not start.
+if [[ -f /etc/nbd-server/config ]]; then
+  nb_main=/etc/nbd-server/config; nb_files=("$nb_main")
+  nb_inc=$(awk -F= '/^[ \t]*includedir[ \t]*=/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main")
+  [[ -n $nb_inc && -d $nb_inc ]] && for f in "$nb_inc"/*; do [[ -f $f ]] && nb_files+=("$f"); done
+  nb_svc=""; id nbd >/dev/null 2>&1 && nb_svc=nbd
+  nb_bad=""
+  while read -r p; do [[ -n $p ]] || continue; [[ -e $p ]] && is_pkg_file "$p" && continue; nb_bad+="$p"$'\n'
+    report "nbd-server runs $p (prerun/postrun) - from no package"; done < <(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*(pre|post)run[ \t]*$/ { v=$2; sub(/^[ \t]+/, "", v); sub(/[ \t].*/, "", v); print v }' "${nb_files[@]}")
+  nb_chg=(); for f in "${nb_files[@]}"; do
+    w=main; [[ $f == "$nb_main" ]] || w=part
+    diff -q <(nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}") "$f" >/dev/null || nb_chg+=("$f"); done
+  nb_auth=$(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*authfile[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main")
+  [[ -z $nb_auth && -f /etc/nbd-server/allow ]] && nb_auth=/etc/nbd-server/allow
+  [[ -n $nb_auth && -f $nb_auth ]] && ! diff -q <(nbd_allow_stream "$nb_auth") "$nb_auth" >/dev/null && nb_chg+=("$nb_auth")
+  nb_fix() {
+    local bak f; bak=$(mktemp -d) || return 1
+    for f in "${nb_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for f in "${nb_chg[@]}"; do
+      if [[ $f == "$nb_auth" ]]; then edit_file_with "$f" nbd_allow_stream "$f" || return 1
+      else w=main; [[ $f == "$nb_main" ]] || w=part
+        edit_file_with "$f" nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" || return 1; fi
+    done
+    systemctl restart nbd-server 2>/dev/null; sleep 1
+    if systemctl is-enabled --quiet nbd-server 2>/dev/null && ! systemctl is-active --quiet nbd-server; then
+      for f in "${nb_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
+      systemctl restart nbd-server 2>/dev/null; rm -rf "$bak"; echo "nbd-server did not start with the new settings - files restored"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#nb_chg[@]} )); then
+    if [[ ${NBD_FIX:-yes} == [Nn][Oo] ]]; then report "nbd-server settings left (NBD_FIX=no): ${nb_chg[*]}"
+    else fix "nbd-server: root account, export list, unknown prerun/postrun, system exports, open authfile in ${nb_chg[*]} (restarted)" nb_fix; fi
+  else ok "nbd-server: own account, no export list, no unknown prerun, no system export"; fi
+  while read -r e; do [[ -f $e ]] || continue; m=$(stat -c %a "$e"); (( 8#$m & 8#022 )) && fix "chmod go-w $e (nbd export, was $m)" chmod go-w "$e"
+  done < <(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*exportname[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "${nb_files[@]}")
+  for f in "${nb_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+fi
+
 section "chrony settings (CHRONY_FIX)"
 cr_files=(); for f in /etc/chrony/chrony.conf /etc/chrony.conf /etc/chrony/conf.d/*.conf /etc/chrony/sources.d/*.sources; do
   [[ -f $f && $f != *.dpkg-* ]] && cr_files+=("$f"); done
