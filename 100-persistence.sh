@@ -27,7 +27,10 @@ comment_matching() {
     { backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; }
 }
 # Listener / reverse-shell lines in start-up files (rc.local, shell rc files). PERSIST_FIX; scored on practice images.
-LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat|socat)[[:space:]][^#]*(-l|-e|exec:|tcp-listen)|/dev/(tcp|udp)/|bash -i|sh -i'
+# A listener or shell server: -l/-e/-c must be an option word of nc/ncat/netcat itself (not letters inside a host name
+# such as db-live), socat with an EXEC/SYSTEM address or a LISTEN socket, or /dev/tcp|udp wired to a shell's input or
+# output (>& or <&). A wait loop (nc -z host port, until </dev/tcp/host/port) is a client and does not count.
+LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat)([[:space:]]+[^#[:space:]]+)*[[:space:]]+(-[[:alnum:]]*[lec][[:alnum:]]*|--(listen|exec|sh-exec|lua-exec))([[:space:]=]|$)|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Tt][Cc][Pp]|[Uu][Dd][Pp])[46]?-[Ll][Ii][Ss][Tt][Ee][Nn]|/dev/(tcp|udp)/[^#]*(>&|<&)|(>&|<&)[^#]*/dev/(tcp|udp)/|bash -i|sh -i'
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
