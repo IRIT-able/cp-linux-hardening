@@ -31,6 +31,20 @@ eq "only option: commented" "# disabled by cp scripts: Defaults timestamp_timeou
 eq "option dropped, rest kept" "Defaults env_reset, mail_badpass" "$(sed -n 2p <<<"$out")"
 eq "per-user Defaults with only visiblepw" "# disabled by cp scripts: Defaults:pilot visiblepw" "$(sed -n 3p <<<"$out")"
 eq "rules untouched" "%sudo ALL=(ALL:ALL) ALL" "$(sed -n 4p <<<"$out")"
+for o in rootpw targetpw runaspw '!tty_tickets' 'timestamp_type=global'; do
+  eq "weak default $o" "$o" "$(sudo_weak_default "Defaults env_reset, $o")"
+done
+eq "a stricter rootpw option is fine" "" "$(sudo_weak_default 'Defaults !rootpw')"
+eq "a word that only starts like one" "" "$(sudo_weak_default 'Defaults badpass_message="rootpwd"')"
+printf 'Defaults rootpw\nDefaults env_reset,targetpw,mail_badpass\nDefaults secure_path="/usr/sbin:/usr/bin", !tty_tickets\nDefaults badpass_message="No, sorry"\n' >"$T/s"
+out=$(sudo_drop_default_stream "$T/s")
+eq "rootpw line commented" "# disabled by cp scripts: Defaults rootpw" "$(sed -n 1p <<<"$out")"
+eq "targetpw dropped" "Defaults env_reset,mail_badpass" "$(sed -n 2p <<<"$out")"
+eq "quoted value kept" 'Defaults secure_path="/usr/sbin:/usr/bin"' "$(sed -n 3p <<<"$out")"
+eq "comma in a quoted value" 'Defaults badpass_message="No, sorry"' "$(sed -n 4p <<<"$out")"
+all() { sudo_rule_all "$1" && echo yes || echo no; }
+eq "all commands" yes "$(all '%crew ALL=(ALL:ALL) ALL')"; eq "all commands, no password" yes "$(all '%crew ALL=(ALL) NOPASSWD: ALL')"
+eq "all among others" yes "$(all '%crew ALL=(root) /bin/ls, ALL')"; eq "one command" no "$(all '%crew ALL=(root) /usr/bin/ALLOW')"
 eq "!syslog is weak" "!syslog" "$(sudo_weak_default 'Defaults !syslog')"
 eq "!use_pty among others is weak" "!use_pty" "$(sudo_weak_default 'Defaults:quill env_reset, !use_pty')"
 eq "use_pty itself is fine" "" "$(sudo_weak_default 'Defaults use_pty')"

@@ -233,3 +233,15 @@ TROJAN_FIX="yes"
 MOZ_CFG_FIX="yes"
 # Plaintext password lists in home directories: deleted (copy in the backup folder).
 CRED_FILES_FIX="yes"
+# ---- added with the same names as on Linux ----
+# ntpd on when no time service runs.
+LOG_FIX="yes"
+# System folders any user can write to; private keys any user can read.
+SYSDIR_PERM_FIX="yes"
+KEY_PERM_FIX="yes"
+# hosts.equiv, .rhosts and .shosts (log-in without a password) removed; .netrc closed to others.
+RTRUST_FIX="yes"
+# Repository files for pkg.FreeBSD.org that switch the package signature check off: back on.
+APT_SAFE_FIX="yes"
+# Web pages that run what a visitor sends (web shells) deleted, copies kept.
+WEBSHELL_FIX="yes"

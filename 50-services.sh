@@ -42,6 +42,8 @@ KNOWN=(nginx apache2 lighttpd tomcat9 vsftpd proftpd pure-ftpd tftpd-hpa atftpd 
        nfs-server nfs-kernel-server named bind9 dnsmasq dovecot postfix exim4 sendmail mysql mariadb postgresql
        redis-server mongod memcached slapd inetd xinetd openbsd-inetd telnet nis ypbind rsync x11vnc xrdp
        tightvncserver vncserver tor minidlna transmission-daemon ircd-hybrid inspircd znc pptpd ssh)
+KNOWN+=(avahi-daemon autofs isc-dhcp-server kea-dhcp4-server ngircd tinyproxy privoxy haproxy varnish cockpit webmin rwhod distcc
+        uftpd bftpd deluged qbittorrent-nox syncthing teamviewerd anydesk rustdesk radvd ser2net danted ntopng rsh rlogin talk finger)
 disable_unit() {
   systemctl disable --now "$1" || return 1
   if unit_exists "$1.socket"; then
@@ -107,6 +109,80 @@ if (( ${#rs_bad[@]} )); then
   else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
+# Logging: a switched-off log hides what an attacker does. Option LOG_FIX; AUDITD_INSTALL for the audit daemon.
+section "Logging and auditing (LOG_FIX, AUDITD_INSTALL)"
+svc_off_state() { local s; s=$(systemctl is-enabled "$1" 2>/dev/null | head -1); case $s in disabled|masked|masked-runtime) echo "$s" ;; esac; }
+svc_on() { systemctl unmask "$1"; systemctl enable --now "$1"; }
+svc_wanted_on() { # unit why
+  in_list "$1" "${DISABLE_SERVICES[@]}" && return 0
+  local s; s=$(svc_off_state "$1")
+  if [[ -z $s ]]; then
+    systemctl is-active --quiet "$1" && ok "$1 is running" || info "$1 is not running (enabled: $(systemctl is-enabled "$1" 2>/dev/null | head -1))"
+  elif [[ ${LOG_FIX,,} == no ]]; then report "$1 is $s: $2 (LOG_FIX=no)"
+  else fix "enable and start $1 (was $s: $2)" svc_on "$1"; fi
+}
+if pkg_installed rsyslog; then svc_wanted_on rsyslog "nothing is written to /var/log/syslog and auth.log"
+elif [[ $OS_ID != debian ]]; then report "rsyslog is not installed - Ubuntu and Mint ship it for /var/log/syslog and auth.log (apt install rsyslog)"; fi
+# auditd records who changed accounts, sudo rules, log-in settings and start-up files (CIS, DISA STIG).
+if in_list auditd "${DISABLE_SERVICES[@]}"; then info "auditd left alone (DISABLE_SERVICES)"
+else
+  if ! pkg_installed auditd; then
+    if [[ ${AUDITD_INSTALL,,} == no ]]; then report "auditd is not installed (AUDITD_INSTALL=no)"
+    elif ! is_apply; then would "install auditd (records changes to accounts, sudo rules and log-in settings)"
+    else
+      (( APT_UPDATED )) || { fix_os_sources; apt-get update >>"$CP_LOG" 2>&1; APT_UPDATED=1; }
+      apt_safe install auditd && fix "install auditd (records changes to accounts, sudo rules and log-in settings)" apt-get install -y auditd
+    fi
+  fi
+  if pkg_installed auditd; then
+    svc_wanted_on auditd "nothing is audited"
+    # Lines that switch auditing off, in any rules file ("-e 0"; "-a never,task" skips every process).
+    aud_off='^[[:space:]]*(-e[[:space:]]+0|-a[[:space:]]+(never,task|task,never))[[:space:]]*$'
+    aud_files=(); for f in /etc/audit/audit.rules /etc/audit/rules.d/*.rules; do [[ -f $f ]] && grep -Eq "$aud_off" "$f" && aud_files+=("$f"); done
+    AR=/etc/audit/rules.d/60-cp.rules
+    audit_rules() {
+      echo '# cp-linux-hardening: changes to accounts, sudo rules, log-in settings, start-up files, the clock and the kernel.'
+      local e p; for e in identity:/etc/passwd identity:/etc/shadow identity:/etc/group identity:/etc/gshadow identity:/etc/security/opasswd \
+        scope:/etc/sudoers scope:/etc/sudoers.d login:/etc/ssh/sshd_config login:/etc/pam.d login:/etc/login.defs login:/etc/security \
+        startup:/etc/crontab startup:/etc/cron.d startup:/var/spool/cron startup:/etc/systemd/system startup:/etc/ld.so.preload \
+        session:/var/run/utmp session:/var/log/wtmp session:/var/log/btmp network:/etc/hosts network:/etc/network apt:/etc/apt; do
+        p=${e#*:}; [[ -e $p || $p == /etc/ld.so.preload || $p == /etc/security/opasswd ]] && echo "-w $p -p wa -k ${e%%:*}"
+      done
+      echo '-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time'
+      echo '-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules'
+      for p in /usr/bin/sudo /usr/bin/su /usr/bin/passwd /usr/bin/pkexec; do [[ -x $p ]] && echo "-a always,exit -F path=$p -F perm=x -F auid>=1000 -F auid!=4294967295 -k privileged"; done
+    }
+    audit_rules_write() {
+      local f; for f in "${aud_files[@]}"; do backup_file "$f"; sed -E -i "s/($aud_off)/# disabled by cp scripts: \\1/" "$f"; done
+      audit_rules >"$AR" && chmod 640 "$AR"
+      augenrules --load || systemctl restart auditd || echo "the rules load at the next start"
+      return 0
+    }
+    if [[ -f $AR ]] && (( ${#aud_files[@]} == 0 )); then ok "audit rules are in $AR"
+    elif [[ ${LOG_FIX,,} == no ]]; then report "no audit rules for accounts, sudo and log-in settings${aud_files[*]:+; auditing switched off in ${aud_files[*]}} (LOG_FIX=no)"
+    else fix "audit rules for accounts, sudo, log-in settings, start-up files in $AR${aud_files[*]:+; auditing was switched off in ${aud_files[*]}}" audit_rules_write; fi
+  fi
+fi
+
+section "Services that protect the system (LOG_FIX)"
+pkg_installed apparmor && svc_wanted_on apparmor "no program is confined"
+ts=""; for u in chrony chronyd ntp ntpsec openntpd systemd-timesyncd; do systemctl is-active --quiet "$u" 2>/dev/null && ts=$u; done
+if [[ -n $ts ]]; then ok "$ts keeps the clock right"
+else
+  tu=""; for u in chrony ntpsec ntp systemd-timesyncd; do unit_exists "$u.service" && [[ -n $(svc_off_state "$u") ]] && { tu=$u; break; }; done
+  if [[ -n $tu ]]; then svc_wanted_on "$tu" "the clock drifts, so logs, certificates and log-ins go wrong"
+  else info "no running time service found (chrony, ntp, systemd-timesyncd)"; fi
+fi
+# debug-shell.service opens a root shell without a password on console 9.
+if [[ $(systemctl is-enabled debug-shell.service 2>/dev/null) == enabled ]] || systemctl is-active --quiet debug-shell.service 2>/dev/null; then
+  dbg_off() { systemctl disable --now debug-shell.service; systemctl mask debug-shell.service; }
+  fix "disable and mask debug-shell.service (a root shell without a password on console 9)" dbg_off
+fi
+# Ctrl-Alt-Del at the console restarts the machine without a log-in (DISA STIG). Option CTRL_ALT_DEL_OFF.
+if [[ ${CTRL_ALT_DEL_OFF,,} == no ]]; then info "Ctrl-Alt-Del at the console left alone (CTRL_ALT_DEL_OFF=no)"
+elif ! unit_exists ctrl-alt-del.target; then :
+elif [[ $(systemctl is-enabled ctrl-alt-del.target 2>/dev/null) == masked ]]; then ok "Ctrl-Alt-Del at the console does nothing"
+else fix "mask ctrl-alt-del.target (anyone at the console could restart the machine without logging in) [STIG]" systemctl mask ctrl-alt-del.target; fi
 section "tinyproxy settings (TINYPROXY_FIX)"
 # tinyproxy_stream in lib/common.sh has the rules. The new file is tried first: tinyproxy runs in the foreground for two
 # seconds from a copy on a spare port; only a file it starts with replaces the old one, then the service is restarted.
@@ -668,18 +744,19 @@ fi
 section "journald keeps its logs (Storage=none)"
 # journald.conf or a drop-in with Storage=none throws every log away (nothing on disk, nothing forwarded): it goes to
 # persistent (CIS 6.2.1.x keeps the journal on disk). Other Storage values and settings stay; JOURNALD_FIX=no reports only.
+# MaxLevelStore / MaxLevelSyslog set to err or stricter drops every log-in and sudo message: back to the default (debug).
 jd_bad=()
 for f in /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf; do
-  [[ -f $f ]] && grep -Eiq '^[[:space:]]*Storage[[:space:]]*=[[:space:]]*none[[:space:]]*$' "$f" && jd_bad+=("$f")
+  [[ -f $f ]] && grep -Eiq '^[[:space:]]*(Storage[[:space:]]*=[[:space:]]*none|MaxLevel(Store|Syslog)[[:space:]]*=[[:space:]]*(emerg|alert|crit|err|[0-3]))[[:space:]]*$' "$f" && jd_bad+=("$f")
 done
 if (( ${#jd_bad[@]} == 0 )); then ok "journald keeps its logs (no Storage=none)"
-elif [[ ${JOURNALD_FIX:-yes} == [Nn][Oo] ]]; then report "journald Storage=none in ${jd_bad[*]} (JOURNALD_FIX=no)"
+elif [[ ${JOURNALD_FIX:-yes} == [Nn][Oo] ]]; then report "journald throws logs away (Storage=none or MaxLevel) in ${jd_bad[*]} (JOURNALD_FIX=no)"
 else
   jd_fix() {
-    local f; for f in "${jd_bad[@]}"; do safe_sed "$f" true 's/^[[:space:]]*[Ss]torage[[:space:]]*=[[:space:]]*[Nn][Oo][Nn][Ee][[:space:]]*$/Storage=persistent/' || return 1; done
+    local f; for f in "${jd_bad[@]}"; do safe_sed "$f" true 's/^[[:space:]]*[Ss]torage[[:space:]]*=[[:space:]]*[Nn][Oo][Nn][Ee][[:space:]]*$/Storage=persistent/; s/^([[:space:]]*MaxLevel(Store|Syslog)[[:space:]]*=[[:space:]]*(emerg|alert|crit|err|[0-3])[[:space:]]*)$/# disabled by cp scripts: \1/' || return 1; done
     mkdir -p /var/log/journal; systemctl restart systemd-journald 2>/dev/null || true
   }
-  fix "journald Storage=persistent in ${jd_bad[*]} (was none: every log thrown away)" jd_fix
+  fix "journald keeps its logs again in ${jd_bad[*]} (Storage=none or a MaxLevel filter threw them away)" jd_fix
 fi
 
 section "rsyslog settings (RSYSLOG_FIX)"
@@ -1299,7 +1376,7 @@ cups_browsing_set() { # yes|no
   if grep -qiE '^[[:space:]]*Browsing[[:space:]]' "$CUPSD"; then
     sed -E "s/^[[:space:]]*Browsing[[:space:]].*/Browsing $v/I" "$CUPSD" >"$t"
   else { cat "$CUPSD"; echo "Browsing $v"; } >"$t"; fi
-  cat "$t" >"$CUPSD"; rm -f "$t"
+  put_back "$t" "$CUPSD"
   [[ $want == no ]] && command -v cupsctl >/dev/null && cupsctl --no-share-printers >/dev/null 2>&1
   systemctl try-restart cups.service 2>/dev/null || true
   if [[ $want == no ]] && systemctl is-active -q cups-browsed 2>/dev/null; then disable_unit cups-browsed; fi

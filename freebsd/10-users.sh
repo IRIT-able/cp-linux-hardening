@@ -221,17 +221,17 @@ VISUDO=$(command -v visudo || echo /usr/local/sbin/visudo)
 sudoers_comment() { # file line: comment out that exact active line
   local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
-  if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
-  if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sudo_drop_default_stream "$f" >"$t"
-  if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 if [[ ! -f $SUDOERS ]]; then
   info "sudo is not installed (no $SUDOERS)"
@@ -320,7 +320,7 @@ doas_edit_stream() { # file admins(space separated) -> stdout
 doas_fix() {
   local t; t=$(mktemp /root/.cp-doas.XXXXXX) || return 1
   doas_edit_stream "$DOAS_CONF" "${AUTHORIZED_ADMINS[*]}" >"$t"
-  if doas_check "$t"; then backup_file "$DOAS_CONF"; cat "$t" >"$DOAS_CONF"; chmod 600 "$DOAS_CONF"; rm -f "$t"
+  if doas_check "$t"; then backup_file "$DOAS_CONF"; put_back "$t" "$DOAS_CONF"; chmod 600 "$DOAS_CONF"; rm -f "$t"
   else echo "doas -C rejects the edited $DOAS_CONF; left unchanged"; rm -f "$t"; return 1; fi
 }
 if [[ ! -f $DOAS_CONF ]]; then

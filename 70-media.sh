@@ -85,6 +85,9 @@ web_vcs_remove() { # only ever a .git/.svn/.hg/.bzr folder under a web root
     *) echo "refusing to remove $1 (not a version-control folder under a web root)"; return 1 ;; esac
   mkdir -p "$CP_BACKUP$(dirname "$1")" && cp -a "$1" "$CP_BACKUP$1" && rm -rf -- "$1"
 }
+section "Web shells (WEBSHELL_FIX)"
+webshell_scan /var/www /srv/www /srv/http /usr/share/nginx/html
+
 section "Database dumps and backups in the web roots"
 # Anyone can download them through the web server (a planted site-backup.sql.bak was scored). WEB_BACKUP_FIX.
 nwb=0

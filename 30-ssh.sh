@@ -19,14 +19,14 @@ sshd_check() { sshd -t -f "$1"; }
 apply_setting() { # Key value : edit main file (validated), then any drop-in that still overrides it
   local k=$1 v=$2 tmp d
   tmp=$(mktemp) || return 1
-  ssh_set_in "$CFG" "$k" "$v" >"$tmp"
+  ssh_set_in "$CFG" "$k" "$v" >"$tmp" || { rm -f "$tmp"; return 1; }
   if ! sshd_check "$tmp"; then rm -f "$tmp"; echo "sshd -t rejected the edited config; $CFG left unchanged"; return 1; fi
-  backup_file "$CFG"; cat "$tmp" >"$CFG"; rm -f "$tmp"
+  backup_file "$CFG"; put_back "$tmp" "$CFG"
   for d in /etc/ssh/sshd_config.d/*.conf; do
     [[ -f $d ]] || continue
     [[ -n $(file_value "$k" "$d") && $(file_value "$k" "$d") != "${v,,}" ]] || continue
     backup_file "$d"
-    tmp=$(mktemp); ssh_set_in "$d" "$k" "$v" >"$tmp"; cat "$tmp" >"$d"; rm -f "$tmp"
+    tmp=$(mktemp); ssh_set_in "$d" "$k" "$v" >"$tmp" && put_back "$tmp" "$d" || { rm -f "$tmp"; return 1; }
     if ! sshd -t; then echo "sshd -t failed after editing $d; restoring it"; cp -a "$CP_BACKUP$d" "$d"; return 1; fi
   done
   sshd -t
@@ -82,6 +82,7 @@ want PermitEmptyPasswords no "OpenSSH default; not in the keys, untested for sco
 if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too.
   want PermitUserEnvironment no "CIS: users' own ~/.ssh/environment could set LD_PRELOAD for sshd's child"
+  want UsePAM yes "Debian/Ubuntu default; without PAM the password and lockout rules do not apply to SSH"
   want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
@@ -127,7 +128,7 @@ akf_fix() {
     [[ -f $f && -n $(akf_bad "$f") ]] || continue
     backup_file "$f"; t=$(mktemp) || return 1
     # The default is written out, not only the bad line commented out, so the file itself says where keys are read.
-    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; if (!w) print "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2"; w=1; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; if (!w) print "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2"; w=1; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
   done
   if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysFile edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
 }
@@ -150,7 +151,7 @@ else
       [[ -f $f ]] || continue
       grep -Eiq '^[[:space:]]*AuthorizedKeysCommand' "$f" || continue
       backup_file "$f"; t=$(mktemp) || return 1
-      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     done
     if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysCommand edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
   }
@@ -179,6 +180,23 @@ ae_fix() {
 if [[ -z $ae_bad ]]; then ok "AcceptEnv passes no library or interpreter variables"
 elif [[ ${SSH_EXTRA,,} == no ]]; then report "AcceptEnv lets clients set: $ae_bad"
 else fix "take library/interpreter variables out of AcceptEnv ($ae_bad)" ae_fix && is_apply && RELOAD=1; fi
+
+# Weak lines the settings above cannot reach: inside a Match block (they win for the users or addresses it names), and
+# outdated algorithms in a Ciphers, MACs, KexAlgorithms or key algorithm line. sshd -t checks the result. Option SSH_EXTRA.
+section "Match blocks"
+ssh_weak_files=(); for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do [[ -f $f && -n $(ssh_weak_stream "$f" match | diff - "$f") ]] && ssh_weak_files+=("$f"); done
+ssh_weak_fix() {
+  local f; undo_save "${ssh_weak_files[@]}" || return 1
+  for f in "${ssh_weak_files[@]}"; do edit_file_with "$f" ssh_weak_stream "$f" match || { undo_back "${ssh_weak_files[@]}"; return 1; }; done
+  sshd -t && { undo_drop; return 0; }
+  echo "sshd -t failed after the edit; restoring"; undo_back "${ssh_weak_files[@]}"; return 1
+}
+if (( ${#ssh_weak_files[@]} == 0 )); then ok "no Match block lets root or an empty password in"
+else
+  l=$(for f in "${ssh_weak_files[@]}"; do ssh_weak_stream "$f" match | diff - "$f" | sed -n 's/^> *//p'; done | cut -c1-120 | tr '\n' ';')
+  if [[ ${SSH_EXTRA,,} == no ]]; then report "weak lines in ${ssh_weak_files[*]}: $l"
+  else fix "${ssh_weak_files[*]}: weak lines in Match blocks taken out ($l)" ssh_weak_fix && is_apply && RELOAD=1; fi
+fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"

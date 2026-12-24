@@ -72,10 +72,60 @@ if [[ ${UFW_PRUNE,,} != no ]]; then
   done < <(ufw show added 2>/dev/null | grep '^ufw allow ')
 fi
 
+# ufw's own files. Option UFW_HARDEN. IPv6 left out of ufw leaves every port open over IPv6; a forward policy of ACCEPT
+# routes other machines' traffic; logging off hides attempts; an ACCEPT line put into before.rules opens a port that
+# "ufw status" never shows.
+section "ufw settings (UFW_HARDEN)"
+UD=/etc/default/ufw; UFW_CHANGED=0
+ufd_get() { sed -nE "s/^[[:space:]]*$1=\"?([^\"#]*)\"?.*/\\1/p" "$UD" 2>/dev/null | tail -1 | tr -d '[:space:]'; }
+ufd_set() { backup_file "$UD"; if grep -q "^[[:space:]]*$1=" "$UD"; then sed -E -i "s/^[[:space:]]*$1=.*/$1=$2/" "$UD"; else nl_end "$UD"; echo "$1=$2" >>"$UD"; fi; }
+if [[ ${UFW_HARDEN,,} == no ]]; then skip "ufw's own settings left alone (UFW_HARDEN=no)"
+elif [[ -f $UD ]]; then
+  if [[ $(ufd_get IPV6) == yes ]]; then ok "ufw also filters IPv6"
+  elif [[ -e ${CP_IF_INET6:-/proc/net/if_inet6} ]]; then fix "$UD: IPV6=yes (was $(ufd_get IPV6): every port was open over IPv6)" ufd_set IPV6 yes && UFW_CHANGED=1
+  else info "ufw does not filter IPv6, and this machine has no IPv6"; fi
+  cur=$(ufd_get DEFAULT_FORWARD_POLICY)
+  if [[ ${cur^^} != ACCEPT ]]; then ok "forwarded traffic: ${cur:-DROP}"
+  elif [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then info "forwarded traffic is accepted (ALLOW_IP_FORWARD=yes)"
+  else fix "$UD: DEFAULT_FORWARD_POLICY=\"DROP\" (was ACCEPT: this machine would route traffic for others)" ufd_set DEFAULT_FORWARD_POLICY '"DROP"' && UFW_CHANGED=1; fi
+  if grep -Eq '^[[:space:]]*LOGLEVEL=off' /etc/ufw/ufw.conf 2>/dev/null; then fix "ufw logging low (was off)" ufw logging low
+  else ok "ufw logging is on"; fi
+  # Lines the package's own copy of the file does not have, that accept a port no rule above asks for.
+  ufw_extra() { # FILE PRISTINE -> line numbers and lines
+    awk 'NR == FNR { p[$0] = 1; next } !($0 in p) && !/^[ \t]*#/ && /-j[ \t]+ACCEPT/ { print FNR ":" $0 }' "$2" "$1"
+  }
+  ufw_extra_off() { # FILE LINE-NUMBER...
+    local f=$1 n; shift; backup_file "$f"; for n; do sed -i "${n}s/^/# disabled by cp scripts: /" "$f"; done
+  }
+  for f in before.rules before6.rules after.rules after6.rules; do
+    pr=/usr/share/ufw/iptables/$f; [[ -f $pr ]] || pr=/usr/share/ufw/$f
+    [[ -f /etc/ufw/$f && -f $pr ]] || continue
+    off=()
+    while IFS=: read -r n l; do
+      port=$(sed -nE 's/.*--dports?[[:space:]]+([0-9:,]+).*/\1/p' <<<"$l"); proto=$(sed -nE 's/.*-p[[:space:]]+([a-z]+).*/\1/p' <<<"$l")
+      if [[ -n $port ]] && { in_list "$port/$proto" "${RULES[@]}" || in_list "$port" "${RULES[@]}"; }; then info "/etc/ufw/$f line $n accepts $port, which the config allows"; continue; fi
+      if [[ ${ALLOW_IP_FORWARD,,} == yes || ( -z $port && $l == *" -s "* ) ]]; then report "/etc/ufw/$f line $n accepts traffic outside the ufw rules: $l"; continue; fi
+      report "/etc/ufw/$f line $n opens the firewall behind ufw's back: $l"; off+=("$n")
+    done < <(ufw_extra "/etc/ufw/$f" "$pr")
+    (( ${#off[@]} )) && fix "/etc/ufw/$f: comment out ${#off[@]} added ACCEPT line(s)" ufw_extra_off "/etc/ufw/$f" "${off[@]}" && UFW_CHANGED=1
+  done
+  for f in before.init after.init; do [[ -x /etc/ufw/$f ]] && report "/etc/ufw/$f is executable: ufw runs it as root at every start - read it"; done
+  st=$(systemctl is-enabled ufw 2>/dev/null | head -1)
+  case $st in disabled|masked|masked-runtime)
+    ufw_unit_on() { systemctl unmask ufw; systemctl enable ufw; }
+    fix "systemctl enable ufw (was $st: the firewall would be off after a restart)" ufw_unit_on ;;
+  esac
+fi
+# Another firewall loading its own rules at boot can undo ufw's.
+for u in netfilter-persistent nftables firewalld; do
+  [[ $(systemctl is-enabled "$u" 2>/dev/null) == enabled ]] && report "$u is enabled too and loads its own rules at every start - compare them with ufw's"
+done
+
 section "Firewall state"
 if ufw status | grep -q '^Status: active'; then ok "ufw is active"
 else fix "ufw enable" ufw --force enable; fi
 
+(( UFW_CHANGED )) && is_apply && fix "reload ufw with the new settings" ufw reload
 if ufw status verbose 2>/dev/null | grep -q '^Status: active'; then
   def=$(ufw status verbose | awk -F'[:,]' '/^Default:/{print $2}')
   if [[ $def == *deny* || $def == *reject* ]]; then ok "default incoming policy:$def"

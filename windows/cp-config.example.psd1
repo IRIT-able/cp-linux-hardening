@@ -124,6 +124,14 @@
 
     # ---- Other ----
     DisableOneDrive = $true              # $false if the README needs OneDrive
+    # Remaining CIS benchmark values (lock screen, RPC, printing, telemetry ...). $false sets none of them; BaselineSkip leaves
+    # single ones out by their registry name when the README needs them, e.g. @('AllowEncryptionOracle').
+    Baseline = $true
+    BaselineSkip = @()
+    # Defender network protection, mail and USB scanning, attack surface reduction rules. $false when a required program is blocked.
+    DefenderExtras = $true
+    # The built-in Administrator is locked out after wrong passwords like everyone else (never while it runs this script).
+    AdministratorLockout = $true
     QuarantineSensitiveInShares = $true  # move files containing passwords out of README shares (to C:\cp-quarantine)
     ScanRoots = @()                      # @() = whole system drive except Windows and Program Files
 

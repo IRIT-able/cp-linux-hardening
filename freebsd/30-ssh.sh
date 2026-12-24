@@ -24,14 +24,14 @@ file_value() { awk -v k="${1,,}" 'tolower($1)=="match"{exit} tolower($1)==k {pri
 apply_setting() { # Key value : edit the main file (validated), then any Include'd drop-in that still overrides it
   local k=$1 v=$2 tmp d
   tmp=$(mktemp) || return 1
-  ssh_set_in "$CFG" "$k" "$v" >"$tmp"
+  ssh_set_in "$CFG" "$k" "$v" >"$tmp" || { rm -f "$tmp"; return 1; }
   if ! "$SSHD" -t -f "$tmp"; then rm -f "$tmp"; echo "sshd -t rejected the edited config; $CFG left unchanged"; return 1; fi
-  backup_file "$CFG"; cat "$tmp" >"$CFG"; rm -f "$tmp"
+  backup_file "$CFG"; put_back "$tmp" "$CFG"
   for d in "$(dirname "$CFG")"/sshd_config.d/*.conf; do
     [[ -f $d ]] || continue
     [[ -n $(file_value "$k" "$d") && $(file_value "$k" "$d") != "${v,,}" ]] || continue
     backup_file "$d"
-    tmp=$(mktemp); ssh_set_in "$d" "$k" "$v" >"$tmp"; cat "$tmp" >"$d"; rm -f "$tmp"
+    tmp=$(mktemp); ssh_set_in "$d" "$k" "$v" >"$tmp" && put_back "$tmp" "$d" || { rm -f "$tmp"; return 1; }
     if ! "$SSHD" -t -f "$CFG"; then echo "sshd -t failed after editing $d; restoring it"; cp -p "$CP_BACKUP$d" "$d"; return 1; fi
   done
   "$SSHD" -t -f "$CFG"
@@ -64,6 +64,7 @@ if on SSH_HARDEN; then
   # FreeBSD's sshd already defaults PermitRootLogin to no; a scorer reads the file, so the line is written anyway.
   want PermitRootLogin no "answer keys; FreeBSD default"
   want PermitEmptyPasswords no "OpenSSH default"
+  want UsePAM yes "FreeBSD default; without PAM the password rules do not apply to SSH"
 else
   for k in permitrootlogin permitemptypasswords; do info "$k $(effective $k) (SSH_HARDEN=no)"; done
 fi
@@ -104,6 +105,21 @@ if [[ ${SSH_FORWARDING:-no} == [Nn][Oo] ]]; then
   want PermitListen none "no listening port opened for others through SSH (OpenSSH 7.8+)"
 fi
 
+# Weak lines the settings above cannot reach: inside a Match block, and outdated algorithms (as on Linux).
+ssh_weak_files=(); for f in "$CFG" "$(dirname "$CFG")"/sshd_config.d/*.conf; do [[ -f $f && -n $(ssh_weak_stream "$f" | diff - "$f") ]] && ssh_weak_files+=("$f"); done
+ssh_weak_fix() {
+  local f; undo_save "${ssh_weak_files[@]}" || return 1
+  for f in "${ssh_weak_files[@]}"; do edit_file_with "$f" ssh_weak_stream "$f" || { undo_back "${ssh_weak_files[@]}"; return 1; }; done
+  "$SSHD" -t -f "$CFG" && { undo_drop; return 0; }
+  echo "sshd -t failed after the edit; restoring"; undo_back "${ssh_weak_files[@]}"; return 1
+}
+if (( ${#ssh_weak_files[@]} == 0 )); then ok "no Match block lets root or an empty password in, no old algorithm is switched on"
+else
+  l=$(for f in "${ssh_weak_files[@]}"; do ssh_weak_stream "$f" | diff - "$f" | sed -n 's/^> *//p'; done | cut -c1-120 | tr '\n' ';')
+  if on SSH_EXTRA; then fix "${ssh_weak_files[*]}: weak lines in Match blocks and old algorithms taken out ($l)" ssh_weak_fix && is_apply && RELOAD=1
+  else report "weak lines in ${ssh_weak_files[*]}: $l"; fi
+fi
+
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
   report "$CFG has Match blocks - settings inside them can override the above for some users; read them:"
   sed -n '/^[[:space:]]*[Mm]atch[[:space:]]/,$p' "$CFG" | sed 's/^/      /' | tee -a "$CP_LOG"
@@ -134,7 +150,7 @@ else
     for f in "$CFG" "$(dirname "$CFG")"/sshd_config.d/*.conf; do
       [[ -f $f ]] && grep -Eiq '^[[:space:]]*AuthorizedKeysCommand' "$f" || continue
       backup_file "$f"; t=$(mktemp) || return 1
-      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     done
     "$SSHD" -t -f "$CFG" && return 0
     echo "sshd -t failed after the AuthorizedKeysCommand edit; restoring"; cp -Rp "$CP_BACKUP$(dirname "$CFG")/." "$(dirname "$CFG")/"; return 1

@@ -89,6 +89,11 @@ SYSCTL_TCP_TIMESTAMPS=""         # "0" when the README says not to reveal the up
 # ---- Sudoers ----
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
 SUDOERS_FIX="yes"
+# A sudo rule that gives every command to a group with members who are not in AUTHORIZED_ADMINS is commented out.
+SUDO_GROUPS_KEEP=()              # groups the README gives full sudo rights to, e.g. (helpdesk)
+# New accounts are locked 30 days after their password ran out; group passwords are removed.
+LOGIN_FIX="yes"
+SHELL_TMOUT=900                  # an idle log-in shell closes after this many seconds; 0 = never
 
 # Remove SUID/SGID from shells and tools that should never have it, and from any SUID/SGID file no package owns.
 SUID_FIX="yes"
@@ -254,6 +259,27 @@ UMASK_FIX="yes"
 MOZ_CFG_FIX="yes"
 # System programs that differ from their package (a trojaned ss, last, ps ...): reinstalled from the package.
 TROJAN_FIX="yes"
+# ufw's own files: IPv6 filtered too, no forwarding (unless ALLOW_IP_FORWARD), logging on, ACCEPT lines added to before.rules off.
+UFW_HARDEN="yes"
+# rsyslog, AppArmor and a time service switched back on when they were turned off.
+LOG_FIX="yes"
+AUDITD_INSTALL="yes"             # install auditd with rules for accounts, sudo, log-in settings and start-up files
+CTRL_ALT_DEL_OFF="yes"           # Ctrl-Alt-Del at the console does not restart the machine
+# Kernel options in GRUB's settings that switch protections off (mitigations=off, nokaslr, apparmor=0, audit=0 ...): taken out.
+GRUB_FIX="yes"
+# Kernel modules that can no longer be loaded. Take one out when the README needs it; add usb-storage only when the README
+# forbids USB sticks.
+MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc)
+# hosts.equiv, .rhosts and .shosts (log-in without a password) removed; .netrc closed to others.
+RTRUST_FIX="yes"
+# System folders and logs any user can write, /tmp without the sticky bit, system files owned by a user account: fixed.
+SYSDIR_PERM_FIX="yes"
+# Private keys of certificates and SSH keys other users can read: closed.
+KEY_PERM_FIX="yes"
+# Account and settings files made unchangeable (chattr +i or +a) under /etc, in the crontabs and in the homes' start-up
+# files: cleared, so the other fixes can work. IMMUTABLE_KEEP lists files the README wants kept that way.
+IMMUTABLE_FIX="yes"
+IMMUTABLE_KEEP=()
 SSH_KEYS_KEEP=()
 # Samba shares the README keeps open to guests (a public drop box), by section name, e.g. (submissions). Every other
 # share loses guest access; SMB1 and world-writable create/directory masks are fixed too (SAMBA_FIX).
@@ -276,6 +302,13 @@ TFTP_UPLOADS="no"                # "yes" only when the README lets devices uploa
 # hour a full upgrade of an old image takes. full = apt-get full-upgrade of everything; none = report only.
 UPGRADE_MODE="targeted"
 UPGRADE_PACKAGES=()              # README: "make sure X is up to date" -> its package here (kernel: linux-generic)
+# apt accepting unsigned packages, unsigned repositories or any https certificate (apt.conf.d, trusted=yes, Trusted: yes).
+APT_SAFE_FIX="yes"
+# Packages on hold, on the unattended-upgrades blacklist, or pinned away from their updates. APT_HOLDS_KEEP names the
+# packages the README wants kept at their version, e.g. (mariadb-server).
+APT_HOLD_FIX="yes"
+APT_HOLDS_KEEP=()
+AUTO_UPDATES_INSTALL="yes"       # install unattended-upgrades when it is missing (Debian, Ubuntu; Mint uses its Update Manager)
 DESKTOP_LOCATION="no"            # "yes" when the README lets programs ask the desktop for its location (GNOME location services)
 DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
 DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recently used files are forgotten after that long (locked)
@@ -288,7 +321,7 @@ LIBREOFFICE_FIX="yes"
 # LightDM: no guest, hidden user list, no remote-login button, X server not on TCP.
 DM_HARDEN="yes"
 # Groups only administrators may be in (members not in AUTHORIZED_ADMINS are removed when the user lists are set).
-ADMIN_ONLY_GROUPS=(adm lpadmin)
+ADMIN_ONLY_GROUPS=(adm lpadmin root shadow disk kmem)
 
 # Chromium/Chrome/Brave/Edge profiles of every user: content settings set to "allow" for pop-ups, intrusive ads
 # (subresource_filter), automatic downloads and mixed content go back to "block"; Safe Browsing back on.
@@ -299,6 +332,9 @@ CHROMIUM_CLOSE="yes"
 # ---- Application servers (only those in REQUIRED_SERVICES are changed) ----
 # Apache: ServerTokens Prod, ServerSignature Off, TraceEnable Off; configtest and a site check, rolled back on failure.
 APACHE_HARDEN="yes"
+WEB_USER_FIX="yes"               # nginx or Apache workers running as root run as www-data
+WEBSHELL_FIX="yes"               # delete web pages that run what a visitor sends (web shells); copies are kept
+NFS_FIX="yes"                    # /etc/exports: no_root_squash -> root_squash, no insecure ports
 MYSQL_HARDEN="yes"               # required MariaDB/MySQL: bind-address 127.0.0.1, local-infile 0, drop anonymous and remote root accounts
 MYSQL_NETWORK="no"               # "yes" only when the README says other machines use the database (bind-address is then left alone)
 PG_HARDEN="yes"                  # required PostgreSQL: listen on localhost, scram-sha-256, log_connections, no pg_hba trust for network clients

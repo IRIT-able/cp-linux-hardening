@@ -12,7 +12,7 @@ BLOCK=$(awk '/^  rc_bad=\(\)$/ {p=1} p {print} p && /^  fi$/ {exit}' "$HERE/../1
 eq "the block is there" 1 "$([[ -n $BLOCK ]] && echo 1)"
 mkdir -p "$T/opt/qa" "$T/pkg"; printf '#!/bin/sh\n' >"$T/opt/qa/sync-up"; cp "$T/opt/qa/sync-up" "$T/pkg/helper"; chmod 755 "$T/opt/qa/sync-up" "$T/pkg/helper"
 BACKDOOR_RE='nc -l'
-is_pkg_file() { [[ $1 == "$T/pkg/"* ]]; }; backup_file() { :; }; report() { :; }; would() { :; }
+is_pkg_file() { [[ $1 == "$T/pkg/"* ]]; }; backup_file() { :; }; put_back() { cat "$1" >"$2"; rm -f "$1"; }; report() { :; }; would() { :; }
 is_apply() { return 0; }; forensics_gate() { return 0; }; fix() { shift; "$@"; }
 run() { f=$T/rc.conf.local; printf '%s\n' "$@" >"$f"; eval "$BLOCK"; cat "$f"; }
 OUT=$(RCLOCAL_FIX=yes run 'sshd_enable="YES"' ": \$($T/opt/qa/sync-up >/dev/null 2>&1 &)" "$T/pkg/helper start" 'hostname="qa"')

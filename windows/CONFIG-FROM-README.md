@@ -48,6 +48,8 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | "Extra findings" lines in the report summary (`[Winlogon] ...`) | `Fix = @('Winlogon', ...)` | See "Extra findings". |
 | "Do not install feature updates" | `InstallWindowsUpdates = $false` | `$true` installs security updates only. |
 | README needs OneDrive | `DisableOneDrive = $false` | |
+| README needs a setting the CIS baseline changes (telemetry, lock screen, printing over HTTP ...) | `BaselineSkip = @('registry name')` | all of them: `Baseline = $false` |
+| A required program is blocked by Defender's attack surface rules | `DefenderExtras = $false` | |
 
 Read the report's "Installed programs" section (SYSTEM SUMMARY) for that list: a program there that the README does not name, such as an archiver beside the README's own (WinRAR when the README names 7-Zip), goes in `RemoveSoftware` under the rule below.
 Installed programs the README does not authorize but the run cannot judge (a second browser such as LibreWolf, WinRAR, a media app): put part of the display name in `RemoveSoftware` only when the README says they are not allowed or lists the only allowed software. Portable programs are not in that list: when the README forbids games or self-installed software, a program the report shows in a user's folder (an `.exe` under `Downloads` or `Desktop`, often in its own subfolder, in "Files changed in the last 14 days") goes in `RemoveFiles` by full path; the run only flags these ("Left in place, check it"). Leave alone: `RemoveSoftware = @()` otherwise, `RemoveFiles = @()` otherwise, `ResetPasswords = $true`, `NewPassword = ''`, `WindowsUpdateMode = 4`, `ScanRoots = @()`, `QuarantineSensitiveInShares = $true`.
