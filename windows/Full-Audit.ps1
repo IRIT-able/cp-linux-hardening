@@ -8,6 +8,15 @@ $flags = New-Object System.Collections.Generic.List[string]
 $OS = Get-CimInstance Win32_OperatingSystem
 $IsDC = $OS.ProductType -eq 2
 $IsServer = $OS.ProductType -ne 1
+# Files under folders given by wildcard paths. "Get-ChildItem 'C:\Users\*\Documents' -Recurse" treats the last part of a wildcard
+# path as a name filter and finds nothing below it, so resolve the folders first and recurse into each one by its literal path.
+function Get-FilesUnder([string[]]$Path, [string]$Filter = '*', [int]$Depth = -1) {
+    foreach ($d in @(Get-Item -Path $Path -Force -ErrorAction SilentlyContinue | Where-Object PSIsContainer)) {
+        $a = @{ LiteralPath = $d.FullName; Recurse = $true; File = $true; Force = $true; Filter = $Filter; ErrorAction = 'SilentlyContinue' }
+        if ($Depth -ge 0) { $a.Depth = $Depth }
+        Get-ChildItem @a
+    }
+}
 function W($t) { "$t" | Out-File $out -Append -Encoding utf8; Write-Host $t }
 # Each section's time and errors are listed at the end. A failing command records an error for its section and the audit goes on.
 $secLog = New-Object System.Collections.Generic.List[object]; $script:cur = $null
@@ -84,6 +93,11 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
     foreach ($g in 'Domain Admins', 'Enterprise Admins', 'Schema Admins', 'Administrators', 'Account Operators', 'Backup Operators', 'Server Operators', 'Print Operators', 'DnsAdmins', 'Group Policy Creator Owners', 'Cert Publishers', 'Remote Desktop Users', 'Remote Management Users', 'Hyper-V Administrators', 'Event Log Readers', 'Key Admins', 'Enterprise Key Admins', 'Protected Users', 'Pre-Windows 2000 Compatible Access', 'Incoming Forest Trust Builders', 'Cryptographic Operators', 'Distributed COM Users', 'Network Configuration Operators', 'Performance Log Users') {
         $r = @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | ForEach-Object SamAccountName)
         W "  [recursive] ${g}: $($r -join ', ')"
+    }
+    # Key Admins and Enterprise Key Admins are empty in a stock domain: a member can write msDS-KeyCredentialLink onto other
+    # accounts (shadow credentials) and then sign in as them.
+    foreach ($g in 'Key Admins', 'Enterprise Key Admins') {
+        foreach ($u in @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | Where-Object objectClass -eq 'user')) { F "$g contains $($u.SamAccountName) (empty in a stock domain; can add shadow credentials to other accounts)" }
     }
     $pre = Get-ADGroup 'Pre-Windows 2000 Compatible Access' -Properties Members
     if ($pre.Members -match 'S-1-1-0|S-1-5-7|Everyone|Anonymous') { F "Pre-Windows 2000 Compatible Access contains Everyone/Anonymous" }
@@ -324,7 +338,9 @@ if (-not $mp.RealTimeProtectionEnabled) { F 'Defender real-time protection off' 
 if (-not $mp.AntivirusEnabled) { F 'Defender antivirus off' }
 if (-not $mp.BehaviorMonitorEnabled) { F 'Defender behavior monitoring off' }
 $pr = Get-MpPreference
-foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension', 'ExclusionIpAddress') { foreach ($v in $pr.$k) { if ($v -and $v -notmatch '^C:\\CyberPatriot') { F "Defender $k : $v" } } }
+# Exclusions the scoring software needs (the competition client, or the practice engine C:\Bluefire\bluefire-engine.exe): keep, not a finding.
+$ScoringExclusionRx = 'CyberPatriot|CCSClient|Bluefire'
+foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension', 'ExclusionIpAddress') { foreach ($v in $pr.$k) { if ($v -and $v -notmatch $ScoringExclusionRx) { F "Defender $k : $v" } } }
 W "  PUA $($pr.PUAProtection) MAPS $($pr.MAPSReporting) Cloud block $($pr.CloudBlockLevel) Script scan off $($pr.DisableScriptScanning) Archive scan off $($pr.DisableArchiveScanning) Email $($pr.DisableEmailScanning) RemovableScan off $($pr.DisableRemovableDriveScanning) NetProt $($pr.EnableNetworkProtection) CFA $($pr.EnableControlledFolderAccess)"
 if ($pr.PUAProtection -ne 1) { F "Defender PUA protection $($pr.PUAProtection)" }
 if ($pr.DisableScriptScanning) { F 'Defender script scanning off' }
@@ -397,7 +413,7 @@ foreach ($sc in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.
 $sys32 = "$env:windir\"
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs' -ErrorAction SilentlyContinue | ForEach-Object { $e = "$(Reg $_.PSPath StartExe)"; if (-not $e) { $e = "$(Reg $_.PSPath ATExe)" }
     $x = [Environment]::ExpandEnvironmentVariables($e); if ($x -match '[\\/]' -and -not $x.StartsWith($sys32, [StringComparison]::OrdinalIgnoreCase)) { F "Accessibility tool $($_.PSChildName) starts $e (outside the Windows folder)" } }
-foreach ($f in @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Recurse -File -Force -Depth 2 -ErrorAction SilentlyContinue)) {
+foreach ($f in @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Depth 2)) {
     $a = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^full address\s*:' }) | Select-Object -First 1; if ($a) { F "Saved RDP file $($f.FullName) -> $("$a".Trim())" } }
 Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' | ForEach-Object { F "SilentProcessExit $($_.PSChildName) -> $(Reg $_.PSPath MonitorProcess)" }
 foreach ($b in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe', 'EaseOfAccessDialog.exe') {
@@ -654,7 +670,7 @@ foreach ($p in 'C:\CyberPatriot', "$env:ProgramFiles\CyberPatriot", "${env:Progr
 Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  service $($_.Name) [$($_.State)] $($_.PathName)" }
 Get-Process | Where-Object { "$($_.Path)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  process $($_.Name) $($_.Path)" }
 Get-ScheduledTask | Where-Object { "$($_.TaskName) $($_.Actions.Execute)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  task $($_.TaskPath)$($_.TaskName)" }
-$mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) { if ("$x" -match 'CyberPatriot|CCSClient') { W "  Defender exclusion $x (the scoring client's own - keep)" } }
+$mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) { if ("$x" -match $ScoringExclusionRx) { W "  Defender exclusion $x (the scoring software's own - keep)" } }
 Get-ChildItem ([Environment]::GetFolderPath('CommonDesktopDirectory')), ([Environment]::GetFolderPath('Desktop')) -Filter '*README*' -Force | ForEach-Object { W "  README $($_.FullName) - everything it requires stays" }
 
 # ------------------------------------------------------------------------------------------------
