@@ -474,6 +474,13 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "lighttpd (LIGHTTPD_HARDEN)"
+# lighttpd_harden (lib/common.sh, shared with Linux): no version shown, no folder listings or hidden files listed,
+# no links followed, no alias of / or a system folder, no shell CGI, no status page; lighttpd -tt checks the result.
+if command -v lighttpd >/dev/null && [[ -f $LE/lighttpd/lighttpd.conf ]]; then
+  lighttpd_harden "$LE/lighttpd" "$LE/lighttpd/lighttpd.conf" "service lighttpd restart" "service lighttpd status"
+fi
+
 section "OpenSMTPD (SMTPD_HARDEN)"
 # smtpd_harden (lib/common.sh, shared with Linux): no open relay, no mail handed to a program from no package,
 # smtpd.conf not writable by group or others; smtpd -n checks the result, smtpd restarted, rolled back if it fails.

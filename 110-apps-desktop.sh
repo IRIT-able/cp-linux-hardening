@@ -696,6 +696,11 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
     done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
   fi
 fi
+# lighttpd (LIGHTTPD_HARDEN): lighttpd_harden in lib/common.sh has the rules (shared with FreeBSD).
+if command -v lighttpd >/dev/null && [[ -f /etc/lighttpd/lighttpd.conf ]]; then
+  section "lighttpd (LIGHTTPD_HARDEN)"
+  lighttpd_harden /etc/lighttpd /etc/lighttpd/lighttpd.conf "systemctl restart lighttpd" "systemctl is-active --quiet lighttpd"
+fi
 # OpenSMTPD (SMTPD_HARDEN): smtpd_harden in lib/common.sh has the rules (shared with FreeBSD).
 if command -v smtpd >/dev/null && [[ -f /etc/smtpd.conf ]] && dpkg -s opensmtpd >/dev/null 2>&1; then
   section "OpenSMTPD (SMTPD_HARDEN)"

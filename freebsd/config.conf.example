@@ -155,6 +155,9 @@ PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, displa
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+LIGHTTPD_HARDEN="yes"            # lighttpd: no version in server.tag, no folder listings, hidden files hidden, no links followed, no alias of / or system folders, no shell CGI, no status page
+LIGHTTPD_DIR_LISTING="no"        # "yes" when the README wants lighttpd to list folders
+LIGHTTPD_STATUS="no"             # "yes" when the README keeps lighttpd's status page
 SMTPD_HARDEN="yes"               # OpenSMTPD: no open relay, no mail handed to a program from no package, smtpd.conf not group/other-writable
 DOVECOT_HARDEN="yes"             # dovecot: TLS required, no plaintext/logged passwords, no trusted networks, no anonymous, first_valid_uid 1000, no stray includes, key 600
 DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off); "" leaves them

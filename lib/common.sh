@@ -586,6 +586,56 @@ radicale_stream() {
     END { sec_end() }' "$1"
 }
 
+# lighttpd hardening, shared by Linux (/etc/lighttpd) and FreeBSD (/usr/local/etc/lighttpd); lighttpd's own docs.
+# lighttpd_conf_stream FILE -> the file with:
+#   server.tag naming a version -> "lighttpd" (no version for visitors);
+#   dir-listing.activate / server.dir-listing "enable" -> "disable" (LIGHTTPD_DIR_LISTING=yes leaves them);
+#   dir-listing.hide-dotfiles "disable" -> "enable"; server.follow-symlink "enable" -> "disable";
+#   commented out: an alias.url entry that maps a web address to / or a system folder (/etc /root /home /boot /proc
+#   /sys /dev /bin /sbin /lib, /usr/bin /usr/lib, /var itself and its log, lib, backups, mail and spool folders;
+#   /var/www, /srv and /usr/share/doc stay), a cgi.assign that runs an extension with a shell, and the
+#   status, config and statistics pages (LIGHTTPD_STATUS=yes keeps those).
+lighttpd_conf_stream() {
+  awk -v dirlist="${LIGHTTPD_DIR_LISTING:-no}" -v status="${LIGHTTPD_STATUS:-no}" '
+    function quiet(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ { print; next }
+    /^[ \t]*server\.tag[ \t]*:?=/ && /[0-9]/ { print "server.tag = \"lighttpd\""; next }
+    dirlist !~ /^[Yy]/ && /^[ \t]*(dir-listing\.activate|server\.dir-listing)[ \t]*:?=[ \t]*"enable"/ { sub(/"enable"/, "\"disable\""); print; next }
+    /^[ \t]*dir-listing\.hide-dotfiles[ \t]*:?=[ \t]*"disable"/ { sub(/"disable"/, "\"enable\""); print; next }
+    /^[ \t]*server\.follow-symlink[ \t]*:?=[ \t]*"enable"/ { sub(/"enable"/, "\"disable\""); print; next }
+    /^[ \t]*alias\.url[ \t]*\+?:?=/ && /=>[ \t]*"\/((etc|root|home|boot|proc|sys|dev|bin|sbin|lib(64)?|usr\/(s?bin|lib|local\/etc)|var\/(log|lib|backups|mail|spool|db|cron))(\/[^"]*)?|var\/?)?"/ { quiet($0); next }
+    /^[ \t]*cgi\.assign[ \t]*\+?:?=/ && /=>[ \t]*"(\/usr)?\/bin\/(ba|da|z|k|c|tc)?sh"/ { quiet($0); next }
+    status !~ /^[Yy]/ && /^[ \t]*status\.(status|config|statistics)-url[ \t]*:?=/ { quiet($0); next }
+    { print }' "$1"
+}
+# lighttpd_harden DIR MAIN RESTART-CMD ACTIVE-CMD: the edits above in MAIN and the *.conf files lighttpd reads from
+# DIR/conf-enabled (links followed: they point into conf-available) and DIR/conf.d; conf-available is left alone, lighttpd -tt -f MAIN must accept the result and lighttpd restart, or the
+# files are put back. LIGHTTPD_HARDEN=no reports only.
+lighttpd_harden() {
+  local dir=$1 main=$2 restart=$3 active=$4 f
+  local -a todo=()
+  [[ -f $main ]] || return 0
+  while IFS= read -r f; do
+    [[ -f $f ]] || continue
+    cmp -s <(lighttpd_conf_stream "$f") "$f" || todo+=("$f")
+  done < <({ echo "$main"; find -L "$dir/conf-enabled" "$dir/conf.d" -name '*.conf' -type f 2>/dev/null; } | awk '!s[$0]++')
+  if (( ${#todo[@]} == 0 )); then ok "lighttpd: no version shown, no folder listings, no links followed, no system folder, shell CGI or status page served"; return 0; fi
+  for f in "${todo[@]}"; do
+    diff "$f" <(lighttpd_conf_stream "$f") | sed -n 's/^> //p' | while IFS= read -r l; do report "lighttpd ${f##*/}: $l"; done
+  done
+  [[ ${LIGHTTPD_HARDEN:-yes} == [Nn][Oo] ]] && return 0
+  lt_apply() {
+    local bak f r; bak=$(mktemp -d) || return 1
+    for f in "${todo[@]}"; do r=$(readlink -f "$f"); cp -p "$r" "$bak/$(echo "$r" | tr / _)"; backup_file "$r"; lighttpd_conf_stream "$r" >"$bak/new" && cat "$bak/new" >"$r"; done
+    lt_back() { for f in "${todo[@]}"; do r=$(readlink -f "$f"); cat "$bak/$(echo "$r" | tr / _)" >"$r"; done; }
+    if ! lighttpd -tt -f "$main" >/dev/null 2>&1; then echo "lighttpd -tt rejects the edited settings; restoring"; lt_back; rm -rf "$bak"; return 1; fi
+    eval "$restart" >/dev/null 2>&1; sleep 1
+    if ! eval "$active" >/dev/null 2>&1; then echo "lighttpd did not start; restoring"; lt_back; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
+    rm -rf "$bak"
+  }
+  fix "lighttpd: ${#todo[@]} settings file(s) hardened (lighttpd -tt checked, restart, rollback on failure)" lt_apply
+}
+
 # OpenSMTPD hardening, shared by Linux (/etc/smtpd.conf) and FreeBSD (/usr/local/etc/mail/smtpd.conf), smtpd.conf(5).
 # smtpd_mda_actions FILE: the names of actions that hand mail to a program ("action X mda "/path ..."") that no
 # package installed.
