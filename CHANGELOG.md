@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- uWSGI (50): the app-file checks read /dev/null instead of the terminal when /etc/uwsgi/apps-enabled exists but is empty; before, the run waited there for input.
 - Windows: the AccessibilityAT fix no longer fails after removing a registration. Its quarantine step called ExpandEnvironmentVariables with a -replace whose comma split it into two arguments ("Cannot find an overload"), so the tool's program was never quarantined; and Windows PowerShell 5.1's "subkey does not exist" while removing the key tree is now checked by the result instead. New test windows/tests/Test-SingleArgMethodCalls.ps1 finds one-argument .NET methods called with more.
 - Every edit through a temporary file refuses an empty result (`put_back`), and a crontab is never replaced by nothing; FreeBSD's awk refused the lists with newlines. Lines added at the end of a file start on their own line (`nl_end`).
 - Listeners (100): Linux and FreeBSD share one rule (`LISTEN_RE` in lib/common.sh); the option has to belong to nc itself (`nc -z db 5432 && app -c conf` is a wait) and /dev/tcp needs a shell. A whole script is acted on only for a shell on the network or two weaker signs.

@@ -1334,7 +1334,7 @@ if [[ -d /etc/uwsgi/apps-enabled ]]; then
       [[ -e $q ]] && is_pkg_file "$q" && continue
       uw_bp+="$p "; report "uWSGI starts $p ($k) - from no package"
     done < <(awk '!/^[ \t]*[#;]/ && /=/ { k = $0; sub(/^[ \t]+/, "", k); sub(/[ \t]*=.*/, "", k); k = tolower(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v)
-      if (k ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|cron2?|unique-cron|legion-cron|mule|pythonpath|python-path|pp)$/ || k ~ /^(exec|hook)-/) print k, v }' "${uw_files[@]}")
+      if (k ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|cron2?|unique-cron|legion-cron|mule|pythonpath|python-path|pp)$/ || k ~ /^(exec|hook)-/) print k, v }' "${uw_files[@]}" /dev/null </dev/null)
   fi
   uw_chg=(); for f in "${uw_files[@]}"; do diff -q <(uwsgi_ini_stream "$f" "$uw_runas" "$uw_bp" "$uw_bd") "$f" >/dev/null || uw_chg+=("$f"); done
   for f in "${uw_files[@]}"; do
@@ -1359,7 +1359,7 @@ if [[ -d /etc/uwsgi/apps-enabled ]]; then
   elif (( ${#uw_files[@]} )); then ok "uWSGI: not root, no raw TCP socket beside HTTP, no stats server, logging on"; fi
   if [[ ${UWSGI_FIX:-yes} != [Nn][Oo] ]]; then
     uw_perm=(/etc/uwsgi /etc/uwsgi/apps-enabled /etc/uwsgi/apps-available "${uw_files[@]}")
-    while read -r v; do [[ -n $v ]] || continue; uw_perm+=("$v"); [[ -f $v ]] && uw_perm+=("$(dirname "$v")"); done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(wsgi-file|module-file|wsgi)[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${uw_files[@]}" 2>/dev/null)
+    while read -r v; do [[ -n $v ]] || continue; uw_perm+=("$v"); [[ -f $v ]] && uw_perm+=("$(dirname "$v")"); done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(wsgi-file|module-file|wsgi)[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${uw_files[@]}" /dev/null 2>/dev/null </dev/null)
     for p in "${uw_perm[@]}"; do
       [[ -e $p && ! -L $p ]] || continue
       case $p in /|/usr|/usr/*|/bin|/sbin|/lib*|/srv|/opt|/var|/home|/tmp|/var/tmp) continue ;; esac

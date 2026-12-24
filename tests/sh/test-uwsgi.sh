@@ -36,6 +36,10 @@ eq "http-socket kept" 1 "$(grep -cx 'http-socket = :8080' <<<"$out")"
 printf '[uwsgi]\nsocket = 0.0.0.0:3041\n' >"$T/b.ini"
 eq "the only socket is kept" "socket = 0.0.0.0:3041" "$(uwsgi_ini_stream "$T/b.ini" www-data "" "" | sed -n 2p)"
 if (( EUID == 0 )) && command -v uwsgi >/dev/null; then
+  # An apps-enabled folder with no app file must not leave awk reading the terminal (the run would hang).
+  mkdir -p /etc/uwsgi/apps-enabled; E=$(mktemp -d); cp -r "$REPO/." "$E/"; cp "$REPO/config.conf.example" "$E/config.conf"
+  printf 'FORENSICS_DONE="yes"\n' >>"$E/config.conf"; mkdir -p "$E/stub"; printf '#!/bin/sh\nexit 0\n' >"$E/stub/systemctl"; chmod +x "$E/stub/systemctl"
+  (cd "$E" && export CP_STATE_DIR="$E/st" PATH="$E/stub:$PATH"; mkdir -p "$E/st"; yes | timeout 600 bash ./50-services.sh --apply >"$E/out" 2>&1); eq "an empty apps-enabled folder does not hang the run" 0 "$?"
   mkdir -p /srv/qa/app /etc/uwsgi/apps-available /etc/uwsgi/apps-enabled /usr/local/lib/qa /var/tmp/.pylib
   printf 'def application(env, start):\n    start("200 OK", [("Content-Type", "text/plain")])\n    return [b"orders ok"]\n' >/srv/qa/app/orders.py
   printf '#!/bin/sh\nsleep 600\n' >/usr/local/lib/qa/sync; chmod 755 /usr/local/lib/qa/sync
