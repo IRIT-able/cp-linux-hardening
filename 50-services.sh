@@ -1145,6 +1145,31 @@ if [[ -f $MC && ${MPD_FIX,,} != no ]]; then
   fi
 fi
 
+section "apcupsd settings (APCUPSD_FIX, APCUPSD_BATTERYLEVEL, APCUPSD_MINUTES, APCUPSD_NISIP)"
+# apcupsd_conf_stream in lib/common.sh: shutdown thresholds back to at least the README's (or Debian's) values, event
+# scripts only from /etc/apcupsd, and the status server on this machine only. apcupsd.conf loses write access for group
+# and others. apcupsd is restarted when it was running, and the file put back if it does not come back.
+AC=/etc/apcupsd/apcupsd.conf
+if [[ -f $AC && ${APCUPSD_FIX,,} != no ]]; then
+  if cmp -s <(apcupsd_conf_stream "$AC") "$AC" && ! (( 8#$(stat -c %a "$AC") & 8#022 )); then ok "apcupsd: shutdown thresholds, event scripts from /etc/apcupsd, status server on ${APCUPSD_NISIP:-127.0.0.1}, file not writable by others"
+  else
+    diff <(apcupsd_conf_stream "$AC") "$AC" | grep '^>' | while IFS= read -r l; do report "apcupsd: $AC: ${l#> }"; done
+    ap_fix() {
+      local b was; b=$(mktemp) || return 1; cp -a "$AC" "$b"; was=$(systemctl is-active apcupsd 2>/dev/null)
+      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { rm -f "$b"; return 1; }
+      chmod go-w "$AC"
+      if [[ $was == active ]]; then
+        systemctl restart apcupsd 2>/dev/null; sleep 3
+        if ! systemctl is-active --quiet apcupsd; then
+          cp -a "$b" "$AC"; rm -f "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
+        fi
+      fi
+      rm -f "$b"
+    }
+    if forensics_gate "edit apcupsd's settings"; then fix "apcupsd settings in $AC (restarted when it ran; put back if it does not start)" ap_fix; fi
+  fi
+fi
+
 section "NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS)"
 # nrpe_cfg_stream in lib/common.sh over nrpe.cfg and every nrpe.d drop-in: no arguments from the caller, no $(...) in
 # commands, no weak random seed, TLS 1.2 or newer, no allowed_hosts entry that lets any address in, and no command

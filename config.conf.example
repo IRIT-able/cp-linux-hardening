@@ -177,6 +177,10 @@ FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separate
 MPD_FIX="yes"                    # MPD: follow_outside_symlinks/zeroconf_enabled "no", user mpd not root, read-only guests when a password is set, mpd.conf not readable by others
 MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above MPD's default 100
 MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
+APCUPSD_FIX="yes"                # apcupsd: BATTERYLEVEL/MINUTES at least the values below, SCRIPTDIR /etc/apcupsd, NISIP below, apcupsd.conf not writable by others
+APCUPSD_BATTERYLEVEL="5"         # the README's "shut down at N per cent battery" (Debian's default 5)
+APCUPSD_MINUTES="3"              # the README's "shut down with N minutes left" (Debian's default 3)
+APCUPSD_NISIP="127.0.0.1"        # "0.0.0.0" only when the README says other machines read this UPS's status
 NRPE_FIX="yes"                   # NRPE: dont_blame_nrpe/allow_bash_command_substitution/allow_weak_random_seed 0, TLSv1.2+, no any-address allowed_hosts, no -n in NRPE_OPTS
 NRPE_ALLOWED_HOSTS=()            # the monitoring server(s) the README names, e.g. (10.1.2.3); entries not in it (or loopback) leave allowed_hosts
 NRPE_ARGS="no"                   # "yes" when the README lets callers pass arguments; "no" comments out command[...] lines using $ARGn$

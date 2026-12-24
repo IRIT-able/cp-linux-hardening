@@ -1270,6 +1270,20 @@ firebird_db_dirs() {
 # address (0.0.0.0/0, ::/0, 0.0.0.0, a bare *) dropped and, when NRPE_ALLOWED_HOSTS is set, every entry not in it or
 # loopback dropped. A command[...] that passes the caller's $ARGn$ on is commented out unless NRPE_ARGS=yes. MAIN=1 adds
 # ssl_version=TLSv1.2+ when the file does not set it.
+# apcupsd_conf_stream FILE: apcupsd.conf with BATTERYLEVEL and MINUTES raised to at least APCUPSD_BATTERYLEVEL and
+# APCUPSD_MINUTES (defaults 5 and 3, Debian's own: 0 means it never shuts the machine down before the battery dies),
+# SCRIPTDIR back to /etc/apcupsd (apccontrol runs every event script from that folder as root) and NISIP, the address
+# its status server listens on, set to APCUPSD_NISIP (default 127.0.0.1). Only lines the file has are changed.
+apcupsd_conf_stream() {
+  awk -v bl="${APCUPSD_BATTERYLEVEL:-5}" -v mi="${APCUPSD_MINUTES:-3}" -v nis="${APCUPSD_NISIP:-127.0.0.1}" '
+    /^[ \t]*#/ || NF < 2 { print; next }
+    { k = toupper($1); v = $2 }
+    k == "BATTERYLEVEL" && (v !~ /^[0-9]+$/ || v + 0 < bl + 0) { print "BATTERYLEVEL " bl; next }
+    k == "MINUTES" && (v !~ /^[0-9]+$/ || v + 0 < mi + 0) { print "MINUTES " mi; next }
+    k == "SCRIPTDIR" && v !~ /^\/etc\/apcupsd\/?$/ { print "SCRIPTDIR /etc/apcupsd"; next }
+    k == "NISIP" && v != nis { print "NISIP " nis; next }
+    { print }' "$1" </dev/null
+}
 # mpd_conf_stream FILE: mpd.conf with follow_outside_symlinks and zeroconf_enabled "no", max_connections at most
 # MPD_MAX_CONNECTIONS (default 100, MPD's own), user "mpd" instead of root when the account exists, and, when a password
 # line gives clients their rights, default_permissions "read" for clients without the password (MPD_DEFAULT_PERMISSIONS).

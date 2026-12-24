@@ -443,6 +443,20 @@ for f in /etc/logrotate.conf /etc/logrotate.d/*; do
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
   elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
+# apcupsd's apccontrol runs /etc/apcupsd/<event> as root at every power event (onbattery, mainsback, doshutdown...).
+# A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX.
+for f in /etc/apcupsd/*; do
+  [[ -f $f && -x $f ]] || continue
+  [[ ${f##*/} == apccontrol ]] && continue
+  is_protected_path "$f" && continue
+  lns=(); bad=()
+  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
+  (( ${#lns[@]} )) || continue
+  report "apcupsd event script $f runs a program from no package: ${bad[*]}"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the event script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
+done
 # Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
 # runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
 for f in /usr/lib/python3/dist-packages/*.pth /usr/local/lib/python3*/dist-packages/*.pth /usr/lib/python3*/site-packages/*.pth \
