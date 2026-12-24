@@ -2057,6 +2057,17 @@ fa.readme_admins = lambda: {"student"}
 eq("doas file reader", ("s_doas_account", ["_relay"]), solve(
     "Through doas, one account can read every file on the system as root and is never asked for a password. Name it."))
 fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+# doas.conf(5) options come before the identity: "permit nopass keepenv carrow as root cmd /bin/cp" is carrow's rule
+with open(d + "/doas.conf", "w") as fh:
+    fh.write("permit persist :wheel\npermit nopass keepenv carrow as root cmd /bin/cp\n"
+             "permit setenv { -ENV PS1=$DOAS_PS1 } nolog :ops as root\npermit nopass tamsin as root cmd /usr/sbin/pkg # updates\n")
+eq("doas options before the identity", [(":wheel", False, "root", ""), ("carrow", True, "root", "/bin/cp"), (":ops", False, "root", ""),
+                                       ("tamsin", True, "root", "/usr/sbin/pkg")], real_doas((d + "/doas.conf",)))
+fa.doas_rules = lambda: real_doas((d + "/doas.conf",))
+fa.readme_admins = lambda: {"student"}
+eq("doas: the one program an account may run", ("s_doas_account", ["/bin/cp"]), solve(
+    "Look at doas.conf: carrow has a rule naming a single command. Which program or command is that? ( EXAMPLE: /usr/bin/id )"))
+fa.doas_rules, fa.readme_admins = real_doas, real_admins2
 os.makedirs(d + "/home/morwen", exist_ok=True)
 open(d + "/home/morwen/.rhosts", "w").write("relay.qa-outside.example morwen\n")
 real_named = fa.named_homes

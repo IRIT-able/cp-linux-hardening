@@ -4193,14 +4193,16 @@ CAPTURE_PROGS = r"tcpdump|tshark|dumpcap|wireshark|ngrep|ettercap|snoop"
 READ_PROGS = r"cat|less|more|head|tail|view|vi|vim|nano|ee|dd|base64|xxd|od|hexdump|strings|cp|tac|nl|sort|uniq|grep|zcat|bzcat"
 
 
-def doas_rules():
+def doas_rules(files=("/usr/local/etc/doas.conf", "/etc/doas.conf")):
     """(identity, nopass, target, cmd) of every permit rule in doas.conf."""
     out = []
-    for f in ("/usr/local/etc/doas.conf", "/etc/doas.conf"):
+    for f in files:
         try:
             for l in open(f, errors="replace"):
                 l = l.split("#", 1)[0].strip()
-                m = re.match(r"permit\s+((?:\w+\s+)*?)(:?[\w.-]+)(?:\s+as\s+(\S+))?(?:\s+cmd\s+(\S+))?", l)
+                # doas.conf(5): options (nopass, nolog, persist, keepenv, setenv { ... }) come before the identity.
+                m = re.match(r"permit\s+((?:(?:nopass|nolog|persist|keepenv|insult)\s+|setenv\s*\{[^}]*\}\s*)*)(:?[\w.-]+)"
+                             r"(?:\s+as\s+(\S+))?(?:\s+cmd\s+(\S+))?", l)
                 if m:
                     out.append((m.group(2), "nopass" in m.group(1).split(), m.group(3) or "root", m.group(4) or ""))
         except OSError:
@@ -4248,6 +4250,11 @@ def s_doas_account(q):
         rules = [r for r in rules if not names or os.path.basename(r[3]) in names] or rules
     if re.search(r"without (a |asking for a |any )?password|no password|nopass", q, re.I):
         rules = [r for r in rules if r[1]] or rules
+    if re.search(r"\bwhich (program|command)\b", q, re.I):
+        # "The X account may run one program as root through doas ...": the cmd of X's rule (a group with ":").
+        who = {w.lower() for w in re.findall(r"[\w.-]+", q)}
+        mine = [r for r in rules if r[3] and r[0].lstrip(":").lower() in who] or [r for r in rules if r[3]]
+        return sorted({r[3] for r in mine}), f"doas rules: {mine[:4]}"
     admins = readme_admins() | {"root"}
     group = re.search(r"\bgroup\b", q, re.I)
     ids = [r[0].lstrip(":") for r in rules if r[0].startswith(":") == bool(group)]
