@@ -516,8 +516,10 @@ $Extras = [ordered]@{
         Fix    = { $bad = @(Get-ExtraAccessibilityATs)
             foreach ($c in @(Get-ExtraAtConfiguration)) { $keep = @($c.Names | Where-Object { $_ -notin $bad.Name })
                 if ($keep.Count -ne $c.Names.Count) { Set-ItemProperty -LiteralPath $c.Key -Name Configuration -Value ($keep -join ',') -Type String; Ok "Accessibility Configuration in $($c.Key): removed $(@($c.Names | Where-Object { $_ -in $bad.Name }) -join ', ')" } }
-            foreach ($a in $bad) { Remove-Item -LiteralPath $a.Path -Recurse -Force; Ok "Removed accessibility tool registration $($a.Name) ($($a.Exe))"
-                $f = [Environment]::ExpandEnvironmentVariables("$($a.Exe)" -replace '^"([^"]+)".*$', '$1'); if ($f -and (Test-Path -LiteralPath $f) -and $f -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $f } } }
+            # Windows PowerShell 5.1 can report "subkey does not exist" while removing a key tree it does remove: check the result instead.
+            foreach ($a in $bad) { Remove-Item -LiteralPath $a.Path -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $a.Path) { Warn "Could not remove accessibility tool registration $($a.Name)" } else { Ok "Removed accessibility tool registration $($a.Name) ($($a.Exe))" }
+                $f = [Environment]::ExpandEnvironmentVariables(("$($a.Exe)" -replace '^"([^"]+)".*$', '$1')); if ($f -and (Test-Path -LiteralPath $f) -and $f -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $f } } }
     }
     ComTasks = @{
         Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'
