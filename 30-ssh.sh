@@ -82,6 +82,8 @@ want PermitEmptyPasswords no "OpenSSH default; not in the keys, untested for sco
 if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too.
   want PermitUserEnvironment no "CIS: users' own ~/.ssh/environment could set LD_PRELOAD for sshd's child"
+  want PermitUserRC no "sshd_config(5): sshd runs each user's own ~/.ssh/rc at every login; one planted there runs on every SSH login"
+  want ExposeAuthInfo no "OpenSSH default: no file in the session tells programs which key or method the user logged in with"
   want UsePAM yes "Debian/Ubuntu default; without PAM the password and lockout rules do not apply to SSH"
   want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"

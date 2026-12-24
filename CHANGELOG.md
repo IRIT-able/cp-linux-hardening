@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- SSH (Linux and FreeBSD, SSH_EXTRA): PermitUserRC no (sshd would run each user's own ~/.ssh/rc at every login) and ExposeAuthInfo no, also where a drop-in in sshd_config.d sets it.
 - FreeBSD modules (100, full-audit): if_gre and if_gif are in the default KLD_REMOVE list and flagged when loaded, in loader.conf or in kld_list, like tap and bridge: a tunnel driver lets a planted tunnel reach an outside host, and a plain server needs none.
 - SpamAssassin and spamd (50, SPAMASSASSIN_FIX, new SPAMD_ALLOWED_IPS): required_score at most 6, no trusted_networks or internal_networks wider than the README gives, no user rules or allow_user_rules, no whitelist_from/welcomelist_from without a check, no loadplugin of a .pm file from no package; spamd without --allow-tell and with --allowed-ips limited to SPAMD_ALLOWED_IPS (localhost when unset). spamassassin --lint must accept the edit and spamd must start again, or the files are put back. /etc/spamassassin loses write for group and others.
 - uWSGI (50): the app-file checks read /dev/null instead of the terminal when /etc/uwsgi/apps-enabled exists but is empty; before, the run waited there for input.
