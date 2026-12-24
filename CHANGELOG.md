@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- FreeBSD: the dummynet traffic shaper joins the default KLD_REMOVE modules, and security.bsd.unprivileged_idprio goes back to 0 (both audited too).
 - Firewall (Linux ufw and FreeBSD pf): a required OpenSMTPD (smtpd) gets port 25 like postfix and exim; on FreeBSD 587 too, and the opensmtpd package counts as the service's own.
 
 - Forensics: questions about Mercurial in an account read ~/.hgrc and .hg/hgrc, and "GNU screen in <user>'s account" reads ~/.screenrc.

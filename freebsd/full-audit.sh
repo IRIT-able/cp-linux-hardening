@@ -675,7 +675,7 @@ done
 sec "A9 Kernel: sysctl, loader.conf, modules"
 line "kernel $(uname -v)"
 SYSCTL_WANT=(security.bsd.see_other_uids=0 security.bsd.see_other_gids=0 security.bsd.see_jail_proc=0 security.bsd.unprivileged_read_msgbuf=0
-  security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 kern.randompid='>=1'
+  security.bsd.unprivileged_proc_debug=0 security.bsd.unprivileged_idprio=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 kern.randompid='>=1'
   net.inet.tcp.blackhole='>=1' net.inet.udp.blackhole=1 net.inet.icmp.drop_redirect=1 net.inet6.icmp6.rediraccept=0 net.inet.ip.redirect=0
   net.inet6.ip6.redirect=0 net.inet.ip.sourceroute=0 net.inet.ip.accept_sourceroute=0 net.inet.tcp.drop_synfin=1 net.inet.tcp.syncookies=1
   kern.elf64.aslr.enable=1 kern.elf64.aslr.pie_enable=1 kern.elf32.aslr.enable=1 security.bsd.allow_destructive_dtrace=0 security.bsd.unprivileged_mlock=any

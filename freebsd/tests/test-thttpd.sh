@@ -21,4 +21,6 @@ thttpd_stream "$T/c" /usr/local/www/qa >"$T/h"; eq "an already hardened file is 
 eq "tstamprepl wanted 0" 1 "$(grep -c 'want net.inet.icmp.tstamprepl 0' "$REPO/freebsd/90-sysctl.sh")"
 eq "log_in_vain wanted, any non-zero kept" 1 "$(grep -c 'want net.inet.tcp.log_in_vain 1 .* "!0"' "$REPO/freebsd/90-sysctl.sh")"
 eq "ng_netflow in the default module removals" 1 "$(grep -c '^KLD_REMOVE=(.* ng_netflow' "$REPO/freebsd/lib/common.sh")"
+eq "dummynet in the default module removals" 1 "$(grep -c '^KLD_REMOVE=(.* dummynet' "$REPO/freebsd/lib/common.sh")"
+eq "sysctl module wants unprivileged_idprio 0" 1 "$(grep -c 'want security.bsd.unprivileged_idprio 0' "$REPO/freebsd/90-sysctl.sh")"
 echo "thttpd: $pass passed, $fail failed"; (( fail == 0 ))

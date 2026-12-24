@@ -34,6 +34,7 @@ else
   want security.bsd.see_jail_proc 0 "$S"
   want security.bsd.unprivileged_read_msgbuf 0 "$S"
   want security.bsd.unprivileged_proc_debug 0 "$S"
+  want security.bsd.unprivileged_idprio 0 "FreeBSD default; 1 lets any user give a process idle priority (idprio(1)), which can starve a lock holder"
   want security.bsd.hardlink_check_uid 1 "$S"
   want vfs.usermount 0 "FreeBSD default; 1 lets ordinary users mount file systems"
   want security.bsd.map_at_zero 0 "FreeBSD default; mapping page zero turns kernel NULL-pointer bugs into exploits"
