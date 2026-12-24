@@ -819,6 +819,38 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   fi
 fi
 
+section "PowerDNS Recursor settings (PDNS_FIX)"
+# pdns_recursor_stream in lib/common.sh, for recursor.conf and the files of its include-dir. The Recursor is restarted
+# and every file put back if it does not come back (rec_control ping). The include-dir loses write for others.
+PR=/etc/powerdns/recursor.conf
+if [[ -f $PR ]] && command -v pdns_recursor >/dev/null; then
+  pr_files=("$PR"); prd=$(awk -F= '/^[ \t]*include-dir[ \t]*=/ {v=$2; gsub(/[ \t]/,"",v)} END {print v}' "$PR")
+  [[ -n $prd && -d $prd ]] && for f in "$prd"/*.conf; do [[ -f $f ]] && pr_files+=("$f"); done
+  pr_changed=(); for f in "${pr_files[@]}"; do
+    if ! cmp -s <(pdns_recursor_stream "$f") "$f"; then pr_changed+=("$f")
+      diff <(pdns_recursor_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "pdns-recursor: $f: ${l#> }"; done; fi
+  done
+  pr_fix() {
+    local f bak u; bak=$(mktemp -d) || return 1
+    for f in "${pr_changed[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for f in "${pr_changed[@]}"; do edit_file_with "$f" pdns_recursor_stream "$f" || return 1; done
+    u=$(systemctl list-unit-files 'pdns-recursor*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); u=${u:-pdns-recursor.service}
+    systemctl try-restart "$u" 2>/dev/null || true; sleep 3
+    if systemctl is-enabled "$u" >/dev/null 2>&1 && ! systemctl is-active --quiet "$u"; then
+      for f in "${pr_changed[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"
+      systemctl restart "$u" 2>/dev/null; echo "the Recursor did not start with the new settings - files put back"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#pr_changed[@]} == 0 )); then ok "pdns-recursor: local networks only, DNSSEC, quiet, no version, web page off or local, no outside forward"
+  elif [[ ${PDNS_FIX,,} == no ]]; then report "pdns-recursor settings left (PDNS_FIX=no)"
+  elif forensics_gate "edit the PowerDNS Recursor settings"; then fix "PowerDNS Recursor settings in ${pr_changed[*]} (restarted; put back if it does not come back)" pr_fix; fi
+  for f in "${pr_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  if [[ -n $prd && -d $prd ]] && (( 8#$(stat -c %a "$prd") & 8#022 )); then
+    fix "chmod go-w $prd (the Recursor reads every file in it, was $(stat -c %a "$prd"))" chmod go-w "$prd"
+  fi
+fi
+
 # CUPS printer sharing (Browsing in cupsd.conf). READMEs go both ways: one needs printers shared with another PC,
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "CUPS printer sharing"

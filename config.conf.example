@@ -161,6 +161,10 @@ SANE_NET_KEEP=()                 # scanner hosts the README lets this machine us
 SNAPSERVER_FIX="yes"             # snapserver.conf: control port on 127.0.0.1, doc_root the package's web player, process:// and server-mode tcp:// streams off; restarted, put back if it fails
 SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use snapserver's control port (1705)
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+PDNS_FIX="yes"                   # PowerDNS Recursor: allow-from not the whole internet, dnssec not off, quiet=yes, no version-string, web page off/local, no forward to an outside server
+PDNS_ALLOW_FROM=""               # allow-from from the README, e.g. "127.0.0.0/8, ::1/128, 10.61.0.0/16" ("" = the Recursor's private-network default)
+PDNS_WEBSERVER="no"              # "yes" when the README needs the Recursor's built-in web page (it is still kept to this machine)
+PDNS_FORWARD_KEEP=()             # zones the README forwards to an outside name server on purpose
 TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
 TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
 TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges

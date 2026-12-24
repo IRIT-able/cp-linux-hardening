@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -756,6 +756,43 @@ snapserver_conf_stream() {
     sec == "http" && k == "doc_root" && v !~ /^\/usr\/share\/snapserver(\/|$)/ { print "doc_root = /usr/share/snapserver/snapweb"; next }
     sec == "stream" && (k == "source" || k == "stream") && (v ~ /^process:\/\// || (v ~ /^tcp:\/\// && v !~ /mode=client/)) {
       print "# disabled by cp scripts (runs a program or takes sound from any machine): " $0; next }
+    { print }' "$1"
+}
+
+# A PowerDNS Recursor settings file (recursor.conf or a file in its include-dir), to stdout. $1 the file.
+#  - allow-from with 0.0.0.0/0 or ::/0 (answers the whole internet) becomes PDNS_ALLOW_FROM (default the Recursor's own
+#    private-network list);
+#  - dnssec=off becomes process; quiet=no becomes yes (no log of every name looked up); a version-string with a number
+#    becomes "anonymous";
+#  - webserver=yes becomes no unless PDNS_WEBSERVER="yes"; webserver-address not on this machine becomes 127.0.0.1,
+#    webserver-allow-from with 0.0.0.0/0 or ::/0 becomes "127.0.0.1, ::1";
+#  - a forward-zones / forward-zones-recurse entry that sends a zone to a public address (a name server not on the
+#    local networks) is dropped unless its zone is in PDNS_FORWARD_KEEP; entries to private addresses stay.
+pdns_recursor_stream() {
+  awk -v allow="${PDNS_ALLOW_FROM:-127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 192.168.0.0/16, 172.16.0.0/12, ::1/128, fc00::/7, fe80::/10}" \
+      -v web="${PDNS_WEBSERVER:-no}" -v keep=" ${PDNS_FORWARD_KEEP[*]} " '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function private(t) { t = trim(t); sub(/^\[/, "", t); sub(/\](:[0-9]+)?$/, "", t); if (t !~ /:.*:/) sub(/:[0-9]+$/, "", t)
+      return t ~ /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/ || t ~ /^(::1$|[fF][cdCD]|[fF][eE]80:)/ || t == "localhost" }
+    /^[ \t]*(#|$)/ { print; next }
+    { k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k); v = $0; sub(/^[^=]*=/, "", v); v = trim(v); kk = k; sub(/^\+/, "", kk) }
+    kk == "allow-from" && v ~ /(^|[ ,])(0\.0\.0\.0\/0|::\/0)([ ,]|$)/ { print "# changed by cp scripts (answered every address): " $0; print "allow-from=" allow; next }
+    kk == "dnssec" && v == "off" { print "# changed by cp scripts (DNSSEC was not checked): " $0; print "dnssec=process"; next }
+    kk == "quiet" && v ~ /^(no|off|false)$/ { print "quiet=yes"; next }
+    kk == "version-string" && v ~ /[0-9]/ { print "# changed by cp scripts (told everyone the version): " $0; print "version-string=anonymous"; next }
+    kk == "webserver" && v ~ /^(yes|on|true)$/ && tolower(web) != "yes" { print "webserver=no"; next }
+    kk == "webserver-address" && v !~ /^(127\.0\.0\.1|::1|localhost)$/ { print "webserver-address=127.0.0.1"; next }
+    kk == "webserver-allow-from" && v ~ /(^|[ ,])(0\.0\.0\.0\/0|::\/0)([ ,]|$)/ { print "webserver-allow-from=127.0.0.1, ::1"; next }
+    kk ~ /^forward-zones(-recurse)?$/ {
+      n = split(v, e, /,/); out = ""; drop = 0
+      for (i = 1; i <= n; i++) { z = trim(e[i]); if (z == "") continue; zone = z; sub(/=.*/, "", zone); zone = trim(zone); sub(/\.$/, "", zone)
+        t = z; sub(/^[^=]*=/, "", t); m = split(t, ts, /;/); pub = 0
+        for (j = 1; j <= m; j++) if (trim(ts[j]) != "" && !private(ts[j])) pub = 1
+        if (pub && index(keep, " " zone " ") == 0) drop = 1; else out = out (out == "" ? "" : ", ") z }
+      if (!drop) { print; next }
+      print "# disabled by cp scripts (a zone sent to a name server outside the local networks): " $0
+      if (out != "") print k "=" out
+      next }
     { print }' "$1"
 }
 
