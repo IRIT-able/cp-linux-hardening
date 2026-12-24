@@ -6124,7 +6124,9 @@ def s_munin_plugin_prog(q):
             if l.lstrip().startswith("#"):
                 continue
             out += [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l) if not STOCK_BIN_RE.match(v)
-                    and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))]
+                    and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))
+                    # a program: a path that exists must be a file that can be run (not a header or data file it reads)
+                    and not (os.path.exists(v) and not (os.path.isfile(v) and os.access(v, os.X_OK)))]
     return list(dict.fromkeys(out)), f"plugins not linked to munin's own: {odd[:5]}"
 
 
