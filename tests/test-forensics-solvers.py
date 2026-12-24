@@ -2070,6 +2070,35 @@ fa.readme_admins = lambda: {"student"}
 eq("doas: the one program an account may run", ("s_doas_account", ["/bin/cp"]), solve(
     "Look at doas.conf: carrow has a rule naming a single command. Which program or command is that? ( EXAMPLE: /usr/bin/id )"))
 fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+# --- a service override that starts one more program; a playlist's stream host; a terminal start-up hook
+os.makedirs(d + "/ulib", exist_ok=True); os.makedirs(d + "/uetc/qatune.service.d", exist_ok=True)
+open(d + "/ulib/qatune.service", "w").write("[Service]\nExecStart=/usr/bin/qatune --daemon\n")
+open(d + "/uetc/qatune.service.d/50-site.conf", "w").write("[Service]\nExecStartPost=-/opt/qa/bin/announce --now\nExecStart=\nExecStart=/usr/bin/qatune --daemon\n")
+real_ud, real_eu = fa.UNIT_DIRS, fa.ETC_UNITS
+fa.UNIT_DIRS, fa.ETC_UNITS = (d + "/ulib",), d + "/uetc"
+eq("unit override's extra program", ("s_unit_extra_prog", ["/opt/qa/bin/announce"]), solve(
+    "Whenever qatune is started, systemd also starts another program alongside it. Name it. ( EXAMPLE: /usr/bin/true )"))
+fa.UNIT_DIRS, fa.ETC_UNITS = real_ud, real_eu
+os.makedirs(d + "/pls", exist_ok=True)
+open(d + "/pls/friday.m3u", "w").write("tracks/a.flac\nhttp://radio.qa-lan.lan:8000/house\nhttps://feed.qa-elsewhere.example/live\n")
+real_pg = fa.PLAYLIST_GLOBS; fa.PLAYLIST_GLOBS = [d + "/pls/*"]
+eq("playlist stream host off the site", ("s_playlist_stream_host", ["feed.qa-elsewhere.example"]), solve(
+    "A saved playlist pulls a stream from a server that is not ours. Give the server. ( EXAMPLE: radio.example.com )"))
+fa.PLAYLIST_GLOBS = real_pg
+os.makedirs(d + "/bc", exist_ok=True)
+open(d + "/bc/qa-extra", "w").write("# completion\n/opt/qa/lib/watcher --quiet >/dev/null 2>&1 &\ncomplete -F _qa qa\n")
+open(d + "/bc/stock", "w").write("/usr/bin/true\n/opt/stock/thing\n")
+real_th, real_pkg5 = fa.TERM_HOOK_FILES, fa.is_pkg_path
+fa.TERM_HOOK_FILES = [d + "/bc/*"]; fa.is_pkg_path = lambda p: p.endswith("/stock")
+eq("terminal start-up program", ("s_terminal_hook_prog", ["/opt/qa/lib/watcher"]), solve(
+    "When a user is opening a shell window, a hidden helper program also runs. Give its path. ( EXAMPLE: /usr/bin/true )"))
+fa.TERM_HOOK_FILES, fa.is_pkg_path = real_th, real_pkg5
+real_logs, real_glob6 = fa.logs, fa.glob.glob
+fa.logs = lambda globs: "Jan 2 : client: [1] opened from 10.20.0.9:4000\nJan 2 : client: [2] opened from 203.0.113.77:4100\n"
+fa.glob.glob = lambda pat, *a, **k: ["x"] if pat == "/var/log/qatune/*" else real_glob6(pat, *a, **k)
+eq("outside client: off the private networks first", ("s_service_log_client", ["203.0.113.77"]), solve(
+    "Per the qatune logs, which foreign IP was among the callers? ( EXAMPLE: 192.0.2.1 )"))
+fa.logs, fa.glob.glob = real_logs, real_glob6
 # --- package hooks (dpkg post-invoke, APT DPkg::Post-Invoke) and the one program a sudo rule allows
 os.makedirs(d + "/dpkg.cfg.d", exist_ok=True); os.makedirs(d + "/apt.conf.d", exist_ok=True)
 open(d + "/dpkg.cfg.d/50-qa", "w").write("# keep\npost-invoke=/opt/qa/hooks/after-dpkg --quiet\n")

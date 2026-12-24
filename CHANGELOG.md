@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: new solvers for the program a service override (drop-in or copy) starts that its packaged unit does not, the server a saved playlist streams from, and the program a terminal start-up file from no package runs (bash.bashrc, bash completion, profile.d, zsh, fish); a service log's "outside" client is now an address off the private networks when there is one.
 - MPD (MPD_FIX, MPD_MAX_CONNECTIONS, MPD_DEFAULT_PERMISSIONS): follow_outside_symlinks and zeroconf_enabled "no", max_connections at most the README's limit (or 100), user mpd instead of root, and read-only rights for clients without the password when one is set; mpd.conf loses read access for others. Port, bind_to_address and password lines stay. mpd is restarted and the file put back if it does not come back.
 - Firefox autoconfig prefs: security.tls.hello_downgrade_check false and a security.dialog_enable_delay under 500 ms are commented out like the other prefs that turn security off.
 - Firefox policy (FIREFOX_CARD_AUTOFILL): AutofillCreditCardEnabled false, so card numbers are neither saved nor filled in, unless the README allows it.

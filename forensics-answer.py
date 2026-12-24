@@ -799,6 +799,86 @@ def s_unit_extra_port(q):
     return sorted(found), "extra listen port in " + ", ".join(seen) if seen else "no unit override with another port"
 
 
+def unit_exec_progs(text):
+    """The programs Exec* lines of a unit or drop-in start (the first word, a leading - @ : + ! prefix left off)."""
+    out = []
+    for l in text.splitlines():
+        m = re.match(r"\s*Exec(?:Start|StartPre|StartPost|Reload|Stop|StopPost|Condition)\s*=\s*[-@:+!]*\s*(\S+)", l)
+        if m and m.group(1).startswith("/"):
+            out.append(m.group(1))
+    return out
+
+
+def s_unit_extra_prog(q):
+    """"Starting <service> also starts one more program": a program an override under /etc/systemd/system (drop-in or
+    full copy) of that service starts that its packaged unit does not."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z][\w.-]{2,}", q)}
+    found, seen = [], []
+    for d in UNIT_DIRS:
+        for f in glob.glob(f"{d}/*.service"):
+            name = os.path.basename(f).rsplit(".", 1)[0]
+            if name.lower() not in words:
+                continue
+            stock = set(unit_exec_progs(open(f, errors="replace").read()))
+            over = sorted(glob.glob(f"{ETC_UNITS}/{os.path.basename(f)}.d/*.conf"))
+            if os.path.isfile(f"{ETC_UNITS}/{os.path.basename(f)}"):
+                over.insert(0, f"{ETC_UNITS}/{os.path.basename(f)}")
+            for o in over:
+                try:
+                    extra = [x for x in unit_exec_progs(open(o, errors="replace").read()) if x not in stock]
+                except OSError:
+                    continue
+                if extra:
+                    found += extra
+                    seen.append(o)
+    return list(dict.fromkeys(found)), "extra program in " + ", ".join(seen) if seen else "no unit override with another program"
+
+
+PLAYLIST_GLOBS = ["/var/lib/mpd/playlists/*", "/var/lib/mpd/playlists/**/*", "/srv/**/*.m3u", "/srv/**/*.m3u8", "/srv/**/*.pls",
+                  "/home/*/.config/mpd/playlists/*", "/home/*/Music/**/*.m3u", "/home/*/.local/share/*/playlists/*"]
+
+
+def s_playlist_stream_host(q):
+    """The server a saved playlist streams from: a URL in an .m3u/.pls (MPD's playlist folder and the usual places),
+    a host off the private networks first when the question says it is not the site's."""
+    hosts = []
+    for g in PLAYLIST_GLOBS:
+        for f in glob.glob(g, recursive=True):
+            try:
+                if os.path.isfile(f) and os.path.getsize(f) < 512 * 1024:
+                    hosts += re.findall(r"(?i)\b(?:https?|mms|rtsp|rtmp|icy)://(?:[^@/\s]+@)?([\w.-]+)", open(f, errors="replace").read())
+            except OSError:
+                continue
+    hosts = list(dict.fromkeys(h.lower() for h in hosts))
+    if re.search(r"\b(not (the|our|ours)|outside|external|another)\b", q, re.I):
+        hosts = [h for h in hosts if not PRIVATE_RE.match(h)] or hosts
+    return hosts, f"stream hosts in playlists: {hosts[:4]}"
+
+
+TERM_HOOK_FILES = ["/etc/bash.bashrc", "/etc/bash_completion", "/etc/bash_completion.d/*", "/usr/share/bash-completion/completions/*",
+                   "/etc/profile.d/*.sh", "/etc/zsh/zshrc", "/etc/zsh/zshenv", "/etc/fish/conf.d/*.fish", "/etc/xdg/autostart/*.desktop"]
+
+
+def s_terminal_hook_prog(q):
+    """"Opening a terminal runs one more program": a program named in a file every interactive shell reads (bash.bashrc,
+    bash completion, profile.d, zsh, fish) that no package installed; the system's own programs left out."""
+    out, where = [], []
+    for g in TERM_HOOK_FILES:
+        for f in sorted(glob.glob(g)):
+            if not os.path.isfile(f) or (is_pkg_path(f) and not f.endswith("bash.bashrc")):
+                continue
+            try:
+                t = open(f, errors="replace").read(64 * 1024)
+            except OSError:
+                continue
+            for l in t.splitlines():
+                l = l.split("#", 1)[0]
+                for v in re.findall(r"(?<![\w.~$-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):
+                    if not STOCK_BIN_RE.match(v) and not v.startswith(("/dev/", "/proc/", "/sys/", "/etc/", "/usr/share/", "/tmp/")):
+                        out.append(v); where.append(f)
+    return list(dict.fromkeys(out)), f"terminal start-up files with a program: {sorted(set(where))[:4]}"
+
+
 LISTENER_WORDS = {"nc", "ncat", "netcat", "socat", "shell", "bash", "sh", "dash", "zsh", "socket", "backdoor", "listener", "port",
                   "python", "python3", "perl", "ruby", "php", "node", "cron", "crontab", "systemd", "timer"}
 
@@ -3209,6 +3289,9 @@ def s_service_log_client(q):
             continue
         if ip not in ips:
             ips.append(ip)
+    # "from outside the <site>": an address off the private networks comes first when there is one
+    if re.search(r"\b(outside|external|foreign|stranger|not (one of )?(the|our|ours)\b)", q, re.I):
+        ips = [i for i in ips if not PRIVATE_RE.match(i)] or ips
     return ips, f"outside clients in {names[:3]}: {ips[:4]}" if ips else f"no outside client in {names[:3]}"
 
 
@@ -6342,7 +6425,8 @@ KINDS = [
     (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
     (r"(mosquitto|mqtt).{0,40}log.{0,200}client id|client id.{0,200}(mosquitto|mqtt).{0,40}log", s_mqtt_client_id),
     (r"broker.{0,120}(copies|bridge|forwards|mirrors|sends).{0,200}(IP|address|host)|bridge.{0,120}(IP|address|host)", s_mqtt_bridge_address),
-    (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)", s_service_log_client),
+    (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)|"
+     r"\b[a-z0-9_-]+ logs?\b.{0,120}\b(foreign|outside|external)\b.{0,20}\b(IP|address)\b.{0,60}\b(callers?|clients?)\b", s_service_log_client),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
@@ -6422,6 +6506,9 @@ KINDS = [
     (r"(system ?log|syslog|log message|logged).{0,200}(host ?name|server|domain)|(host ?name|server).{0,120}(system ?log|logged)", s_log_host),
     (r"build[\s-]*id", s_buildid),
     (r"(answer|listen)s? on (one more|another|a second|an extra|an additional) port|(one more|another|a second|an extra) port", s_unit_extra_port),
+    (r"\bstart(ing|s|ed)?\b.{0,60}\balso\b.{0,20}\bstarts?\b.{0,30}\b(one more|another|an extra|a second)\b.{0,20}\b(program|command|script)\b", s_unit_extra_prog),
+    (r"\bplaylists?\b.{0,120}\bstream\w*\b.{0,120}\b(server|host)\b|\bstream\w*\b.{0,80}\bplaylists?\b", s_playlist_stream_host),
+    (r"(?=.*\b(program|command|script|helper)\b)(?=.*\b(runs?|starts?)\b).*\b(opening|opens|open) a (terminal|shell)\b", s_terminal_hook_prog),
     (r"\bport\b", s_port),
     (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
     (r"decod|base64|base32|\bhex\b|binary string|rot-?13|cipher|encoded", s_decode),
