@@ -325,6 +325,24 @@ check("journal does not pick systemd-journal-flush", "systemd-journal-flush" not
 check("the name server names the DNS servers installed", "unbound" in names and "pdns-recursor" in names, str(names))
 fa.EV_CACHE.pop("known", None)
 
+# ---------------- mail server, mail aliases, rotated logs that no program word names
+import gzip as _gz
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"opensmtpd"}
+w(f"{d}/usr/local/etc/mail/smtpd.conf", "listen on 0.0.0.0\naction relayout relay host smtp://mx.qa-elsewhere.example\n")
+fa.EV_ALIAS_FILES = [f"{d}/etc/mail/aliases"]
+w(f"{d}/etc/mail/aliases", "# local aliases\npostmaster: root\nbookings: |/opt/qa/bin/eat-mail\n")
+os.makedirs(f"{d}/var/log", exist_ok=True)
+with _gz.open(f"{d}/var/log/qagadget.log.0.gz", "wt") as g:
+    g.write("job 41 list-0041.csv -> plant\njob 42 list-0042.csv -> 198.51.100.40\n")
+fa.EV_ROTATED_GLOBS = [f"{d}/var/log/*.gz"]
+out = show("Name the smarthost our MTA forwards a client's post through.")
+check("mail server: the MTA's own settings shown", "mx.qa-elsewhere.example" in out, out)
+out = show("What runs when e-mail reaches the bookings address on this box?")
+check("an address handed to a program: the alias tables shown", "|/opt/qa/bin/eat-mail" in out and "postmaster: root" not in out.split("bookings")[0][-5:], out)
+out = show("In the gadget's archived logs, which csv went to a public IP?")
+check("an older, compressed log no program names: rotated logs shown, decompressed", "list-0042.csv -> 198.51.100.40" in out, out)
+fa.EV_CACHE.pop("known", None)
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

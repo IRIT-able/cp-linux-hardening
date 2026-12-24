@@ -6539,7 +6539,9 @@ EV_LOG_DIR = "/var/log"
 EV_SPOOL_DIR = "/var/spool"
 # Settings files a program reads under another name: sudo's rules are in sudoers, cron's in crontab and cron.d.
 EV_CONF_EXTRA = {"sudo": ["sudoers", "sudoers.d"], "cron": ["crontab", "cron.d"], "logrotate": ["logrotate.d"],
-                 "pdns-recursor": ["powerdns"], "pdns-server": ["powerdns"], "pdns": ["powerdns"]}
+                 "pdns-recursor": ["powerdns"], "pdns-server": ["powerdns"], "pdns": ["powerdns"],
+                 # OpenSMTPD keeps its files in mail/ (FreeBSD /usr/local/etc/mail, Debian /etc/smtpd.conf)
+                 "opensmtpd": ["smtpd.conf", "mail/smtpd.conf", "mail/mailname", "mail/aliases"], "smtpd": ["mail/smtpd.conf", "smtpd.conf"]}
 EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
 EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
 EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
@@ -7288,7 +7290,15 @@ EV_PART_STOP = {"journal", "system", "systemd", "server", "service", "daemon", "
                 "network", "manager", "remote", "common", "client", "utils", "tools", "files", "agent", "local", "users"}
 # A phrase that names a kind of program rather than one: the installed programs of that kind.
 EV_KIND_PHRASES = [(r"\bname ?servers?\b|\bdns (server|resolver)\b|\bresolver\b|\brecursor\b",
-                    ["pdns-recursor", "pdns-server", "bind9", "named", "unbound", "dnsmasq", "knot-resolver", "nsd"])]
+                    ["pdns-recursor", "pdns-server", "bind9", "named", "unbound", "dnsmasq", "knot-resolver", "nsd"]),
+                   (r"\bmail ?servers?\b|\bmail transfer\b|\bMTA\b|\bsmtp server\b|\brelay\w*\b.{0,40}\bmail\b",
+                    ["opensmtpd", "postfix", "exim4", "exim", "sendmail", "dma", "nullmailer"])]
+# Mail alias tables: "every message sent to <address> is handed to a program" is answered in one of these.
+EV_ALIAS_FILES = ["/etc/aliases", "/etc/mail/aliases", "/usr/local/etc/mail/aliases", "/etc/postfix/virtual",
+                  "/usr/local/etc/postfix/virtual", "/etc/smtpd/aliases", "/usr/local/etc/mail/virtuals"]
+# Rotated logs: "an older, compressed log" that names no program by a word of its own (a device or a site's tool).
+EV_ROTATED_GLOBS = ["/var/log/*.gz", "/var/log/*.bz2", "/var/log/*.xz", "/var/log/*.0", "/var/log/*.1",
+                    "/var/log/*/*.gz", "/var/log/*/*.bz2", "/var/log/*/*.xz", "/var/log/*/*.1"]
 
 
 def ev_named_programs(q, limit=6):
@@ -7478,6 +7488,16 @@ def evidence_items(q):
             items += ev_program(x)
         except Exception as e:
             items.append((f"program {x}", x, lambda e=e, x=x: [ev_block(f"program {x}", x, head=[f"(failed: {e})"])]))
+    if re.search(r"\b(mail|message|e-?mail)s?\b.{0,80}\baddress\b|\baddress\b.{0,80}\b(handed|piped|delivered|forwarded) to\b|\baliases?\b", q, re.I):
+        for f in EV_ALIAS_FILES:
+            if os.path.isfile(f) and not ev_skipped(f):
+                items.append(("mail aliases", f, lambda f=f: ev_file("mail aliases, comments left out", f, strip=True)))
+    if re.search(r"\b(older|previous|compressed|rotated|archived)\b.{0,30}\blogs?\b", q, re.I):
+        own = {p for _w, p, _f in items if p}
+        rot = [f for g in EV_ROTATED_GLOBS for f in glob.glob(g) if os.path.isfile(f) and f not in own and not ev_skipped(f)]
+        # the newest rotations first: a planted one is changed after the system was set up
+        for f in sorted(set(rot), key=lambda f: -os.path.getmtime(f))[:6]:
+            items.append(("rotated log", f, lambda f=f: ev_file("rotated log", f)))
     return items
 
 
