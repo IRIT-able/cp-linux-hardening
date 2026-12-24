@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -766,6 +766,43 @@ snapserver_conf_stream() {
     sec == "stream" && (k == "source" || k == "stream") && (v ~ /^process:\/\// || (v ~ /^tcp:\/\// && v !~ /mode=client/)) {
       print "# disabled by cp scripts (runs a program or takes sound from any machine): " $0; next }
     { print }' "$1"
+}
+
+# Netatalk's afp.conf, to stdout. $1 the file.
+#  - "uam list" loses uams_guest.so (anyone in as guest) and uams_clrtxt.so (passwords in plain text); uams_dhx2.so
+#    is left (or put in, if nothing else is left);
+#  - "save password = yes" becomes no (Macs keep the password in their keychain), "follow symlinks = yes" becomes no
+#    (a link out of the shared folder is followed);
+#  - "admin group" is commented out unless its value is NETATALK_ADMIN_GROUP (members act as root on every volume);
+#  - "hosts allow" with 0.0.0.0/0 (any address) becomes NETATALK_HOSTS_ALLOW, or is commented out when that is empty;
+#    with NETATALK_HOSTS_ALLOW set and no "hosts allow" in [Global], one is added there;
+#  - a volume section whose "path" is / (the whole disk) is commented out from its header to the next section.
+afp_conf_stream() {
+  awk -v hosts="${NETATALK_HOSTS_ALLOW:-}" -v admin="${NETATALK_ADMIN_GROUP:-}" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function key(l,  k) { k = l; sub(/=.*/, "", k); return tolower(trim(k)) }
+    function val(l,  v) { v = l; sub(/^[^=]*=/, "", v); return trim(v) }
+    FNR == NR { if ($0 ~ /^[ \t]*\[/) { sec = tolower(trim($0)) }
+                else if ($0 !~ /^[ \t]*[#;]/ && $0 ~ /=/) { if (key($0) == "path" && val($0) ~ /^\/+$/ && sec != "[global]") root[sec] = 1
+                  if (sec == "[global]" && key($0) == "hosts allow") hh = 1 }
+                next }
+    function flush_hosts() { if (inglobal && hosts != "" && !hh && !added) { print "hosts allow = " hosts; added = 1 } }
+    /^[ \t]*\[/ { flush_hosts(); sec = tolower(trim($0)); inglobal = (sec == "[global]"); off = (sec in root)
+                   if (off) { print "# disabled by cp scripts (a volume that shares the whole disk): " $0; next } print; next }
+    off { print ($0 ~ /^[ \t]*$/ ? $0 : "# disabled by cp scripts (a volume that shares the whole disk): " $0); next }
+    /^[ \t]*[#;]/ || !/=/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "uam list" { n = split(v, u, /[ \t,]+/); out = ""
+      for (i = 1; i <= n; i++) if (u[i] != "" && u[i] !~ /^uams_(guest|clrtxt)(\.so)?$/) out = out (out == "" ? "" : " ") u[i]
+      if (out == "") out = "uams_dhx2.so"
+      if (out != v) { print "uam list = " out; next } }
+    k == "save password" && tolower(v) ~ /^(yes|true|1)$/ { print "save password = no"; next }
+    k == "follow symlinks" && tolower(v) ~ /^(yes|true|1)$/ { print "follow symlinks = no"; next }
+    k == "admin group" && v != admin { print "# disabled by cp scripts (its members act as root on every volume): " $0; next }
+    k == "hosts allow" && v ~ /(^|[ ,])0\.0\.0\.0\/0([ ,]|$)/ {
+      if (hosts != "") print "hosts allow = " hosts; else print "# disabled by cp scripts (every address allowed): " $0; next }
+    { print }
+    END { flush_hosts() }' "$1" "$1"
 }
 
 # A PowerDNS Recursor settings file (recursor.conf or a file in its include-dir), to stdout. $1 the file.

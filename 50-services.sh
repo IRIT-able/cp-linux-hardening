@@ -819,6 +819,29 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   fi
 fi
 
+section "Netatalk (AFP) settings (NETATALK_FIX)"
+# afp_conf_stream in lib/common.sh. netatalk is restarted and the old file put back if it does not come back.
+AF=/etc/netatalk/afp.conf
+if [[ -f $AF ]]; then
+  if cmp -s <(afp_conf_stream "$AF") "$AF"; then ok "netatalk: no guest or plain-text login, no saved passwords, no admin group, no whole-disk volume"
+  else
+    diff <(afp_conf_stream "$AF") "$AF" | grep '^>' | while IFS= read -r l; do report "netatalk: $AF: ${l#> }"; done
+    afp_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$AF" "$b"; edit_file_with "$AF" afp_conf_stream "$AF" || { rm -f "$b"; return 1; }
+      systemctl try-restart netatalk 2>/dev/null || true; sleep 2
+      if systemctl is-enabled netatalk >/dev/null 2>&1 && ! systemctl is-active --quiet netatalk; then
+        cp -a "$b" "$AF"; rm -f "$b"; systemctl restart netatalk 2>/dev/null; echo "netatalk did not start with the new settings - old file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${NETATALK_FIX,,} == no ]]; then report "netatalk settings left (NETATALK_FIX=no)"
+    elif forensics_gate "edit $AF"; then fix "Netatalk settings in $AF (restarted; put back if it does not start)" afp_fix; fi
+  fi
+  grep -qiE '^[[:space:]]*hosts allow[[:space:]]*=' "$AF" || [[ -n $NETATALK_HOSTS_ALLOW ]] ||
+    info "netatalk: no hosts allow - every address may connect; set NETATALK_HOSTS_ALLOW to the README's network"
+  m=$(stat -c %a "$AF"); (( 8#$m & 8#022 )) && fix "chmod go-w $AF (was $m)" chmod go-w "$AF"
+fi
+
 section "PowerDNS Recursor settings (PDNS_FIX)"
 # pdns_recursor_stream in lib/common.sh, for recursor.conf and the files of its include-dir. The Recursor is restarted
 # and every file put back if it does not come back (rec_control ping). The include-dir loses write for others.
