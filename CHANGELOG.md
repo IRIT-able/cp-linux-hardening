@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: questions about Mercurial in an account read ~/.hgrc and .hg/hgrc, and "GNU screen in <user>'s account" reads ~/.screenrc.
 - Forensics evidence view: a question about the mail server shows the installed MTA's own files (OpenSMTPD's mail/smtpd.conf too), one about mail to an address handed to a program shows the alias tables, and one about an older, compressed log that no program word names shows the newest rotated logs, decompressed.
 - Firefox policy (FIREFOX_SITE_ADDONS): InstallAddonsPermission Default false, so no web site can offer to install an add-on, unless the README allows it.
 - sudoers: Defaults timestamp_type=global is taken out like the other weakened defaults (a password typed in one terminal would unlock sudo in every other session).

@@ -5991,8 +5991,11 @@ APP_ALIASES = {"s3cmd": [".s3cfg"], "gnupg": [".gnupg/dirmngr.conf", ".gnupg/gpg
                "files": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"], "nautilus": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"],
                # "the code editor": Visual Studio Code and its builds
                "code": [".config/Code/User/", ".config/VSCodium/User/", ".config/Code - OSS/User/"],
-               "vscode": [".config/Code/User/"], "vscodium": [".config/VSCodium/User/"]}
-APP_RE = r"^\s*(?:the\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app|editor|browser|tool))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
+               "vscode": [".config/Code/User/"], "vscodium": [".config/VSCodium/User/"],
+               # Mercurial reads ~/.hgrc and each repository's .hg/hgrc; GNU screen ~/.screenrc
+               "mercurial": [".hgrc", ".hg/hgrc", ".config/hg/"], "hg": [".hgrc", ".hg/hgrc", ".config/hg/"],
+               "screen": [".screenrc"]}
+APP_RE = r"^\s*(?:the\s+)?(?:GNU\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app|editor|browser|tool))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
 
 
 def app_files(app, home, cap=64 * 1024):
