@@ -474,6 +474,27 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "Tor (TOR_FIX)"
+# The same rules as on Linux (torrc_stream in lib/common.sh). tor --verify-config must accept the result; tor is
+# restarted and the file restored if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets in.
+TF=$LE/tor/torrc
+if [[ -f $TF && ${TOR_FIX,,} != no ]]; then
+  tor_apply() {
+    local t; t=$(mktemp) || return 1; torrc_stream "$TF" >"$t"
+    if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then rm -f "$t"; echo "tor --verify-config refused the new settings"; return 1; fi
+    rm -f "$t"; edit_with "$TF" torrc_stream "$TF" || return 1
+    if svc_restart_ok tor restart; then return 0; fi
+    echo "tor did not come back with the new settings; restoring $TF"; restore "$TF"; svc_restart_ok tor restart; return 1
+  }
+  ch=$(diff <(torrc_stream "$TF") "$TF" | grep -c '^<')
+  if (( ch == 0 )); then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
+  else
+    diff <(torrc_stream "$TF") "$TF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    fix "tor: $ch line(s) in $TF (verified, restarted; restored if it does not come back)" tor_apply
+  fi
+  [[ $(stat -f %Lp "$TF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $TF" chmod go-w "$TF"
+fi
+
 section "rsync daemon (RSYNC_HARDEN)"
 # The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
 # pre/post-xfer exec of a program from no package off, no module as root, use chroot / strict modes / transfer logging

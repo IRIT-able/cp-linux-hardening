@@ -198,6 +198,34 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "Tor settings (TOR_FIX)"
+# torrc_stream in lib/common.sh. tor --verify-config must accept the result; tor is restarted and the old file put
+# back if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets use the SocksPort.
+tf=/etc/tor/torrc
+if [[ -f $tf ]]; then
+  if cmp -s <(torrc_stream "$tf") "$tf"; then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
+  else
+    diff <(torrc_stream "$tf") "$tf" | grep -E '^[<>]' | while IFS= read -r l; do report "tor: $l"; done
+    tor_fix() {
+      local b t; b=$(mktemp) && t=$(mktemp) || return 1; cp -a "$tf" "$b"; torrc_stream "$tf" >"$t"
+      if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then
+        rm -f "$b" "$t"; echo "tor --verify-config refused the new settings - left as it was"; return 1; fi
+      rm -f "$t"; edit_file_with "$tf" torrc_stream "$tf" || { rm -f "$b"; return 1; }
+      systemctl try-restart tor 2>/dev/null || true; sleep 2
+      if systemctl is-enabled tor >/dev/null 2>&1 && ! systemctl is-active --quiet tor; then
+        cp -a "$b" "$tf"; rm -f "$b"; systemctl restart tor 2>/dev/null; echo "tor did not start with the new settings - old file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${TOR_FIX,,} == no ]]; then report "tor settings left (TOR_FIX=no)"
+    elif forensics_gate "edit $tf"; then fix "tor settings in $tf (verified, restarted; put back if it does not start)" tor_fix; fi
+  fi
+  grep -Eq '^[[:space:]]*SocksPort[[:space:]]+([0-9]{1,3}\.){3}[0-9]{1,3}:' "$tf" && [[ ${#TOR_SOCKS_ALLOW[@]} -eq 0 ]] &&
+    ! grep -Eq '^[[:space:]]*SocksPolicy[[:space:]].*reject[[:space:]]+\*' "$tf" &&
+    info "tor: the SocksPort listens on the network and no SocksPolicy rejects the rest - set TOR_SOCKS_ALLOW to the README's networks"
+  m=$(stat -c %a "$tf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tf (was $m)" chmod go-w "$tf"
+fi
+
 section "Snapcast server settings (SNAPSERVER_FIX)"
 # snapserver_conf_stream in lib/common.sh. The service is restarted; if it does not come back, the old file is put back.
 snf=/etc/snapserver.conf

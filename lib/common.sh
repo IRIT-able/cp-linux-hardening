@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -757,6 +757,43 @@ snapserver_conf_stream() {
     sec == "stream" && (k == "source" || k == "stream") && (v ~ /^process:\/\// || (v ~ /^tcp:\/\// && v !~ /mode=client/)) {
       print "# disabled by cp scripts (runs a program or takes sound from any machine): " $0; next }
     { print }' "$1"
+}
+
+# torrc, to stdout. $1 the file. Tor's own defaults are the safe ones, so a line that turns one off goes:
+#  - SafeLogging 0, ConnectionPadding 0 / ReducedConnectionPadding 1, DisableDebuggerAttachment 0 are commented out;
+#    SafeSocks 1 is set (refuses SOCKS requests that leak which names are looked up; TOR_SAFESOCKS="no" leaves it);
+#  - HTTPTunnelPort lines (a web proxy for any program) are commented out unless TOR_HTTP_TUNNEL="yes";
+#  - ControlPort / ControlSocket with no HashedControlPassword and no CookieAuthentication 1 are commented out (anyone
+#    who reaches it controls Tor), and so is one that listens on anything but this machine;
+#  - Bridge lines and UseBridges 1 are commented out unless TOR_BRIDGES="yes" (a bridge chosen by someone else sees
+#    every connection);
+#  - "SocksPolicy accept *" is commented out; with TOR_SOCKS_ALLOW ("10.58.0.0/16 ...") those networks are accepted and
+#    everything else rejected ("SocksPolicy reject *") when the SocksPort listens on more than this machine.
+torrc_stream() {
+  awk -v allow="${TOR_SOCKS_ALLOW[*]}" -v tunnel="${TOR_HTTP_TUNNEL:-no}" -v bridges="${TOR_BRIDGES:-no}" -v safesocks="${TOR_SAFESOCKS:-yes}" '
+    function key(l,  k) { k = l; sub(/^[ \t]+/, "", k); sub(/[ \t].*/, "", k); return tolower(k) }
+    function val(l,  v) { v = l; sub(/^[ \t]*[^ \t]+[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); return v }
+    FNR == NR { if ($0 !~ /^[ \t]*#/) { k = key($0); v = val($0)
+                  if (k == "hashedcontrolpassword" || (k == "cookieauthentication" && v == "1")) auth = 1
+                  if (k == "socksport" && v !~ /^(0|auto)([ \t]|$)/ && v !~ /^(127\.|localhost|\[::1\]|unix:)/ && v !~ /^[0-9]+([ \t]|$)/) wide = 1
+                  if (k == "sockspolicy" && v ~ /reject[ \t]+\*/) hasreject = 1
+                  if (k == "safesocks") hassafe = 1 }
+                next }
+    /^[ \t]*#/ || /^[ \t]*$/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "safelogging" && v == "0" { print "# disabled by cp scripts (Tor keeps addresses out of its logs by default): " $0; next }
+    k == "connectionpadding" && v == "0" { print "# disabled by cp scripts (padding against traffic analysis is on by default): " $0; next }
+    k == "reducedconnectionpadding" && v == "1" { print "# disabled by cp scripts (full padding): " $0; next }
+    k == "disabledebuggerattachment" && v == "0" { print "# disabled by cp scripts (no debugger may attach to Tor): " $0; next }
+    k == "safesocks" && v == "0" && tolower(safesocks) != "no" { print "SafeSocks 1"; next }
+    k == "httptunnelport" && tolower(tunnel) != "yes" && v != "0" { print "# disabled by cp scripts (HTTP tunnel port: a web proxy for any program): " $0; next }
+    (k == "controlport" || k == "controlsocket") && v != "0" && (!auth || (k == "controlport" && v !~ /^(127\.|localhost|\[::1\]|unix:)/ && v !~ /^[0-9]+$/ && v !~ /^auto$/)) {
+      print "# disabled by cp scripts (a control port with no password, or open to other machines): " $0; next }
+    (k == "bridge" || (k == "usebridges" && v == "1")) && tolower(bridges) != "yes" { print "# disabled by cp scripts (a bridge the README did not choose): " $0; next }
+    k == "sockspolicy" && v ~ /^accept[ \t]+\*([ \t]|$)/ { print "# disabled by cp scripts (every address may use the SOCKS port): " $0; next }
+    { print }
+    END { if (tolower(safesocks) != "no" && !hassafe) print "SafeSocks 1"
+          if (wide && !hasreject && allow != "") { n = split(allow, a, /[ \t]+/); for (i = 1; i <= n; i++) if (a[i] != "") print "SocksPolicy accept " a[i]; print "SocksPolicy reject *" } }' "$1" "$1"
 }
 
 # saned.conf (the SANE network scanner daemon's access list), to stdout. $1 the file. A "+" line lets every host scan,

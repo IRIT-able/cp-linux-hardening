@@ -160,6 +160,10 @@ DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
 BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
+TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
+TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
 SYSCTL_ACCEPT_RA="no"            # "yes" when the README says the machine takes its IPv6 set-up from router advertisements
 LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to this when higher
 RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root

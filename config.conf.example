@@ -160,6 +160,10 @@ SANE_FIX="yes"                   # saned.conf: "+" / every-address lines off; ne
 SANE_NET_KEEP=()                 # scanner hosts the README lets this machine use over the network, e.g. (scanpc.lan)
 SNAPSERVER_FIX="yes"             # snapserver.conf: control port on 127.0.0.1, doc_root the package's web player, process:// and server-mode tcp:// streams off; restarted, put back if it fails
 SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use snapserver's control port (1705)
+TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
+TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
+TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
 JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
 RADIUS_FIX="yes"                 # FreeRADIUS: no passwords in the log, attempts logged, reject_delay, max_attributes, EAP TLS 1.2, no DEFAULT Accept, clients.conf 640
 COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no extra Origins or trusted proxy headers, LoginTo false, idle limit, port 9090 only
