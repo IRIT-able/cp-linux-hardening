@@ -8,6 +8,9 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 get() { awk -F= -v sec="$2" -v k="$3" '/^[ \t]*\[/ { c=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",c); next } c==sec && $1==k { v=$2 } END { print v }' "$1"; }
 X=/etc/xrdp/xrdp.ini; M=/etc/xrdp/sesman.ini; cp -a $X $X.qa; cp -a $M $M.qa
+# its TLS key, readable by the xrdp account (or root when there is none)
+openssl genrsa -out /etc/xrdp/qa-key.pem 2048 2>/dev/null; chmod 644 /etc/xrdp/qa-key.pem
+sed -i -E 's|^key_file=.*|key_file=/etc/xrdp/qa-key.pem|' $X; grep -q '^key_file=' $X || sed -i 's|^\[Globals\]|[Globals]\nkey_file=/etc/xrdp/qa-key.pem|' $X
 sed -i -E 's/^security_layer=.*/security_layer=rdp/; s/^crypt_level=.*/crypt_level=low/; s/^ssl_protocols=.*/ssl_protocols=TLSv1, TLSv1.1, TLSv1.2/' $X
 sed -i -E 's/^AllowRootLogin=.*/AllowRootLogin=true/; s/^MaxLoginRetry=.*/MaxLoginRetry=9/; s/^DisconnectedTimeLimit=.*/DisconnectedTimeLimit=0/' $M
 grep -q '^ListenAddress=' $M && sed -i 's/^ListenAddress=.*/ListenAddress=0.0.0.0/' $M
@@ -31,5 +34,12 @@ eq "sesman.ini not writable by others" 644 "$(stat -c %a $M)"
 eq "other keys kept" "$(grep -c '=' $X.qa)" "$(grep -c '=' $X)"
 CP_TS=qa2; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "second run changes nothing" 1 "$(grep -c 'xrdp: TLS, high encryption' "$W/out2")"
-mv $X.qa $X; mv $M.qa $M; groupdel qadesk 2>/dev/null
+# a key the xrdp account cannot read: negotiate, not tls (tls would refuse every connection)
+if id xrdp >/dev/null 2>&1; then
+  sed -i 's/^security_layer=.*/security_layer=rdp/' $X; chmod 600 /etc/xrdp/qa-key.pem; chown root:root /etc/xrdp/qa-key.pem
+  CP_TS=qa3; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out3" 2>&1)
+  eq "key the xrdp account cannot read: security_layer negotiate" negotiate "$(get $X Globals security_layer)"
+  eq "and it says why" 1 "$(grep -c 'cannot read the TLS key' "$W/out3")"
+else echo "SKIP unreadable key (no xrdp account)"; fi
+mv $X.qa $X; mv $M.qa $M; rm -f /etc/xrdp/qa-key.pem; groupdel qadesk 2>/dev/null
 echo "xrdp: $pass passed, $fail failed"; (( fail == 0 ))

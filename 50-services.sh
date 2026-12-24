@@ -712,7 +712,18 @@ if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
   xi=/etc/xrdp/xrdp.ini; si=/etc/xrdp/sesman.ini; xs=(); ss=()
   iget() { awk -F= -v sec="$2" -v k="$3" '/^[ \t]*\[/ { c=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",c); next } c==sec && $1==k { v=$2 } END { print v }' "$1" 2>/dev/null; }
   if [[ -f $xi ]]; then
-    [[ $(iget $xi Globals security_layer) == rdp ]] && xs+=("Globals|security_layer|tls")
+    if [[ $(iget $xi Globals security_layer) == rdp ]]; then
+      # tls only works when xrdp can read its certificate's key (key_file, default /etc/xrdp/key.pem, often a link to
+      # the snakeoil key that the ssl-cert group reads): otherwise every connection would be refused.
+      xk=$(iget $xi Globals key_file); xk=${xk:-/etc/xrdp/key.pem}; xk=$(readlink -f "$xk" 2>/dev/null || echo "$xk")
+      xu=root; id xrdp >/dev/null 2>&1 && xu=xrdp
+      if [[ -f $xk ]] && { [[ $xu == root ]] || ! command -v runuser >/dev/null || runuser -u "$xu" -- test -r "$xk"; }; then
+        xs+=("Globals|security_layer|tls")
+      else
+        xs+=("Globals|security_layer|negotiate")
+        report "xrdp: account $xu cannot read the TLS key $xk, so security_layer becomes negotiate (TLS when the client offers it), not tls"
+      fi
+    fi
     case $(iget $xi Globals crypt_level) in none|low|medium|client) xs+=("Globals|crypt_level|high") ;; esac
     sp=$(iget $xi Globals ssl_protocols); [[ -n $sp && $sp =~ TLSv1(,|$|[[:space:]]|\.1) ]] && xs+=("Globals|ssl_protocols|TLSv1.2, TLSv1.3")
   fi
