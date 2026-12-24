@@ -1532,52 +1532,72 @@ tinc_harden() {
   }
   if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
 }
-# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, every
-# Server (line or block) whose host is not in SERVERS (space-separated; empty = only private, loopback and .lan/.local
-# hosts) commented out, and SecurityLevel None in a <Listen> block raised to LEVEL (default Sign when the block has an
-# AuthFile, else left); in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and
-# NotificationExec lines that run a program in BAD (newline-separated paths) commented out.
-collectd_conf_stream() {
-  awk -v bad="$2" -v srv="$3" -v lvl="$4" '
+# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, a
+# Server (line or block) outside this network commented out when SERVERS (space-separated, the README's) is set and
+# does not name it (with SERVERS empty it stays: collectd_outside_servers lists it), and, in a <Listen> block that has
+# an AuthFile, SecurityLevel None raised to LEVEL (default Sign) or a lower level or none at all raised to the
+# README's LEVEL (without an AuthFile collectd would not open the socket at all: collectd_open_listens lists those);
+# in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and NotificationExec lines
+# that run a program in BAD (newline-separated paths) commented out. collectd reads its option names in any case,
+# with or without quotes, and true/yes/on alike.
+COLLECTD_AWK='
     function unq(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); gsub(/"/, "", x); return x }
-    function lc(x) { return tolower(x) }
     function private(h) {
-      h = lc(h)
-      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ || h == "localhost" || h == "::1") return 1
-      if (h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./) return 1
-      return 0
-    }
-    function allowed(h,   i) { if (srv == "") return private(h); for (i in S) if (S[i] == lc(h)) return 1; return 0 }
-    function host(l,   a) { sub(/^[ \t]*<?[Ss]erver[ \t]+/, "", l); sub(/>.*$/, "", l); split(l, a, /[ \t]+/); return unq(a[1]) }
-    BEGIN { n = split(srv, t, /[ \t]+/); for (i = 1; i <= n; i++) if (t[i] != "") S[i] = lc(t[i]); m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
+      h = tolower(h)
+      if (h ~ /:/) return h ~ /^(::1$|f[cdf]|fe[89ab])/                      # loopback, private, multicast, link-local
+      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.|2(2[4-9]|3[0-9])\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) return 1
+      return h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./ }
+    function named(h,   i, n, S) { n = split(srv, S, /[ \t]+/); for (i = 1; i <= n; i++) if (S[i] != "" && tolower(S[i]) == tolower(h)) return 1; return 0 }
+    function outside(h) { return !private(h) && !named(h) }
+    function arg(l, n,   a, i) { sub(/^[ \t]*<?/, "", l); sub(/>[ \t]*$/, "", l); split(l, a, /[ \t]+/); return unq(a[n]) }
+    function key(l) { if (l ~ /^[ \t]*#/) return ""; sub(/^[ \t]*/, "", l); sub(/[ \t>].*$/, "", l); return tolower(l) }
+    function set(l, v,   p) { p = l; sub(/[^ \t].*$/, "", p); sub(/^[ \t]*/, "", l); sub(/[ \t].*$/, "", l); return p l " " v }
+    function yes(v) { return tolower(v) ~ /^(true|yes|on)$/ }
+    function track(l) { k = key(l); if (k == "<plugin") plug = tolower(arg(l, 2)); else if (k == "</plugin") plug = "" }'
+collectd_conf_stream() {
+  awk -v bad="$2" -v srv="$3" -v lvl="$4" "$COLLECTD_AWK"'
+    function rank(v) { v = tolower(v); return v == "encrypt" ? 2 : v == "sign" ? 1 : 0 }
+    BEGIN { m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
     { lines[++N] = $0 }
     END {
       for (i = 1; i <= N; i++) {
-        l = lines[i]
-        if (l ~ /^[ \t]*#/) { print l; continue }
-        if (l ~ /^[ \t]*<Plugin[ \t]/) { p = l; sub(/^[ \t]*<Plugin[ \t]+"?/, "", p); sub(/"?[ \t]*>.*$/, "", p); plug = lc(p); print l; continue }
-        if (l ~ /^[ \t]*<\/Plugin>/) { plug = ""; print l; continue }
+        l = lines[i]; track(l)
+        if (k == "") { print l; continue }
         if (plug == "network") {
-          if (inserver) { print "# disabled by cp scripts: " l; if (l ~ /^[ \t]*<\/Server>/) inserver = 0; continue }
-          if (l ~ /^[ \t]*<Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = 1; continue }
-          if (l ~ /^[ \t]*Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; continue }
-          if (l ~ /^[ \t]*Forward[ \t]+"?[Tt]rue"?/) { sub(/Forward[ \t]+"?[Tt]rue"?/, "Forward false", l); print l; continue }
-          if (l ~ /^[ \t]*<Listen[ \t]/) { inlisten = 1; lstart = i; hasauth = 0
-            for (j = i + 1; j <= N && lines[j] !~ /^[ \t]*<\/Listen>/; j++) if (lines[j] ~ /^[ \t]*AuthFile[ \t]/) hasauth = 1
-            print l; continue }
-          if (l ~ /^[ \t]*<\/Listen>/) { inlisten = 0; print l; continue }
-          if (inlisten && l ~ /^[ \t]*SecurityLevel[ \t]+"?[Nn]one"?/) { want = lvl; if (want == "" && hasauth) want = "Sign"
-            if (want != "") sub(/SecurityLevel[ \t]+"?[Nn]one"?/, "SecurityLevel " want, l); print l; continue }
+          if (inserver) { print "# disabled by cp scripts: " l; if (k == "</server") inserver = 0; continue }
+          if ((k == "server" || k == "<server") && srv != "" && outside(arg(l, 2))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = (k == "<server"); continue }
+          if (k == "forward" && yes(arg(l, 2))) { print set(l, "false"); continue }
+          if (k == "<listen") { hasauth = haslevel = 0
+            for (j = i + 1; j <= N && key(lines[j]) != "</listen"; j++) { if (key(lines[j]) == "authfile") hasauth = 1; if (key(lines[j]) == "securitylevel") haslevel = 1 }
+            print l; if (hasauth && !haslevel && lvl != "") print "    SecurityLevel " lvl; inlisten = 1; continue }
+          if (k == "</listen") inlisten = 0
+          if (inlisten && hasauth && k == "securitylevel") { want = (lvl == "") ? "Sign" : lvl
+            if (rank(arg(l, 2)) < rank(want) && (lvl != "" || rank(arg(l, 2)) == 0)) { print set(l, want); continue } }
         }
-        if (plug == "unixsock" && l ~ /^[ \t]*SocketPerms[ \t]/) { v = l; sub(/^[ \t]*SocketPerms[ \t]+/, "", v); v = unq(v)
-          if (v !~ /^0?[0-7][0-7]0$/) { sub(/SocketPerms[ \t]+.*/, "SocketPerms \"0660\"", l) } print l; continue }
-        if (plug == "exec" && l ~ /^[ \t]*(Notification)?Exec[ \t]/) { split(l, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); if (unq(a[k]) in B) { print "# disabled by cp scripts (runs a program from no package): " l; continue } }
+        if (plug == "unixsock" && k == "socketperms" && arg(l, 2) !~ /^0?[0-7][0-7]0$/) { print set(l, "\"0660\""); continue }
+        if (plug == "exec" && k ~ /^(notification)?exec$/ && (arg(l, 3) in B)) { print "# disabled by cp scripts (runs a program from no package): " l; continue }
         print l
       }
     }' "$1" </dev/null
 }
+# collectd_outside_servers SERVERS FILE...: the active Server lines whose host is outside this network and not named.
+collectd_outside_servers() { local s=$1; shift; awk -v srv="$s" "$COLLECTD_AWK"' { track($0) } plug == "network" && (k == "server" || k == "<server") && outside(arg($0, 2)) { print FILENAME ": " $0 }' "$@" </dev/null; }
+# collectd_open_listens FILE...: the <Listen> blocks and Listen lines other machines reach that check no sender (no AuthFile).
+collectd_open_listens() {
+  awk "$COLLECTD_AWK"' { track($0) } plug != "network" { next }
+    k == "listen" && arg($0, 2) !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " $0 }
+    k == "<listen" { a = 0; at = $0; h = arg($0, 2) } k == "authfile" { a = 1 }
+    k == "</listen" && !a && h !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " at }' "$@" </dev/null
+}
 # collectd_exec_programs FILE...: the program of every active Exec/NotificationExec line, one per line.
-collectd_exec_programs() { awk '!/^[ \t]*#/ && /^[ \t]*(Notification)?Exec[ \t]/ { n = split($0, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); v = a[k]; gsub(/"/, "", v); if (v != "") print v }' "$@" </dev/null; }
+collectd_exec_programs() { awk "$COLLECTD_AWK"' { track($0) } plug == "exec" && k ~ /^(notification)?exec$/ { v = arg($0, 3); if (v != "") print v }' "$@" </dev/null; }
+# collectd_includes FILE: the files its Include lines and blocks read (a folder: its *.conf files), without FILE itself.
+collectd_includes() {
+  local p f; while IFS= read -r p; do
+    if [[ -d $p ]]; then for f in "$p"/*.conf; do [[ -f $f ]] && echo "$f"; done
+    else compgen -G "$p" | while IFS= read -r f; do [[ -f $f ]] && echo "$f"; done; fi
+  done < <(awk "$COLLECTD_AWK"' { k = key($0) } k == "include" || k == "<include" { print arg($0, 2) }' "$1" </dev/null) | sort -u
+}
 # auditd_conf_stream FILE: auditd.conf with the settings that let records be lost put back to Debian's own values:
 # write_logs yes, local_events yes, log_format not NOLOG (the old way to write nothing), flush not NONE, num_logs at
 # least 5, max_log_file_action ROTATE when it would stop or ignore, space_left_action SYSLOG and

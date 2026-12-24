@@ -1200,35 +1200,39 @@ if [[ ${TACPLUS_FIX,,} != no ]]; then
 fi
 
 section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
-# collectd_conf_stream in lib/common.sh over collectd.conf and every collectd.conf.d drop-in: no forwarding of the
-# readings it receives, no Server outside (COLLECTD_SERVERS lists the README's), SecurityLevel None raised in a Listen
-# block, a control socket closed to others, and no Exec of a program from no package. AuthFile password files lose
-# read access for others, and the config files write access. collectd -t must accept the result; collectd is
-# restarted when it ran, and every file put back if it does not come back.
+# collectd_conf_stream in lib/common.sh over collectd.conf and every file it includes: no forwarding of the readings
+# it receives, a Server outside only as the README names it (COLLECTD_SERVERS; empty: reported), SecurityLevel None
+# raised in a Listen block with an AuthFile, a control socket closed to others, and no Exec of a program from no
+# package. AuthFile password files lose read access for others, and the config files write access. collectd -t must
+# accept the result; collectd is restarted when it ran, and every file put back if it does not come back.
 CDD=/etc/collectd
 if [[ -f $CDD/collectd.conf && ${COLLECTD_FIX,,} != no ]]; then
-  cd_files=("$CDD/collectd.conf"); for f in "$CDD"/collectd.conf.d/*.conf; do [[ -f $f ]] && cd_files+=("$f"); done
-  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
-  cd_srv="${COLLECTD_SERVERS[*]}"
+  cd_files=("$CDD/collectd.conf"); while IFS= read -r f; do [[ $f == "$CDD/collectd.conf" ]] || cd_files+=("$f"); done < <(collectd_includes "$CDD/collectd.conf")
+  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] && ! is_protected_path "$p" || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
+  cd_srv="${COLLECTD_SERVERS[*]}"; cd_left=0
   cd_stream() { collectd_conf_stream "$1" "$cd_bad" "$cd_srv" "$COLLECTD_SECURITY_LEVEL"; }
-  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -c %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk '!/^[ \t]*#/ && /^[ \t]*AuthFile[ \t]/ { v = $2; gsub(/"/, "", v); print v }' "${cd_files[@]}" </dev/null | sort -u)
-  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -c %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
-  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
+  if [[ -z $cd_srv ]]; then
+    while IFS= read -r l; do cd_left=1; report "collectd sends its readings to a server outside this network: $l - if the README does not name it, take the line out; COLLECTD_SERVERS lists the ones to keep"; done < <(collectd_outside_servers "" "${cd_files[@]}")
+  fi
+  while IFS= read -r l; do cd_left=1; report "collectd takes readings from any sender: $l - it needs an AuthFile with a user per sender before SecurityLevel${COLLECTD_SECURITY_LEVEL:+ $COLLECTD_SECURITY_LEVEL} can be set (without one collectd closes the port)"; done < <(collectd_open_listens "${cd_files[@]}")
+  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -Lc %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk "$COLLECTD_AWK"' key($0) == "authfile" { print arg($0, 2) }' "${cd_files[@]}" </dev/null | sort -u)
+  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -Lc %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
+  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then (( cd_left )) || ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
   else
     for f in "${cd_chg[@]}"; do diff <(cd_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "collectd: $f: ${l#> }"; done; done
     for p in "${cd_auth[@]}"; do report "collectd: password file $p is readable by other users"; done
     cd_fix() {
       local b f was; b=$(mktemp -d) || return 1; was=$(systemctl is-active collectd 2>/dev/null)
-      for f in "${cd_chg[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; done
-      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || return 1; chmod go-w "$f"; done
+      files_save "$b" "${cd_chg[@]}" || { rm -rf "$b"; return 1; }
+      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || { files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; return 1; }; chmod go-w "$f"; done
       for f in "${cd_auth[@]}"; do backup_file "$f"; chmod o-rwx "$f"; done
       if command -v collectd >/dev/null && ! collectd -t -C "$CDD/collectd.conf" >/dev/null 2>&1; then
-        for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
+        files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
       fi
       if [[ $was == active ]]; then
         systemctl restart collectd 2>/dev/null; sleep 3
         if ! systemctl is-active --quiet collectd; then
-          for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"
+          files_back "$b" "${cd_chg[@]}"; rm -rf "$b"
           systemctl restart collectd 2>/dev/null; echo "collectd did not start with the new settings - files put back"; return 1
         fi
       fi
