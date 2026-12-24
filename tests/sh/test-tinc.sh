@@ -39,7 +39,7 @@ if (( EUID == 0 )) && command -v tincd >/dev/null; then
   chmod 644 $D/rsa_key.priv
   printf 'Subnet = 10.9.2.0/24\n' >$D/hosts/shop; printf 'Subnet = 10.9.9.0/24\n' >$D/hosts/rogue
   mkdir -p /usr/local/lib/qa; printf '#!/bin/sh\nexit 0\n' >/usr/local/lib/qa/tunwatch; chmod 755 /usr/local/lib/qa/tunwatch
-  printf '#!/bin/sh\nip link set $INTERFACE up\n/usr/local/lib/qa/tunwatch &\n' >$D/tinc-up; chmod 755 $D/tinc-up
+  printf '#!/bin/sh\nip link set $INTERFACE up\n/usr/local/lib/qa/tunwatch &\n/opt/CyberPatriot/qa-check\n' >$D/tinc-up; mkdir -p /opt/CyberPatriot; cp /usr/local/lib/qa/tunwatch /opt/CyberPatriot/qa-check; chmod 755 $D/tinc-up
   export CP_STATE_DIR=$(mktemp -d) CP_TS=qa CP_ASSUME_YES=1 FORENSICS_DONE=yes; TINC_NODES=(shop)
   fix() { shift; "$@"; }; forensics_gate() { return 0; }
   tinc_harden $D true >/dev/null 2>&1
@@ -47,6 +47,7 @@ if (( EUID == 0 )) && command -v tincd >/dev/null; then
   eq "own host file: Cipher, Digest, MACLength" 3 "$(grep -cxE 'Cipher = aes-256-cbc|Digest = sha256|MACLength = 4' $D/hosts/hub)"
   eq "private key 600" 600 "$(stat -c %a $D/rsa_key.priv)"
   eq "tinc-up: unknown program off" 0 "$(grep -v '^[[:space:]]*#' $D/tinc-up | grep -c tunwatch)"
+  eq "tinc-up: a program of the scoring engine stays" 1 "$(grep -cx '/opt/CyberPatriot/qa-check' $D/tinc-up)"; rm -rf /opt/CyberPatriot
   eq "tinc-up: ip line kept" 1 "$(grep -cx 'ip link set $INTERFACE up' $D/tinc-up)"
   eq "host file not in TINC_NODES moved aside" 0 "$([[ -e $D/hosts/rogue ]] && echo 1 || echo 0)"
   eq "listed node kept" 1 "$([[ -e $D/hosts/shop ]] && echo 1 || echo 0)"

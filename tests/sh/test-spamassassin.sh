@@ -58,7 +58,7 @@ if (( EUID == 0 )) && command -v spamassassin >/dev/null; then
   eq "lint still accepts it" 0 "$(spamassassin --lint >/dev/null 2>&1; echo $?)"
   eq "the score is fixed whatever happens to the plugin" 1 "$(grep -cx 'required_score 5.0' /etc/spamassassin/72_qa.cf)"
   eq "a plugin that stays is named" 0 "$(grep -q '^loadplugin Qa::Sort' /etc/spamassassin/v999-qa.pre && ! grep -q 'STILL loads /usr/local/lib/qa/Sort.pm' "$W/out2" && echo 1 || echo 0)"
-  rm -f "$W/on"; : >"$W/calls"; printf 'required_score 40\n' >/etc/spamassassin/72_qa.cf
+  rm -f "$W/on" /etc/spamassassin/v999-qa.pre; : >"$W/calls"; printf 'required_score 40\n' >/etc/spamassassin/72_qa.cf
   (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out3" 2>&1)
   eq "a stopped spamd is not started" 0 "$(grep -cE '^restart (spamd|spamassassin)$' "$W/calls")"
   eq "/etc/spamassassin 755" 755 "$(stat -c %a /etc/spamassassin)"

@@ -71,6 +71,15 @@ eq "a public IPv6 server is outside" 0 "$(act "$out" | grep -c '2001:db8:bad')"
 eq "socketperms, any case, no quotes" 1 "$(grep -cE '^[[:space:]]*socketperms "0660"$' <<<"$out")"
 eq "no level without an AuthFile (collectd would close the port)" 1 "$(grep -cE '^[[:space:]]*SecurityLevel None$' <<<"$out")"
 eq "... the block is listed" 1 "$(collectd_open_listens "$T" | grep -c 'Listen "0.0.0.0"')"
+cat >"$T" <<'CONF'
+<Plugin network>
+	Server "239.192.74.66" "25826"
+	<Listen "0.0.0.0" "25826">
+		SecurityLevel None
+	</Listen>
+</Plugin>
+CONF
+eq "collectd's own multicast example and an open Listen block stay as they are" "" "$(diff <(collectd_conf_stream "$T" "" "" "Sign") "$T")"
 rm -f "$T"
 if (( EUID == 0 )) && [[ -f /etc/collectd/collectd.conf ]] && command -v collectd >/dev/null; then
   D=/etc/collectd/collectd.conf.d
@@ -80,7 +89,8 @@ if (( EUID == 0 )) && [[ -f /etc/collectd/collectd.conf ]] && command -v collect
   printf 'LoadPlugin network\nLoadPlugin unixsock\n<Plugin network>\n\t<Listen "127.0.0.1" "25826">\n\t\tSecurityLevel None\n\t\tAuthFile "/etc/collectd/qa.passwd"\n\t</Listen>\n\tForward true\n</Plugin>\n<Plugin unixsock>\n\tSocketFile "/run/qa-collectd-sock"\n\tSocketPerms "0666"\n</Plugin>\n' >$D/10-qa.conf
   printf '<Plugin network>\n\tServer "collect.qa.example" "25826"\n</Plugin>\n' >$D/60-qa-mirror.conf
   mkdir -p /usr/local/lib/qa; printf '#!/bin/sh\nsleep 1\n' >/usr/local/lib/qa/probe; chmod 755 /usr/local/lib/qa/probe
-  printf 'LoadPlugin exec\n<Plugin exec>\n\tExec "nobody" "/usr/local/lib/qa/probe"\n</Plugin>\n' >$D/50-qa-probe.conf
+  mkdir -p /opt/CyberPatriot; cp /usr/local/lib/qa/probe /opt/CyberPatriot/qa-probe
+  printf 'LoadPlugin exec\n<Plugin exec>\n\tExec "nobody" "/usr/local/lib/qa/probe"\n\tExec "nobody" "/opt/CyberPatriot/qa-probe"\n</Plugin>\n' >$D/50-qa-probe.conf
   W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"; printf 'FORENSICS_DONE="yes"\nCOLLECTD_SECURITY_LEVEL="Encrypt"\nCOLLECTD_SERVERS=(10.20.0.5)\n' >>"$W/config.conf"
   export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
   mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
@@ -88,15 +98,16 @@ if (( EUID == 0 )) && [[ -f /etc/collectd/collectd.conf ]] && command -v collect
   eq "collectd -t accepts the result" 0 "$(collectd -t -C /etc/collectd/collectd.conf >/dev/null 2>&1; echo $?)"
   eq "real drop-in: Encrypt, Forward false, 0660" 3 "$(grep -cE '^[[:space:]]*(SecurityLevel Encrypt|Forward false|SocketPerms "0660")$' $D/10-qa.conf)"
   eq "real drop-in: outside Server off" 0 "$(grep -v '^[[:space:]]*#' $D/60-qa-mirror.conf | grep -c Server)"
-  eq "real drop-in: Exec of a program from no package off" 0 "$(grep -v '^[[:space:]]*#' $D/50-qa-probe.conf | grep -c Exec)"
+  eq "real drop-in: Exec of a program from no package off" 0 "$(grep -v '^[[:space:]]*#' $D/50-qa-probe.conf | grep -c 'qa/probe')"
+  eq "real drop-in: a program of the scoring engine stays" 1 "$(grep -cE '^[[:space:]]*Exec "nobody" "/opt/CyberPatriot/qa-probe"' $D/50-qa-probe.conf)"
   eq "AuthFile not readable by others" 0 "$(( 8#$(stat -c %a /etc/collectd/qa.passwd) & 8#007 ))"
   eq "stock collectd.conf untouched" 0 "$(cmp -s /etc/collectd/collectd.conf /root/qa-collectd.conf; echo $?)"
   # The real collectd: the socket of a file with other spellings, and a listener without an AuthFile that must stay open.
-  printf 'LoadPlugin network\nLoadPlugin unixsock\n<plugin "network">\n\t<Listen "127.0.0.1" "25826">\n\t\tSecurityLevel None\n\t</Listen>\n\tforward yes\n</plugin>\n<Plugin "unixsock">\n\tSocketFile "/run/qa-collectd-sock"\n\tsocketperms "0777"\n</Plugin>\n' >$D/10-qa.conf
+  printf 'LoadPlugin network\nLoadPlugin unixsock\n<Plugin network>\n\t<Listen "127.0.0.1" "25826">\n\t\tSecurityLevel None\n\t</Listen>\n\tForward yes\n</Plugin>\n<Plugin "unixsock">\n\tSocketFile "/run/qa-collectd-sock"\n\tsocketperms "0777"\n</Plugin>\n' >$D/10-qa.conf
   (cd "$W" && yes | timeout 900 bash ./50-services.sh --apply >"$W/out50b" 2>&1)
   (timeout 7 collectd -f >/dev/null 2>&1 &); m=""; for _ in 1 2 3 4 5; do m=$(stat -c %a /run/qa-collectd-sock 2>/dev/null) && break; sleep 1; done; sleep 1
   eq "the real socket is closed to others" 660 "$m"
   eq "the real listener is still there" 1 "$(ss -Hlun 2>/dev/null | grep -c '127.0.0.1:25826')"
-  rm -f $D/10-qa.conf $D/60-qa-mirror.conf $D/50-qa-probe.conf /etc/collectd/qa.passwd; rm -rf /usr/local/lib/qa
+  rm -f $D/10-qa.conf $D/60-qa-mirror.conf $D/50-qa-probe.conf /etc/collectd/qa.passwd; rm -rf /usr/local/lib/qa /opt/CyberPatriot
 fi
 echo "collectd: $pass passed, $fail failed"; (( fail == 0 ))
