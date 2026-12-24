@@ -97,7 +97,7 @@ then checked with an independent command (not the script's own helper).
 
 | ID | Setting | Benchmark |
 |---|---|---|
-| L-H1 | `PermitRootLogin no`, `PermitEmptyPasswords no`, `X11Forwarding no`, `MaxAuthTries <= 4`, `Protocol 2` implied | CIS 5.2.x |
+| L-H1 | `PermitRootLogin no`, `PermitEmptyPasswords no`, `X11Forwarding no`, `MaxAuthTries <= 3`, `Protocol 2` implied | CIS 5.2.x |
 | L-H2 | PAM: `pam_faillock` deny <= 5, unlock_time >= 900; `pam_pwquality` minlen >= 14; `remember` >= 5; no `nullok` | CIS 5.3.x |
 | L-H3 | `login.defs`: `PASS_MAX_DAYS` <= 365 and > 0, `PASS_MIN_DAYS` >= 1, `PASS_WARN_AGE` >= 7 | CIS 5.4.x |
 | L-H4 | `/etc/shadow` mode 640 root:shadow, `/etc/passwd` 644, `/etc/group` 644, `/etc/gshadow` 640, `sudoers` 440 | CIS 6.1.x |

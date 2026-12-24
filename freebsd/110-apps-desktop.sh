@@ -59,7 +59,7 @@ if [[ -d $LD ]]; then
     cur=""; [[ -f $LDC ]] && cur=$(ini_get "$LDC" 'Seat:*' "$k")
     if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
     if [[ ${DM_HARDEN,,} == no ]]; then report "LightDM $k is ${cur:-unset}${bad:+ (also set in ${bad[*]})} - DM_HARDEN=no"; continue; fi
-    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
+    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_kv_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
     fix "LightDM: $k=$want in [Seat:*] of $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset}; applies at the next greeter)" lset "$LDC" "${bad[@]}"
   done
 else
@@ -299,26 +299,14 @@ else info "nginx is not installed or not reviewed"; fi
 section "PHP"
 PI=$LE/php.ini
 if [[ -f $PI || -f $LE/php.ini-production ]]; then
-  php_apply() { # key=value...
-    local kv
-    if [[ ! -f $PI ]]; then cp -p "$LE/php.ini-production" "$PI" || return 1; fi
-    for kv in "$@"; do edit_with "$PI" flat_set_stream "$PI" "${kv%%=*}" "${kv%%=*} = ${kv#*=}" || return 1; done
-    svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
-    svc_running apache24 && { apachectl configtest && service apache24 graceful; }
-    return 0
-  }
-  todo=()
+
   [[ -f $PI ]] || info "$PI does not exist (PHP runs on built-in defaults, expose_php On); it is created from php.ini-production"
-  for kv in expose_php=Off allow_url_include=Off display_errors=Off; do
-    cur=""; [[ -f $PI ]] && cur=$(flat_get "$PI" "${kv%%=*}")
-    [[ ${cur,,} == off || ${cur} == 0 ]] && { ok "php: ${kv%%=*} = $cur"; continue; }
-    todo+=("$kv")
-  done
+  if [[ ! -f $PI && ${PHP_HARDEN,,} != no ]]; then fix "create $PI from php.ini-production" cp -p "$LE/php.ini-production" "$PI"; fi
   [[ -f $PI ]] && info "php: allow_url_fopen = $(flat_get "$PI" allow_url_fopen), disable_functions = $(flat_get "$PI" disable_functions)"
-  if (( ${#todo[@]} )); then
-    if [[ ${PHP_HARDEN,,} == no ]]; then report "php: ${todo[*]} not set (PHP_HARDEN=no)"
-    else fix "php: ${todo[*]} in $PI, then reload php-fpm / apache24 if they run" php_apply "${todo[@]}"; fi
-  fi
+  # The same rules as on Linux (php_harden_run in lib/common.sh): php.ini and the PHP-FPM pools.
+  bsd_php_reload() { svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
+    svc_running apache24 && { apachectl configtest && service apache24 graceful; }; return 0; }
+  php_harden_run bsd_php_reload "$PI" -- "$LE"/php-fpm.d/*.conf
 else info "PHP is not installed"; fi
 
 section "vsftpd"
@@ -367,7 +355,7 @@ if [[ -f $SC ]] && reviewed samba_server samba; then
   done < <(smb_sections)
   smb_apply() {
     local e t; t=$(mktemp) || return 1; cp -p "$SC" "$t"
-    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
+    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_kv_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; left unchanged"; rm -f "$t"; return 1; fi
     backup_file "$SC"; cat "$t" >"$SC"; rm -f "$t"
     svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "$SC"; svc_restart_ok samba_server restart; return 1; }
@@ -404,7 +392,7 @@ if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
     for e in "$@"; do
       IFS='|' read -r f k v <<<"$e"
       if [[ $v == DROP ]]; then edit_with "$f" awk -v k="$k" '{t = $0; gsub(/[ \t]/, "", t)} t == k || index(t, k "=") == 1 {print "# disabled by cp scripts: " $0; next} {print}' "$f" || return 1
-      else edit_with "$f" ini_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
+      else edit_with "$f" ini_kv_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
       touched+=("$f")
     done
     if svc_restart_ok mysql-server restart; then return 0; fi
@@ -464,6 +452,166 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   }
   if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
   elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
+fi
+
+section "Dovecot (DOVECOT_HARDEN)"
+# The same rules as on Linux (dovecot_harden in lib/common.sh): TLS required, no password over an unencrypted
+# connection or in the logs, no trusted networks, no anonymous logins, first_valid_uid 1000, DOVECOT_PROTOCOLS, no
+# stray !include, the TLS key root's 600. doveconf checks the result; dovecot restarted, rolled back if it fails.
+if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot dovecot; then
+  dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
+fi
+
+section "lighttpd (LIGHTTPD_HARDEN)"
+# lighttpd_harden (lib/common.sh, shared with Linux): no version shown, no folder listings or hidden files listed,
+# no links followed, no alias of / or a system folder, no shell CGI, no status page; lighttpd -tt checks the result.
+if command -v lighttpd >/dev/null && [[ -f $LE/lighttpd/lighttpd.conf ]]; then
+  lighttpd_harden "$LE/lighttpd" "$LE/lighttpd/lighttpd.conf" "service lighttpd restart" "service lighttpd status"
+fi
+
+section "OpenSMTPD (SMTPD_HARDEN)"
+# smtpd_harden (lib/common.sh, shared with Linux): no open relay, no mail handed to a program from no package,
+# smtpd.conf not writable by group or others; smtpd -n checks the result, smtpd restarted, rolled back if it fails.
+if command -v smtpd >/dev/null && [[ -f $LE/mail/smtpd.conf ]]; then
+  smtpd_harden "$LE/mail/smtpd.conf" "service smtpd restart" "service smtpd status"
+fi
+
+section "InfluxDB (INFLUXDB_FIX)"
+# influx_conf_stream (lib/common.sh): authentication on (INFLUXDB_AUTH="no" leaves it), no profiler, no Flux, every
+# request logged, subscriptions check certificates. influxd.conf loses write access for group and others, and
+# influxd_user=root in rc.conf goes back to the package's own influxd account. influxd is restarted and everything put
+# back if it does not come back.
+IX=$LE/influxd.conf
+if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
+  ix_user=$(rc_get influxd_user 2>/dev/null)
+  ix_apply() {
+    edit_with "$IX" influx_conf_stream "$IX" || return 1
+    chmod go-w "$IX"
+    [[ $ix_user == root ]] && id influxd >/dev/null 2>&1 && { rc_set influxd_user influxd || return 1; }
+    # Stopped, it is not restarted: influxd's own config check judges the file instead.
+    if ! svc_running influxd && command -v influxd >/dev/null && ! influxd config -config "$IX" >/dev/null 2>&1; then
+      echo "influxd config refuses the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root; return 1
+    fi
+    if svc_restart_ok influxd restart; then return 0; fi
+    echo "influxd did not come back with the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root
+    svc_restart_ok influxd restart; return 1
+  }
+  ch=$(diff <(influx_conf_stream "$IX") "$IX" | grep -c '^>')
+  (( 8#$(file_mode "$IX") & 8#022 )) && ch=$((ch + 1))
+  [[ $ix_user == root ]] && id influxd >/dev/null 2>&1 && ch=$((ch + 1))
+  if (( ch == 0 )); then ok "influxd: authentication on, no profiler, no Flux, requests logged, certificates checked; runs as influxd"
+  else
+    diff <(influx_conf_stream "$IX") "$IX" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    [[ $ix_user == root ]] && info "rc.conf: influxd_user=root"
+    fix "influxd: $ch setting(s) in $IX, its mode and rc.conf (restarted; restored if it does not come back)" ix_apply
+  fi
+fi
+
+section "Gitea (GITEA_FIX)"
+# The same rules as on Linux (gitea_ini_stream, gitea_template_stream in lib/common.sh): installation locked, no
+# sign-up and nothing shown before sign-in (GITEA_REGISTRATION / GITEA_PUBLIC_VIEW "yes" keep them), no git hooks
+# through the web, passwords at least PASS_MINLEN, no migrations from the local networks, no profiler, webhooks only to
+# outside hosts; custom templates (from no package) lose lines that load a script, style or frame from another server.
+# gitea is restarted and everything restored if it does not come back.
+GI=""; for f in "$LE/gitea/conf/app.ini" "$LE/gitea/app.ini"; do [[ -f $f ]] && { GI=$f; break; }; done
+if [[ -n $GI && ${GITEA_FIX,,} != no ]]; then
+  gt_tmpl=(); while IFS= read -r -d '' t; do ! is_pkg_file "$t" && ! cmp -s <(gitea_template_stream "$t") "$t" && gt_tmpl+=("$t"); done < <(
+    find "$(dirname "$(dirname "$GI")")/templates" /var/db/gitea/custom/templates -name '*.tmpl' -type f -print0 2>/dev/null)
+  gt_apply() {
+    edit_with "$GI" gitea_ini_stream "$GI" || return 1
+    local t; for t in "${gt_tmpl[@]}"; do edit_with "$t" gitea_template_stream "$t" || return 1; done
+    if svc_restart_ok gitea restart; then return 0; fi
+    echo "gitea did not come back with the new settings; restoring"; restore "$GI" "${gt_tmpl[@]}"; svc_restart_ok gitea restart; return 1
+  }
+  ch=$(diff <(gitea_ini_stream "$GI") "$GI" | grep -c '^<')
+  for t in "${gt_tmpl[@]}"; do ch=$((ch + $(diff <(gitea_template_stream "$t") "$t" | grep -c '^>'))); done
+  if (( ch == 0 )); then ok "gitea: installation locked, no sign-up, sign-in to view, no web hooks, no profiler, no outside scripts"
+  else
+    diff <(gitea_ini_stream "$GI") "$GI" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    for t in "${gt_tmpl[@]}"; do diff <(gitea_template_stream "$t") "$t" | grep '^>' | sed "s|^|      $t: |" | tee -a "$CP_LOG"; done
+    fix "gitea: $ch setting(s) in $GI and its custom templates (restarted; restored if it does not come back)" gt_apply
+  fi
+fi
+
+section "thttpd (THTTPD_FIX)"
+# thttpd_stream in lib/common.sh: its own web folder only, chroot, CGI only from /cgi-bin/, a real log, not root.
+# thttpd is restarted and the file restored if it does not come back. A hidden file (a name starting with a dot) from
+# no package in its cgi-bin folder is a program anyone can run through the web: it is removed (copy in the backup).
+THF=$LE/thttpd.conf
+if [[ -f $THF && ${THTTPD_FIX,,} != no ]]; then
+  thdir=$(awk -F= '/^[ \t]*dir[ \t]*=/ {v=$2} END {gsub(/[ \t]/,"",v); print v}' "$THF")
+  thweb=""; for d in /usr/local/www/thttpd /usr/local/www/data /usr/local/www; do [[ -d $d ]] && { thweb=$d; break; }; done
+  th_apply() {
+    edit_with "$THF" thttpd_stream "$THF" "$thweb" || return 1
+    if svc_restart_ok thttpd restart; then return 0; fi
+    echo "thttpd did not come back with the new settings; restoring $THF"; restore "$THF"; svc_restart_ok thttpd restart; return 1
+  }
+  ch=$(diff <(thttpd_stream "$THF" "$thweb") "$THF" | grep -c '^<')
+  if (( ch == 0 )); then ok "thttpd: own folder, chroot, CGI only from /cgi-bin/, logging, not root"
+  else
+    diff <(thttpd_stream "$THF" "$thweb") "$THF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    fix "thttpd: $ch line(s) in $THF (restarted; restored if it does not come back)" th_apply
+  fi
+  [[ $(stat -f %Lp "$THF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $THF" chmod go-w "$THF"
+  for cg in "${thweb:-/nonexistent}/cgi-bin" "${thdir:-/nonexistent}/cgi-bin"; do
+    [[ -d $cg ]] || continue
+    for f in "$cg"/.[!.]*; do
+      [[ -f $f ]] && ! is_pkg_file "$f" || continue
+      if forensics_gate "remove $f"; then backup_file "$f"; fix "hidden program in thttpd's cgi-bin from no package: $f (copy in the backup folder)" rm -f -- "$f"; fi
+    done
+  done
+fi
+
+section "Tor (TOR_FIX)"
+# The same rules as on Linux (torrc_stream in lib/common.sh). tor --verify-config must accept the result; tor is
+# restarted and the file restored if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets in.
+TF=$LE/tor/torrc
+if [[ -f $TF && ${TOR_FIX,,} != no ]]; then
+  tor_apply() {
+    local t; t=$(mktemp) || return 1; torrc_stream "$TF" >"$t"
+    if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then rm -f "$t"; echo "tor --verify-config refused the new settings"; return 1; fi
+    rm -f "$t"; edit_with "$TF" torrc_stream "$TF" || return 1
+    if svc_restart_ok tor restart; then return 0; fi
+    echo "tor did not come back with the new settings; restoring $TF"; restore "$TF"; svc_restart_ok tor restart; return 1
+  }
+  ch=$(diff <(torrc_stream "$TF") "$TF" | grep -c '^<')
+  if (( ch == 0 )); then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
+  else
+    diff <(torrc_stream "$TF") "$TF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    fix "tor: $ch line(s) in $TF (verified, restarted; restored if it does not come back)" tor_apply
+  fi
+  [[ $(stat -f %Lp "$TF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $TF" chmod go-w "$TF"
+fi
+
+section "rsync daemon (RSYNC_HARDEN)"
+# The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
+# pre/post-xfer exec of a program from no package off, no module as root, use chroot / strict modes / transfer logging
+# yes, RSYNC_HOSTS_ALLOW as "hosts allow", "list = no" (RSYNC_LIST). rsyncd is restarted and the file restored if it
+# does not come back. The secrets files become root-owned 600 and the config not writable by others.
+RSF=""; for f in "$LE/rsync/rsyncd.conf" "$LE/rsyncd.conf"; do [[ -f $f ]] && { RSF=$f; break; }; done
+if [[ -n $RSF && ${RSYNC_HARDEN,,} != no ]] && reviewed rsyncd rsyncd; then
+  rs_apply() {
+    edit_with "$RSF" rsyncd_stream "$RSF" || return 1
+    if svc_restart_ok rsyncd restart; then return 0; fi
+    echo "rsyncd did not come back with the new settings; restoring $RSF"; restore "$RSF"; svc_restart_ok rsyncd restart; return 1
+  }
+  ch=$(diff <(rsyncd_stream "$RSF") "$RSF" | grep -c '^<')
+  if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on, unlisted"
+  else
+    diff <(rsyncd_stream "$RSF") "$RSF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsyncd_stream "$RSF") "$RSF" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    fix "rsyncd: $ch line(s) in $RSF (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, list ${RSYNC_LIST:-no}, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged}); restart, rolled back if it does not come up" rs_apply
+    while IFS= read -r mod; do
+      [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
+    done <<<"$rs_dropped"
+  fi
+  [[ -z $RSYNC_HOSTS_ALLOW ]] && info "RSYNC_HOSTS_ALLOW is not set - if the README names the network that may use rsync, set it (hosts allow)"
+  m=$(file_mode "$RSF"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSF (was $m)" chmod go-w "$RSF"
+  while read -r sf; do
+    [[ -f $sf ]] || continue
+    m=$(file_mode "$sf"); [[ $m == 600 || $m == 400 ]] && [[ $(file_owner "$sf") == root ]] && continue
+    fix "secrets file $sf: root-owned, mode 600 (was $m, $(file_owner "$sf"))" sh -c 'chown root "$1" && chmod 600 "$1"' _ "$sf"
+  done < <(grep -Ei '^[[:space:]]*secrets file[[:space:]]*=' "$RSF" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
 fi
 
 section "Mail and other servers (report only)"

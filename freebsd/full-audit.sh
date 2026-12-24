@@ -56,7 +56,7 @@ svc_ports() {
     apache24|nginx|lighttpd) echo "80 443" ;;
     samba_server) echo "137 138 139 445" ;;
     named|unbound|local_unbound) echo 53 ;;
-    postfix|sendmail) echo "25 587" ;;
+    postfix|sendmail|smtpd|opensmtpd) echo "25 587" ;;
     dovecot) echo "110 143 993 995" ;;
     cupsd) echo 631 ;;
     mysql-server) echo 3306 ;;
@@ -212,6 +212,18 @@ while IFS=$'\t' read -r m p; do
   case $p in /etc/*|/usr/local/etc/*|/boot/*|/root/*|/opt/*|/usr/bin/*|/usr/sbin/*|/bin/*|/sbin/*|/usr/lib/*|/lib/*) flag 2 "changed after the install, from no package: $p ($(fdate "$m"))" ;; esac
 done <"$TMPD/changed-top"
 cut -f2- "$TMPD/changed-nopkg" >>"$CP_LOG"
+# The evidence itself: what those files say, and the rotated or compressed logs from the same window, so a question
+# about one of them can be answered from this report (show_text in lib/common.sh).
+info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files, then rotated and compressed logs)"
+k=0
+while IFS=$'\t' read -r m p; do
+  (( k < 40 )) || break
+  show_skip "$p" && continue
+  out=$(show_text "$p" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
+done <"$TMPD/changed-top"
+grep -E $'\t/var/log/[^\t]*(\\.[0-9]+|\\.(gz|bz2|xz|zst))$' "$TMPD/changed-nopkg" | tail -r | head -20 | while IFS=$'\t' read -r m p; do
+  show_text "$p" 60 | tee -a "$CP_LOG"
+done
 
 info "-- media, archives, scripts and tools in user, web, temp and service directories (Hunt)"
 MEDIA_RE='\.(mp3|mp4|m4a|m4v|wav|wma|wmv|avi|mkv|mov|flac|aac|ogg|oga|ogv|opus|flv|webm|mpg|mpeg|3gp|aiff|mid|midi)$'
@@ -663,7 +675,7 @@ done
 sec "A9 Kernel: sysctl, loader.conf, modules"
 line "kernel $(uname -v)"
 SYSCTL_WANT=(security.bsd.see_other_uids=0 security.bsd.see_other_gids=0 security.bsd.see_jail_proc=0 security.bsd.unprivileged_read_msgbuf=0
-  security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 kern.randompid='>=1'
+  security.bsd.unprivileged_proc_debug=0 security.bsd.unprivileged_idprio=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 kern.randompid='>=1'
   net.inet.tcp.blackhole='>=1' net.inet.udp.blackhole=1 net.inet.icmp.drop_redirect=1 net.inet6.icmp6.rediraccept=0 net.inet.ip.redirect=0
   net.inet6.ip6.redirect=0 net.inet.ip.sourceroute=0 net.inet.ip.accept_sourceroute=0 net.inet.tcp.drop_synfin=1 net.inet.tcp.syncookies=1
   kern.elf64.aslr.enable=1 kern.elf64.aslr.pie_enable=1 kern.elf32.aslr.enable=1 security.bsd.allow_destructive_dtrace=0 security.bsd.unprivileged_mlock=any

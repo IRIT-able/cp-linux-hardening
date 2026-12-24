@@ -83,11 +83,17 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
+| `SYSCTL_ACCEPT_RA` | `"no"` | `"yes"` when the README says the machine gets its IPv6 address or route from router advertisements (otherwise accept_ra 0, CIS) |
+| `PASS_WARN_AGE` | `7` | README gives the warning before a password expires ("a warning 14 days before") |
+| `HOME_DIR_MODE` | `"0750"` | README: new home folders not readable by other users (`"0700"` if not even the group) |
 | `ENABLE_LOCKOUT` | `"ask"` | `"yes"` for unattended runs on a snapshot; `"no"` if the README forbids lockout |
+| `LOCKOUT_DENY` / `LOCKOUT_UNLOCK` | `5` / `900` | README gives the failures before a lock, or how long accounts stay locked (seconds: "at least 30 minutes" = `1800`; only raised, `0` kept) |
 | `SYSCTL_EXTRA`, `SYSCTL_PER_INTERFACE` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes, or Docker/LXD is required |
 | `SYSCTL_SYSRQ` | `"0"` | README needs the magic SysRq key (another value), or `""` to leave it |
+| `SYSCTL_TCP_TIMESTAMPS` | `""` | `"0"` when the README says the machine must not reveal its uptime through TCP timestamps |
 | `RSYNC_HOSTS_ALLOW` | `""` | README names the network allowed to reach the rsync daemon (every module gets "hosts allow") |
+| `RSYNC_LIST` | `"no"` | README wants clients to see the module list: `"yes"` |
 | `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
 | `TFTP_UPLOADS` | `"no"` | README lets devices upload files over TFTP (keeps --create and a writable folder) |
 | `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |
@@ -95,6 +101,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_KEYS_FIX` / `SSH_KEYS_KEEP` | `"yes"` / `()` | README says named users log in with SSH keys: list them in `SSH_KEYS_KEEP` |
 | `UFW_PRUNE` | `"yes"` | README needs open ports that are not in `UFW_ALLOW` |
 | `SCREEN_LOCK_FIX`, `FIREFOX_POLICY`, `NGINX_HARDEN` | `"yes"` | README says the desktop lock settings, Firefox policy or nginx config must stay as they are |
+| `FIREFOX_HTTPS_ONLY` | `"yes"` | Firefox policy HttpsOnlyMode "enabled"; README's own web pages are plain HTTP: `"no"` |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `ADMIN_ONLY_GROUPS` | `(adm lpadmin)` | README gives a non-admin one of these groups |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE` | `"yes"` | - |
@@ -106,10 +113,16 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SAMBA_ENCRYPT` / `SAMBA_SIGNING` | `""` | README gives "smb encrypt" (e.g. `"required"`) / "server signing" (e.g. `"mandatory"`) |
 | `SAMBA_USERSHARES` | `""` | README says users may not create shares of their own (`"no"`) |
 | `SAMBA_VALID_USERS` | `()` | README names who may use a share: `("share=@group")` |
+| `SAMBA_HOSTS_ALLOW` | `""` | README says Samba only answers some networks: their "hosts allow" value, e.g. `"10.20.0.0/24"` |
 | `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
+| `DESKTOP_RECENT_MAX_AGE` | `""` | README says recently used files are forgotten after N days, e.g. `"30"` |
+| `MEDIA_AUTOMOUNT` | `""` | README says USB drives must not be mounted by themselves (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
+| `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |
+| `VSFTPD_ANON_UPLOAD` | `"no"` | README keeps an anonymous upload drop box: `"yes"` |
+| `VSFTPD_USER_ROOTS` | `()` | README names an FTP account's folder: `("dropuser=/srv/ftp/incoming")` |
 
 ### FreeBSD (`freebsd/config.conf`)
 
@@ -135,6 +148,44 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no) |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
+| `TINYPROXY_FIX` | `"yes"` | README wants tinyproxy's settings left alone: `"no"` |
+| `TINYPROXY_ALLOW` | `()` | README gives the networks the proxy serves: `("10.0.0.0/22")` |
+| `TINYPROXY_UPSTREAM_KEEP` | `"no"` | README says the proxy forwards to another proxy: `"yes"` |
+| `ACNG_FIX` | `"yes"` | apt-cacher-ng: PassThroughPattern lines off, LocalDirs keeps only its own documentation, Remap-debrep and backends_debian keep only debian.org mirrors, security.conf 600; restarted, and put back if it does not start |
+| `ACNG_PASSTHROUGH_KEEP` | `"no"` | README lets apt-cacher-ng tunnel connections to other hosts: `"yes"` |
+| `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
+| `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
+| `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
+| `JOURNALD_FIX` | `"yes"` | journald.conf or a drop-in with `Storage=none` goes to `persistent`; `"no"` if the README wants the journal off |
+| `RADIUS_FIX` | `"yes"` | FreeRADIUS: auth_badpass and auth_goodpass no, auth yes, reject_delay 0 to 1, max_attributes 0 to 200, EAP tls_min_version at least 1.2, a DEFAULT Auth-Type := Accept entry commented out, clients.conf root:freerad 640; freeradius -C must accept the result. Accounts with a password in the users list are only reported: remove those the README does not give out |
+| `COCKPIT_FIX` | `"yes"` | Cockpit: AllowUnencrypted and LoginTo false, Origins, ProtocolHeader and ForwardedForHeader commented out, IdleTimeout 0 or above COCKPIT_IDLE lowered, cockpit.socket drop-in ports other than 9090 commented out |
+| `COCKPIT_PROXY` | `"no"` | `"yes"` when the README says Cockpit sits behind a proxy that sets the forwarded headers |
+| `COCKPIT_IDLE` | `15` | the README's idle logout limit in minutes |
+| `NSD_FIX` | `"yes"` | nsd: `username: root` back to nsd, hide-version, hide-identity and refuse-any `yes` (added when unset), provide-xfr and allow-notify for every address with NOKEY commented out (keyed or single-address lines stay), files with a `secret:` root:nsd 640; nsd-checkconf must accept the result |
+| `MUNIN_FIX` | `"yes"` | munin-node: an allow line or cidr_allow for every address commented out (host, port and the other allow lines stay), `user root` in a plugin-conf.d `[*]` section commented out, plugins in /etc/munin/plugins from no package removed (backed up), plugin-conf.d root:munin 640; restarted and put back if it does not start |
+| `EXIM_FIX` | `"yes"` | Exim (exim4): dc_relay_nets without 0.0.0.0/0, dc_relay_domains without `*`, CFILEMODE 644, no AUTH_SERVER_ALLOW_NOTLS_PASSWORDS, no MAIN_LOG_SELECTOR -all, no SYSTEM_FILTER from no package, passwd.client 640; `exim4 -bV` must accept the result or it is put back. The internet set-up and dc_other_hostnames stay |
+| `NETDATA_FIX` | `"yes"` | netdata: runs as netdata, the dashboard not open to every address, management and the settings page for this machine only, only the stock plugin folders, no API key that accepts streamed metrics, no alert program from no package; restarted and put back if it does not start |
+| `NETDATA_ALLOW` | `""` | README names the network that may see the dashboard, e.g. `"localhost 10.48.0.*"` (default: this machine and the private ranges) |
+| `NETDATA_STREAM_KEYS` | `()` | README says other machines stream metrics here with these API keys |
+| `MOTION_FIX` | `"yes"` | motion.conf and its camera files: web control only on this machine with no settings to change and no cross-site header, digest login for the stream, no event program or camera file from no package, mode 640; restarted and put back if it does not start |
+| `MURMUR_FIX` | `"yes"` | mumble-server.ini: no ping answers, user and message limits, the control interface (Ice) on loopback with a write secret, not on the public server list, autoban on, mode 640; restarted and put back if it does not start |
+| `MURMUR_USERS` | `""` | README gives the most users at a time, e.g. `"40"` (default: at most 100) |
+| `MURMUR_REGISTER` | `"no"` | `"yes"` only if the README wants the server on Mumble's public server list |
+| `PROSODY_FIX` | `"yes"` | Prosody (XMPP): no registration from a chat client, encrypted client and server links, no password over a plain link; prosodyctl must load it and the service must restart, or the old files go back |
+| `PROSODY_REGISTRATION` | `"no"` | README says users may sign themselves up from their chat app |
+| `RADICALE_FIX` | `"yes"` | Radicale: htpasswd sign-in when a users file exists, per-owner rights, no storage hook, passwords masked, no Access-Control headers |
+| `RADICALE_RIGHTS` | `"owner_only"` | README names the rights type: `owner_only`, `owner_write` or `from_file` |
+| `SSH_CLIENT_FIX` | `"yes"` | ssh client configs: LocalCommand off, ProxyCommand from no package commented out |
+| `APT_PIN_FIX`, `APT_PIN_KEEP` | `"yes"`, `()` | APT pins that block updates are commented out; README keeps a pin for some packages: list them |
+| `DOVECOT_PROTOCOLS` | `""` | README says Dovecot serves only some protocols: e.g. `"imap"` (no POP3). Dovecot hardening itself is `DOVECOT_HARDEN` |
+| `RSYSLOG_FIX` | `"yes"` | README wants rsyslog's settings left alone: `"no"` |
+| `RSYSLOG_ALLOWED_SENDERS` | `""` | README gives who may send logs: `"TCP, 127.0.0.1, 10.0.0.0/24"` |
+| `XRDP_FIX` | `"yes"` | README wants xrdp's settings left alone: `"no"` |
+| `XRDP_GROUP` | `""` | README names who may start remote desktop sessions: `"remoteusers"` |
+| `CHRONY_FIX` | `"yes"` | README wants chrony's settings left alone: `"no"` |
+| `CHRONY_ALLOW` | `()` | README names the NTP client network: `("10.0.0.0/24")` |
+| `CHRONY_SERVERS` | `()` | README names the time servers: `("10.0.0.2")` (*.pool.ntp.org stays) |
+| `CHRONY_LOCAL_KEEP` | `"no"` | README wants chrony to serve its own clock without a source: `"yes"` |
 | `DNSMASQ_FIX` | `"yes"` | the README needs dnsmasq to run a script or answer a name with an outside address |
 | `DNSMASQ_TFTP_ROOT` | `""` | the README names the folder dnsmasq serves TFTP from: `"/srv/boot"` |
 | `DNSMASQ_SERVERS` | `()` | the README names the upstream DNS servers: `("10.0.0.1")` |
@@ -161,6 +212,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
 | `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
 | `INETD_FLAGS` | `()` | README gives a kept inetd service's exact options: `("ftp=-l -l -h")` |
+| `NFS_FIX` | `"yes"` | README wants the NFS settings left alone: `"no"` |
+| `NFS_EXPORTS` | `()` | README names the exported folders: `(/var/data/share)` (other export lines go) |
+| `NFS_MAPROOT_KEEP` | `"no"` | README wants a client's root to keep root rights on an export: `"yes"` |
+| `SYSCTL_WX` | `"yes"` | README needs a program whose JIT maps memory both writable and executable: `"no"` |
 
 ## Output
 

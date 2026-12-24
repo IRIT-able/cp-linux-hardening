@@ -318,6 +318,92 @@ out = show("The Recursor forwards one zone to a server the office does not run. 
 check("PowerDNS Recursor configuration is printed", "| forward-zones=qa-bank.test=192.0.2.53" in out, out)
 fa.EV_CACHE.pop("known", None)
 
+# ---------------- "journal" is no program; "the name server" names the installed DNS servers
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"systemd-journal-flush", "unbound", "pdns-recursor"}
+names = fa.ev_named_programs("According to the journal, which remote host kept asking the office name server to resolve names?")
+check("journal does not pick systemd-journal-flush", "systemd-journal-flush" not in names, str(names))
+check("the name server names the DNS servers installed", "unbound" in names and "pdns-recursor" in names, str(names))
+fa.EV_CACHE.pop("known", None)
+
+# ---------------- mail server, mail aliases, rotated logs that no program word names
+import gzip as _gz
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"opensmtpd"}
+w(f"{d}/usr/local/etc/mail/smtpd.conf", "listen on 0.0.0.0\naction relayout relay host smtp://mx.qa-elsewhere.example\n")
+fa.EV_ALIAS_FILES = [f"{d}/etc/mail/aliases"]
+w(f"{d}/etc/mail/aliases", "# local aliases\npostmaster: root\nbookings: |/opt/qa/bin/eat-mail\n")
+os.makedirs(f"{d}/var/log", exist_ok=True)
+with _gz.open(f"{d}/var/log/qagadget.log.0.gz", "wt") as g:
+    g.write("job 41 list-0041.csv -> plant\njob 42 list-0042.csv -> 198.51.100.40\n")
+fa.EV_ROTATED_GLOBS = [f"{d}/var/log/*.gz"]
+out = show("Name the smarthost our MTA forwards a client's post through.")
+check("mail server: the MTA's own settings shown", "mx.qa-elsewhere.example" in out, out)
+out = show("What runs when e-mail reaches the bookings address on this box?")
+check("an address handed to a program: the alias tables shown", "|/opt/qa/bin/eat-mail" in out and "postmaster: root" not in out.split("bookings")[0][-5:], out)
+out = show("In the gadget's archived logs, which csv went to a public IP?")
+check("an older, compressed log no program names: rotated logs shown, decompressed", "list-0042.csv -> 198.51.100.40" in out, out)
+fa.EV_CACHE.pop("known", None)
+
+# ---------------- a file's user extended attributes (where a download came from)
+xf = w(f"{homes['wrenna']}/Downloads/chart-pack.tar", "TARDATA\n")
+try:
+    os.setxattr(xf, "user.xdg.origin.url", b"https://files.qa-mirror.example/pack/chart-pack.tar")
+    have_x = True
+except (OSError, AttributeError):
+    have_x = False
+if have_x:
+    out = show(f"Look at {xf}: what does it say about its source?")
+    check("extended attributes of a shown file", "xattr user.xdg.origin.url = https://files.qa-mirror.example/pack/chart-pack.tar" in out, out)
+else:
+    print("SKIP extended attributes (the test folder's file system has none)")
+
+# ---------------- a repo's own config cannot make the evidence view run a program (signature check, pager)
+if shutil.which("git"):
+    gr = f"{d}/gitrepo"
+    os.makedirs(gr)
+    genv = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@b.test",
+                GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@b.test")
+    subprocess.run(["git", "init", "-q", gr], env=genv, check=True)
+    w(f"{gr}/notes.txt", "x\n")
+    subprocess.run(["git", "-C", gr, "add", "notes.txt"], env=genv, check=True)
+    subprocess.run(["git", "-C", gr, "commit", "-q", "-m", "first"], env=genv, check=True)
+    # a commit object carrying a gpgsig header, so a signature check would start gpg.program
+    tree = subprocess.run(["git", "-C", gr, "rev-parse", "HEAD^{tree}"], env=genv, capture_output=True, text=True).stdout.strip()
+    obj = (f"tree {tree}\nauthor a <a@b.test> 1700000000 +0000\ncommitter a <a@b.test> 1700000000 +0000\n"
+           "gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nsigned\n")
+    sha = subprocess.run(["git", "-C", gr, "hash-object", "-t", "commit", "-w", "--stdin"], input=obj, env=genv,
+                         capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", gr, "update-ref", "refs/heads/signed", sha], env=genv, check=True)
+    mark = f"{d}/git-ran-a-program"
+    w(f"{d}/bin/fake-gpg", f"#!/bin/sh\ntouch {mark}\nexit 1\n", mode=0o755)
+    with open(f"{gr}/.git/config", "a") as f:
+        f.write(f"[log]\n\tshowSignature = true\n[gpg]\n\tprogram = {d}/bin/fake-gpg\n[core]\n\tpager = {d}/bin/fake-gpg\n"
+                f"\tfsmonitor = {d}/bin/fake-gpg\n")
+    gout = "\n".join("\n".join(map(str, fa.ev_render(b))) if isinstance(b, dict) else str(b) for b in fa.ev_git(gr))
+    check("git: the repo's log is still shown", "first" in gout, gout)
+    check("git: no program from the repo's config ran (gpg.program, pager, fsmonitor)", not os.path.exists(mark), gout)
+    # a repo that claims to be a partial clone, with an object missing: git log --stat would fetch it, and
+    # remote.origin.uploadpack would then run a program from the repo's own config
+    pr = f"{d}/gitpartial"
+    os.makedirs(pr)
+    subprocess.run(["git", "init", "-q", pr], env=genv, check=True)
+    w(f"{pr}/f", "1\n")
+    subprocess.run(["git", "-C", pr, "add", "f"], env=genv, check=True)
+    subprocess.run(["git", "-C", pr, "commit", "-q", "-m", "one"], env=genv, check=True)
+    w(f"{pr}/f", "2\n")
+    subprocess.run(["git", "-C", pr, "commit", "-q", "-am", "two"], env=genv, check=True)
+    mark2 = f"{d}/git-fetched-with-a-program"
+    w(f"{d}/bin/fake-upload", f"#!/bin/sh\ntouch {mark2}\nexit 1\n", mode=0o755)
+    for k, v in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                 ("remote.origin.url", f"{d}/none"), ("remote.origin.promisor", "true"),
+                 ("remote.origin.uploadpack", f"{d}/bin/fake-upload")):
+        subprocess.run(["git", "-C", pr, "config", k, v], env=genv, check=True)
+    blob = subprocess.run(["git", "-C", pr, "rev-parse", "HEAD~1:f"], env=genv, capture_output=True, text=True).stdout.strip()
+    os.remove(f"{pr}/.git/objects/{blob[:2]}/{blob[2:]}")
+    pout = "\n".join("\n".join(map(str, fa.ev_render(b))) if isinstance(b, dict) else str(b) for b in fa.ev_git(pr))
+    check("git: a partial clone with a missing object fetches nothing (remote.origin.uploadpack)", not os.path.exists(mark2), pout)
+else:
+    print("SKIP git evidence (no git)")
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

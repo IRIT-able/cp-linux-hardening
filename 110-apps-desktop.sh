@@ -150,18 +150,26 @@ section "Screen lock (GNOME and Cinnamon)"
 # practice image). Option SCREEN_LOCK_FIX.
 SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensaver/lock-delay /org/gnome/desktop/session/idle-delay
          /org/cinnamon/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-delay /org/cinnamon/desktop/session/idle-delay
-         /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen)
+         /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen
+         /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend
+         /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts
+         /org/gnome/desktop/screensaver/idle-activation-enabled /org/cinnamon/desktop/screensaver/idle-activation-enabled
+         /org/gnome/desktop/privacy/usb-protection /org/gnome/desktop/privacy/usb-protection-level)
+# usb-protection (GNOME's default, through usbguard where installed): new USB devices are refused while the screen is
+# locked, so a locked machine cannot be attacked through its USB ports.
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+  printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' 'idle-activation-enabled=true' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
-    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' '' \
+    '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' 'idle-activation-enabled=true' '' \
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
-    '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' >/etc/dconf/db/local.d/00-cp-screenlock
+    '[org/gnome/desktop/privacy]' 'usb-protection=true' "usb-protection-level='lockscreen'" '' \
+    '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
+    '[org/cinnamon/settings-daemon/plugins/power]' 'lock-on-suspend=true' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
   dconf update
 }
@@ -171,17 +179,49 @@ elif [[ -f /etc/dconf/db/local.d/locks/00-cp-screenlock ]] && grep -qx 'system-d
 else
   for h in /home/*; do
     u=$(basename "$h"); id "$u" >/dev/null 2>&1 || continue
-    v=$(setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read /org/gnome/desktop/screensaver/lock-enabled 2>/dev/null)
+    v=$(dconf_read_as "$u" "$h" /org/gnome/desktop/screensaver/lock-enabled)
     [[ $v == false ]] && report "$u has turned the screen lock off (lock-enabled=false)"
   done
   if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"
-  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, locked in a system dconf db (dconf update)" screen_lock; fi
+  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, lock on suspend, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
+
+section "Location services (GNOME; DESKTOP_LOCATION)"
+# /org/gnome/system/location/enabled=false, locked in the system dconf database like the screen lock: programs cannot
+# ask the desktop where the machine is (GeoClue). DESKTOP_LOCATION="yes" (the README needs it) leaves it alone.
+LOC_KEYS=(/org/gnome/system/location/enabled)
+location_off() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/system/location]' 'enabled=false' >/etc/dconf/db/local.d/00-cp-location
+  printf '%s\n' "${LOC_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-location
+  dconf update
+}
+if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - skipped"
+elif [[ ${DESKTOP_LOCATION:-no} == [Yy][Ee][Ss] ]]; then info "location services left as they are (DESKTOP_LOCATION=yes)"
+elif [[ -f /etc/dconf/db/local.d/locks/00-cp-location ]] && grep -qx 'enabled=false' /etc/dconf/db/local.d/00-cp-location 2>/dev/null &&
+     grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null; then ok "location services off and locked for every user (system dconf)"
+else fix "location services off for every user (/org/gnome/system/location/enabled=false, locked; dconf update)" location_off; fi
 
 section "Recently used files list (GNOME and Cinnamon; DESKTOP_RECENT_FILES)"
 # DESKTOP_RECENT_FILES="no" (the README says the PC must not keep a list of recently used files): remember-recent-files
 # false, locked in the system dconf database like the screen lock, so a user's own value cannot turn it back on.
 RF_KEYS=(/org/gnome/desktop/privacy/remember-recent-files /org/cinnamon/desktop/privacy/remember-recent-files)
+# DESKTOP_RECENT_MAX_AGE="30" (the README lets the list stay but says to forget files after N days):
+# recent-files-max-age=N, locked the same way. -1 (the default) keeps them for ever.
+RA_KEYS=(/org/gnome/desktop/privacy/recent-files-max-age /org/cinnamon/desktop/privacy/recent-files-max-age)
+recent_age_set() {
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  printf '%s\n' '[org/gnome/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" '' \
+    '[org/cinnamon/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" >/etc/dconf/db/local.d/00-cp-recent-age
+  printf '%s\n' "${RA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-age
+  dconf update
+}
 recent_files_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -197,18 +237,33 @@ elif ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/
 elif [[ -f /etc/dconf/db/local.d/locks/00-cp-recent-files ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
      cmp -s <(printf '%s\n' "${RF_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-files; then ok "recently used files list is off and locked for every user (system dconf)"
 else fix "recently used files list off for every user: remember-recent-files=false, locked in a system dconf db (dconf update)" recent_files_off; fi
+if [[ -n ${DESKTOP_RECENT_MAX_AGE:-} ]]; then
+  if ! [[ $DESKTOP_RECENT_MAX_AGE =~ ^[0-9]+$ ]]; then report "DESKTOP_RECENT_MAX_AGE '$DESKTOP_RECENT_MAX_AGE' is not a number of days - left"
+  elif ! command -v dconf >/dev/null; then info "dconf is not installed - recent-files-max-age skipped"
+  elif grep -qx "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" /etc/dconf/db/local.d/00-cp-recent-age 2>/dev/null &&
+       cmp -s <(printf '%s\n' "${RA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-recent-age; then ok "recently used files are forgotten after $DESKTOP_RECENT_MAX_AGE days (locked)"
+  else fix "recently used files forgotten after $DESKTOP_RECENT_MAX_AGE days for every user: recent-files-max-age, locked in a system dconf db" recent_age_set; fi
+fi
 
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
 # Locked in the system dconf database like the screen lock. Option MEDIA_AUTORUN_FIX.
-MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never)
+# automount-open=false: the file manager does not open an inserted drive's window by itself either (the drive still
+# mounts; CIS 1.8.x for GNOME).
+MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/gnome/desktop/media-handling/automount-open
+         /org/cinnamon/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/automount-open)
+# MEDIA_AUTOMOUNT="no" (the README says USB drives must not be mounted by themselves): automount=false as well.
+MA_EXTRA=""; ma=${MEDIA_AUTOMOUNT:-}
+if [[ ${ma,,} == no ]]; then
+  MA_KEYS+=(/org/gnome/desktop/media-handling/automount /org/cinnamon/desktop/media-handling/automount); MA_EXTRA="automount=false"
+fi
 media_autorun_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
   elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
-  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' '' \
-    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' >/etc/dconf/db/local.d/00-cp-media
+  printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} '' \
+    '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} >/etc/dconf/db/local.d/00-cp-media
   printf '%s\n' "${MA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-media
   dconf update
 }
@@ -216,14 +271,24 @@ if ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Ci
 elif [[ -f /etc/dconf/db/local.d/locks/00-cp-media ]] && grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null &&
      cmp -s <(printf '%s\n' "${MA_KEYS[@]}") /etc/dconf/db/local.d/locks/00-cp-media; then ok "removable media autorun is off and locked for every user"
 elif [[ ${MEDIA_AUTORUN_FIX,,} == no ]]; then report "removable media autorun not switched off (MEDIA_AUTORUN_FIX=no)"
-else fix "removable media never autoruns for any user: autorun-never=true, locked in a system dconf db (dconf update)" media_autorun_off; fi
+else fix "removable media never autoruns or opens by itself for any user: autorun-never=true, automount-open=false${MA_EXTRA:+, $MA_EXTRA}, locked in a system dconf db (dconf update)" media_autorun_off; fi
 
 CP_CAT="BROWSER"
 section "Firefox / Thunderbird autoconfig prefs that turn security off"
 # mozilla.cfg (autoconfig) and defaults/pref/*.js are read by every profile; lockPref there cannot be changed in the
 # browser. Practice images locked TLS 1.0 and Safe Browsing off this way. Option MOZ_CFG_FIX: the line is commented
 # out with // (line 1 of a .cfg must stay a comment and is never touched). Backups first.
-MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0)'
+# network.http.referer.defaultPolicy 3 sends the full address of every page (with its query) to other sites, and
+# security.mixed_content.upgrade_display_content false loads images on secure pages over plain HTTP.
+# security.fileuri.strict_origin_policy false lets a local page read every other local file; and turning off Safe
+# Browsing's check of downloads (block_potentially_unwanted, block_uncommon) lets unwanted programs through.
+# network.auth.subresource-http-auth-allow 2 lets an image or frame from another site open a password prompt
+# (a phishing vector; Firefox's default is 1, same site only). browser.safebrowsing.*.enabled covers blockedURIs too.
+# security.tls.hello_downgrade_check false accepts a server that forces an older TLS version (RFC 8446 4.1.3), and
+# security.dialog_enable_delay under 500 ms lets a page trick a click onto an install or download prompt (default 1000).
+# security.enterprise_roots.enabled=true makes Firefox trust every certificate added to the system store, so a CA a
+# README requires is better added to Firefox itself (policies.json Certificates.Install); MOZ_CFG_FIX="no" keeps it.
+MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|security\.tls\.hello_downgrade_check"[[:space:]]*,[[:space:]]*false|security\.dialog_enable_delay"[[:space:]]*,[[:space:]]*([0-9]|[1-9][0-9]|[1-4][0-9][0-9])[[:space:]]*\)|browser\.safebrowsing\.[A-Za-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|security\.warn_submit_secure_to_insecure"[[:space:]]*,[[:space:]]*false|extensions\.update\.enabled"[[:space:]]*,[[:space:]]*false|network\.stricttransportsecurity\.preloadlist"[[:space:]]*,[[:space:]]*false|security\.sandbox\.content\.level"[[:space:]]*,[[:space:]]*[0-3][[:space:]]*\)|security\.insecure_field_warning\.contextual\.enabled"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|security\.data_uri\.block_toplevel_data_uri_navigations"[[:space:]]*,[[:space:]]*false|app\.shield\.optoutstudies\.enabled"[[:space:]]*,[[:space:]]*true|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0|mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*false|extensions\.blocklist\.enabled"[[:space:]]*,[[:space:]]*false|security\.enterprise_roots\.enabled"[[:space:]]*,[[:space:]]*true|security\.cert_pinning\.enforcement_level"[[:space:]]*,[[:space:]]*0|mail\.phishing\.detection\.enabled"[[:space:]]*,[[:space:]]*false|mailnews\.display\.html_as"[[:space:]]*,[[:space:]]*0|signon\.management\.page\.breach-alerts\.enabled"[[:space:]]*,[[:space:]]*false|security\.ssl\.enable_ocsp_stapling"[[:space:]]*,[[:space:]]*false|dom\.block_download_insecure"[[:space:]]*,[[:space:]]*false|extensions\.autoDisableScopes"[[:space:]]*,[[:space:]]*0[[:space:]]*\)|network\.auth\.subresource-http-auth-allow"[[:space:]]*,[[:space:]]*2[[:space:]]*\)|security\.fileuri\.strict_origin_policy"[[:space:]]*,[[:space:]]*false|network\.http\.referer\.defaultPolicy"[[:space:]]*,[[:space:]]*3|security\.mixed_content\.upgrade_display_content"[[:space:]]*,[[:space:]]*false|browser\.safebrowsing\.downloads\.remote\.block_[a-z_]+"[[:space:]]*,[[:space:]]*false|media\.navigator\.permission\.disabled"[[:space:]]*,[[:space:]]*true|permissions\.default\.(camera|microphone|geo|desktop-notification)"[[:space:]]*,[[:space:]]*1[[:space:]]*\))'
 # README "Firefox must always use a proxy": FIREFOX_PROXY_REQUIRED="yes" also comments out prefs that set no proxy.
 [[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
@@ -259,12 +324,24 @@ done
 if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 || [[ -d /usr/lib/firefox || -d /usr/lib/firefox-esr ]]; then
   P=/etc/firefox/policies/policies.json
   # OfferToSaveLogins: a README "Firefox must not offer to save passwords" was scored (and it is CIS).
-  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false}'
+  WANT_POL='{"DisableTelemetry": true, "DisableFirefoxStudies": true, "PopupBlocking": {"Default": true}, "ExtensionUpdate": true, "OfferToSaveLogins": false, "EnableTrackingProtection": {"Value": true}}'
   # README "about:config must stay blocked": FIREFOX_BLOCK_ABOUT_CONFIG="yes" adds BlockAboutConfig.
   [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} == [Yy][Ee][Ss] ]] && WANT_POL=${WANT_POL%\}}', "BlockAboutConfig": true}'
   # PasswordManagerEnabled false: saved site passwords sit in each profile, readable by anyone who gets the account
   # (scored on a practice image). FIREFOX_PASSWORD_MANAGER="yes" when the README says users keep saved passwords.
   [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || WANT_POL=${WANT_POL%\}}', "PasswordManagerEnabled": false}'
+  # HttpsOnlyMode "enabled": pages load over HTTPS when the site has it (a user may still allow one HTTP site).
+  # FIREFOX_HTTPS_ONLY="no" for a README whose own web pages are plain HTTP.
+  [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || WANT_POL=${WANT_POL%\}}', "HttpsOnlyMode": "enabled"}'
+  # DisablePasswordReveal: the "show password" button in saved logins is gone, so a passer-by at an unlocked
+  # session cannot read stored passwords off the screen.
+  WANT_POL=${WANT_POL%\}}', "DisablePasswordReveal": true}'
+  # AutofillCreditCardEnabled false: Firefox neither offers to save card numbers nor fills them in (PCI DSS: card data is
+  # not kept where any program running as the user can read it). FIREFOX_CARD_AUTOFILL="yes" leaves it on.
+  [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "AutofillCreditCardEnabled": false}'
+  # InstallAddonsPermission Default false: no web site may offer to install an add-on (add-ons come only from an
+  # administrator's policy). FIREFOX_SITE_ADDONS="yes" when the README lets users install add-ons from sites.
+  [[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "InstallAddonsPermission": {"Default": false}}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -288,7 +365,12 @@ PY
   if [[ -f $P ]] && grep -Eq '"PopupBlocking"[^}]*"Default"[[:space:]]*:[[:space:]]*true' "$P" && grep -q '"DisableTelemetry"[[:space:]]*:[[:space:]]*true' "$P" &&
      grep -Eq '"OfferToSaveLogins"[[:space:]]*:[[:space:]]*false' "$P" &&
      { [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || grep -q '"PasswordManagerEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
-     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; }; then
+     { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; } &&
+     { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; } &&
+     grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P" &&
+     { [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || grep -Eq '"AutofillCreditCardEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
+     { [[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("policies",{}).get("InstallAddonsPermission",{}).get("Default") is False else 1)' "$P" 2>/dev/null; } &&
+     grep -Eq '"EnableTrackingProtection"[^}]*"Value"[[:space:]]*:[[:space:]]*true' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $P ]] && echo merged || echo new file))" ff_policy; fi
@@ -424,6 +506,46 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
   else
     info "FTP_MODE is not set in config.conf - if the README says who may log in to FTP, set FTP_MODE=\"anonymous-only\" or \"local\", or edit $F by hand"
     report "vsftpd: anonymous_enable=$(vs_get anonymous_enable) local_enable=$(vs_get local_enable) anon_upload_enable=$(vs_get anon_upload_enable) anon_mkdir_write_enable=$(vs_get anon_mkdir_write_enable)"
+  fi
+  # Settings that are right whatever FTP_MODE says (vsftpd.conf(5), CIS): anonymous visitors only read files every user
+  # may read and cannot upload, make, rename or delete anything (VSFTPD_ANON_UPLOAD="yes" keeps uploads for a README
+  # drop box); every transfer is logged; at most 3 failed logins per session and the pause after one kept; no
+  # recursive listings (ls -R loads the server); data connections only to and from the client itself (no FXP or FTP
+  # bounce); uploads not writable by others (a umask without the others-write bit becomes 022).
+  if [[ ${VSFTPD_HARDEN,,} != no ]]; then
+    todo=()
+    if [[ $(vs_get anonymous_enable) == YES ]]; then
+      if [[ ${VSFTPD_ANON_UPLOAD,,} != yes ]]; then
+        for k in anon_upload_enable anon_mkdir_write_enable anon_other_write_enable; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+      fi
+      [[ $(vs_get anon_world_readable_only) == NO ]] && todo+=("anon_world_readable_only=YES")
+    fi
+    [[ $(vs_get xferlog_enable) == YES ]] || todo+=("xferlog_enable=YES")
+    mlf=$(vs_get max_login_fails); [[ $mlf =~ ^[0-9]+$ ]] && (( mlf > 3 || mlf == 0 )) && todo+=("max_login_fails=3")
+    dfl=$(vs_get delay_failed_login); [[ $dfl == 0 ]] && todo+=("delay_failed_login=1")
+    for k in ls_recurse_enable pasv_promiscuous port_promiscuous; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+    for k in local_umask anon_umask; do
+      u=$(vs_get $k); [[ $u =~ ^0?[0-7]{3}$ ]] || continue
+      case ${u: -1} in 2|3|6|7) ;; *) todo+=("$k=022") ;; esac
+    done
+    if (( ${#todo[@]} )); then fix "vsftpd hardening: ${todo[*]} in $F, then restart vsftpd [vsftpd.conf(5), CIS]" vs_apply "${todo[@]}"
+    else ok "vsftpd: anonymous read-only, transfers logged, login failures limited, no ls -R, no FXP/bounce, uploads not world-writable"; fi
+  fi
+  # Per-account settings (user_config_dir): a local_root of / or a system folder hands that account the whole disk.
+  # VSFTPD_USER_ROOTS ("user=/folder") gives the README's folder; anything else is reported.
+  ucd=$(awk -F= '$1=="user_config_dir" {v=$2} END{print v}' "$F")
+  if [[ -n $ucd && -d $ucd ]]; then
+    for uf in "$ucd"/*; do
+      [[ -f $uf ]] || continue
+      un=$(basename "$uf"); lr=$(awk -F= '$1=="local_root" {v=$2} END{print v}' "$uf")
+      want_lr=""; for e in "${VSFTPD_USER_ROOTS[@]}"; do [[ ${e%%=*} == "$un" ]] && want_lr=${e#*=}; done
+      if [[ -n $want_lr && $lr != "$want_lr" ]]; then
+        fix "vsftpd: $uf local_root=$want_lr (was ${lr:-unset}) [VSFTPD_USER_ROOTS]" kv_eq_set "$uf" local_root "$want_lr"
+      elif [[ -z $want_lr && $lr =~ ^/(etc|root|boot|usr|var|bin|sbin|lib|home)?/?$ ]]; then
+        end_warn "vsftpd: $uf gives $un local_root=$lr (the whole disk or a system folder) - set the README's folder in VSFTPD_USER_ROOTS (\"$un=/folder\")"
+      fi
+      m=$(stat -c %a "$uf"); (( 8#$m & 8#022 )) && fix "chmod go-w $uf (was $m)" chmod go-w "$uf"
+    done
   fi
   report "vsftpd, decide by hand: write_enable=$(vs_get write_enable) (NO if nobody uploads), ssl_enable=$(vs_get ssl_enable), xferlog_enable=$(vs_get xferlog_enable), anon_umask=$(vs_get anon_umask) and local_umask=$(vs_get local_umask) (077 or 022 is usual; 000 makes uploads world-writable)"
   ar=$(awk -F= '$1=="anon_root" {v=$2} END{print v}' "$F"); ar=${ar:-/srv/ftp}
@@ -574,39 +696,19 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
     done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
   fi
 fi
-# Dovecot (DOVECOT_HARDEN): no password over an unencrypted connection, TLS required, no passwords in the logs.
-# The setting is changed where it is set (every file under /etc/dovecot), else in conf.d/99-cp-hardening.conf;
-# doveconf -n must show the new values, and dovecot must restart, or /etc/dovecot is restored.
+# lighttpd (LIGHTTPD_HARDEN): lighttpd_harden in lib/common.sh has the rules (shared with FreeBSD).
+if command -v lighttpd >/dev/null && [[ -f /etc/lighttpd/lighttpd.conf ]]; then
+  section "lighttpd (LIGHTTPD_HARDEN)"
+  lighttpd_harden /etc/lighttpd /etc/lighttpd/lighttpd.conf "systemctl restart lighttpd" "systemctl is-active --quiet lighttpd"
+fi
+# OpenSMTPD (SMTPD_HARDEN): smtpd_harden in lib/common.sh has the rules (shared with FreeBSD).
+if command -v smtpd >/dev/null && [[ -f /etc/smtpd.conf ]] && dpkg -s opensmtpd >/dev/null 2>&1; then
+  section "OpenSMTPD (SMTPD_HARDEN)"
+  smtpd_harden /etc/smtpd.conf "systemctl restart opensmtpd" "systemctl is-active --quiet opensmtpd"
+fi
+# Dovecot (DOVECOT_HARDEN): dovecot_harden in lib/common.sh has the rules (shared with FreeBSD).
 if command -v doveconf >/dev/null && [[ -d /etc/dovecot ]]; then
-  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
-  dv_plain=disable_plaintext_auth; dv_plain_want=yes
-  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
-  dv_todo=()
-  for kv in "$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no"; do
-    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
-    case $k in auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;; *) [[ $cur == "$want" ]] && continue ;; esac
-    report "dovecot $k = ${cur:-unset} (want $want)"; dv_todo+=("$kv")
-  done
-  if (( ${#dv_todo[@]} == 0 )); then ok "dovecot: no plaintext passwords, TLS required, no passwords in logs"
-  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
-    dv_apply() {
-      local bak kv k v f hit extra=/etc/dovecot/conf.d/99-cp-hardening.conf; bak=$(mktemp -d) || return 1
-      tar -C / -cf "$bak/dv.tar" etc/dovecot 2>/dev/null
-      for kv in "$@"; do
-        k=${kv%%=*}; v=${kv#*=}; hit=0
-        while read -r f; do backup_file "$f"; sed -Ei "s/^([[:space:]]*)${k}[[:space:]]*=.*/\1${k} = ${v}/" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" /etc/dovecot 2>/dev/null)
-        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
-      done
-      for kv in "$@"; do
-        k=${kv%%=*}; v=${kv#*=}
-        [[ $(doveconf -h "$k" 2>/dev/null) == "$v" ]] || { echo "doveconf shows $k = $(doveconf -h "$k" 2>/dev/null), not $v; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
-      done
-      systemctl restart dovecot; sleep 1
-      if ! systemctl is-active --quiet dovecot; then echo "dovecot did not start; restoring"; rm -rf /etc/dovecot; tar -C / -xf "$bak/dv.tar"; systemctl restart dovecot; rm -rf "$bak"; return 1; fi
-      rm -rf "$bak"
-    }
-    fix "dovecot: ${dv_todo[*]} (doveconf checked, restart, rollback on failure)" dv_apply "${dv_todo[@]}"
-  fi
+  dovecot_harden /etc/dovecot "systemctl restart dovecot" "systemctl is-active --quiet dovecot"
 fi
 if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   show nginx /etc/nginx/nginx.conf server_tokens "off;"
@@ -643,7 +745,8 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   # "restrict anonymous = 2" in [global]; "server signing" as SAMBA_SIGNING says (the README's value, "" leaves it).
   # Always: "null passwords = no", "allow insecure wide links = no", "admin users" lines in shares commented out
   # (SAMBA_ADMIN_USERS_KEEP=yes keeps them). From the README: SAMBA_ENCRYPT ("smb encrypt", e.g. required),
-  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users).
+  # SAMBA_USERSHARES="no" ("usershare max shares = 0"), SAMBA_VALID_USERS ("share=@group" sets valid users),
+  # SAMBA_HOSTS_ALLOW ("hosts allow" in [global]: the only networks smbd answers).
   smb_bad_progs() { # programs named on smbd exec lines that no package installed, one per line
     awk 'BEGIN{IGNORECASE=1} /^[ \t]*[#;]/ {next}
          { k = tolower($0); sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k) }
@@ -660,13 +763,14 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   smb_fix_stream() { # file "guest shares" -> stdout
     local bad dc=0; bad=" $(smb_bad_progs "$1" | tr '\n' ' ') "; smb_is_dc "$1" && dc=1
     awk -v keep=" ${SAMBA_GUEST_SHARES[*]} " -v bad="$bad" -v signing="${SAMBA_SIGNING:-}" -v encrypt="${SAMBA_ENCRYPT:-}" \
-        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" '
+        -v ushares="${SAMBA_USERSHARES:-}" -v vusers="$(printf '%s\n' "${SAMBA_VALID_USERS[@]}")" -v keepadm="${SAMBA_ADMIN_USERS_KEEP:-no}" -v dc="$dc" -v hallow="${SAMBA_HOSTS_ALLOW:-}" '
       BEGIN { nv = split(vusers, va, "\n"); for (i = 1; i <= nv; i++) { j = index(va[i], "="); if (j) vu[tolower(substr(va[i], 1, j - 1))] = substr(va[i], j + 1) } }
       function low(x) { return tolower(x) }
       function global_end() { if (s == "global" && !done_g) { if (keep == "  " && !seen_ra && !dc) print "   restrict anonymous = 2"
                                                                if (signing != "" && !seen_sg) print "   server signing = " signing
                                                                if (encrypt != "" && !seen_en) print "   smb encrypt = " encrypt
                                                                if (!seen_np) print "   null passwords = no"
+                                                               if (hallow != "" && !seen_ha) print "   hosts allow = " hallow
                                                                if (low(ushares) == "no" && !seen_us) print "   usershare max shares = 0"
                                                                done_g = 1 } }
       function sec_end() { global_end(); if (s != "" && s != "global" && (s in vu) && !seen_vu) print "   valid users = " vu[s]; seen_vu = 0 }
@@ -678,6 +782,10 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         gsub(/[ \t]+/, " ", k)
         if (k ~ /^(root )?(pre|post)?exec$|^(username map|add user|add group|add machine|delete user|check password|logon|rename user) script$|^magic script$/) {
           p = v; if (match(p, /\/[^ \t;"\047%]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { print "# disabled by cp scripts (program from no package): " $0; next } }
+        # "magic script" runs any file a client uploads under that name, as that user: never wanted on a file share.
+        if (k == "magic script" && v != "") { print "# disabled by cp scripts (runs files uploaded to the share): " $0; next }
+        # The guest account is whom anonymous users become; root (or uid 0) makes every guest root.
+        if (s == "global" && k == "guest account" && (low(v) == "root" || v == "0")) { print ind "guest account = nobody"; next }
         if (k == "wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "wide links = no"; next }
         if (k == "allow insecure wide links" && low(v) ~ /^(yes|true|1)$/) { print ind "allow insecure wide links = no"; next }
         if (s == "global" && k == "null passwords") { seen_np = 1; if (low(v) ~ /^(yes|true|1)$/) { print ind "null passwords = no"; next } }
@@ -688,6 +796,7 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
         if (s == "global" && k == "lanman auth" && low(v) ~ /^(yes|true|1)$/) { print ind "lanman auth = no"; next }
         if (s == "global" && k == "ntlm auth" && low(v) ~ /^(yes|true|1|ntlmv1-permitted)$/) { print ind "ntlm auth = ntlmv2-only"; next }
         if (s == "global" && k == "restrict anonymous") { seen_ra = 1; if (keep == "  " && !dc && v + 0 < 2) { print ind "restrict anonymous = 2"; next } }
+        if (s == "global" && (k == "hosts allow" || k == "allow hosts")) { seen_ha = 1; if (hallow != "" && v != hallow) { print ind "hosts allow = " hallow; next } }
         if (s == "global" && k == "server signing") { seen_sg = 1; if (signing != "" && low(v) != low(signing)) { print ind "server signing = " signing; next } }
         # Unknown user names mapped to the guest account (Debian ships "bad user"): never, unless a README guest
         # share needs it (anonymous access to a drop box goes through that mapping).
@@ -731,58 +840,20 @@ section "rsync daemon (RSYNC_HARDEN)"
 # any client read or write the module's folder as root.
 RSYNCD=""; for f in /etc/rsyncd.conf /etc/rsync/rsyncd.conf; do [[ -f $f ]] && { RSYNCD=$f; break; }; done
 if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
-  rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }
-  rsync_stream() { # conf -> stdout
-    local bad="" p
-    while read -r p; do rsync_prog_bad "$p" && bad+=" $p"; done < <(grep -Ei '^[[:space:]]*(pre-xfer|post-xfer|early) exec[[:space:]]*=' "$1" | grep -oE '/[^[:space:]"'"'"';]+')
-    local owners="" sec path
-    while IFS=$'\t' read -r sec path; do
-      [[ -d $path ]] && owners+="$sec=$(stat -c %U "$path"):$(stat -c %G "$path") "
-    done < <(awk '/^[ \t]*\[/ {s=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",s); next} /^[ \t]*path[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print s "\t" v}' "$1")
-    awk -v bad=" $bad " -v keep=" ${RSYNC_MODULES_KEEP[*]} " -v allow="${RSYNC_HOSTS_ALLOW:-}" -v owners=" $owners " '
-      function low(x) { return tolower(x) }
-      function owner(s, w,  i, j, o) { i = index(owners, " " s "="); if (!i) return ""; o = substr(owners, i + length(s) + 2); j = index(o, " "); o = substr(o, 1, j - 1)
-                                       split(o, a, ":"); return w == "u" ? a[1] : a[2] }
-      function flush(  i, k, need) {
-        if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; return }
-        drop = (path ~ /^\/(etc|root|boot|usr|var|bin|sbin|lib|lib64|proc|sys|dev|home)?\/?$/ && index(keep, " " sec " ") == 0)
-        for (i = 1; i <= n; i++) print (drop && buf[i] !~ /^[ \t]*$/ ? "# disabled by cp scripts (module offers a system folder): " buf[i] : buf[i])
-        if (!drop) {
-          split("use chroot|strict modes|transfer logging", need, "|")
-          for (k = 1; k <= 3; k++) if (!(need[k] in seen)) print "    " need[k] " = yes"
-          if (allow != "" && !("hosts allow" in seen)) print "    hosts allow = " allow
-        }
-        n = 0; delete seen
-      }
-      /^[ \t]*\[/ { flush(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); path = ""; buf[++n] = $0; next }
-      /^[ \t]*[#;]/ || !/=/ { buf[++n] = $0; next }
-      { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k); k = low(k)
-        v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); ind = $0; sub(/[^ \t].*$/, "", ind)
-        if (k == "path") path = v
-        if (k ~ /^(pre-xfer|post-xfer|early) exec$/) { p = v; if (match(p, /\/[^ \t"\047;]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { buf[++n] = "# disabled by cp scripts (program from no package): " $0; next } }
-        if (sec != "") seen[k] = 1
-        if (sec != "" && (k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }
-        if (sec != "" && k == "hosts allow" && allow != "" && v != allow) { buf[++n] = ind "hosts allow = " allow; next }
-        if ((k == "uid" || k == "gid") && low(v) ~ /^(root|0)$/) {
-          o = owner(sec, k == "uid" ? "u" : "g"); if (o == "" || o == "root") o = (k == "uid" ? "nobody" : "nogroup")
-          buf[++n] = ind k " = " o; next }
-        buf[++n] = $0 }
-      END { flush() }' "$1"
-  }
   rsync_fix() {
     local t; t=$(mktemp) || return 1
-    rsync_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
+    rsyncd_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
     backup_file "$RSYNCD"; cat "$t" >"$RSYNCD"; rm -f "$t"
     if systemctl is-active --quiet rsync 2>/dev/null; then
       systemctl restart rsync 2>/dev/null; sleep 1
       if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD"; cp -a "$CP_BACKUP$RSYNCD" "$RSYNCD"; systemctl restart rsync; return 1; fi
     fi
   }
-  ch=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep -c '^<')
+  ch=$(diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | grep -c '^<')
   if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on"
   else
-    diff <(rsync_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
-    rs_dropped=$(diff <(rsync_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(diff <(rsyncd_stream "$RSYNCD") "$RSYNCD" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
     fix "rsyncd: $ch line(s) in $RSYNCD (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged})" rsync_fix
     while IFS= read -r mod; do
       [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
@@ -1208,13 +1279,17 @@ if command -v mysql >/dev/null && { is_protected_service mysql || systemctl is-a
     else fix "drop dangerous database account(s): $(echo "$mysql_bad" | tr '\n' ' ')" mysql_drop; fi
   fi
 fi
-for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini; do
-  [[ -f $F ]] || continue
-  show php "$F" expose_php "Off"
-  show php "$F" allow_url_include "Off"
-  show php "$F" allow_url_fopen "Off"
-  show php "$F" display_errors "Off"
-done
+section "PHP and PHP-FPM (PHP_HARDEN)"
+# php.ini (every SAPI) and the PHP-FPM pools: see php_harden_run in lib/common.sh. allow_url_fopen is only shown: many
+# applications fetch from web addresses with it.
+php_reload() {
+  local u; for u in $(systemctl list-units --type=service --state=active --no-legend 'php*-fpm.service' 2>/dev/null | awk '{print $1}'); do
+    systemctl reload "$u" 2>/dev/null || systemctl restart "$u" 2>/dev/null; done
+  systemctl is-active --quiet apache2 2>/dev/null && { apache2ctl configtest >/dev/null 2>&1 && systemctl reload apache2; }
+  return 0
+}
+php_harden_run php_reload /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini -- /etc/php/*/fpm/pool.d/*.conf
+for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini; do [[ -f $F ]] && show php "$F" allow_url_fopen "Off"; done
 for F in /etc/postgresql/*/main/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*\btrust\b' "$F" | while IFS= read -r l; do info "postgresql trusts without a password: $F:$l"; done
 done

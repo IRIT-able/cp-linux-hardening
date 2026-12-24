@@ -34,6 +34,7 @@ else
   want security.bsd.see_jail_proc 0 "$S"
   want security.bsd.unprivileged_read_msgbuf 0 "$S"
   want security.bsd.unprivileged_proc_debug 0 "$S"
+  want security.bsd.unprivileged_idprio 0 "FreeBSD default; 1 lets any user give a process idle priority (idprio(1)), which can starve a lock holder"
   want security.bsd.hardlink_check_uid 1 "$S"
   want vfs.usermount 0 "FreeBSD default; 1 lets ordinary users mount file systems"
   want security.bsd.map_at_zero 0 "FreeBSD default; mapping page zero turns kernel NULL-pointer bugs into exploits"
@@ -52,6 +53,20 @@ else
   want net.inet.ip.accept_sourceroute 0 "$S"
   want net.inet.tcp.drop_synfin 1 "$S"
   want net.inet.tcp.syncookies 1 "FreeBSD default"
+  want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
+  want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
+  want net.inet.ip.portrange.randomized 1 "random source ports for outgoing connections (the FreeBSD default; 0 makes them guessable)"
+  want net.inet.ip.check_interface 1 "packets are accepted only on the interface they are addressed to (no spoofing of a local address from another network, security(7))"
+  want net.inet.icmp.tstamprepl 0 "no answers to ICMP timestamp requests (they give away the clock, a fingerprint)"
+  # A connection attempt to a port where nothing listens is logged: scans and probes show up in the messages log.
+  want net.inet.tcp.log_in_vain 1 "log TCP connection attempts to closed ports" "!0"
+  want net.inet.udp.log_in_vain 1 "log UDP packets to closed ports" "!0"
+  # Strong end system model (RFC 1122): a packet is accepted only on the interface that owns its address, so a host
+  # on one network cannot reach services bound to this machine's address on another.
+  want net.inet.ip.rfc1122_strong_es 1 "RFC 1122 strong end system (packets only for the receiving interface's address)"
+  # Router advertisements give a host addresses and routes from any router on the link; a server takes neither
+  # (SYSCTL_ACCEPT_RA="yes" when the README says it gets its IPv6 set-up that way).
+  [[ ${SYSCTL_ACCEPT_RA:-no} == [Yy][Ee][Ss] ]] || want net.inet6.ip6.accept_rtadv 0 "no IPv6 router advertisements"
   if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
     skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
   else
@@ -76,6 +91,8 @@ if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   # kern.randompid: writing 1 makes the kernel pick a random modulus, so the running value reads back as that number.
   want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
   want net.inet.ip.random_id 1 "random IP ids"
+  # W^X: no mapping both writable and executable (a JIT that needs one fails; SYSCTL_WX="no" keeps the default 1).
+  [[ ${SYSCTL_WX:-yes} == [Nn][Oo] ]] || { want kern.elf64.allow_wx 0 "W^X (HardenedBSD, OpenBSD default)"; want kern.elf32.allow_wx 0 "W^X"; }
 else
   skip "ASLR/randompid not changed (SYSCTL_EXTRA is not yes)"
 fi
@@ -89,12 +106,18 @@ lwant() { # key value source
   else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" loader_set "$k" "$v"; fi
 }
 lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
+# hw.mds_disable: 0 leaves the CPU's Microarchitectural Data Sampling flaws open; 3 lets the kernel pick the
+# mitigation the CPU needs (security(7)). A value already 1-3 is kept.
+[[ $(loader_get hw.mds_disable) =~ ^[1-3]$ ]] || lwant hw.mds_disable 3 "MDS protection on (security(7))"
+# hw.ibrs_disable=1 switches off the CPU's IBRS protection against Spectre v2 (the kernel default is 0, on).
+[[ $(loader_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
 ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
 bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
 # A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
-for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
-          security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1; do
+for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 kern.elf32.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
+          security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 \
+          kern.elf64.nxstack=1 kern.elf32.nxstack=1 kern.elf64.aslr.stack=1 kern.elf32.aslr.stack=1; do
   k=${kv%%=*}; v=${kv#*=}
   cur=$(loader_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
 done
@@ -116,6 +139,10 @@ rwant clear_tmp_enable YES "bsdinstall hardening menu (clean /tmp at boot)"
 rwant icmp_drop_redirect YES "rc.conf(5)"
 rwant icmp_log_redirect YES "rc.conf(5)"
 rwant dumpdev NO "bsdinstall hardening menu (no crash dumps: they hold passwords and keys)"
+# The security audit daemon (audit(4)) records logins, privilege use and file access; GENERIC kernels have it.
+[[ ${AUDITD_ENABLE:-yes} == [Nn][Oo] ]] || rwant auditd_enable YES "audit(4): security event log"
+# blacklistd(8) adds a pf block for an address that keeps failing to log in (sshd, ftpd report to it).
+[[ ${BLACKLISTD_ENABLE:-yes} == [Nn][Oo] ]] || rwant blacklistd_enable YES "blacklistd(8): addresses that keep failing to log in are blocked"
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"

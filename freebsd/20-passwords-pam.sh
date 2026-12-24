@@ -28,6 +28,22 @@ else
   if [[ -n $d ]] && (( d >= 1 && d <= PASS_MAX_DAYS )); then ok "passwordtime=$cur"
   elif on LOGIN_CONF_FIX; then fix "login.conf: passwordtime=${PASS_MAX_DAYS}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default passwordtime "${PASS_MAX_DAYS}d"
   else report "login.conf passwordtime is ${cur:-unset}"; fi
+  # warnpassword: how long before a password expires users are warned (login.conf(5)); 0 or unset warns nobody.
+  cur=$(logincap_get "$LC" default warnpassword); d=$(logincap_days "$cur"); wa=${PASS_WARN_AGE:-7}
+  if [[ -n $d ]] && (( d >= wa )); then ok "warnpassword=$cur"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: warnpassword=${wa}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default warnpassword "${wa}d"
+  else report "login.conf warnpassword is ${cur:-unset}"; fi
+  # nologin: the file whose presence stops ordinary logins (login.conf(5), the stock default class is /var/run/nologin,
+  # which shutdown(8) and admins create for maintenance). Pointed anywhere else, that switch no longer works.
+  cur=$(logincap_get "$LC" default nologin)
+  if [[ -z $cur || $cur == /var/run/nologin ]]; then ok "nologin=${cur:-unset (/var/run/nologin)}"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: nologin=/var/run/nologin (was $cur) and cap_mkdb" logincap_set "$LC" default nologin /var/run/nologin
+  else report "login.conf nologin is $cur, not /var/run/nologin"; fi
+  # login-retries: failed tries before login(1) disconnects (login.conf(5); unset means 10). A raised value is lowered.
+  cur=$(logincap_get "$LC" default login-retries); lr=${LOGIN_RETRIES:-10}
+  if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lr )); }; then ok "login-retries=${cur:-unset (10)}"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: login-retries=$lr (was $cur) and cap_mkdb" logincap_set "$LC" default login-retries "$lr"
+  else report "login.conf login-retries is $cur"; fi
   # Other classes can override the default with a weaker hash format.
   while read -r c; do
     [[ $c == default ]] && continue
@@ -67,8 +83,26 @@ else
   done < <(logincap_classes "$LC")
   [[ -f /etc/login.conf.db ]] && [[ $(file_mtime "$LC") -gt $(file_mtime /etc/login.conf.db) ]] &&
     fix "rebuild /etc/login.conf.db (login.conf is newer than its database)" cap_mkdb "$LC"
+  # A user's ~/.login_conf (login_conf(5), record "me") overrides the class for that user's logins: a loader variable
+  # there makes every program the user starts load that library, so it is taken out of setenv (no cap_mkdb: the
+  # user file is read directly). Anything else in it is reported.
+  user_lc_fix() { # file record value
+    local t; t=$(mktemp) || return 1; backup_file "$1"
+    logincap_set_stream "$1" "$2" setenv "$3" >"$t" || { rm -f "$t"; return 1; }
+    [[ $(logincap_get "$t" "$2" setenv) == "$3" ]] || { rm -f "$t"; echo "edit did not take; $1 left unchanged"; return 1; }
+    cat "$t" >"$1"; rm -f "$t"
+  }
   for f in /home/*/.login_conf /usr/home/*/.login_conf /root/.login_conf; do
-    [[ -f $f ]] && report "per-user login class overrides in $f: $(grep -v '^#' "$f" | tr -s '\t\n' '  ')"
+    [[ -f $f ]] || continue
+    while read -r c; do
+      v=$(logincap_get "$f" "$c" setenv)
+      [[ $v =~ (^|,)LD_[A-Z0-9_]*= ]] || continue
+      nv=$(tr ',' '\n' <<<"$v" | grep -Ev '^LD_[A-Z0-9_]*=' | paste -sd, -)
+      if on LOGIN_CONF_FIX; then fix "$f ($c): setenv=${nv} (was $v: a loader variable for every program this user starts)" user_lc_fix "$f" "$c" "$nv"
+      else report "$f ($c) sets loader variables for this user: setenv=$v"; fi
+    done < <(logincap_classes "$f")
+    o=$(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr -s '\t\n' '  ')
+    [[ -n ${o// /} ]] && report "per-user login class overrides in $f: $o"
   done
 fi
 
@@ -103,10 +137,12 @@ for f in /etc/pam.d/*; do
 done
 (( n )) || ok "no pam_unix.so line has nullok"
 pam_permit_off() { # file: comment out "auth sufficient pam_permit.so" lines
+  # When that was the file's only auth line, the stock password check of /etc/pam.d/system takes its place (pam_unix),
+  # so the service asks for the account's real password instead of failing every login.
   local f=$1 t; t=$(mktemp) || return 1
-  awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
-    grep -qE '^[[:space:]]*auth' "$t" && { backup_file "$f"; cat "$t" >"$f"; }
-  local rc=$?; rm -f "$t"; return $rc
+  awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" || { rm -f "$t"; return 1; }
+  grep -qE '^[[:space:]]*auth' "$t" || printf 'auth\t\trequired\tpam_unix.so\t\tno_warn try_first_pass\n' >>"$t"
+  backup_file "$f"; cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
 }
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue

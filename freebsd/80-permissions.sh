@@ -36,6 +36,7 @@ check_file /etc/rc.conf       644 root wheel "$STD"
 check_file /etc/sysctl.conf   644 root wheel "$STD"
 check_file /etc/fstab         644 root wheel "$STD"
 check_file /etc/hosts         644 root wheel "$STD"
+check_file /etc/exports       644 root wheel "$STD (mountd reads it; others must not add exports)"
 check_file /etc/syslog.conf   644 root wheel "$STD"
 check_file /etc/newsyslog.conf 644 root wheel "$STD"
 check_file /boot/loader.conf  644 root wheel "$STD"
@@ -133,6 +134,30 @@ done < <(find -H /etc /usr/local/etc /usr/local/bin /usr/local/sbin /usr/share/s
            \( -path '/boot/kernel*' -o -path '*/.cache' \) -prune -o \
            -flags +schg,sappnd,uchg,uappnd,sunlnk,uunlnk -print0 2>/dev/null)
 (( nf )) || ok "no file in /etc, /usr/local, /root, /boot, cron, logs, /opt, /tmp or /home has an immutable or append-only flag"
+
+# ---------- devfs ----------
+section "Device permissions (devfs.conf, devfs.rules)"
+# bpf (packet capture), mem/kmem/io (all memory, raw I/O) and pf are root's (mode 0600 by default). A devfs.conf
+# "perm" line or a devfs.rules "mode" that opens them to other users lets anyone read the network traffic or memory.
+DEVFS_RE='^[[:space:]]*perm[[:space:]]+(bpf[0-9*]*|mem|kmem|io|pf|klog|devstat)[[:space:]]+0?[0-7][0-7][1-7]([[:space:]]|$)|^[[:space:]]*add[[:space:]].*path[[:space:]]+["'"'"']?(bpf[0-9*]*|mem|kmem|io|pf)["'"'"']?[[:space:]].*mode[[:space:]]+0?[0-7]{2}[1-7]([[:space:]]|$)'
+nd=0
+for f in /etc/devfs.conf /etc/devfs.rules; do
+  [[ -f $f ]] || continue
+  grep -Eq "$DEVFS_RE" "$f" || continue
+  nd=$((nd+1))
+  report "$f opens a root-only device to other users: $(grep -E "$DEVFS_RE" "$f" | head -2 | tr '\n' ' ')"
+  if [[ ${DEVFS_FIX:-yes} == [Nn][Oo] ]]; then continue; fi
+  devfs_off() { local t; t=$(mktemp) || return 1
+    CP_RE=$DEVFS_RE awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$1" >"$t" &&
+      { backup_file "$1"; cat "$t" >"$1"; }; local rc=$?; rm -f "$t"; return $rc; }
+  fix "$f: comment out the lines that open bpf/mem/kmem/pf to other users" devfs_off "$f"
+done
+for d in /dev/bpf /dev/bpf[0-9]* /dev/mem /dev/kmem /dev/io /dev/pf; do
+  [[ -e $d ]] || continue
+  m=$(stat -f %Lp "$d" 2>/dev/null) || continue
+  if (( 8#$m & 8#007 )); then nd=$((nd+1)); fix "chmod 600 $d (was $m: other users could read it)" chmod 600 "$d"; fi
+done
+(( nd )) || ok "bpf, mem, kmem, io and pf are root's only"
 
 # ---------- unowned ----------
 section "Files with no owner (report only)"

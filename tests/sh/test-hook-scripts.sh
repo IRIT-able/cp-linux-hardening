@@ -49,4 +49,11 @@ re=$(startup_progs_re "$T/usr/local/lib/tide/ebb"); cp "$T/.bash_logout" "$T/.bl
 comment_matching "$T/.bl3" "$re"
 eq "start-up line commented" "1" "$(grep -c '^# disabled by cp scripts: ( ' "$T/.bl3")"
 eq "home and packaged lines kept" "2" "$(grep -cE "^($T/home/wren/bin/mine|$T/pkg/tool --tidy)\$" "$T/.bl3")"
+# GDM's Init scripts run as root when the login screen starts: they are looked at like PostLogin
+eq "GDM Init folder is checked" 1 "$(grep -c '/etc/gdm3/Init/\*' "$REPO/100-persistence.sh")"
+printf '#!/bin/sh\nPATH="/usr/bin:$PATH"\nOLD_IFS=$IFS\n%s &\nexit 0\n' "$T/opt/beacon" >"$T/pkg/Default"
+hook_case "GDM login script" "$T/pkg/Default" '.'
+eq "GDM Init: the unknown program's line commented" 1 "$(grep -c "^# disabled by cp scripts: $T/opt/beacon &" "$T/pkg/Default")"
+eq "GDM Init: the stock lines stay" 1 "$(grep -c '^OLD_IFS=\$IFS' "$T/pkg/Default")"
+
 echo "$pass passed, $fail failed"; (( fail == 0 ))

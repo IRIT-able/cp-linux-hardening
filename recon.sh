@@ -53,12 +53,12 @@ find /etc /usr /var /opt /home /root /srv /boot -xdev \
      -o -path /opt/CyberPatriot -o -path /var/lib/ucf -o -path '/root/.cp-recon.*' -o -path /root/cp-state \) -prune -o \
   -type f -newermt "@$((inst + 3600))" -printf '%T@ %p\n' 2>/dev/null | sort -n >"$TMPD/changed"
 info "$(wc -l <"$TMPD/changed") files changed after the install (list in the log); the last 60 that no package owns:"
-n=0
+n=0; shown=()
 while read -r t p; do
   is_protected_path "$p" && continue
   case $p in /var/log/*|/home/*/.local/share/recently-used*|/home/*/.config/pulse/*|*/.xsession-errors*) continue ;; esac
   if ! is_pkg_file "$p"; then
-    line "$(date -d @"${t%.*}" '+%F %T')  $p"; n=$((n+1))
+    line "$(date -d @"${t%.*}" '+%F %T')  $p"; n=$((n+1)); shown+=("$p")
     case $p in
       /etc/*|/usr/*|/boot/*|/root/*|/opt/*) flag 2 "not from any package, changed after the install: $p" ;;
     esac
@@ -66,6 +66,15 @@ while read -r t p; do
 done <"$TMPD/changed"
 (( n )) || ok "no unpackaged file changed after the install"
 cut -d' ' -f2- "$TMPD/changed" >>"$CP_LOG"
+# The evidence itself: what the newest of those files say, and the rotated or compressed logs from the same window,
+# so a question about one of them can be answered from this report (show_text in lib/common.sh).
+info "-- what those files say (text under 64 KB, first 60 lines; newest 40 files, then rotated and compressed logs)"
+k=0
+for (( i = ${#shown[@]} - 1; i >= 0 && k < 40; i-- )); do
+  show_skip "${shown[i]}" && continue
+  out=$(show_text "${shown[i]}" 60) && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
+done
+grep -E ' /var/log/[^ ]*(\.[0-9]+|\.(gz|bz2|xz|zst))$' "$TMPD/changed" | tail -20 | while read -r t p; do show_text "$p" 60 | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------
 sec "R2 Package files that differ from the package (dpkg --verify of every installed package)"
@@ -74,6 +83,7 @@ sec "R2 Package files that differ from the package (dpkg --verify of every insta
 wait "$VERIFY_PID" 2>/dev/null
 command -v dpkg >/dev/null || failed "dpkg is missing: package checksums not verified"
 grep -v '^??5?????? c /etc/\(apt/apt.conf.d/\|default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
+pkg_cache_load   # pkg_owner below runs in $(...): answer from the loaded file list, not dpkg -S per file
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
   is_protected_path "$path" && continue
@@ -126,6 +136,7 @@ done
 
 # ---------------------------------------------------------------------------------------------------------------
 sec "R4 Listening sockets, their program, package and what starts them"
+pkg_cache_load
 ss -H -tulnp 2>/dev/null | while read -r proto state rq sq local peer rest; do
   pid=$(grep -oP 'pid=\K[0-9]+' <<<"$rest" | head -1); name=$(grep -oP 'users:\(\("\K[^"]+' <<<"$rest" | head -1)
   [[ -n $pid ]] || { line "$proto $local (no process visible)"; continue; }
@@ -197,7 +208,7 @@ done
 # environment passed to root). A rule that gives a shell-escape program to everyone or to a group is a root shell.
 grep -rnE '^[[:space:]]*Defaults' /etc/sudoers /etc/sudoers.d 2>/dev/null | while IFS= read -r l; do
   line "sudo default: $l"
-  grep -Eq 'timestamp_timeout[[:space:]]*=[[:space:]]*-|visiblepw|!env_reset|env_keep.*(LD_|PYTHONPATH|PERL5LIB)|!authenticate|setenv|!use_pty.*!requiretty' <<<"$l" && flag 1 "sudoers weakened default: $l"
+  grep -Eq 'timestamp_timeout[[:space:]]*=[[:space:]]*-|visiblepw|!env_reset|env_keep.*(LD_|PYTHON|PERL|BASH_ENV|[^A-Z_]ENV[^A-Z_]|RUBY|NODE_|GCONV|SHELLOPTS|BASHOPTS|PS4)|!authenticate|setenv|!use_pty.*!requiretty' <<<"$l" && flag 1 "sudoers weakened default: $l"
 done
 grep -rnE '^[[:space:]]*(ALL|%[A-Za-z0-9_-]+)[[:space:]].*=.*/(less|more|man|vi|vim|nano|ed|emacs|find|awk|gawk|perl|python[0-9.]*|ruby|lua|php|node|bash|sh|dash|zsh|env|tar|zip|rsync|git|tee|cp|dd|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|xargs|nmap|gdb|strace|script|openssl|wget|curl|psql|mysql|sqlite3)([[:space:],]|$)' /etc/sudoers /etc/sudoers.d 2>/dev/null |
   grep -vE ':[[:space:]]*%(sudo|admin|wheel)[[:space:]]' | while IFS= read -r l; do flag 1 "sudo gives a shell-escape program to everyone or a group: $l"; done
@@ -397,7 +408,7 @@ if command -v dconf >/dev/null; then
     for k in /org/gnome/desktop/session/idle-delay /org/cinnamon/desktop/session/idle-delay /org/gnome/desktop/screensaver/lock-enabled /org/cinnamon/desktop/screensaver/lock-enabled \
              /org/gnome/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/autorun-never \
              /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen; do
-      v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" dconf read "$k" 2>/dev/null)
+      v=$(dconf_read_as "$u" "$h" "$k")
       [[ -z $v ]] && continue
       line "dconf $u $k = $v"
       case $k in

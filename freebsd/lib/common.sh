@@ -26,12 +26,12 @@ ROOT_EMPTY_LOCK="yes"
 # 20 passwords
 LOGIN_CONF_FIX="yes"; PASSWDQC_ENABLE="yes"; NULLOK_FIX="yes"; PASSWORD_EXPIRY_FIX="yes"; WEAK_PW_FIX="yes"
 # 30 ssh
-SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
+PERIODIC_MAIL_KEEP="no"; SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 # 40 firewall
 FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
 # 50 services
 REQUIRED_SERVICES_START="yes"; SYSLOGD_NO_NETWORK="yes"; SENDMAIL_DISABLE="yes"; INETD_DISABLE="yes"
-INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"; INETD_FLAGS=()
+INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"; INETD_FLAGS=(); NFS_FIX="yes"; NFS_EXPORTS=(); NFS_MAPROOT_KEEP="no"; SYSCTL_WX="yes"
 # 60 software
 PURGE_GAMES_SECTION="yes"; PKG_REMOVE_PROHIBITED="yes"
 # 70 media
@@ -39,10 +39,10 @@ MEDIA_DELETE="yes"
 # 80 permissions
 PERM_FIX="yes"; WORLD_WRITABLE_FIX="yes"; SUID_FIX="yes"; CHFLAGS_FIX="yes"
 # 90 sysctl / loader / rc.conf
-SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"
+SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_ACCEPT_RA="no"; BLACKLISTD_ENABLE="yes"
 # 100 persistence
 CRON_FIX="yes"; RCLOCAL_FIX="yes"; RCD_FIX="yes"; SHELL_RC_FIX="yes"; KLD_FIX="yes"; LISTENER_KILL="yes"
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
 # 110 apps
 DM_HARDEN="yes"; APACHE_HARDEN="yes"; NGINX_HARDEN="yes"; PHP_HARDEN="yes"; VSFTPD_HARDEN="yes"; SAMBA_HARDEN="yes"
 MYSQL_HARDEN="yes"; CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; FIREFOX_POLICY="yes"
@@ -163,6 +163,7 @@ svc_packages() { # package globs that provide a required service (sshd and sendm
     mysql-server) echo "mysql*-server mysql*-client mariadb*-server mariadb*-client" ;;
     samba_server) echo "samba4*" ;;
     named) echo "bind9* bind-tools" ;;
+    smtpd|opensmtpd) echo "opensmtpd" ;;
     cupsd) echo "cups cups-*" ;;
     postgresql) echo "postgresql*-server postgresql*-client" ;;
     postfix) echo "postfix*" ;;
@@ -321,6 +322,26 @@ kv_eq_set() { # file key value
 
 # ---------- login.conf capability database ----------
 # logincap_get file class cap -> value of cap in that class ("" if absent; "true" for a bare boolean)
+# pure-ftpd.conf ("Key value" lines), to stdout. $1 the file, $2 "yes" when the README keeps anonymous FTP.
+# NoAnonymous yes (unless $2), ChrootEveryone, ProhibitDotFilesWrite, AntiWarez and CustomerProof yes, AllowUserFXP and
+# AllowAnonymousFXP no, MinUID at least 1000, and an Umask that lets group or others write becomes 133:022. A key no
+# active line sets is added at the end. Other lines stay as they are.
+pureftpd_conf_stream() {
+  awk -v anon="${2:-no}" '
+    BEGIN { want["ChrootEveryone"] = "yes"; want["ProhibitDotFilesWrite"] = "yes"; want["AntiWarez"] = "yes"
+            want["CustomerProof"] = "yes"; want["AllowUserFXP"] = "no"; want["AllowAnonymousFXP"] = "no"
+            if (anon != "yes") want["NoAnonymous"] = "yes"; n = split("NoAnonymous ChrootEveryone ProhibitDotFilesWrite AntiWarez CustomerProof AllowUserFXP AllowAnonymousFXP MinUID Umask", order, " ") }
+    function wr(u,   d) { if (u !~ /^[0-7][0-7][0-7]$/) return 1; d = substr(u, 2, 1) + 0; if (int(d / 2) % 2 == 0) return 1
+                          d = substr(u, 3, 1) + 0; return int(d / 2) % 2 == 0 }
+    /^[ \t]*(#|$)/ { print; next }
+    { k = $1; v = $2
+      if (k in want) { seen[k] = 1; if (tolower(v) != want[k]) { print k "    " want[k]; next } }
+      else if (k == "MinUID") { seen[k] = 1; if (v !~ /^[0-9]+$/ || v + 0 < 1000) { print "MinUID    1000"; next } }
+      else if (k == "Umask") { seen[k] = 1; split(v, um, ":"); if (wr(um[1]) || wr(um[2])) { print "Umask    133:022"; next } }
+      print }
+    END { for (i = 1; i <= n; i++) { k = order[i]; if (k in seen) continue
+            if (k in want) print k "    " want[k]; else if (k == "MinUID") print "MinUID    1000" } }' "$1"
+}
 logincap_get() {
   awk -v cls="$2" -v cap="$3" '
     # getcap(3): the FIRST occurrence of a capability in a record wins (a planted ":umask=000:" above the stock
@@ -615,4 +636,20 @@ doas_check() {
   local d; d=$(command -v doas || { [[ -x /usr/local/bin/doas ]] && echo /usr/local/bin/doas; })
   [[ -z $d ]] && { echo "doas is not installed - doas.conf edited without doas -C"; return 0; }
   "$d" -C "$1"
+}
+
+# ---------- immutable files ----------
+# A file with an immutable or append-only flag (chflags schg/uchg/sappnd/uappnd) cannot be edited, so every fix to it
+# fails until 80-permissions.sh clears the flags, which runs after most other modules. backup_file runs before every
+# edit: it clears those flags first (CHFLAGS_FIX="no" keeps them; logs keep append-only, as 80-permissions.sh does).
+eval "$(declare -f backup_file | sed '1s/^backup_file/_cp_backup_file_portable/')"
+backup_file() {
+  local f=$1 fl
+  if is_apply && [[ $f == /* && -e $f && $f != /var/log/* && ${CHFLAGS_FIX:-yes} != [Nn][Oo] ]]; then
+    fl=$(file_flags "$f")
+    if [[ $fl =~ (^|,)(schg|schange|simmutable|uchg|uchange|uimmutable|sappnd|sappend|uappnd|uappend)(,|$) ]]; then
+      chflags noschg,nosappnd,nouchg,nouappnd "$f" 2>/dev/null && info "cleared flags $fl on $f so it can be edited"
+    fi
+  fi
+  _cp_backup_file_portable "$f"
 }

@@ -228,9 +228,22 @@ for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/*; do
     elif ! is_apply; then would "remove the listener line(s) above from $f"
     elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f" rewrite_stripped "$f"; fi
   fi
-  # Anything other than var=value lines is a command that runs every time rc.conf is read.
-  while IFS= read -r l; do report "$f has a line that is not an assignment: $l"; done < <(
-    grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|`$()]*)[[:space:]]*(#.*)?$' "$f" | grep -Ev "$BACKDOOR_RE")
+  # Anything other than var=value lines is a command that runs every time rc.conf is read (every rc script at boot
+  # sources it). One that starts a program no package installed is commented out (RCLOCAL_FIX=no only reports).
+  rc_bad=()
+  while IFS= read -r l; do
+    report "$f has a line that is not an assignment: $l"
+    while IFS= read -r p; do [[ -f $p && -x $p ]] && ! is_pkg_file "$p" && { rc_bad+=("$l"); break; }; done < <(grep -oE '/[A-Za-z0-9._/+-]+' <<<"$l")
+  done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|`$()]*)[[:space:]]*(#.*)?$' "$f" | grep -Ev "$BACKDOOR_RE")
+  if (( ${#rc_bad[@]} )) && [[ ${RCLOCAL_FIX,,} != no ]]; then
+    rc_comment() { # $1 file, then the exact lines to comment out
+      local f=$1 t; shift; backup_file "$f"; t=$(mktemp) || return 1
+      awk -v lines="$(printf '%s\n' "$@")" 'BEGIN { n = split(lines, L, "\n"); for (i = 1; i <= n; i++) if (L[i] != "") B[L[i]] = 1 }
+        ($0 in B) { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    }
+    if ! is_apply; then would "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package"
+    elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" rc_comment "$f" "${rc_bad[@]}"; fi
+  fi
 done
 if [[ -f /etc/inetd.conf ]]; then
   while IFS= read -r l; do report "/etc/inetd.conf service: $l (50-services.sh turns inetd off unless required)"; done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf)
@@ -267,7 +280,7 @@ done
 etc_status /etc/profile; [[ $ES == modified || $ES == newer ]] && info "/etc/profile differs from stock ($ES); compare: diff $STOCK/etc/profile /etc/profile"
 
 # ---------- keys, preloads, hosts, temp ----------
-section "Programs from no package run by cron.d files, dhclient hooks, sleep/wake scripts, skeleton files, mail aliases and mailer.conf (HOOK_FIX)"
+section "Programs from no package run by cron.d files, dhclient hooks, devd rules, sleep/wake scripts, skeleton files, mail aliases and mailer.conf (HOOK_FIX)"
 # A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
 # that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
 # by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
@@ -282,7 +295,9 @@ hook_comment() { # file prefix: comment out active lines that run a program from
 nhk=0
 # dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
 # rc.resume/rc.suspend run as root on every sleep and wake; the skeleton dot files are copied into every new account.
-for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.*; do
+# devd rules run their action as root on every matching device or network event (a link coming up, a USB stick).
+for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.* \
+         /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   while IFS= read -r l; do
@@ -372,6 +387,16 @@ akf=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile"{$1=""; print}')
 [[ -n $akf && $akf != *".ssh/authorized_keys"* ]] && report "sshd AuthorizedKeysFile is unusual:$akf"
 akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2}')
 [[ -n $akc && $akc != none ]] && report "sshd AuthorizedKeysCommand runs $akc"
+# ldconfig(8) reads every hints file in /usr/local/libdata/ldconfig (and ldconfig32) at boot: a folder listed in one
+# from no package is searched for shared libraries before the system's own, so a planted library replaces a real one.
+for f in /usr/local/libdata/ldconfig/* /usr/local/libdata/ldconfig32/*; do
+  [[ -f $f ]] || continue
+  is_pkg_file "$f" && continue
+  report "ldconfig hints file from no package: $f ($(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' '))"
+  [[ ${PERSIST_FIX:-yes} == [Nn][Oo] ]] && continue
+  if ! is_apply; then would "remove $f (ldconfig hints from no package)"
+  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (ldconfig hints from no package; copy in the backup folder; ldconfig re-read)" eval "rm -f -- '$f' && service ldconfig restart >/dev/null 2>&1"; fi
+done
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
 fi
@@ -401,19 +426,28 @@ for f in /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
   is_pkg_file "$f" && continue
   is_protected_path "$f" && continue
   # The log path is an unpackaged file too, and it is the first path on the line. Only an executable counts.
-  hit=""
-  while read -r p; do
-    [[ -n $p && -f $p && -x $p ]] || continue
-    is_pkg_file "$p" && continue
-    is_protected_path "$p" && continue
-    hit=$p
-    break
-  done < <(progs_in "$(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')")
+  # The file is the site's own log rotation, so only the lines that run such a program are commented out.
+  hit="" lns=()
+  n=0
+  while IFS= read -r l || [[ -n $l ]]; do
+    n=$((n+1))
+    [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
+    while read -r p; do
+      [[ -n $p && -f $p && -x $p ]] || continue
+      is_pkg_file "$p" && continue
+      is_protected_path "$p" && continue
+      hit=$p; lns+=("$n"); break
+    done < <(progs_in "$l")
+  done <"$f"
   [[ -n $hit ]] || continue
-  report "newsyslog file from no package runs $hit: $f"
+  report "newsyslog file from no package runs $hit: $f (line(s) ${lns[*]})"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "remove newsyslog file $f (runs $hit, from no package)"
-  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove newsyslog file $f (runs $hit; copy in the backup folder)" rm -f -- "$f"; fi
+  if ! is_apply; then would "comment out line(s) ${lns[*]} of newsyslog file $f (runs $hit, from no package)"
+  elif forensics_gate "edit $f"; then
+    backup_file "$f"
+    nl_comment() { local x; for x in "${lns[@]}"; do sed -i '' "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f" 2>/dev/null || sed -i "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done; }
+    fix "newsyslog file $f: comment out line(s) ${lns[*]} (run $hit; copy in the backup folder)" nl_comment
+  fi
 done
 if [[ -f /etc/hosts.allow ]]; then
   while IFS= read -r l; do

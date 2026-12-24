@@ -66,25 +66,40 @@ want net.ipv4.icmp_ignore_bogus_error_responses 1 "CIS (bogus ICMP error replies
 want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassination protection)" explicit
 # SYSCTL_SYSRQ: the magic SysRq key ("0" = off: a console user cannot kill processes or reboot; "" leaves it; a README may name a mask).
 [[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
+# Without SYSCTL_SYSRQ, a planted 1 (every SysRq function, kill and reboot from the console included) goes back to 176,
+# the Ubuntu default (sync, remount read-only, reboot; no kill or memory dump). Any other value stays.
+if [[ -z ${SYSCTL_SYSRQ:-} ]] && { [[ $(sysctl -n kernel.sysrq 2>/dev/null) == 1 ]] ||
+     grep -Eqs '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/*.conf; }; then
+  want kernel.sysrq 176 "every magic SysRq function was allowed (1); 176 keeps sync, read-only remount and reboot" explicit
+fi
+# SYSCTL_TCP_TIMESTAMPS: "0" when the README says the machine must not reveal its uptime through TCP timestamps
+# ("" leaves the kernel default 1, which high-speed links use).
+[[ -n ${SYSCTL_TCP_TIMESTAMPS:-} ]] && want net.ipv4.tcp_timestamps "$SYSCTL_TCP_TIMESTAMPS" "TCP timestamps (SYSCTL_TCP_TIMESTAMPS; 0 hides the uptime)" explicit
 if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else
   want net.ipv4.ip_forward 0 "answer key" explicit
+  # ip_forward sets every interface's forwarding now; the default.* value is what a new interface (a VPN or USB
+  # network device) starts with, so it is held at 0 too.
+  want net.ipv4.conf.all.forwarding 0 "no IPv4 forwarding on any interface" explicit
+  want net.ipv4.conf.default.forwarding 0 "no IPv4 forwarding on new interfaces" explicit
   command -v docker >/dev/null && report "docker is installed; it needs IP forwarding - if the README requires docker set ALLOW_IP_FORWARD=\"yes\""
 fi
 
 section "Extra hardening suggested in Ubuntu's stock /etc/sysctl.conf (not in the keys; untested for score)"
 if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   S="Ubuntu sysctl.conf comments"
-  [[ ${ALLOW_IP_FORWARD,,} == yes ]] || want net.ipv6.conf.all.forwarding 0 "$S"
+  [[ ${ALLOW_IP_FORWARD,,} == yes ]] || { want net.ipv6.conf.all.forwarding 0 "$S"; want net.ipv6.conf.default.forwarding 0 "$S" explicit; }
   want net.ipv4.conf.all.rp_filter 1 "$S"
   want net.ipv4.conf.default.rp_filter 1 "$S"
   want net.ipv4.conf.all.accept_redirects 0 "$S"
   want net.ipv4.conf.default.accept_redirects 0 "$S"
   want net.ipv6.conf.all.accept_redirects 0 "$S"
+  want net.ipv6.conf.default.accept_redirects 0 "$S (CIS: new interfaces too)"
   want net.ipv4.conf.all.send_redirects 0 "$S"
   want net.ipv4.conf.all.accept_source_route 0 "$S"
   want net.ipv6.conf.all.accept_source_route 0 "$S"
+  want net.ipv6.conf.default.accept_source_route 0 "$S (CIS: new interfaces too)"
   want net.ipv4.conf.all.log_martians 1 "$S"
   want net.ipv4.icmp_echo_ignore_broadcasts 1 "$S (no smurf amplification)"
   # Kernel-side hardening (CIS / KSPP). Practice images plant the weak value in sysctl.conf, so these are explicit.
@@ -96,6 +111,47 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want fs.protected_symlinks 1 "$K"
   want fs.protected_regular 2 "$K" explicit
   want fs.protected_fifos 1 "$K (no writing to FIFOs others own in sticky directories)" explicit
+  # Packets from the network to 127.0.0.0/8 services (route_localnet), answering ARP for other hosts (proxy_arp) and
+  # accepting packets that claim one of this host's own addresses (accept_local): all off in the kernel default.
+  N="network hardening (kernel default 0; 1 weakens it)"
+  for k in route_localnet proxy_arp accept_local; do
+    want net.ipv4.conf.all.$k 0 "$N" explicit
+    want net.ipv4.conf.default.$k 0 "$N" explicit
+  done
+  # ARP: answer only for an address on the interface asked (arp_ignore 1) and announce the best local address
+  # (arp_announce 2), so the machine does not reveal or answer for addresses of its other networks.
+  for k in all default; do
+    want net.ipv4.conf.$k.arp_ignore 1 "ARP only for the interface's own address" explicit
+    want net.ipv4.conf.$k.arp_announce 2 "ARP announces the best local address" explicit
+    # Unsolicited (gratuitous) ARP replies can rewrite this machine's neighbour table (ARP spoofing).
+    want net.ipv4.conf.$k.drop_gratuitous_arp 1 "drop gratuitous ARP" explicit
+    # bootp_relay 1 makes the host accept DHCP/BOOTP packets addressed to another network, as a relay would.
+    want net.ipv4.conf.$k.bootp_relay 0 "no DHCP/BOOTP relaying" explicit
+  done
+  # IPv6 router advertisements (CIS 3.3.9): a host that is not told to use them takes no route or address from any
+  # router on the link. SYSCTL_ACCEPT_RA="yes" when the README says the machine gets its IPv6 set-up that way.
+  if [[ ${SYSCTL_ACCEPT_RA:-no} != [Yy][Ee][Ss] ]]; then
+    want net.ipv6.conf.all.accept_ra 0 "CIS: no router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra 0 "CIS: no router advertisements on new interfaces" explicit
+    # A prefix in a router advertisement makes the host configure an address from it (SLAAC): off with RA.
+    want net.ipv6.conf.all.accept_ra_pinfo 0 "no address prefixes from router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra_pinfo 0 "no address prefixes from router advertisements on new interfaces" explicit
+    # A router advertisement also installs a default route (accept_ra_defrtr): off with RA.
+    want net.ipv6.conf.all.accept_ra_defrtr 0 "no default route from router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra_defrtr 0 "no default route from router advertisements on new interfaces" explicit
+  fi
+  # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
+  # address in a stable IPv6 address does not follow the machine around (RFC 8981; 0 turns it off).
+  want net.ipv6.conf.all.use_tempaddr 2 "$N (IPv6 privacy addresses)" explicit
+  want net.ipv6.conf.default.use_tempaddr 2 "$N (IPv6 privacy addresses, new interfaces)" explicit
+  # The ICMP error rate limit (ms between replies; kernel default 1000). Below 100 the host can be used to flood with
+  # ICMP errors: back to the default.
+  irl=$(sysctl -n net.ipv4.icmp_ratelimit 2>/dev/null)
+  if [[ $irl =~ ^[0-9]+$ ]] && (( irl >= 100 )) &&
+     ! grep -Eq '^[[:space:]]*net[./]ipv4[./]icmp_ratelimit[[:space:]]*=[[:space:]]*[0-9]{1,2}[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+    ok "net.ipv4.icmp_ratelimit = $irl"
+  elif [[ -n $irl ]]; then want net.ipv4.icmp_ratelimit 1000 "$N (ICMP error rate limit, kernel default)" explicit; fi
+  want vm.mmap_min_addr 65536 "$K (KSPP: no mapping page zero, so a kernel NULL dereference cannot run user code)" explicit
   want dev.tty.ldisc_autoload 0 "$K (no terminal line discipline loaded on demand)" explicit
   want net.core.bpf_jit_harden 2 "$K (BPF JIT hardened for every user)" explicit
   want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
@@ -121,6 +177,20 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
        ! grep -Eq '^[[:space:]]*kernel[./]unprivileged_bpf_disabled[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
       ok "kernel.unprivileged_bpf_disabled = $bpf"
     else want kernel.unprivileged_bpf_disabled "$( [[ $bpf =~ ^[0-9]+$ ]] && (( bpf > 1 )) && echo "$bpf" || echo 1)" "$K" explicit; fi
+  fi
+  # ASLR entropy for mmap (vm.mmap_rnd_bits, and mmap_rnd_compat_bits for 32-bit programs): a lowered value makes
+  # addresses easier to guess (KSPP). Raised to the kernel's x86_64 maximum (32 and 16) when below the stock 28 and 8+;
+  # other architectures have other ranges, so there it is only reported.
+  if [[ $(uname -m) == x86_64 ]]; then
+    for kb in "vm.mmap_rnd_bits 28 32" "vm.mmap_rnd_compat_bits 16 16"; do
+      read -r k lo hi <<<"$kb"; cur=$(sysctl -n "$k" 2>/dev/null) || continue
+      if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= lo )) &&
+         ! grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=[[:space:]]*([0-9]|1[0-9]|2[0-7])[[:space:]]*\$" "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+        ok "$k = $cur"
+      else want "$k" "$hi" "$K (KSPP: full address randomisation strength)" explicit; fi
+    done
+  else
+    for k in vm.mmap_rnd_bits vm.mmap_rnd_compat_bits; do info "$k = $(sysctl -n $k 2>/dev/null) (not x86_64: not changed)"; done
   fi
   # yama ptrace_scope: at least 1 (one process may not read another's memory); never lowered (2/3 stay).
   pt=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)

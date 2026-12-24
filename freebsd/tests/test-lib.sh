@@ -78,6 +78,16 @@ logincap_set_stream "$T/lc1" default passwordtime 90d >"$T/lc2"
 eq "logincap_set add" 90d "$(logincap_get "$T/lc2" default passwordtime)"
 eq "logincap_set add line" $'default:\\\n\t:passwordtime=90d:\\' "$(sed -n 2,3p "$T/lc2")"
 eq "logincap_set keeps umask" 022 "$(logincap_get "$T/lc2" default umask)"
+# A user's ~/.login_conf: one "me" record on one line; the loader variable is taken out of setenv.
+printf 'me:setenv=LD_PRELOAD=/var/db/.qa/libq.so,EDITOR=vi:lang=en_GB.UTF-8:\n' >"$T/ulc1"
+eq "user file setenv read" "LD_PRELOAD=/var/db/.qa/libq.so,EDITOR=vi" "$(logincap_get "$T/ulc1" me setenv)"
+logincap_set_stream "$T/ulc1" me setenv "EDITOR=vi" >"$T/ulc2"
+eq "user file loader variable dropped" "EDITOR=vi" "$(logincap_get "$T/ulc2" me setenv)"
+eq "user file other capability kept" "en_GB.UTF-8" "$(logincap_get "$T/ulc2" me lang)"
+printf 'me:\\\n\t:setenv=LD_LIBRARY_PATH=/tmp/.l:\n' >"$T/ulc3"
+logincap_set_stream "$T/ulc3" me setenv "" >"$T/ulc4"
+eq "user file setenv emptied" "" "$(logincap_get "$T/ulc4" me setenv)"
+eq "user file has no loader variable left" 0 "$(grep -c 'LD_' "$T/ulc4")"
 eq "logincap_set line count" $(( $(wc -l <"$T/login.conf") + 1 )) "$(wc -l <"$T/lc2")"
 
 # ---------- pkg delete -n output ----------
@@ -135,6 +145,23 @@ if command -v openssl >/dev/null; then
   pw_matches alice wrong; eq "pw_matches no" 1 $?
 fi
 pw_matches ottilie ""; eq "pw_matches empty hash" 1 $?
+
+# ---------- backup_file clears immutable flags before an edit ----------
+( CP_MODE=apply; is_apply() { true; }; CHFLAGS_FIX=yes
+  CP_BACKUP=$T/bk; mkdir -p "$CP_BACKUP"; printf 'auth sufficient pam_permit.so\n' >"$T/pamf"
+  file_flags() { echo "schg,uarch"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf"; cat "$T/chflags.called" 2>/dev/null ) >/dev/null
+eq "backup_file clears schg before an edit" "noschg,nosappnd,nouchg,nouappnd $T/pamf" "$(cat "$T/chflags.called" 2>/dev/null)"
+eq "backup_file still copies the file" "auth sufficient pam_permit.so" "$(cat "$T/bk$T/pamf" 2>/dev/null)"
+rm -f "$T/chflags.called"
+( is_apply() { true; }; CHFLAGS_FIX=no; CP_BACKUP=$T/bk2; mkdir -p "$CP_BACKUP"
+  file_flags() { echo "schg"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf" ) >/dev/null
+eq "CHFLAGS_FIX=no keeps the flags" "" "$(cat "$T/chflags.called" 2>/dev/null)"
+( is_apply() { true; }; CP_BACKUP=$T/bk3; mkdir -p "$CP_BACKUP"
+  file_flags() { echo "-"; }; chflags() { echo "$*" >"$T/chflags.called"; }; info() { :; }
+  backup_file "$T/pamf" ) >/dev/null
+eq "no flags: chflags not run" "" "$(cat "$T/chflags.called" 2>/dev/null)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 (( FAIL == 0 ))

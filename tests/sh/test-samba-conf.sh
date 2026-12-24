@@ -91,4 +91,18 @@ eq "NT4-style domain logons: none added" 0 "$(smb_fix_stream "$T/dc2.conf" | gre
 printf '[global]\n   server role = member server\n   restrict anonymous = 0\n' >"$T/mem.conf"
 eq "member server: restrict anonymous 2" "   restrict anonymous = 2" "$(smb_fix_stream "$T/mem.conf" | grep 'restrict anonymous')"
 
+# hosts allow from the README: replaced in [global], added when missing, left when unset
+printf '[global]\n   hosts allow = 0.0.0.0/0\n   workgroup = KILN\n[pots]\n   path = /srv/pots\n' >"$T/ha1.conf"
+printf '[global]\n   workgroup = KILN\n[pots]\n   path = /srv/pots\n' >"$T/ha2.conf"
+SAMBA_HOSTS_ALLOW="10.41.7.0/24"
+eq "hosts allow replaced" "   hosts allow = 10.41.7.0/24" "$(smb_fix_stream "$T/ha1.conf" | grep 'hosts allow')"
+eq "hosts allow added once to global" "   hosts allow = 10.41.7.0/24" "$(smb_fix_stream "$T/ha2.conf" | grep 'hosts allow')"
+eq "hosts allow added before the first share" "[pots]" "$(smb_fix_stream "$T/ha2.conf" | grep -A1 'hosts allow' | tail -1)"
+SAMBA_HOSTS_ALLOW=""
+printf '[global]\n   guest account = root\n[drop]\n   path = /srv/drop\n   magic script = run.sh\n' >"$T/mg.conf"
+out=$(smb_fix_stream "$T/mg.conf")
+has "guest account back to nobody" "   guest account = nobody"
+has "magic script commented" "# disabled by cp scripts (runs files uploaded to the share):    magic script = run.sh"
+eq "hosts allow left when unset" "   hosts allow = 0.0.0.0/0" "$(smb_fix_stream "$T/ha1.conf" | grep 'hosts allow')"
+
 echo "samba-conf: $pass passed, $fail failed"; (( fail == 0 ))

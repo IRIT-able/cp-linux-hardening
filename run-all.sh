@@ -56,6 +56,8 @@ EOF
       [[ -w ${CP_LOG:-/root/cp-log-$CP_TS.txt} ]] && printf '%s [RUN-ALL] [ERROR] module %s exited with status %s: its later steps did not run\n' "$(date +%T)" "$m" "$rc" >>"${CP_LOG:-/root/cp-log-$CP_TS.txt}"
     }
   done
+  # After every module (not for a chosen few): a required service still down gets one more start.
+  (( $# )) || bash "$HERE/lib/required-last.sh" "--$mode" || true
   echo
   echo "${B}Log: /root/cp-log-$CP_TS.txt${R}"
   [[ -d /root/cp-backup/$CP_TS ]] && echo "${B}Backups: /root/cp-backup/$CP_TS${R}"

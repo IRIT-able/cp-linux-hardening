@@ -13,4 +13,6 @@ eq "relative entry" "bin ." "$(secure_path_bad "bin:.:/usr/bin")"
 mkdir "$T/ww"; chmod 777 "$T/ww"
 eq "world-writable dir (not root's either)" "$T/ww" "$(secure_path_bad "$T/ww:/usr/bin")"
 eq "missing dir elsewhere is ignored" "" "$(secure_path_bad "/opt/does-not-exist-$$:/usr/bin")"
+eq "hidden folder in a service's home, missing or root's" "/var/lib/quill/.bin" "$(secure_path_bad "/var/lib/quill/.bin:$stock")"
+eq "snap and /opt folders stay allowed" "" "$(secure_path_bad "$stock:/snap/bin:/opt/does-not-exist-$$/bin")"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

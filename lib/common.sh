@@ -33,7 +33,7 @@ DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
 SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+UFW_ALLOW=(); TINYPROXY_FIX="yes"; TINYPROXY_ALLOW=(); TINYPROXY_UPSTREAM_KEEP="no"; RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-MEDIA_AUTORUN_FIX="yes"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -176,7 +176,7 @@ cups_alias_stream() {
 # cups_convs_bad FILE -> the active lines of a CUPS .convs file whose filter (4th field) is a program from no package.
 cups_convs_bad() {
   local src dst cost prog rest
-  while read -r src dst cost prog rest; do
+  while read -r src dst cost prog rest || [[ -n $src ]]; do
     [[ -z $src || $src == \#* || $prog != /* ]] && continue
     [[ -e $prog ]] && ! is_pkg_file "$prog" && echo "$src $dst $cost $prog${rest:+ $rest}"
   done <"$1"
@@ -303,6 +303,25 @@ is_protected_path() {
   return 1
 }
 
+# systemd helpers for required services (50-services.sh and lib/required-last.sh).
+unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+resolve_unit() { # config name -> an existing unit name, or nothing
+  local n=${1%.service} k c
+  k=$(svc_key "$n")
+  for c in "$k" "$n" mariadb mysql; do   # canonical name first: "sshd" is only an alias of ssh.service
+    [[ $c == mariadb || $c == mysql ]] && [[ $k != mysql ]] && continue
+    unit_exists "$c.service" && { echo "$c"; return; }
+  done
+}
+
+# A required service that is not running, or that will not start, gets the last 15 lines of its journal in the output,
+# so the reason it stopped is kept in the run log even when the machine is gone.
+unit_journal() { # unit when
+  local j; j=$(journalctl -u "$1" -n 15 --no-pager -o short-iso 2>/dev/null) || return 0
+  [[ -n $j && $j != "-- No entries --" ]] || return 0
+  info "$1: last 15 journal lines ($2):"
+  sed 's/^/      | /' <<<"$j" | tee -a "${CP_LOG:-/dev/null}"
+}
 svc_key() { # normalise a service name for comparison only
   local s=${1,,}; s=${s%.service}
   case $s in
@@ -393,6 +412,8 @@ secure_path_bad() {
     [[ -z $d ]] && continue
     case $d in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*|/home/*|/usr/home/*|/root/*|/run/user/*) out+=("$d"); continue ;; esac
     [[ $d == /* ]] || { out+=("$d"); continue; }
+    # a hidden folder (/var/lib/x/.bin) is never one of the system's own, whoever owns it
+    [[ $d == */.* ]] && { out+=("$d"); continue; }
     [[ -e $d ]] || continue
     st=$(stat -Lc '%u %a' "$d" 2>/dev/null) || continue
     # world-writable, or not root's (group-writable alone is allowed: older Debian ships /usr/local/* root:staff 2775)
@@ -418,6 +439,1424 @@ hosts_bad_lines() {
 # log-facility path outside /var/log back to /var/log/dnsmasq.log, dhcp-script/dhcp-luascript lines that run a program
 # in BADPROGS commented out, address=/name/ip answers to public addresses or for well-known sites commented out (the
 # /etc/hosts rule), tftp-root=/ set to DNSMASQ_TFTP_ROOT when given, and server= lines set to DNSMASQ_SERVERS when given.
+# chrony settings (chrony.conf(5)): chronyd as its own account, chronyc commands only from this machine and the command
+# port on the loopback address, no "local" line (a server that lost its sources keeps serving its own clock as if it
+# were a reference), "allow" for everybody replaced by the README's networks (CHRONY_ALLOW), and server/pool/peer
+# lines for hosts the README does not name commented out when CHRONY_SERVERS is given (*.pool.ntp.org kept).
+# Args: file svc-user ("_chrony" or "chrony"). Prints the new file.
+# ini_set_stream FILE "Section|key|value"...: prints FILE with each key set in its [Section] (the line replaced where
+# it is, else added at the end of that section; a missing section is added at the end). Key names match exactly.
+ini_set_stream() {
+  local f=$1; shift
+  awk -v sets="$(printf '%s\n' "$@")" '
+    BEGIN { n = split(sets, S, "\n"); for (i = 1; i <= n; i++) { split(S[i], p, "|"); if (p[1] == "") continue
+              k = p[1] SUBSEP p[2]; V[k] = substr(S[i], length(p[1]) + length(p[2]) + 3); SEC[p[1]] = 1; ORD[++m] = k } }
+    function flush(sec,   i, k, a) { for (i = 1; i <= m; i++) { k = ORD[i]; split(k, a, SUBSEP)
+                                       if (a[1] == sec && !(k in DONE)) { print a[2] "=" V[k]; DONE[k] = 1 } } }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(cur); cur = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); SEEN[cur] = 1; print; next }
+    {
+      line = $0; key = line; sub(/[ \t]*=.*/, "", key); sub(/^[ \t]+/, "", key)
+      k = cur SUBSEP key
+      if (line ~ /=/ && line !~ /^[ \t]*[#;]/ && (k in V)) { if (!(k in DONE)) print key "=" V[k]; DONE[k] = 1; next }
+      print
+    }
+    END { flush(cur); for (sec in SEC) if (!(sec in SEEN)) { print ""; print "[" sec "]"; flush(sec) } }' "$f"
+}
+
+# nbd-server settings (nbd-server(5)), to stdout. $1 the file, $2 "main" for /etc/nbd-server/config (with [generic]),
+# $3 the service account (nbd) or empty, $4 newline-separated prerun/postrun programs from no package, $5 the exports
+# kept read-only (NBD_READONLY_EXPORTS). [generic]: user/group root -> the service account, allowlist true -> false
+# (any client could list every export). An export: prerun/postrun of a program in $4 commented out, readonly set to
+# true when $5 names it, and a whole export of a system folder or file (/etc, /root, /boot, /proc, /sys, /var/lib ...)
+# commented out.
+nbd_stream() {
+  awk -v main="$2" -v svc="$3" -v bad="$4" -v ro=" $5 " '
+    BEGIN { n = split(bad, B, "\n"); for (i = 1; i <= n; i++) if (B[i] != "") BAD[B[i]] = 1 }
+    function val(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    function key(l) { sub(/[ \t]*=.*/, "", l); sub(/^[ \t]+/, "", l); return tolower(l) }
+    function flush(   i, sys) {
+      sys = (cur != "" && tolower(cur) != "generic" && expname ~ /^\/(etc|root|boot|proc|sys|var\/(lib|log|backups|mail|spool|db))(\/|$)/)
+      for (i = 1; i <= nl; i++) print (sys && L[i] !~ /^[ \t]*(#|$)/ ? "# " L[i] : L[i])
+      if (!sys && cur != "" && tolower(cur) != "generic" && index(ro, " " cur " ") && !rodone) print "\treadonly = true"
+      nl = 0; expname = ""; rodone = 0
+    }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); cur = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); L[++nl] = $0; next }
+    /^[ \t]*[#;]/ || !/=/ { L[++nl] = $0; next }
+    {
+      k = key($0); v = val($0); line = $0; ind = $0; sub(/[^ \t].*/, "", ind)
+      if (tolower(cur) == "generic" && main == "main") {
+        if ((k == "user" || k == "group") && v == "root" && svc != "") line = ind k " = " svc
+        else if (k == "allowlist" && tolower(v) ~ /^(true|yes|1)$/) line = ind "allowlist = false"
+      } else if (cur != "") {
+        if (k == "exportname") expname = v
+        if (k == "prerun" || k == "postrun") { p = v; sub(/[ \t].*/, "", p); if (p in BAD) line = "# " $0 }
+        if (k == "readonly" && index(ro, " " cur " ")) { if (tolower(v) !~ /^(true|yes|1)$/) line = ind "readonly = true"; rodone = 1 }
+      }
+      L[++nl] = line
+    }
+    END { flush() }' "$1"
+}
+# nbd-server authfile lines that let every address attach (0.0.0.0/0, ::/0), commented out. $1 the file.
+nbd_allow_stream() { sed -E 's@^([[:space:]]*(0\.0\.0\.0/0|::/0|0/0)[[:space:]]*)$@# \1@' "$1"; }
+
+# OpenDKIM settings (opendkim.conf(5)), to stdout. $1 the file, $2 the service account (opendkim) or empty, $3 the
+# README's InternalHosts networks or empty. UserID root -> the service account; UMask that leaves files
+# usable by others -> 007; SignatureAlgorithm rsa-sha1 -> rsa-sha256; MinimumKeyBits under 1024 -> 1024;
+# RequireSafeKeys false -> true (a key file others can read is refused); SoftwareHeader yes -> no (no version in
+# signed mail); InternalHosts for every address (0.0.0.0/0, ::/0, any) -> $3 when given (left otherwise: mail from
+# anywhere is signed as the lettershop's own, so it is reported).
+opendkim_stream() {
+  awk -v svc="$2" -v ih="$3" '
+    function bad_umask(u) { if (u !~ /^0?[0-7][0-7][0-7]$/) return 0; return substr(u, length(u), 1) != "7" }
+    /^[ \t]*#/ || NF < 2 { print; next }
+    { k = tolower($1); ind = $0; sub(/[^ \t].*/, "", ind); sep = $0; sub(/^[ \t]*[^ \t]+/, "", sep); sub(/[^ \t].*/, "", sep) }
+    k == "userid" && ($2 == "root" || $2 ~ /^root:/ || $2 == "0") && svc != "" { print ind $1 sep svc; next }
+    k == "umask" && bad_umask($2) { print ind $1 sep "007"; next }
+    k == "signaturealgorithm" && tolower($2) == "rsa-sha1" { print ind $1 sep "rsa-sha256"; next }
+    k == "minimumkeybits" && $2 ~ /^[0-9]+$/ && $2 + 0 < 1024 { print ind $1 sep "1024"; next }
+    k == "requiresafekeys" && tolower($2) ~ /^(false|no|0|off)$/ { print ind $1 sep "true"; next }
+    k == "softwareheader" && tolower($2) ~ /^(true|yes|1|on)$/ { print ind $1 sep "no"; next }
+    k == "internalhosts" && ih != "" && ($2 ~ /^(0\.0\.0\.0\/0|::\/0|0\/0|any)$/) { print ind $1 sep ih; next }
+    { print }' "$1"
+}
+
+# RabbitMQ settings (rabbitmq.conf, the new key = value format), to stdout. $1 the file, $2 "yes" to keep the
+# management page reachable from other machines, $3 newline-separated definitions files from no package.
+# loopback_users.guest false -> true (the default guest/guest account from anywhere), loopback_users = none
+# commented out, management.tcp.ip / management.ssl.ip on every address -> 127.0.0.1 (unless $2), a
+# management.cors.allow_origins entry commented out (other web sites could drive the management API with the
+# browser's session), load_definitions of a file in $3 commented out (users, permissions and policies loaded at
+# every start), and log.connection.level none -> info (connections are logged again).
+rabbitmq_stream() {
+  awk -v remote="$2" -v bad="$3" '
+    BEGIN { n = split(bad, B, "\n"); for (i = 1; i <= n; i++) if (B[i] != "") BAD[B[i]] = 1 }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    k == "loopback_users.guest" && tolower(v) ~ /^(false|no)$/ { print "loopback_users.guest = true"; next }
+    k == "loopback_users" && tolower(v) == "none" { print "# " $0; next }
+    (k == "management.tcp.ip" || k == "management.ssl.ip") && remote != "yes" && v ~ /^(0\.0\.0\.0|::|\[::\])$/ { print k " = 127.0.0.1"; next }
+    k ~ /^management\.cors\.allow_origins(\.|$)/ { print "# " $0; next }
+    k == "load_definitions" && (v in BAD) { print "# " $0; next }
+    k == "log.connection.level" && tolower(v) == "none" { print "log.connection.level = info"; next }
+    { print }' "$1"
+}
+
+# BitlBee settings (bitlbee.conf(5)), to stdout. $1 the file, $2 the service account (bitlbee) or empty, $3 the
+# README's AuthMode (Registered/Closed) or empty, $4 "yes" to keep a Proxy line. In [settings]: User root -> $2;
+# AuthMode Open -> $3 when given; an OperPassword that is not an md5: hash commented out (plain text in the file);
+# Proxy commented out unless $4 (every chat the gateway carries would go through that host).
+bitlbee_stream() {
+  awk -v svc="$2" -v am="$3" -v keepproxy="$4" '
+    /^[ \t]*\[[^]]+\][ \t]*$/ { cur = tolower($0); gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); print; next }
+    /^[ \t]*#/ || !/=/ || cur != "settings" { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); lk = tolower(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    lk == "user" && v == "root" && svc != "" { print k " = " svc; next }
+    lk == "authmode" && tolower(v) == "open" && am != "" { print k " = " am; next }
+    lk == "operpassword" && v !~ /^md5:/ { print "# " $0; next }
+    lk == "proxy" && keepproxy != "yes" { print "# " $0; next }
+    { print }' "$1"
+}
+
+# php.ini hardening, to stdout. $1 the file. expose_php Off (the version is not sent in every reply), display_errors
+# Off (errors are not shown to visitors), allow_url_include Off (no code included from web addresses), cgi.fix_pathinfo 0
+# (no guessing a script from the rest of the path), session.cookie_httponly 1 (scripts in the page cannot read the
+# session cookie). The active line is changed; with none, the first commented one ("; key = ...") is replaced, else the
+# line is added at the end. Values already safe are left. Other lines unchanged.
+php_ini_stream() {
+  awk '
+    function want(k) { return k == "expose_php" ? "Off" : k == "display_errors" ? "Off" : k == "allow_url_include" ? "Off" : \
+                              k == "cgi.fix_pathinfo" ? "0" : "1" }
+    function weak(k, v) { v = tolower(v); gsub(/["'\'' \t]/, "", v)
+      if (k == "cgi.fix_pathinfo") return v != "0"
+      if (k == "session.cookie_httponly") return v !~ /^(1|on|true|yes)$/
+      if (k == "display_errors") return v !~ /^(0|off|false|no|stderr)$/
+      return v !~ /^(0|off|false|no)$/ }
+    function kv(l, a) { sub(/^[ \t;]*/, "", l); if (l !~ /^[A-Za-z_.]+[ \t]*=/) return ""; a = l; sub(/[ \t]*=.*/, "", a); return a }
+    BEGIN { split("expose_php display_errors allow_url_include cgi.fix_pathinfo session.cookie_httponly", K, " ")
+            for (i in K) WANT[K[i]] = 1 }
+    { L[NR] = $0; k = kv($0)
+      if (k in WANT) { if ($0 ~ /^[ \t]*;/) { if (!(k in COM)) COM[k] = NR } else ACT[k] = NR } }
+    END {
+      for (k in WANT) {
+        if (k in ACT) { v = L[ACT[k]]; sub(/^[^=]*=/, "", v); sub(/[ \t]*;.*/, "", v); if (weak(k, v)) L[ACT[k]] = k " = " want(k) }
+        else if (k == "allow_url_include") continue
+        else if (k in COM) L[COM[k]] = k " = " want(k)
+        else ADD[k] = 1
+      }
+      for (i = 1; i <= NR; i++) print L[i]
+      for (k in ADD) print k " = " want(k)
+    }' "$1"
+}
+# PHP-FPM pool file hardening, to stdout. $1 the file, $2 the README's allowed clients (PHPFPM_ALLOWED_CLIENTS) or
+# empty. security.limit_extensions naming anything but .php -> ".php" (otherwise an uploaded picture with PHP in it runs);
+# a pool's php_value/php_admin_value/php_flag/php_admin_flag for a security setting php.ini decides (auto_prepend_file,
+# auto_append_file, allow_url_include, allow_url_fopen, display_errors, expose_php, disable_functions, disable_classes,
+# open_basedir, cgi.fix_pathinfo, session.cookie_httponly, session.use_strict_mode, enable_dl) commented out; with $2,
+# listen.allowed_clients set to it in every pool that listens on a TCP port.
+php_fpm_pool_stream() {
+  awk -v ac="$2" '
+    function flush() { if (cur != "" && tcp && ac != "" && !acdone) print "listen.allowed_clients = " ac; tcp = 0; acdone = 0 }
+    /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); cur = $0; print; next }
+    /^[ \t]*;/ || !/=/ { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    k == "listen" && v ~ /^([0-9.]+:|\[[0-9a-fA-F:]*\]:)?[0-9]+$/ { tcp = 1 }
+    k == "listen.allowed_clients" && ac != "" { acdone = 1; if (v != ac) { print "listen.allowed_clients = " ac; next } }
+    k == "security.limit_extensions" { n = split(v, E, /[ \t]+/); bad = 0
+      for (i = 1; i <= n; i++) if (E[i] != "" && E[i] !~ /^\.php[0-9]?$/) bad = 1
+      if (bad) { print "security.limit_extensions = .php"; next } }
+    k ~ /^php_(admin_)?(value|flag)\[/ { s = k; sub(/^[^[]*\[/, "", s); sub(/\].*/, "", s)
+      if (s ~ /^(auto_prepend_file|auto_append_file|allow_url_include|allow_url_fopen|display_errors|expose_php|disable_functions|disable_classes|open_basedir|cgi\.fix_pathinfo|session\.cookie_httponly|session\.use_strict_mode|enable_dl)$/) { print "; " $0; next } }
+    { print }
+    END { flush() }' "$1"
+}
+# php_fpm_test: "php-fpm -t" with the first php-fpm binary found (Debian php-fpmX.Y, FreeBSD php-fpm); 0 when none.
+php_fpm_test() {
+  local b; for b in /usr/local/sbin/php-fpm /usr/sbin/php-fpm[0-9]* /usr/sbin/php-fpm; do [[ -x $b ]] && { "$b" -t >/dev/null 2>&1; return; }; done
+  return 0
+}
+
+# php_harden_run RELOADFN INI... -- POOL...: php.ini files through php_ini_stream and PHP-FPM pool files through
+# php_fpm_pool_stream (PHPFPM_ALLOWED_CLIENTS). The changed files are kept aside; when php-fpm -t refuses the result
+# they come back. Then RELOADFN reloads PHP-FPM and the web server. PHP_HARDEN=no only reports.
+php_harden_run() {
+  local reload=$1 f mode=ini; shift
+  local ini=() pool=() chg=()
+  for f in "$@"; do [[ $f == -- ]] && { mode=pool; continue; }; [[ -f $f ]] || continue
+    if [[ $mode == ini ]]; then ini+=("$f"); diff -q <(php_ini_stream "$f") "$f" >/dev/null || chg+=("ini:$f")
+    else pool+=("$f"); diff -q <(php_fpm_pool_stream "$f" "${PHPFPM_ALLOWED_CLIENTS:-}") "$f" >/dev/null || chg+=("pool:$f"); fi
+  done
+  for f in "${pool[@]}"; do
+    awk '!/^[ \t]*;/ && $0 ~ /^[ \t]*listen[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); if (v ~ /^[0-9]+$|^(0\.0\.0\.0|\[::\]):/) print v }' "$f" | grep -q . &&
+      ! grep -Eq '^[[:space:]]*listen\.allowed_clients[[:space:]]*=' "$f" && [[ -z ${PHPFPM_ALLOWED_CLIENTS:-} ]] &&
+      report "$f: PHP-FPM listens on every address with no listen.allowed_clients - set PHPFPM_ALLOWED_CLIENTS to the README's web server"
+  done
+  (( ${#chg[@]} )) || { (( ${#ini[@]} + ${#pool[@]} )) && ok "PHP: expose_php, display_errors, allow_url_include, cgi.fix_pathinfo, httponly cookies and the PHP-FPM pools as they should be"; return 0; }
+  if [[ ${PHP_HARDEN:-yes} == [Nn][Oo] ]]; then report "PHP settings left (PHP_HARDEN=no): ${chg[*]}"; return 0; fi
+  _php_apply() {
+    local bak c f; bak=$(mktemp -d) || return 1
+    for c in "${chg[@]}"; do f=${c#*:}; cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for c in "${chg[@]}"; do f=${c#*:}
+      if [[ $c == ini:* ]]; then edit_file_with "$f" php_ini_stream "$f" || return 1
+      else edit_file_with "$f" php_fpm_pool_stream "$f" "${PHPFPM_ALLOWED_CLIENTS:-}" || return 1; fi
+    done
+    if ! php_fpm_test; then
+      for c in "${chg[@]}"; do f=${c#*:}; cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
+      rm -rf "$bak"; echo "php-fpm -t refused the new settings - files restored"; return 1
+    fi
+    rm -rf "$bak"; "$reload"; return 0
+  }
+  fix "PHP: expose_php Off, display_errors Off, allow_url_include Off, cgi.fix_pathinfo 0, httponly session cookies; PHP-FPM pools: only .php runs, no pool override of php.ini security settings${PHPFPM_ALLOWED_CLIENTS:+, allowed clients $PHPFPM_ALLOWED_CLIENTS} (${chg[*]})" _php_apply
+}
+
+# memcached options (memcached(1)), one string of arguments in, the hardened string out. $1 the arguments, $2 "yes" to
+# keep a listen address other machines can reach. -l/--listen on every address (0.0.0.0, ::, *) or missing ->
+# 127.0.0.1 (unless $2); -U/--udp-port other than 0 -> -U 0 (UDP answers can be used to flood others); -A /
+# --enable-shutdown dropped (anyone who can connect could stop it).
+memcached_args_fix() {
+  local remote=$2 out=() a v i seen_l="" args=()
+  read -r -a args <<<"$1"
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    a=${args[i]}
+    case $a in
+      -A|--enable-shutdown) continue ;;
+      -U|--udp-port) out+=("-U" "0"); i=$((i+1)); continue ;;
+      -U*|--udp-port=*) out+=("-U" "0"); continue ;;
+      -l|--listen) seen_l=1; v=${args[i+1]:-}; i=$((i+1))
+        if [[ $remote != yes && $v =~ (^|,)(0\.0\.0\.0|::|\*|\[::\])(,|$) ]]; then out+=("-l" "127.0.0.1"); else out+=("-l" "$v"); fi; continue ;;
+      -l*|--listen=*) seen_l=1; v=${a#-l}; v=${v#--listen=}
+        if [[ $remote != yes && $v =~ (^|,)(0\.0\.0\.0|::|\*|\[::\])(,|$) ]]; then out+=("-l" "127.0.0.1"); else out+=("$a"); fi; continue ;;
+    esac
+    out+=("$a")
+  done
+  [[ -z $seen_l && $remote != yes ]] && out=("-l" "127.0.0.1" "${out[@]}")
+  echo "${out[*]}"
+}
+# /etc/memcached.conf (Debian: one option per line, # comments), to stdout, through memcached_args_fix. $1 the file,
+# $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
+# added at the end.
+memcached_conf_stream() {
+  local l opts="" new r w=()
+  while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
+  new=$(memcached_args_fix "$opts" "$2")
+  [[ $(echo $opts) == "$new" ]] && { cat "$1"; return; }
+  local seen=" " w
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*(#|$) ]]; then echo "$l"; continue; fi
+    read -r -a w <<<"$l"
+    case ${w[0]} in
+      -A|--enable-shutdown) echo "# $l   # disabled by cp scripts: anyone could stop memcached"; continue ;;
+      -U|--udp-port|-U*|--udp-port=*) echo "-U 0"; seen+="U "; continue ;;
+      -l|--listen|-l*|--listen=*) r=$(memcached_args_fix "$l" "$2"); echo "$r"; seen+="l "; continue ;;
+    esac
+    echo "$l"
+  done <"$1"
+  [[ $seen == *" l "* || $2 == yes ]] || grep -qE '^[[:space:]]*(-l|--listen)' "$1" || echo "-l 127.0.0.1"
+}
+
+# rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
+# folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
+# receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol
+# set to it. Arg: file. Prints the new file.
+rsyslog_stream() {
+  awk -v allowed="${RSYSLOG_ALLOWED_SENDERS:-}" '
+    function weakf(m) { m = substr(m, length(m) - 2); return substr(m, 3, 1) != "0" || substr(m, 2, 1) ~ /[2367]/ }
+    function weakd(m) { m = substr(m, length(m) - 2); return substr(m, 2, 1) ~ /[2367]/ || substr(m, 3, 1) ~ /[2367]/ }
+    BEGIN { ap = allowed; sub(/[ \t]*,.*/, "", ap) }
+    /^[ \t]*#/ { print; next }
+    tolower($1) == "$filecreatemode" && $2 ~ /^[0-7]+$/ && weakf($2) { print "$FileCreateMode 0640"; next }
+    tolower($1) == "$dircreatemode" && $2 ~ /^[0-7]+$/ && weakd($2) { print "$DirCreateMode 0755"; next }
+    tolower($1) == "$escapecontrolcharactersonreceive" && tolower($2) == "off" { print $1 " on"; next }
+    tolower($1) == "$allowedsender" && allowed != "" {
+      p = $2; sub(/,.*/, "", p)
+      if (toupper(p) == toupper(ap)) { if (!done) print "$AllowedSender " allowed; done = 1; next }
+    }
+    {
+      line = $0
+      if (match(line, /[fF]ile[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 16, RLENGTH - 17); if (weakf(m)) sub(/[fF]ile[cC]reate[mM]ode="[0-7]+"/, "fileCreateMode=\"0640\"", line) }
+      if (match(line, /[dD]ir[cC]reate[mM]ode="[0-7]+"/)) { m = substr(line, RSTART + 15, RLENGTH - 16); if (weakd(m)) sub(/[dD]ir[cC]reate[mM]ode="[0-7]+"/, "dirCreateMode=\"0755\"", line) }
+      print line
+    }' "$1"
+}
+
+# tinyproxy settings (tinyproxy.conf(5)). tinyproxy_stream FILE prints FILE with: Upstream lines commented out (requests
+# go straight to the sites) unless TINYPROXY_UPSTREAM_KEEP=yes; XTinyproxy off (no client address sent to sites);
+# DisableViaHeader Yes; User and Group tinyproxy; a LogLevel below Connect raised to Connect; ConnectPort only 443 and
+# 563 (no ConnectPort line lets CONNECT reach any port, mail servers included); with TINYPROXY_ALLOW (the README's
+# networks) the Allow lines become exactly those plus 127.0.0.1 and ::1, else an Allow for the whole internet is
+# commented out.
+# dconf_read_as USER HOME KEY: the user's own value of a dconf key, read without writing anything into that home.
+# The dconf client keeps a cache in $XDG_RUNTIME_DIR/dconf, or in ~/.cache/dconf when there is none; a temporary
+# runtime folder owned by the user takes that, so an audit leaves the home as it was.
+dconf_read_as() {
+  local u=$1 h=$2 k=$3 t v
+  t=$(mktemp -d) || return 1
+  chown "$u" "$t" 2>/dev/null; chmod 700 "$t"
+  v=$(timeout 10 setpriv --reuid="$(id -u "$u")" --regid="$(id -g "$u")" --init-groups env -i HOME="$h" \
+        XDG_RUNTIME_DIR="$t" XDG_CACHE_HOME="$t" dconf read "$k" 2>/dev/null)
+  rm -rf -- "$t"
+  printf '%s' "$v"
+}
+
+# ssh_config (system or a user's ~/.ssh/config), to stdout: LocalCommand lines (a program the client runs on every
+# connection) are commented out and PermitLocalCommand yes becomes no; ProxyCommand / KnownHostsCommand lines whose
+# program no package installed are commented out (a ProxyCommand to a packaged ssh/nc stays).
+ssh_client_stream() {
+  local l k p off=""
+  while IFS= read -r l || [[ -n $l ]]; do
+    k=$(sed -E 's/^[[:space:]]*([A-Za-z]+).*/\1/' <<<"$l"); k=${k,,}
+    if [[ $l =~ ^[[:space:]]*# ]]; then printf '%s\n' "$l"; continue; fi
+    # A "Match exec" block runs its command every time ssh starts, to test the criterion: one that runs a program from
+    # no package is commented out with its whole block (the next Host or Match line ends it), so the settings in it do
+    # not become global.
+    if [[ $k == host || $k == match ]]; then
+      off=""
+      if [[ $k == match && ${l,,} == *exec* ]]; then
+        p=$(grep -oiE 'exec[[:space:]=]+"?[^"[:space:]]+' <<<"$l" | sed -E 's/^[Ee][Xx][Ee][Cc][[:space:]=]+"?//' | head -1)
+        [[ $p == /* ]] || p=$(command -v "$p" 2>/dev/null)
+        if [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; }; then off="Match exec runs ${p} (from no package)"; fi
+      fi
+    fi
+    if [[ -n $off ]]; then printf '# disabled by cp scripts (%s): %s\n' "$off" "$l"; continue; fi
+    case $k in
+      localcommand) printf '# disabled by cp scripts (runs a program on every connection): %s\n' "$l"; continue ;;
+      permitlocalcommand)
+        if grep -qiE '(=|[[:space:]])[[:space:]]*yes[[:space:]]*$' <<<"$l"; then printf '%sPermitLocalCommand no\n' "$(sed -E 's/[^[:space:]].*//' <<<"$l")"; continue; fi ;;
+      proxycommand|knownhostscommand)
+        p=$(grep -oE '/[^[:space:]"'\'';|&]+' <<<"$l" | head -1)
+        if [[ -n $p && -e $p ]] && ! is_pkg_file "$p"; then printf '# disabled by cp scripts (program from no package): %s\n' "$l"; continue; fi ;;
+    esac
+    printf '%s\n' "$l"
+  done <"$1"
+}
+
+# An APT preferences file, to stdout: a stanza with a negative Pin-Priority (the packages it names never install or
+# update) is commented out whole, unless every package it names is in the list $2 (the README's own pins, APT_PIN_KEEP).
+apt_pref_stream() {
+  awk -v keep=" $2 " '
+    function flush(   i, neg, pk, n, a, all) {
+      if (!nl) return
+      neg = 0; pk = ""
+      for (i = 1; i <= nl; i++) {
+        if (L[i] ~ /^[ \t]*Pin-Priority:[ \t]*-[0-9]/) neg = 1
+        if (L[i] ~ /^[ \t]*Package:/) { pk = L[i]; sub(/^[ \t]*Package:[ \t]*/, "", pk) }
+      }
+      all = 0
+      if (neg && pk != "") { n = split(pk, a, /[ \t]+/); all = 1; for (i = 1; i <= n; i++) if (a[i] != "" && index(keep, " " a[i] " ") == 0) all = 0 }
+      for (i = 1; i <= nl; i++) print ((neg && !all && L[i] !~ /^[ \t]*#/) ? "# disabled by cp scripts (blocks updates): " L[i] : L[i])
+      nl = 0
+    }
+    /^[ \t]*$/ { flush(); print; next }
+    { L[++nl] = $0 }
+    END { flush() }' "$1"
+}
+
+# Radicale's config (INI), to stdout. $2 = the htpasswd file to use when [auth] has none ("" = never switch auth),
+# $3 = the rights type to use ("" leaves [rights]).
+#  [auth] type none/denyall -> htpasswd (with htpasswd_filename when missing); [rights] type none/authenticated -> $3;
+#  [storage] hook = <command> commented out; [logging] mask_passwords off -> True; [headers] Access-Control-Allow-*
+#  lines commented out (they let web pages on other sites read the calendars).
+radicale_stream() {
+  awk -v users="$2" -v rights="$3" '
+    function low(x) { return tolower(x) }
+    function sec_end() {
+      if (s == "auth" && users != "" && fix_auth && !seen_hf) print "htpasswd_filename = " users
+      if (s == "logging" && !seen_mp) print "mask_passwords = True"
+      fix_auth = 0; seen_hf = 0; seen_mp = 0
+    }
+    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; print; next }
+    /^[ \t]*[#;]/ || !/=/ { print; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); kl = low(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v) }
+    s == "auth" && kl == "type" && users != "" && low(v) ~ /^(none|denyall)$/ { print "type = htpasswd"; fix_auth = 1; next }
+    s == "auth" && kl == "htpasswd_filename" { seen_hf = 1 }
+    s == "rights" && kl == "type" && rights != "" && low(v) ~ /^(none|authenticated)$/ { print "type = " rights; next }
+    s == "storage" && kl == "hook" && v != "" { print "# disabled by cp scripts (runs a command after every change): " $0; next }
+    s == "logging" && kl == "mask_passwords" { seen_mp = 1; if (low(v) ~ /^(false|no|0|off)$/) { print "mask_passwords = True"; next } }
+    s == "headers" && kl ~ /^access-control-allow-/ { print "# disabled by cp scripts (other sites may read the calendars): " $0; next }
+    { print }
+    END { sec_end() }' "$1"
+}
+
+# lighttpd hardening, shared by Linux (/etc/lighttpd) and FreeBSD (/usr/local/etc/lighttpd); lighttpd's own docs.
+# lighttpd_conf_stream FILE -> the file with:
+#   server.tag naming a version -> "lighttpd" (no version for visitors);
+#   dir-listing.activate / server.dir-listing "enable" -> "disable" (LIGHTTPD_DIR_LISTING=yes leaves them);
+#   dir-listing.hide-dotfiles "disable" -> "enable"; server.follow-symlink "enable" -> "disable";
+#   commented out: an alias.url entry that maps a web address to / or a system folder (/etc /root /home /boot /proc
+#   /sys /dev /bin /sbin /lib, /usr/bin /usr/lib, /var itself and its log, lib, backups, mail and spool folders;
+#   /var/www, /srv and /usr/share/doc stay), a cgi.assign that runs an extension with a shell, and the
+#   status, config and statistics pages (LIGHTTPD_STATUS=yes keeps those).
+lighttpd_conf_stream() {
+  awk -v dirlist="${LIGHTTPD_DIR_LISTING:-no}" -v status="${LIGHTTPD_STATUS:-no}" '
+    function quiet(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ { print; next }
+    /^[ \t]*server\.tag[ \t]*:?=/ && /[0-9]/ { print "server.tag = \"lighttpd\""; next }
+    dirlist !~ /^[Yy]/ && /^[ \t]*(dir-listing\.activate|server\.dir-listing)[ \t]*:?=[ \t]*"enable"/ { sub(/"enable"/, "\"disable\""); print; next }
+    /^[ \t]*dir-listing\.hide-dotfiles[ \t]*:?=[ \t]*"disable"/ { sub(/"disable"/, "\"enable\""); print; next }
+    /^[ \t]*server\.follow-symlink[ \t]*:?=[ \t]*"enable"/ { sub(/"enable"/, "\"disable\""); print; next }
+    /^[ \t]*alias\.url[ \t]*\+?:?=/ && /=>[ \t]*"\/((etc|root|home|boot|proc|sys|dev|bin|sbin|lib(64)?|usr\/(s?bin|lib|local\/etc)|var\/(log|lib|backups|mail|spool|db|cron))(\/[^"]*)?|var\/?)?"/ { quiet($0); next }
+    /^[ \t]*cgi\.assign[ \t]*\+?:?=/ && /=>[ \t]*"(\/usr)?\/bin\/(ba|da|z|k|c|tc)?sh"/ { quiet($0); next }
+    status !~ /^[Yy]/ && /^[ \t]*status\.(status|config|statistics)-url[ \t]*:?=/ { quiet($0); next }
+    { print }' "$1"
+}
+# lighttpd_harden DIR MAIN RESTART-CMD ACTIVE-CMD: the edits above in MAIN and the *.conf files lighttpd reads from
+# DIR/conf-enabled (links followed: they point into conf-available) and DIR/conf.d; conf-available is left alone, lighttpd -tt -f MAIN must accept the result and lighttpd restart, or the
+# files are put back. LIGHTTPD_HARDEN=no reports only.
+lighttpd_harden() {
+  local dir=$1 main=$2 restart=$3 active=$4 f
+  local -a todo=()
+  [[ -f $main ]] || return 0
+  while IFS= read -r f; do
+    [[ -f $f ]] || continue
+    cmp -s <(lighttpd_conf_stream "$f") "$f" || todo+=("$f")
+  done < <({ echo "$main"; find -L "$dir/conf-enabled" "$dir/conf.d" -name '*.conf' -type f 2>/dev/null; } | awk '!s[$0]++')
+  if (( ${#todo[@]} == 0 )); then ok "lighttpd: no version shown, no folder listings, no links followed, no system folder, shell CGI or status page served"; return 0; fi
+  for f in "${todo[@]}"; do
+    diff "$f" <(lighttpd_conf_stream "$f") | sed -n 's/^> //p' | while IFS= read -r l; do report "lighttpd ${f##*/}: $l"; done
+  done
+  [[ ${LIGHTTPD_HARDEN:-yes} == [Nn][Oo] ]] && return 0
+  lt_apply() {
+    local bak f r; bak=$(mktemp -d) || return 1
+    for f in "${todo[@]}"; do r=$(readlink -f "$f"); cp -p "$r" "$bak/$(echo "$r" | tr / _)"; backup_file "$r"; lighttpd_conf_stream "$r" >"$bak/new" && cat "$bak/new" >"$r"; done
+    lt_back() { for f in "${todo[@]}"; do r=$(readlink -f "$f"); cat "$bak/$(echo "$r" | tr / _)" >"$r"; done; }
+    if ! lighttpd -tt -f "$main" >/dev/null 2>&1; then echo "lighttpd -tt rejects the edited settings; restoring"; lt_back; rm -rf "$bak"; return 1; fi
+    eval "$restart" >/dev/null 2>&1; sleep 1
+    if ! eval "$active" >/dev/null 2>&1; then echo "lighttpd did not start; restoring"; lt_back; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
+    rm -rf "$bak"
+  }
+  fix "lighttpd: ${#todo[@]} settings file(s) hardened (lighttpd -tt checked, restart, rollback on failure)" lt_apply
+}
+
+# OpenSMTPD hardening, shared by Linux (/etc/smtpd.conf) and FreeBSD (/usr/local/etc/mail/smtpd.conf), smtpd.conf(5).
+# smtpd_mda_actions FILE: the names of actions that hand mail to a program ("action X mda "/path ..."") that no
+# package installed.
+smtpd_mda_actions() {
+  local name prog
+  while read -r name prog; do
+    prog=${prog#|}
+    [[ $prog == /* ]] || continue
+    is_pkg_file "$prog" || echo "$name"
+  done < <(sed -nE 's/^[[:space:]]*action[[:space:]]+"?([^"[:space:]]+)"?[[:space:]].*\<mda[[:space:]]+"[[:space:]]*([^"[:space:]]+).*/\1 \2/p' "$1")
+}
+# smtpd_conf_stream FILE "ACTION ..." -> the file with these lines commented out:
+#   a match rule for mail from any sender to any domain ("match from any for any", also "from src 0.0.0.0/0" or ::/0):
+#   that is an open relay;
+#   the named actions (programs from no package) and every match rule that uses one of them.
+smtpd_conf_stream() {
+  awk -v bad=" $2 " '
+    function quiet(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ { print; next }
+    /^[ \t]*action[ \t]/ { n = $2; gsub(/"/, "", n); if (index(bad, " " n " ")) { quiet($0); next } }
+    /^[ \t]*match[ \t]/ {
+      l = $0; gsub(/"/, "", l)
+      if (match(l, /[ \t]action[ \t]+[^ \t]+/)) { a = substr(l, RSTART, RLENGTH); sub(/^[ \t]*action[ \t]+/, "", a); if (index(bad, " " a " ")) { quiet($0); next } }
+      # "auth" (not "!auth" or "! auth") means the sender logged in: authenticated submission, not an open relay.
+      la = l; gsub(/![ \t]*auth/, " notauth", la)
+      au = (la ~ /[ \t]auth([ \t]|$)/ || la ~ /[ \t]auth[ \t]+</)
+      if (!au && l ~ /[ \t]from[ \t]+(any|src[ \t]+(0\.0\.0\.0\/0|::\/0))([ \t]|$)/ && l ~ /[ \t]for[ \t]+any([ \t]|$)/) { quiet($0); next }
+    }
+    { print }' "$1"
+}
+# smtpd_harden FILE RESTART-CMD ACTIVE-CMD: the edits above (SMTPD_HARDEN=no reports only), checked with smtpd -n,
+# smtpd restarted, the file put back if either fails. smtpd.conf loses write access for group and others.
+smtpd_harden() {
+  local f=$1 restart=$2 active=$3 bad new
+  [[ -f $f ]] || return 0
+  bad=$(smtpd_mda_actions "$f" | tr '\n' ' ')
+  new=$(mktemp) || return 1
+  smtpd_conf_stream "$f" "$bad" >"$new"
+  if cmp -s "$new" "$f"; then ok "smtpd: no open relay and no mail handed to a program from no package"
+  else
+    diff "$f" "$new" | sed -n 's/^> # disabled by cp scripts: /  /p' | while IFS= read -r l; do report "smtpd.conf: $l"; done
+    if [[ ${SMTPD_HARDEN:-yes} != [Nn][Oo] ]]; then
+      sm_apply() {
+        local bak; bak=$(mktemp) || return 1; cp -p "$f" "$bak"; backup_file "$f"
+        cat "$new" >"$f"
+        if ! smtpd -n -f "$f" >/dev/null 2>&1; then echo "smtpd -n rejects the edited file; restoring"; cat "$bak" >"$f"; rm -f "$bak"; return 1; fi
+        eval "$restart" >/dev/null 2>&1; sleep 1
+        if ! eval "$active" >/dev/null 2>&1; then echo "smtpd did not start; restoring"; cat "$bak" >"$f"; eval "$restart" >/dev/null 2>&1; rm -f "$bak"; return 1; fi
+        rm -f "$bak"
+      }
+      fix "smtpd.conf: open relay and program deliveries commented out (smtpd -n checked, restart, rollback on failure)" sm_apply
+    fi
+  fi
+  rm -f "$new"
+  local m; m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null)
+  [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#022 )) && fix "chmod go-w $f (smtpd.conf was mode $m)" chmod go-w "$f"
+  return 0
+}
+
+# Dovecot hardening, shared by Linux (/etc/dovecot) and FreeBSD (/usr/local/etc/dovecot).
+# dovecot_harden DIR RESTART-CMD ACTIVE-CMD. With doveconf -h as the judge:
+#   no password over an unencrypted connection (disable_plaintext_auth = yes; 2.4: auth_allow_cleartext = no),
+#   ssl = required, no passwords in the logs (auth_verbose_passwords / auth_debug_passwords = no), no network trusted
+#   to skip those rules (login_trusted_networks empty), no anonymous mechanism, first_valid_uid at least 1000 (system
+#   accounts cannot read mail), and protocols as the README says (DOVECOT_PROTOCOLS, e.g. "imap"; "" leaves it).
+# A setting is changed where it is set (every file under DIR), else added to conf.d/99-cp-hardening.conf (or the
+# main file when there is no conf.d); doveconf must show the new values and the service must restart, or DIR is
+# restored. Also: !include / !include_try lines that read a hidden file or one outside DIR are commented out, and
+# the TLS private key (ssl_key = <file) is made root's, mode 600 (640 when its group is ssl-cert, which other services
+# read it through).
+dovecot_harden() {
+  local dir=$1 restart=$2 active=$3 dv_ver dv_plain dv_plain_want kv k want cur todo=() f inc
+  dv_ver=$(dovecot --version 2>/dev/null | cut -d. -f1-2)
+  dv_plain=disable_plaintext_auth; dv_plain_want=yes
+  [[ $dv_ver == 2.4* || $dv_ver == 3* ]] && { dv_plain=auth_allow_cleartext; dv_plain_want=no; }
+  local mech; mech=$(doveconf -h auth_mechanisms 2>/dev/null)
+  local mech_want; mech_want=$(tr ' ' '\n' <<<"$mech" | grep -viE '^(anonymous)?$' | paste -sd' ' -); [[ -n $mech_want ]] || mech_want=plain
+  local uid; uid=$(doveconf -h first_valid_uid 2>/dev/null)
+  local list=("$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no" "login_trusted_networks=")
+  [[ " ${mech,,} " == *" anonymous "* ]] && list+=("auth_mechanisms=$mech_want")
+  # Mail stored under a system account (mail_uid, or a static userdb's uid=, e.g. vmail) needs first_valid_uid at or
+  # below that UID: then it is raised only up to it, and left (with a report) when it is already there.
+  local mu low=1000 u; mu=$(doveconf -h mail_uid 2>/dev/null)
+  for u in $mu $(grep -rhE '^[^#]*(^|[[:space:]])uid=[A-Za-z0-9_.-]+' "$dir" 2>/dev/null | sed -E 's/#.*//' | grep -oE '(^|[[:space:]])uid=[A-Za-z0-9_.-]+' | sed -E 's/.*uid=//'); do
+    [[ $u =~ ^[0-9]+$ ]] || u=$(id -u "$u" 2>/dev/null); [[ $u =~ ^[0-9]+$ ]] && (( u > 0 && u < low )) && low=$u
+  done
+  if [[ $uid =~ ^[0-9]+$ ]] && (( uid < low )); then list+=("first_valid_uid=$low")
+  elif (( low < 1000 )) && [[ $uid =~ ^[0-9]+$ ]] && (( uid < 1000 )); then
+    report "dovecot first_valid_uid = $uid left: mail is stored under UID $low (mail_uid or userdb uid=), below 1000"
+  fi
+  [[ -n ${DOVECOT_PROTOCOLS:-} ]] && list+=("protocols=$DOVECOT_PROTOCOLS")
+  for kv in "${list[@]}"; do
+    k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+    case $k in
+      auth_verbose_passwords) [[ $cur == no || -z $cur ]] && continue ;;
+      ssl) [[ $cur == required ]] && continue ;;
+      *) [[ $cur == "$want" ]] && continue ;;
+    esac
+    report "dovecot $k = ${cur:-unset} (want ${want:-empty})"; todo+=("$kv")
+  done
+  # !include lines that read a file outside the config folder, or a hidden one, are not Dovecot's own layout.
+  local incs=()
+  while IFS= read -r f; do
+    while IFS= read -r inc; do
+      local tgt=${inc#*!include}; tgt=${tgt#_try}; tgt=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/' <<<"$tgt")
+      [[ $tgt == /* ]] || tgt=$(dirname "$f")/$tgt
+      case $tgt in "$dir"/*|/usr/share/dovecot/*|/usr/local/share/dovecot/*) [[ $(basename "$tgt") == .* || $tgt == */.*/* ]] || continue ;; esac
+      incs+=("$f"); report "dovecot: $f reads another settings file: ${inc#*:}"
+    done < <(grep -nE '^[[:space:]]*!include(_try)?[[:space:]]' "$f")
+  done < <(find "$dir" -type f \( -name '*.conf' -o -name '*.conf.ext' -o -name '*.ext' \) 2>/dev/null)
+  if (( ${#todo[@]} == 0 && ${#incs[@]} == 0 )); then ok "dovecot: TLS required, no plaintext or logged passwords, no trusted networks, no anonymous logins, no stray includes"
+  elif [[ ${DOVECOT_HARDEN:-yes} != [Nn][Oo] ]]; then
+    dv_apply() {
+      local bak kv k v f hit extra; bak=$(mktemp -d) || return 1
+      extra=$dir/conf.d/99-cp-hardening.conf; [[ -d $dir/conf.d ]] || extra=$dir/dovecot.conf
+      # The copy must be good before anything is changed, and before $dir is ever removed to put it back.
+      tar -C / -cf "$bak/dv.tar" "${dir#/}" 2>/dev/null && tar -tf "$bak/dv.tar" >/dev/null 2>&1 ||
+        { echo "could not make a readable backup of $dir; nothing changed"; rm -rf "$bak"; return 1; }
+      dv_back() { tar -tf "$bak/dv.tar" >/dev/null 2>&1 || { echo "the backup of $dir is unreadable; $dir left as it is"; return 1; }
+        rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; }
+      for f in "${incs[@]}"; do
+        backup_file "$f"
+        awk -v d="$dir" '/^[ \t]*!include(_try)?[ \t]/ { t = $0; sub(/^[ \t]*!include(_try)?[ \t]+/, "", t); gsub(/"/, "", t)
+               if (t !~ /^\//) { n = FILENAME; sub(/\/[^\/]*$/, "", n); t = n "/" t }
+               if ((index(t, d "/") != 1 && t !~ /^\/usr(\/local)?\/share\/dovecot\//) || t ~ /\/\.[^\/]+$/ || t ~ /\/\.[^\/]+\//) { print "# disabled by cp scripts (reads a stray settings file): " $0; next } }
+             { print }' "$f" >"$bak/inc" && cat "$bak/inc" >"$f"
+      done
+      for kv in "${todo[@]}"; do
+        k=${kv%%=*}; v=${kv#*=}; hit=0
+        while read -r f; do
+          backup_file "$f"
+          awk -v k="$k" -v v="$v" '$0 ~ "^[ \t]*" k "[ \t]*=" { i = $0; sub(/[^ \t].*$/, "", i); print i k " = " v; next } { print }' "$f" >"$bak/kv" && cat "$bak/kv" >"$f"
+          hit=1
+        done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" "$dir" 2>/dev/null)
+        (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
+      done
+      for kv in "${todo[@]}"; do
+        k=${kv%%=*}; v=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
+        [[ $cur == "$v" || ( $k == ssl && $cur == required ) ]] || { echo "doveconf shows $k = $cur, not $v; restoring"; dv_back; rm -rf "$bak"; return 1; }
+      done
+      doveconf -n >/dev/null 2>&1 || { echo "doveconf -n rejects the edited settings; restoring"; dv_back; rm -rf "$bak"; return 1; }
+      eval "$restart" >/dev/null 2>&1; sleep 1
+      if ! eval "$active" >/dev/null 2>&1; then echo "dovecot did not start; restoring"; dv_back; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
+      rm -rf "$bak"
+    }
+    fix "dovecot: ${todo[*]}${incs:+ and stray includes} (doveconf checked, restart, rollback on failure)" dv_apply
+  fi
+  local key; key=$(doveconf -h ssl_key 2>/dev/null); key=${key#<}
+  [[ -L $key ]] && key=$(readlink -f "$key" 2>/dev/null || realpath "$key" 2>/dev/null)
+  if [[ -f $key ]]; then
+    local m g; m=$(stat -c %a "$key" 2>/dev/null || stat -f %Lp "$key" 2>/dev/null); g=$(stat -c %G "$key" 2>/dev/null || stat -f %Sg "$key" 2>/dev/null)
+    # A key whose group is ssl-cert (Debian's snakeoil key and others it shares) stays readable by that group: other
+    # services (PostgreSQL, Exim, FreeRADIUS...) read it through ssl-cert. Only write for the group and all access
+    # for others go. Any other key becomes root's 600 (Dovecot reads it as root before it drops privileges).
+    if [[ $g == ssl-cert ]]; then
+      dv_key_mode() { chown root "$1" && chmod g-wx,o-rwx "$1"; }
+      [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#037 )) && fix "chmod g-wx,o-rwx $key, owner root (Dovecot's TLS private key was mode $m; group ssl-cert keeps read)" dv_key_mode "$key"
+    else
+      dv_key_mode() { chown root "$1" && chmod 600 "$1"; }
+      [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#077 )) && fix "chmod 600 $key, owner root (Dovecot's TLS private key was mode $m)" dv_key_mode "$key"
+    fi
+  fi
+  return 0
+}
+
+# minidlna.conf, to stdout: wide_links=yes -> no (it follows links out of the media folders); user=root (or a
+# numeric 0) -> minidlna; with MINIDLNA_MEDIA_DIRS set, a media_dir line for any other folder (a home, /) is
+# commented out. A media_dir may carry a type prefix ("V,/srv/films"): the folder after it is what counts.
+# Prosody (XMPP) settings, as a stream: FILE [main] -> the file with
+#  - allow_registration = false (no account can be made from a chat client)
+#  - c2s_require_encryption / s2s_require_encryption = true (no plain-text client or server links)
+#  - allow_unencrypted_plain_auth = false (passwords never cross an unencrypted link)
+# A line that sets one of these to the unsafe value is rewritten in place, inside a VirtualHost too. In the main file
+# (second argument "main") a setting that is missing everywhere is added in the global part, before the first
+# VirtualHost / Component line. PROSODY_REGISTRATION="yes" keeps registration when the README wants it.
+# Evidence for the player: show_text FILE [LINES] prints a short text file (or the start of a compressed or rotated
+# log) under the audit's list of changed files, so the answer can be read in recon.txt without opening the file.
+# Binary content, private keys, password databases and files over 64 KB (before decompressing) are skipped; lines
+# are cut at 220 characters. Prints nothing (status 1) when the file is not shown.
+# show_skip PATH: files the "what those files say" part of the audits leaves out because the round itself wrote them
+# (this toolkit, its logs, state and reports) or the desktop session keeps them (runtime and cache files).
+show_skip() {
+  case $1 in
+    "$CP_ROOT"/*|/root/cp-*|"${CP_STATE_DIR:-/root/cp-state}"/*|*/Desktop/Forensics-Report-*|*/cp-log-*.txt|*/cp-recon-*.txt) return 0 ;;
+    */.config/ibus/*|*/.local/state/*|*/.config/pulse/*|*/.cache/*|*/.local/share/recently-used.xbel|*/.xsession-errors*) return 0 ;;
+    /var/lib/PackageKit/*|/var/lib/plymouth/*|/var/lib/NetworkManager/timestamps|/var/lib/NetworkManager/seen-bssids|/var/lib/systemd/*) return 0 ;;
+    /var/lib/dhcp/*|/var/lib/upower/*|/var/lib/lightdm/*|/var/lib/AccountsService/*|/var/lib/fwupd/*|/var/cache/*|/etc/resolv.conf) return 0 ;;
+  esac
+  return 1
+}
+show_text() {
+  local f=$1 n=${2:-40} sz t dec=cat
+  [[ -f $f && -r $f ]] || return 1
+  case $f in /etc/shadow*|/etc/gshadow*|/etc/master.passwd|/etc/spwd.db|/etc/pwd.db|*/.ssh/id_*[!b]|*.key|*.pem|*.p12|*.pfx) return 1 ;; esac
+  sz=$(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f" 2>/dev/null) || return 1
+  (( sz > 0 && sz <= 65536 )) || return 1
+  case $f in
+    *.gz|*.Z) dec="gzip -dc" ;; *.bz2) dec="bzip2 -dc" ;; *.xz) dec="xz -dc" ;; *.zst) dec="zstd -dcq" ;;
+  esac
+  t=$(mktemp) || return 1
+  $dec -- "$f" 2>/dev/null | head -c 131072 >"$t"
+  if [[ ! -s $t ]] || ! LC_ALL=C grep -qI . "$t" || grep -q 'PRIVATE KEY-----' "$t"; then rm -f "$t"; return 1; fi
+  printf '      == %s\n' "$f"
+  head -n "$n" "$t" | cut -c1-220 | sed 's/^/      | /'
+  (( $(wc -l <"$t") > n )) && printf '      | ... (%s more lines)\n' "$(( $(wc -l <"$t") - n ))"
+  rm -f "$t"
+}
+prosody_stream() {
+  local f=$1 main=${2:-} reg=false
+  [[ ${PROSODY_REGISTRATION:-no} == [Yy][Ee][Ss] ]] && reg=true
+  awk -v main="$main" -v reg="$reg" '
+    function want(k) { return k == "allow_registration" ? reg : (k == "allow_unencrypted_plain_auth" ? "false" : "true") }
+    BEGIN { n = split("allow_registration c2s_require_encryption s2s_require_encryption allow_unencrypted_plain_auth", K, " ") }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i++) {
+        l = line[i]
+        if (l !~ /^[ \t]*--/) for (j = 1; j <= n; j++) {
+          k = K[j]
+          if (match(l, "^[ \t]*" k "[ \t]*=[ \t]*")) {
+            seen[k] = 1
+            v = substr(l, RLENGTH + 1); sub(/[ \t]*;?[ \t]*(--.*)?$/, "", v)
+            if (v != want(k)) { ind = l; sub(/[^ \t].*$/, "", ind); l = ind k " = " want(k) "; -- was " v " (cp scripts)" }
+          }
+        }
+        out[i] = l
+        if (first == 0 && l ~ /^[ \t]*(VirtualHost|Component)[ \t]/) first = i
+      }
+      if (main == "main") {
+        add = ""
+        for (j = 1; j <= n; j++) if (!(K[j] in seen)) add = add K[j] " = " want(K[j]) "; -- added by cp scripts\n"
+      }
+      for (i = 1; i <= NR; i++) {
+        if (i == first && add != "") { printf "%s", add; add = "" }
+        print out[i]
+      }
+      if (add != "") printf "%s", add
+    }' "$f"
+}
+# snapserver.conf (Snapcast), to stdout. $1 the file.
+#  - [tcp] (the JSON-RPC control port, 1705) answers only this machine: bind_to_address 127.0.0.1 (SNAPSERVER_CONTROL_ANY
+#    "yes" keeps it open when the README says other machines control it);
+#  - [http] doc_root "/" or any folder outside /usr/share/snapserver serves files other than the web player: the
+#    package's /usr/share/snapserver/snapweb;
+#  - [stream] a process:// source runs a program, and a tcp:// source in server mode takes sound from any machine that
+#    connects: those lines are commented out (pipe, file and the other sources stay).
+snapserver_conf_stream() {
+  awk -v ctlany="${SNAPSERVER_CONTROL_ANY:-no}" '
+    /^[ \t]*\[/ { sec = tolower($0); gsub(/[ \t\[\]]/, "", sec); print; next }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v) }
+    sec == "tcp" && k == "bind_to_address" && tolower(ctlany) != "yes" && v !~ /^(127\.0\.0\.1|::1|localhost)$/ { print "bind_to_address = 127.0.0.1"; next }
+    sec == "http" && k == "doc_root" && v !~ /^\/usr\/share\/snapserver(\/|$)/ { print "doc_root = /usr/share/snapserver/snapweb"; next }
+    sec == "stream" && (k == "source" || k == "stream") && (v ~ /^process:\/\// || (v ~ /^tcp:\/\// && v !~ /mode=client/)) {
+      print "# disabled by cp scripts (runs a program or takes sound from any machine): " $0; next }
+    { print }' "$1"
+}
+
+# Gitea's app.ini, to stdout. $1 the file. Through ini_set_stream: [security] INSTALL_LOCK true (the installation
+# page never comes back), DISABLE_GIT_HOOKS true (no server-side hooks written through the web), MIN_PASSWORD_LENGTH at
+# least PASS_MINLEN; [service] DISABLE_REGISTRATION true and REQUIRE_SIGNIN_VIEW true unless GITEA_REGISTRATION /
+# GITEA_PUBLIC_VIEW is "yes"; [migrations] ALLOW_LOCALNETWORKS false; [server] ENABLE_PPROF false; [webhook]
+# ALLOWED_HOST_LIST external when it lets webhooks reach this machine or the local networks (*, loopback, private).
+gitea_ini_stream() {
+  local f=$1 sets=() cur
+  sets+=("security|INSTALL_LOCK|true" "security|DISABLE_GIT_HOOKS|true")
+  cur=$(awk -F= '/^[ \t]*\[/ {s=$0} s ~ /\[security\]/ && $1 ~ /^[ \t]*MIN_PASSWORD_LENGTH[ \t]*$/ {v=$2} END {gsub(/[ \t]/,"",v); print v}' "$f")
+  [[ $cur =~ ^[0-9]+$ ]] && (( cur >= ${PASS_MINLEN:-12} )) || sets+=("security|MIN_PASSWORD_LENGTH|${PASS_MINLEN:-12}")
+  [[ ${GITEA_REGISTRATION:-no} == [Yy][Ee][Ss] ]] || sets+=("service|DISABLE_REGISTRATION|true")
+  [[ ${GITEA_PUBLIC_VIEW:-no} == [Yy][Ee][Ss] ]] || sets+=("service|REQUIRE_SIGNIN_VIEW|true")
+  sets+=("migrations|ALLOW_LOCALNETWORKS|false" "server|ENABLE_PPROF|false")
+  cur=$(awk -F= '/^[ \t]*\[/ {s=$0} s ~ /\[webhook\]/ && $1 ~ /^[ \t]*ALLOWED_HOST_LIST[ \t]*$/ {v=$2} END {gsub(/[ \t]/,"",v); print tolower(v)}' "$f")
+  [[ $cur =~ (^|,)(\*|all|loopback|private) ]] && sets+=("webhook|ALLOWED_HOST_LIST|external")
+  ini_set_stream "$f" "${sets[@]}"
+}
+
+# Firebird 3 firebird.conf, to stdout. $1 the file, $2 the folders DatabaseAccess may open (";"-separated). Active
+# weak values only (the stock file leaves these commented at safe defaults, firebird.conf's own notes): Legacy_Auth
+# dropped from AuthServer (plain-text-equivalent logins), WireCrypt Disabled -> Enabled, UdfAccess and
+# ExternalFileAccess Full -> None (no outside libraries or files), Redirection on -> false; DatabaseAccess (default
+# Full: any file on the disk can be opened as a database) -> "Restrict $2" when $2 is given.
+firebird_conf_stream() {
+  awk -v dirs="$2" '
+    function key(l) { sub(/[ \t]*=.*/, "", l); gsub(/^[ \t]+/, "", l); return l }
+    function val(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "AuthServer" && v ~ /Legacy_Auth/ { n = split(v, a, /[ \t]*,[ \t]*/); o = ""
+      for (i = 1; i <= n; i++) if (a[i] != "Legacy_Auth" && a[i] != "") o = o (o == "" ? "" : ", ") a[i]
+      print "AuthServer = " (o == "" ? "Srp" : o); next }
+    k == "WireCrypt" && tolower(v) == "disabled" { print "WireCrypt = Enabled"; next }
+    (k == "UdfAccess" || k == "ExternalFileAccess") && tolower(v) == "full" { print k " = None"; next }
+    k == "Redirection" && tolower(v) ~ /^(1|true|yes|on)$/ { print "Redirection = false"; next }
+    k == "DatabaseAccess" { if (dirs != "" && v !~ /^(None|Restrict)/) { print "DatabaseAccess = Restrict " dirs; da = 1; next } da = 1 }
+    { print }
+    END { if (!da && dirs != "") print "DatabaseAccess = Restrict " dirs }' "$1"
+}
+# Firebird databases.conf, to stdout: RemoteAccess = false in the security.db block (its users and password hashes are
+# then not readable over the network; the stock setting).
+firebird_dbconf_stream() {
+  awk '/^[ \t]*security\.db[ \t]*=/ { s = 1 } s && /^[ \t]*}/ { s = 0 }
+       s && /^[ \t]*RemoteAccess[ \t]*=/ && tolower($0) !~ /=[ \t]*(false|0|no)[ \t]*$/ { sub(/=.*/, "= false") } { print }' "$1"
+}
+# The folders Firebird's databases live in: the data folder, every aliased path in databases.conf (no $(...) ones), and
+# folders holding *.fdb files under /srv, /opt and /var/lib/firebird. FIREBIRD_DB_DIRS (";"-separated) replaces them.
+firebird_db_dirs() {
+  [[ -n ${FIREBIRD_DB_DIRS:-} ]] && { echo "$FIREBIRD_DB_DIRS"; return; }
+  { [[ -d /var/lib/firebird/3.0/data ]] && echo /var/lib/firebird/3.0/data
+    [[ -f $1 ]] && awk -F= '/^[ \t]*#/ || !/=/ {next} {v=$2; gsub(/^[ \t]+|[ \t]+$/,"",v); if (v ~ /^\// && v !~ /\$\(/) print v}' "$1" | xargs -r -n1 dirname
+    find /srv /opt /var/lib/firebird -maxdepth 5 -name '*.fdb' -type f 2>/dev/null | xargs -r -n1 dirname
+  } | awk 'NF && !seen[$0]++' | paste -sd';'
+}
+
+# InfluxDB 1.x influxd.conf (TOML), to stdout. $1 the file. Through ini_set_stream: [http] auth-enabled true (unless
+# INFLUXDB_AUTH is "no"), pprof-enabled false (the Go profiler answers anyone on the HTTP port), flux-enabled false (a
+# second query language with its own attack surface), log-enabled true (every request in the access log);
+# [subscriber] insecure-skip-verify false (subscriptions check the certificate of the servers they send to). Values that
+# are already right are left as they are.
+# bacula_fd_stream FILE: bacula-fd.conf with every Director block whose Name is not in BACULA_DIRECTORS commented out
+# (an extra director may run backups and restores of every file), and Monitor = yes set in the blocks of the names in
+# BACULA_MONITORS (a monitor may only read the status). BACULA_DIRECTORS empty: no block is commented out.
+# nrpe_cfg_stream FILE [MAIN]: an NRPE config (nrpe.cfg or a drop-in) with dont_blame_nrpe, allow_bash_command_substitution
+# and allow_weak_random_seed set to 0, ssl_version below TLS 1.2 raised to TLSv1.2+, allowed_hosts entries that match any
+# address (0.0.0.0/0, ::/0, 0.0.0.0, a bare *) dropped and, when NRPE_ALLOWED_HOSTS is set, every entry not in it or
+# loopback dropped. A command[...] that passes the caller's $ARGn$ on is commented out unless NRPE_ARGS=yes. MAIN=1 adds
+# ssl_version=TLSv1.2+ when the file does not set it.
+# mpd_conf_stream FILE: mpd.conf with follow_outside_symlinks and zeroconf_enabled "no", max_connections at most
+# MPD_MAX_CONNECTIONS (default 100, MPD's own), user "mpd" instead of root when the account exists, and, when a password
+# line gives clients their rights, default_permissions "read" for clients without the password (MPD_DEFAULT_PERMISSIONS).
+# Only top-level lines are changed (not those inside audio_output { } blocks); missing ones are added at the end.
+mpd_conf_stream() {
+  local mu=""; id mpd >/dev/null 2>&1 && mu=mpd
+  awk -v mu="$mu" -v maxc="${MPD_MAX_CONNECTIONS:-100}" -v perm="${MPD_DEFAULT_PERMISSIONS:-read}" '
+    function key(l) { sub(/^[ \t]+/, "", l); sub(/[ \t].*/, "", l); return l }
+    function val(l) { if (match(l, /"[^"]*"/)) return substr(l, RSTART + 1, RLENGTH - 2); return "" }
+    { lines[++n] = $0 }
+    /\{[ \t]*$/ { depth++ } /^[ \t]*\}/ { depth-- }
+    depth == 0 && $0 !~ /^[ \t]*#/ && key($0) == "password" { haspw = 1 }
+    END {
+      depth = 0
+      for (i = 1; i <= n; i++) {
+        l = lines[i]
+        if (l ~ /\{[ \t]*$/) { depth++; print l; continue }
+        if (l ~ /^[ \t]*\}/) { depth--; print l; continue }
+        if (depth > 0 || l ~ /^[ \t]*#/) { print l; continue }
+        k = key(l); v = val(l)
+        if (k == "follow_outside_symlinks" || k == "zeroconf_enabled") { seen[k] = 1; if (v != "no") l = k " \"no\"" }
+        else if (k == "max_connections") { seen[k] = 1; if (v !~ /^[0-9]+$/ || v + 0 > maxc + 0) l = k " \"" maxc "\"" }
+        else if (k == "user") { seen[k] = 1; if (mu != "" && v == "root") l = "user \"" mu "\"" }
+        else if (k == "default_permissions" && haspw) { seen[k] = 1; if (v != perm) l = k " \"" perm "\"" }
+        print l
+      }
+      if (!seen["follow_outside_symlinks"]) print "follow_outside_symlinks \"no\""
+      if (!seen["zeroconf_enabled"]) print "zeroconf_enabled \"no\""
+      if (haspw && !seen["default_permissions"]) print "default_permissions \"" perm "\""
+    }' "$1"
+}
+
+nrpe_cfg_stream() {
+  awk -v main="${2:-0}" -v keep=" ${NRPE_ALLOWED_HOSTS[*]} " -v args="${NRPE_ARGS:-no}" '
+    function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t]*=.*/, "", l); return l }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { key = k($0) }
+    key == "dont_blame_nrpe" || key == "allow_bash_command_substitution" || key == "allow_weak_random_seed" {
+      if ($0 !~ /=[ \t]*0[ \t]*$/) $0 = key "=0"; print; next }
+    key == "ssl_version" { seen = 1; v = $0; sub(/^[^=]*=[ \t]*/, "", v)
+      if (v !~ /^TLSv1\.[23]\+?$/) $0 = "ssl_version=TLSv1.2+"; print; next }
+    key == "allowed_hosts" { v = $0; sub(/^[^=]*=[ \t]*/, "", v); n = split(v, h, /[ \t]*,[ \t]*/); out = ""
+      for (i = 1; i <= n; i++) {
+        if (h[i] == "" || h[i] ~ /^(0\.0\.0\.0(\/0)?|::\/0|\*)$/) continue
+        if (keep != "  " && index(keep, " " h[i] " ") == 0 && h[i] !~ /^(127\.0\.0\.1|::1|localhost)$/) continue
+        out = out (out == "" ? "" : ",") h[i] }
+      print "allowed_hosts=" out; next }
+    key ~ /^command\[/ && args != "yes" && $0 ~ /\$ARG[0-9]+\$/ { print "# disabled by cp scripts: " $0; next }
+    { print }
+    END { if (main == 1 && !seen) print "ssl_version=TLSv1.2+" }' "$1"
+}
+
+bacula_fd_stream() {
+  awk -v keep=" ${BACULA_DIRECTORS[*]} " -v mons=" ${BACULA_MONITORS[*]} " '
+    function flush(   i, drop, ismon, hasmon) {
+      drop = (keep != "  " && index(keep, " " name " ") == 0)
+      ismon = (mons != "  " && index(mons, " " name " ") > 0)
+      for (i = 1; i <= n; i++) {
+        l = buf[i]
+        if (drop) { print "# disabled by cp scripts: " l; continue }
+        if (ismon && tolower(l) ~ /^[ \t]*monitor[ \t]*=/) { if (tolower(l) !~ /=[ \t]*yes[ \t]*$/) l = "  Monitor = yes"; hasmon = 1 }
+        if (ismon && i == n && !hasmon) print "  Monitor = yes"
+        print l
+      }
+      n = 0; name = ""; inb = 0
+    }
+    !inb && tolower($0) ~ /^[ \t]*director[ \t]*\{/ { inb = 1; n = 0 }
+    inb {
+      buf[++n] = $0
+      if (tolower($0) ~ /^[ \t]*name[ \t]*=/) { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[" \t]/, "", v); name = v }
+      if ($0 ~ /^[ \t]*\}/) flush()
+      next
+    }
+    { print }
+    END { if (inb) flush() }' "$1"
+}
+
+influx_conf_stream() {
+  local f=$1 sets=() kv
+  for kv in "http|pprof-enabled|false" "http|flux-enabled|false" "http|log-enabled|true" "subscriber|insecure-skip-verify|false"; do sets+=("$kv"); done
+  [[ ${INFLUXDB_AUTH:-yes} == [Nn][Oo] ]] || sets=("http|auth-enabled|true" "${sets[@]}")
+  # Only sections the file has, and keys with another value there, are changed; [http] is added when missing.
+  local want=() s k v cur
+  for kv in "${sets[@]}"; do
+    IFS='|' read -r s k v <<<"$kv"
+    cur=$(awk -v s="$s" -v k="$k" '/^[ \t]*\[/ {c=$0; gsub(/^[ \t]*\[+|\]+[ \t]*$/,"",c)} c==s {kk=$0; sub(/[ \t]*=.*/,"",kk); gsub(/^[ \t]+/,"",kk); if (kk==k && $0 !~ /^[ \t]*#/) {vv=$0; sub(/^[^=]*=[ \t]*/,"",vv); sub(/[ \t]*#.*$/,"",vv); print vv}}' "$f" | tail -1)
+    [[ ${cur,,} == "$v" ]] || want+=("$kv")
+  done
+  if (( ${#want[@]} )); then ini_set_stream "$f" "${want[@]}"; else cat "$f"; fi
+}
+
+# A Gitea custom template line that loads a script, style or frame from another server (every page would run it), to
+# stdout with such lines removed. $1 the template.
+gitea_template_stream() { grep -viE '<(script|link|iframe)[^>]*(src|href)=["'"'"']?(https?:)?//' "$1"; }
+
+# thttpd.conf, to stdout. $1 the file, $2 the web folder to serve when dir= is / (the whole disk).
+#  - dir=/ becomes dir=$2; nochroot becomes chroot (thttpd locks itself inside its folder);
+#  - cgipat keeps only patterns under /cgi-bin/ (a pattern like **.sh runs any script anywhere as a program); none
+#    left becomes /cgi-bin/*;
+#  - logfile=/dev/null (no record of any request) becomes THTTPD_LOG (default /var/log/thttpd.log);
+#  - user=root becomes www.
+thttpd_stream() {
+  awk -v web="$2" -v logf="${THTTPD_LOG:-/var/log/thttpd.log}" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    /^[ \t]*(#|$)/ { print; next }
+    { l = trim($0); k = l; sub(/=.*/, "", k); v = (l ~ /=/) ? l : ""; sub(/^[^=]*=/, "", v); v = trim(v) }
+    k == "dir" && v ~ /^\/+$/ && web != "" { print "dir=" web; next }
+    l == "nochroot" { print "chroot"; next }
+    k == "cgipat" { n = split(v, pa, /\|/); out = ""
+      for (i = 1; i <= n; i++) if (pa[i] ~ /^\/cgi-bin\//) out = out (out == "" ? "" : "|") pa[i]
+      if (out == "") out = "/cgi-bin/*"
+      if (out != v) { print "cgipat=" out; next } }
+    k == "logfile" && v ~ /^\/dev\/null$/ { print "logfile=" logf; next }
+    k == "user" && v == "root" { print "user=www"; next }
+    { print }' "$1"
+}
+
+# Netatalk's afp.conf, to stdout. $1 the file.
+#  - "uam list" loses uams_guest.so (anyone in as guest) and uams_clrtxt.so (passwords in plain text); uams_dhx2.so
+#    is left (or put in, if nothing else is left);
+#  - "save password = yes" becomes no (Macs keep the password in their keychain), "follow symlinks = yes" becomes no
+#    (a link out of the shared folder is followed);
+#  - "admin group" is commented out unless its value is NETATALK_ADMIN_GROUP (members act as root on every volume);
+#  - "hosts allow" with 0.0.0.0/0 (any address) becomes NETATALK_HOSTS_ALLOW, or is commented out when that is empty;
+#    with NETATALK_HOSTS_ALLOW set and no "hosts allow" in [Global], one is added there;
+#  - a volume section whose "path" is / (the whole disk) is commented out from its header to the next section.
+afp_conf_stream() {
+  awk -v hosts="${NETATALK_HOSTS_ALLOW:-}" -v admin="${NETATALK_ADMIN_GROUP:-}" '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function key(l,  k) { k = l; sub(/=.*/, "", k); return tolower(trim(k)) }
+    function val(l,  v) { v = l; sub(/^[^=]*=/, "", v); return trim(v) }
+    FNR == NR { if ($0 ~ /^[ \t]*\[/) { sec = tolower(trim($0)) }
+                else if ($0 !~ /^[ \t]*[#;]/ && $0 ~ /=/) { if (key($0) == "path" && val($0) ~ /^\/+$/ && sec != "[global]") root[sec] = 1
+                  if (sec == "[global]" && key($0) == "hosts allow") hh = 1 }
+                next }
+    function flush_hosts() { if (inglobal && hosts != "" && !hh && !added) { print "hosts allow = " hosts; added = 1 } }
+    /^[ \t]*\[/ { flush_hosts(); sec = tolower(trim($0)); inglobal = (sec == "[global]"); off = (sec in root)
+                   if (off) { print "# disabled by cp scripts (a volume that shares the whole disk): " $0; next } print; next }
+    off { print ($0 ~ /^[ \t]*$/ ? $0 : "# disabled by cp scripts (a volume that shares the whole disk): " $0); next }
+    /^[ \t]*[#;]/ || !/=/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "uam list" { n = split(v, u, /[ \t,]+/); out = ""
+      for (i = 1; i <= n; i++) if (u[i] != "" && u[i] !~ /^uams_(guest|clrtxt)(\.so)?$/) out = out (out == "" ? "" : " ") u[i]
+      if (out == "") out = "uams_dhx2.so"
+      if (out != v) { print "uam list = " out; next } }
+    k == "save password" && tolower(v) ~ /^(yes|true|1)$/ { print "save password = no"; next }
+    k == "follow symlinks" && tolower(v) ~ /^(yes|true|1)$/ { print "follow symlinks = no"; next }
+    k == "admin group" && v != admin { print "# disabled by cp scripts (its members act as root on every volume): " $0; next }
+    k == "hosts allow" && v ~ /(^|[ ,])0\.0\.0\.0\/0([ ,]|$)/ {
+      if (hosts != "") print "hosts allow = " hosts; else print "# disabled by cp scripts (every address allowed): " $0; next }
+    { print }
+    END { flush_hosts() }' "$1" "$1"
+}
+
+# A PowerDNS Recursor settings file (recursor.conf or a file in its include-dir), to stdout. $1 the file.
+#  - allow-from with 0.0.0.0/0 or ::/0 (answers the whole internet) becomes PDNS_ALLOW_FROM (default the Recursor's own
+#    private-network list);
+#  - dnssec=off becomes process; quiet=no becomes yes (no log of every name looked up); a version-string with a number
+#    becomes "anonymous";
+#  - webserver=yes becomes no unless PDNS_WEBSERVER="yes"; webserver-address not on this machine becomes 127.0.0.1,
+#    webserver-allow-from with 0.0.0.0/0 or ::/0 becomes "127.0.0.1, ::1";
+#  - a forward-zones / forward-zones-recurse entry that sends a zone to a public address (a name server not on the
+#    local networks) is dropped unless its zone is in PDNS_FORWARD_KEEP; entries to private addresses stay.
+pdns_recursor_stream() {
+  awk -v allow="${PDNS_ALLOW_FROM:-127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 192.168.0.0/16, 172.16.0.0/12, ::1/128, fc00::/7, fe80::/10}" \
+      -v web="${PDNS_WEBSERVER:-no}" -v keep=" ${PDNS_FORWARD_KEEP[*]} " '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function private(t) { t = trim(t); sub(/^\[/, "", t); sub(/\](:[0-9]+)?$/, "", t); if (t !~ /:.*:/) sub(/:[0-9]+$/, "", t)
+      return t ~ /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)/ || t ~ /^(::1$|[fF][cdCD]|[fF][eE]80:)/ || t == "localhost" }
+    /^[ \t]*(#|$)/ { print; next }
+    { k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k); v = $0; sub(/^[^=]*=/, "", v); v = trim(v); kk = k; sub(/^\+/, "", kk) }
+    kk == "allow-from" && v ~ /(^|[ ,])(0\.0\.0\.0\/0|::\/0)([ ,]|$)/ { print "# changed by cp scripts (answered every address): " $0; print "allow-from=" allow; next }
+    kk == "dnssec" && v == "off" { print "# changed by cp scripts (DNSSEC was not checked): " $0; print "dnssec=process"; next }
+    kk == "quiet" && v ~ /^(no|off|false)$/ { print "quiet=yes"; next }
+    kk == "version-string" && v ~ /[0-9]/ { print "# changed by cp scripts (told everyone the version): " $0; print "version-string=anonymous"; next }
+    kk == "webserver" && v ~ /^(yes|on|true)$/ && tolower(web) != "yes" { print "webserver=no"; next }
+    kk == "webserver-address" && v !~ /^(127\.0\.0\.1|::1|localhost)$/ { print "webserver-address=127.0.0.1"; next }
+    kk == "webserver-allow-from" && v ~ /(^|[ ,])(0\.0\.0\.0\/0|::\/0)([ ,]|$)/ { print "webserver-allow-from=127.0.0.1, ::1"; next }
+    kk ~ /^forward-zones(-recurse)?$/ {
+      n = split(v, e, /,/); out = ""; drop = 0
+      for (i = 1; i <= n; i++) { z = trim(e[i]); if (z == "") continue; zone = z; sub(/=.*/, "", zone); zone = trim(zone); sub(/\.$/, "", zone)
+        t = z; sub(/^[^=]*=/, "", t); m = split(t, ts, /;/); pub = 0
+        for (j = 1; j <= m; j++) if (trim(ts[j]) != "" && !private(ts[j])) pub = 1
+        if (pub && index(keep, " " zone " ") == 0) drop = 1; else out = out (out == "" ? "" : ", ") z }
+      if (!drop) { print; next }
+      print "# disabled by cp scripts (a zone sent to a name server outside the local networks): " $0
+      if (out != "") print k "=" out
+      next }
+    { print }' "$1"
+}
+
+# torrc, to stdout. $1 the file. Tor's own defaults are the safe ones, so a line that turns one off goes:
+#  - SafeLogging 0, ConnectionPadding 0 / ReducedConnectionPadding 1, DisableDebuggerAttachment 0 are commented out;
+#    SafeSocks 1 is set (refuses SOCKS requests that leak which names are looked up; TOR_SAFESOCKS="no" leaves it);
+#  - HTTPTunnelPort lines (a web proxy for any program) are commented out unless TOR_HTTP_TUNNEL="yes";
+#  - ControlPort / ControlSocket with no HashedControlPassword and no CookieAuthentication 1 are commented out (anyone
+#    who reaches it controls Tor), and so is one that listens on anything but this machine;
+#  - Bridge lines and UseBridges 1 are commented out unless TOR_BRIDGES="yes" (a bridge chosen by someone else sees
+#    every connection);
+#  - "SocksPolicy accept *" is commented out; with TOR_SOCKS_ALLOW ("10.58.0.0/16 ...") those networks are accepted and
+#    everything else rejected ("SocksPolicy reject *") when the SocksPort listens on more than this machine.
+torrc_stream() {
+  awk -v allow="${TOR_SOCKS_ALLOW[*]}" -v tunnel="${TOR_HTTP_TUNNEL:-no}" -v bridges="${TOR_BRIDGES:-no}" -v safesocks="${TOR_SAFESOCKS:-yes}" '
+    function key(l,  k) { k = l; sub(/^[ \t]+/, "", k); sub(/[ \t].*/, "", k); return tolower(k) }
+    function val(l,  v) { v = l; sub(/^[ \t]*[^ \t]+[ \t]*/, "", v); sub(/[ \t]*#.*/, "", v); return v }
+    FNR == NR { if ($0 !~ /^[ \t]*#/) { k = key($0); v = val($0)
+                  if (k == "hashedcontrolpassword" || (k == "cookieauthentication" && v == "1")) auth = 1
+                  if (k == "socksport" && v !~ /^(0|auto)([ \t]|$)/ && v !~ /^(127\.|localhost|\[::1\]|unix:)/ && v !~ /^[0-9]+([ \t]|$)/) wide = 1
+                  if (k == "sockspolicy" && v ~ /reject[ \t]+\*/) hasreject = 1
+                  if (k == "safesocks") hassafe = 1 }
+                next }
+    /^[ \t]*#/ || /^[ \t]*$/ { print; next }
+    { k = key($0); v = val($0) }
+    k == "safelogging" && v == "0" { print "# disabled by cp scripts (Tor keeps addresses out of its logs by default): " $0; next }
+    k == "connectionpadding" && v == "0" { print "# disabled by cp scripts (padding against traffic analysis is on by default): " $0; next }
+    k == "reducedconnectionpadding" && v == "1" { print "# disabled by cp scripts (full padding): " $0; next }
+    k == "disabledebuggerattachment" && v == "0" { print "# disabled by cp scripts (no debugger may attach to Tor): " $0; next }
+    k == "safesocks" && v == "0" && tolower(safesocks) != "no" { print "SafeSocks 1"; next }
+    k == "httptunnelport" && tolower(tunnel) != "yes" && v != "0" { print "# disabled by cp scripts (HTTP tunnel port: a web proxy for any program): " $0; next }
+    (k == "controlport" || k == "controlsocket") && v != "0" && (!auth || (k == "controlport" && v !~ /^(127\.|localhost|\[::1\]|unix:)/ && v !~ /^[0-9]+$/ && v !~ /^auto$/)) {
+      print "# disabled by cp scripts (a control port with no password, or open to other machines): " $0; next }
+    (k == "bridge" || (k == "usebridges" && v == "1")) && tolower(bridges) != "yes" { print "# disabled by cp scripts (a bridge the README did not choose): " $0; next }
+    k == "sockspolicy" && v ~ /^accept[ \t]+\*([ \t]|$)/ { print "# disabled by cp scripts (every address may use the SOCKS port): " $0; next }
+    { print }
+    END { if (tolower(safesocks) != "no" && !hassafe) print "SafeSocks 1"
+          if (wide && !hasreject && allow != "") { n = split(allow, a, /[ \t]+/); for (i = 1; i <= n; i++) if (a[i] != "") print "SocksPolicy accept " a[i]; print "SocksPolicy reject *" } }' "$1" "$1"
+}
+
+# saned.conf (the SANE network scanner daemon's access list), to stdout. $1 the file. A "+" line lets every host scan,
+# and 0.0.0.0/0 or ::/0 is every address: those lines are commented out; the README's networks and data_portrange stay.
+saned_conf_stream() {
+  awk '/^[ \t]*#/ { print; next }
+    { v = $0; gsub(/^[ \t]+|[ \t]+$/, "", v) }
+    v == "+" || v ~ /^(0\.0\.0\.0\/0|::\/0|\[::\]\/0)$/ { print "# disabled by cp scripts (every host may scan): " $0; next }
+    { print }' "$1"
+}
+
+# net.conf of the SANE "net" backend, to stdout. $1 the file. Each host line makes every scan program on this machine
+# look for scanners on that host, so a host the README does not name (SANE_NET_KEEP) is commented out; the machine
+# itself and the connect_timeout setting stay.
+sane_net_stream() {
+  awk -v keep=" ${SANE_NET_KEEP[*]} localhost 127.0.0.1 ::1 [::1] " '/^[ \t]*#/ || /^[ \t]*$/ { print; next }
+    { v = $0; gsub(/^[ \t]+|[ \t]+$/, "", v) }
+    v ~ /^connect_timeout[ \t]*=/ { print; next }
+    index(keep, " " v " ") == 0 { print "# disabled by cp scripts (a scanner host the README does not name): " $0; next }
+    { print }' "$1"
+}
+
+minidlna_stream() {
+  awk -v keep=" ${MINIDLNA_MEDIA_DIRS[*]} " '
+    function norm(p) { sub(/\/+$/, "", p); return p == "" ? "/" : p }
+    /^[ \t]*#/ { print; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v) }
+    k == "wide_links" && tolower(v) ~ /^(yes|true|1|on)$/ { print "wide_links=no"; next }
+    k == "user" && (v == "root" || v ~ /^0(:|$)/) { print "user=minidlna"; next }
+    k == "media_dir" && keep != "  " {
+      d = v; if (d ~ /^[AVPavp]+,/) sub(/^[^,]*,/, "", d)
+      if (index(keep, " " norm(d) " ") == 0) { print "# disabled by cp scripts (not a media folder the README names): " $0; next } }
+    { print }' "$1"
+}
+
+# netdata (/etc/netdata/netdata.conf), to stdout. $1 the file.
+#  - [global]/[web] "run as user" root becomes netdata (the package's own account);
+#  - [web] "allow connections from" and "allow dashboard from": a bare "*" (every address) becomes NETDATA_ALLOW
+#    (default: this machine and the private ranges); "allow management from" and "allow netdata.conf from" become
+#    "localhost" (netdata's own default for management);
+#  - [directories] "plugins": only the package's plugins.d and /etc/netdata/custom-plugins.d stay, so a hidden or other
+#    folder is no longer searched for plugins.
+# "default port", "bind to" and everything else stay.
+netdata_conf_stream() {
+  awk -v allow="${NETDATA_ALLOW:-localhost 10.* 192.168.* 172.16.* 172.17.* 172.18.* 172.19.* 172.2* 172.30.* 172.31.*}" '
+    function key(l,   k) { k = l; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); return tolower(k) }
+    function val(l,   v) { v = l; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); return v }
+    function ind(l,   i) { i = l; sub(/[^ \t].*/, "", i); return i }
+    /^[ \t]*\[/ { sec = tolower($0); gsub(/[ \t\[\]]/, "", sec); print; next }
+    /^[ \t]*#/ || !/=/ { print; next }
+    {
+      k = key($0); v = val($0)
+      if (k == "run as user" && v == "root") { print ind($0) "run as user = netdata"; next }
+      if (sec == "web" && (k == "allow connections from" || k == "allow dashboard from") && (" " v " ") ~ / \* /) {
+        print ind($0) k " = " allow; next }
+      if (sec == "web" && (k == "allow management from" || k == "allow netdata.conf from") && v != "localhost") {
+        print ind($0) k " = localhost"; next }
+      if (sec == "directories" && k == "plugins") {
+        n = split(v, a, /[ \t]+/); out = ""
+        for (i = 1; i <= n; i++) { d = a[i]; gsub(/"/, "", d)
+          if (d == "/usr/lib/netdata/plugins.d" || d == "/usr/libexec/netdata/plugins.d" || d == "/etc/netdata/custom-plugins.d")
+            out = out (out == "" ? "" : " ") "\"" d "\"" }
+        if (out == "") out = "\"/usr/lib/netdata/plugins.d\""
+        print ind($0) "plugins = " out; next }
+      print
+    }' "$1"
+}
+# netdata stream.conf, to stdout: an API key section ([UUID]) with "enabled = yes" accepts metrics streamed from any
+# machine that knows the key; it becomes "enabled = no" unless the key is in NETDATA_STREAM_KEYS. The [stream] section
+# (sending to a parent) stays.
+netdata_stream_stream() {
+  awk -v keep=" ${NETDATA_STREAM_KEYS[*]} " '
+    /^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); uuid = (length(s) == 36 && s ~ /^[0-9a-fA-F-]+$/ && substr(s, 9, 1) == "-" && substr(s, 24, 1) == "-") && index(keep, " " s " ") == 0; print; next }  # no {n} counts: mawk lacks them
+    uuid && /^[ \t]*enabled[ \t]*=/ && tolower($0) ~ /=[ \t]*yes/ { i = $0; sub(/[^ \t].*/, "", i); print i "enabled = no"; next }
+    { print }' "$1"
+}
+
+# netdata health_alarm_notify.conf, to stdout: a custom_sender function that runs a program from no package passes
+# every alert to it; the function line is commented out and SEND_CUSTOM goes to "NO".
+netdata_notify_stream() {
+  local l p bad=""
+  p=$(grep -E '^[[:space:]]*custom_sender[[:space:]]*\(\)' "$1" | grep -oE '/[^[:space:]"'\'';|&}]+' | head -1)
+  [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; } && bad=$p
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ -n $bad && $l =~ ^[[:space:]]*custom_sender[[:space:]]*\(\) ]]; then
+      printf '# disabled by cp scripts (passes every alert to a program from no package): %s\n' "$l"; continue; fi
+    if [[ -n $bad && $l =~ ^[[:space:]]*SEND_CUSTOM=[\"\']?YES ]]; then printf 'SEND_CUSTOM="NO"\n'; continue; fi
+    printf '%s\n' "$l"
+  done <"$1"
+}
+# nsd (nsd.conf and nsd.conf.d/*.conf), to stdout. $1 the file.
+#  - server: "username: root" (nsd keeps root after it starts) becomes the package's account nsd;
+#  - hide-version, hide-identity and refuse-any set to "no" become "yes";
+#  - provide-xfr (the whole zone to anyone who asks) and allow-notify (zone changes from anyone) for every address
+#    (0.0.0.0/0, ::0/0, ::/0) with NOKEY are commented out; lines for one address or with a key stay.
+nsd_conf_stream() {
+  awk '
+    /^[ \t]*#/ { print; next }
+    { l = $0; k = l; sub(/:.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); v = l; sub(/^[^:]*:[ \t]*/, "", v); gsub(/[ \t"]+$|^"/, "", v)
+      ind = l; sub(/[^ \t].*/, "", ind) }
+    k == "username" && v == "root" { print ind "username: nsd"; next }
+    (k == "hide-version" || k == "hide-identity" || k == "refuse-any") && v == "no" { print ind k ": yes"; next }
+    (k == "provide-xfr" || k == "allow-notify") && v ~ /^(0\.0\.0\.0\/0|::0?\/0)[ \t]+NOKEY/ { print "# disabled by cp scripts (every address, no key): " $0; next }
+    { print }' "$1"
+}
+# FreeRADIUS radiusd.conf, to stdout: passwords never written to the log (auth_badpass, auth_goodpass no), every
+# login attempt logged (auth yes), a wrong password answered after at least 1 second (reject_delay 0 becomes 1) and
+# the attribute limit kept (max_attributes 0, no limit, becomes the stock 200). Other lines stay.
+radiusd_conf_stream() {
+  awk '
+    function kv(line, k) { return line ~ ("^[ \t]*" k "[ \t]*=") }
+    function val(line,   v) { v = line; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*(#.*)?$/, "", v); return v }
+    function ind(line,   i) { i = line; sub(/[^ \t].*/, "", i); return i }
+    /^[ \t]*#/ { print; next }
+    (kv($0, "auth_badpass") || kv($0, "auth_goodpass")) && val($0) != "no" { k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t=].*/, "", k); print ind($0) k " = no"; next }
+    kv($0, "auth") && val($0) != "yes" { print ind($0) "auth = yes"; next }
+    kv($0, "reject_delay") && val($0) ~ /^0(\.0*)?$/ { print ind($0) "reject_delay = 1"; next }
+    kv($0, "max_attributes") && val($0) == "0" { print ind($0) "max_attributes = 200"; next }
+    { print }' "$1"
+}
+# FreeRADIUS eap module, to stdout: tls_min_version below 1.2 becomes "1.2".
+radius_eap_stream() {
+  awk '
+    /^[ \t]*tls_min_version[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/["\047 \t]/, "", v)
+      if (v ~ /^1\.[01]$/ || v ~ /^(1|1\.0)$/) { i = $0; sub(/[^ \t].*/, "", i); print i "tls_min_version = \"1.2\""; next } }
+    { print }' "$1"
+}
+# FreeRADIUS users file, to stdout: a DEFAULT entry with Auth-Type := Accept (anyone logs in, whatever the password)
+# is commented out together with its reply lines (the indented lines after it).
+radius_users_stream() {
+  awk '
+    /^[^ \t#]/ { skip = 0; if ($1 == "DEFAULT" && $0 ~ /Auth-Type[ \t]*:=[ \t]*Accept/) skip = 1 }
+    skip && !/^[ \t]*#/ && !/^[ \t]*$/ { print "# disabled by cp scripts (lets anyone in): " $0; next }
+    { print }' "$1"
+}
+# cockpit.conf ([WebService] and [Session]), to stdout. $1 the file.
+#  - AllowUnencrypted true becomes false and LoginTo true becomes false (no logging in to other machines from the page);
+#  - Origins (extra web addresses accepted), ProtocolHeader and ForwardedForHeader (headers trusted from anyone) are
+#    commented out unless COCKPIT_PROXY is "yes" (the README puts Cockpit behind a proxy that sets them);
+#  - [Session] IdleTimeout 0 (never) or more than COCKPIT_IDLE minutes becomes COCKPIT_IDLE (default 15).
+cockpit_conf_stream() {
+  awk -v proxy="${COCKPIT_PROXY:-no}" -v idle="${COCKPIT_IDLE:-15}" '
+    /^[ \t]*\[/ { sec = $0; gsub(/[ \t\[\]]/, "", sec); print; next }
+    /^[ \t]*(#|;|$)/ { print; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/[ \t]/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v) }
+    sec == "WebService" && (k == "AllowUnencrypted" || k == "LoginTo") && tolower(v) == "true" { print k " = false"; next }
+    sec == "WebService" && (k == "Origins" || k == "ProtocolHeader" || k == "ForwardedForHeader") && proxy != "yes" {
+      print "# disabled by cp scripts (trusted from anyone): " $0; next }
+    sec == "Session" && k == "IdleTimeout" && (v !~ /^[0-9]+$/ || v + 0 == 0 || v + 0 > idle + 0) { print "IdleTimeout = " idle; next }
+    { print }' "$1"
+}
+# A cockpit.socket drop-in, to stdout: ListenStream lines for any port but 9090 are commented out, and so is the
+# "ListenStream=" reset line when no 9090 line is left (the stock unit then keeps its own 9090).
+cockpit_socket_stream() {
+  awk '
+    { l[NR] = $0 }
+    /^[ \t]*ListenStream[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v)
+      if (v == "") reset[NR] = 1; else if (v ~ /(^|:)9090$/) keep = 1; else drop[NR] = 1 }
+    END { for (i = 1; i <= NR; i++) {
+            if ((i in drop) || ((i in reset) && !keep)) print "# disabled by cp scripts (Cockpit answers on 9090 only): " l[i]
+            else print l[i] } }' "$1"
+}
+# munin-node.conf, to stdout: an allow line that matches every address (allow ^.*$, allow .*) or a cidr_allow of
+# 0.0.0.0/0 or ::/0 lets anyone read the graphs data and run plugins; commented out. "host", "port" and the other
+# allow lines stay.
+munin_node_conf_stream() {
+  awk '
+    /^[ \t]*allow[ \t]+\^?\.\*\$?[ \t]*$/ || /^[ \t]*cidr_allow[ \t]+(0\.0\.0\.0\/0|::\/0)[ \t]*$/ { print "# disabled by cp scripts (every address): " $0; next }
+    { print }' "$1"
+}
+# munin plugin-conf.d file, to stdout: "user root" in the [*] section runs every plugin as root instead of the account
+# its own section names; commented out. Per-plugin sections ([diskstats] user root, the package defaults) stay.
+munin_plugin_conf_stream() {
+  awk '
+    /^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); print; next }
+    s == "*" && /^[ \t]*user[ \t]+root[ \t]*$/ { print "# disabled by cp scripts (every plugin as root): " $0; next }
+    { print }' "$1"
+}
+# Exim (Debian exim4) update-exim4.conf.conf, to stdout. $1 the file.
+#  - dc_relay_nets: entries that mean every address (0.0.0.0/0, ::0/0, ::/0, *) are taken out; the office networks stay;
+#  - dc_relay_domains: "*" (relay for strangers to every domain) is taken out;
+#  - CFILEMODE: the mode Exim writes config.autogenerated with goes to 644 when group or others could write it.
+exim_update_conf_stream() {
+  awk '
+    function q(v) { return "\047" v "\047" }
+    function unq(v) { gsub(/^[ \t]*[\047"]|[\047"][ \t]*$/, "", v); return v }
+    function droplist(v, bad,   n, a, i, out, x) {
+      n = split(unq(v), a, /[ \t]*;[ \t]*/); out = ""
+      dropped = 0
+      for (i = 1; i <= n; i++) { x = a[i]; gsub(/^[ \t]+|[ \t]+$/, "", x); if (x == "") continue; if (x ~ bad) { dropped = 1; continue }; out = out (out == "" ? "" : " ; ") x }
+      return out }
+    # a line is rewritten only when an entry is taken out, so an already safe file stays byte for byte
+    /^[ \t]*dc_relay_nets[ \t]*=/ { v = $0; sub(/^[^=]*=/, "", v); o = droplist(v, "^(0\\.0\\.0\\.0/0|::0?/0|\\*)$"); if (dropped) { print "dc_relay_nets=" q(o); next } }
+    /^[ \t]*dc_relay_domains[ \t]*=/ { v = $0; sub(/^[^=]*=/, "", v); o = droplist(v, "^\\*$"); if (dropped) { print "dc_relay_domains=" q(o); next } }
+    /^[ \t]*CFILEMODE[ \t]*=/ { v = unq(substr($0, index($0, "=") + 1))
+      if (v !~ /^0?[0-7][0-7][0-7]$/ || substr(v, length(v) - 1, 1) ~ /[2367]/ || substr(v, length(v), 1) ~ /[2367]/) { print "CFILEMODE=" q("644"); next } }
+    { print }' "$1"
+}
+# Exim local macros (exim4.conf.localmacros or conf.d/main/*), to stdout: a macro that takes passwords over unencrypted
+# connections (AUTH_SERVER_ALLOW_NOTLS_PASSWORDS), one that switches the main log off (MAIN_LOG_SELECTOR with -all) and
+# a SYSTEM_FILTER whose file came with no package (it can copy or divert every message) are commented out.
+exim_macros_stream() {
+  local l f
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*AUTH_SERVER_ALLOW_NOTLS_PASSWORDS[[:space:]]*= ]] ||
+       [[ $l =~ ^[[:space:]]*MAIN_LOG_SELECTOR[[:space:]]*=.*-all ]]; then
+      printf '# disabled by cp scripts: %s\n' "$l"; continue; fi
+    if [[ $l =~ ^[[:space:]]*SYSTEM_FILTER[[:space:]]*=[[:space:]]*([^[:space:]]+) ]]; then
+      f=${BASH_REMATCH[1]}
+      if [[ ! -e $f ]] || ! is_pkg_file "$f"; then printf '# disabled by cp scripts (filter from no package): %s\n' "$l"; continue; fi
+    fi
+    printf '%s\n' "$l"
+  done <"$1"
+}
+# motion (/etc/motion/motion.conf and the camera files it reads), to stdout. $1 the file.
+#  - webcontrol_localhost on and webcontrol_parms 0: the web control page answers only this machine and offers no
+#    settings to change (motion's own defaults); webcontrol_cors_header is commented out (other sites could drive it);
+#  - stream_auth_method 1 (basic) or 0 becomes 2 (digest) when a stream_authentication login is set;
+#  - on_* event commands that run a program from no package are commented out (motion runs them for every event);
+#  - a "camera" line that reads a hidden file (a name starting with ".") is commented out: a camera nobody set up.
+# target_dir, stream_port, stream_localhost and the login itself stay.
+motion_stream() {
+  local l k v p
+  local auth; auth=$(grep -Ei '^[[:space:]]*stream_authentication[[:space:]]+[^[:space:]]' "$1" | head -1)
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*([#\;]|$) ]]; then printf '%s\n' "$l"; continue; fi
+    k=$(awk '{print tolower($1)}' <<<"$l"); v=$(awk '{print $2}' <<<"$l")
+    case $k in
+      webcontrol_localhost) [[ ${v,,} == on ]] || { printf '%s\n' "webcontrol_localhost on"; continue; } ;;
+      webcontrol_parms) [[ $v == 0 ]] || { printf '%s\n' "webcontrol_parms 0"; continue; } ;;
+      webcontrol_cors_header) printf '# disabled by cp scripts (lets other web sites use the control page): %s\n' "$l"; continue ;;
+      stream_auth_method) [[ -n $auth && $v != 2 ]] && { printf '%s\n' "stream_auth_method 2"; continue; } ;;
+      on_*)
+        p=$(grep -oE '/[^[:space:]"'\'';|&]+' <<<"$l" | head -1)
+        if [[ -n $p ]] && { [[ ! -e $p ]] || ! is_pkg_file "$p"; }; then
+          printf '# disabled by cp scripts (runs a program from no package): %s\n' "$l"; continue; fi ;;
+      camera)
+        [[ $(basename "$v") == .* ]] && { printf '# disabled by cp scripts (camera read from a hidden file): %s\n' "$l"; continue; } ;;
+    esac
+    printf '%s\n' "$l"
+  done <"$1"
+}
+
+# Murmur, the Mumble server (/etc/mumble-server.ini), to stdout. $1 the file, $2 a secret for the control interface.
+# Only the server settings before the first [section] change (the [Ice] section holds Ice's own properties):
+#  - allowping=false: no telling anyone who asks how many people are connected (the server list ping);
+#  - users at most MURMUR_USERS (default 100, Murmur's own default); messageburst at most 5 and messagelimit at most 1
+#    (Murmur's defaults: a client cannot flood a channel);
+#  - the control interface (ice=) listens on 127.0.0.1 only, and asks for icesecretwrite before it changes anything
+#    (a random secret when none is set); no ice line means no control interface, so nothing is added for it;
+#  - registerName/registerPassword/registerUrl/registerHostname/registerLocation are commented out: they list the server
+#    on Mumble's public server list (MURMUR_REGISTER="yes" keeps them);
+#  - autobanAttempts/autobanTimeframe/autobanTime of 0 switch the ban on repeated failed connections off: back to
+#    Murmur's defaults 10, 120 and 300.
+# port, serverpassword and everything else stay.
+murmur_stream() {
+  awk -v secret="$2" -v maxusers="${MURMUR_USERS:-100}" -v reg="${MURMUR_REGISTER:-no}" '
+    function key(l,   k) { k = l; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); return tolower(k) }
+    function val(l,   v) { v = l; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); gsub(/^"|"$/, "", v); return v }
+    function tail_add() {
+      if (added) return; added = 1
+      if (!seen["allowping"]) print "allowping=false"
+      if (ice && !seen["icesecretwrite"]) print "icesecretwrite=" secret
+    }
+    /^[ \t]*\[/ { if (tolower($0) !~ /^[ \t]*\[general\]/) { tail_add(); insec = 1 } else insec = 0; print; next }
+    insec || /^[ \t]*[#;]/ || !/=/ { print; next }
+    {
+      k = key($0); v = val($0); seen[k] = 1
+      if (k == "allowping") { print "allowping=false"; next }
+      if (k == "users" && v ~ /^[0-9]+$/ && v + 0 > maxusers + 0) { print "users=" maxusers; next }
+      if (k == "messageburst" && v ~ /^[0-9]+$/ && v + 0 > 5) { print "messageburst=5"; next }
+      if (k == "messagelimit" && v ~ /^[0-9]+$/ && v + 0 > 1) { print "messagelimit=1"; next }
+      if (k == "ice") {
+        ice = 1; l = $0
+        if (l ~ /-h[ \t]+[^ \t"]+/) gsub(/-h[ \t]+[^ \t"]+/, "-h 127.0.0.1", l)
+        else sub(/tcp/, "tcp -h 127.0.0.1", l)
+        print l; next }
+      if (k == "icesecretwrite" && v == "") { print "icesecretwrite=" secret; next }
+      if (k ~ /^register(name|password|url|hostname|location)$/ && tolower(reg) != "yes") {
+        print "; disabled by cp scripts (lists the server on the public server list): " $0; next }
+      if (k == "autobanattempts" && v == "0") { print "autobanAttempts=10"; next }
+      if (k == "autobantimeframe" && v == "0") { print "autobanTimeframe=120"; next }
+      if (k == "autobantime" && v == "0") { print "autobanTime=300"; next }
+      print
+    }
+    END { tail_add() }' "$1"
+}
+
+# apt-cacher-ng (acng.conf and the other *.conf it reads), to stdout:
+#  - PassThroughPattern lines are commented out: they let clients tunnel CONNECT to any host that matches (the
+#    manual's ".*" example opens every host); ACNG_PASSTHROUGH_KEEP="yes" keeps them.
+#  - LocalDirs keeps only apt-cacher-ng's own documentation: any other entry publishes that folder to every client.
+#  - Remap-debrep keeps only backends on debian.org or in ACNG_MIRRORS_KEEP (a "file:" list stays; see
+#    acng_backends_stream).
+acng_host_ok() { # url -> 0 when its host is a Debian mirror or one the README keeps
+  local h k; h=$(sed -E 's#^[a-z]+://([^/@]*@)?([^/:]+).*#\2#' <<<"$1" | tr 'A-Z' 'a-z')
+  [[ $h == debian.org || $h == *.debian.org ]] && return 0
+  for k in "${ACNG_MIRRORS_KEEP[@]}"; do [[ $h == "${k,,}" ]] && return 0; done
+  return 1
+}
+acng_stream() {
+  local l k v out e path name kept
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*([A-Za-z-]+)[[:space:]]*:[[:space:]]*(.*)$ ]]; then
+      k=${BASH_REMATCH[1],,}; v=${BASH_REMATCH[2]}
+      case $k in
+        passthroughpattern)
+          [[ ${ACNG_PASSTHROUGH_KEEP:-no} == [Yy][Ee][Ss] ]] || { printf '# disabled by cp scripts (lets clients tunnel to any matching host): %s\n' "$l"; continue; } ;;
+        localdirs)
+          out=(); kept=0
+          IFS=';' read -ra ents <<<"$v"
+          for e in "${ents[@]}"; do
+            read -r name path _ <<<"$e"
+            [[ -z $name ]] && continue
+            if [[ $path == /usr/share/doc/apt-cacher-ng || $path == /usr/share/doc/apt-cacher-ng/* ]]; then out+=("$name $path"); kept=1; fi
+          done
+          if (( kept )); then l="LocalDirs: $(IFS=';'; sed 's/;/ ; /g' <<<"${out[*]}")"
+          else printf '# disabled by cp scripts (publishes a folder of this machine): %s\n' "$l"; continue; fi ;;
+        remap-debrep)
+          IFS=';' read -ra ents <<<"$v"
+          if (( ${#ents[@]} >= 2 )); then
+            out=()
+            for e in ${ents[1]}; do
+              [[ $e == file:* || $e == \#* ]] && { out+=("$e"); continue; }
+              [[ $e == *://* ]] && ! acng_host_ok "$e" && continue
+              out+=("$e")
+            done
+            [[ ${#out[@]} -eq 0 ]] && out=("file:backends_debian")
+            l="Remap-debrep: ${ents[0]%"${ents[0]##*[![:space:]]}"} ; ${out[*]}"
+            (( ${#ents[@]} > 2 )) && l+=" ;$(IFS=';'; echo "${ents[*]:2}")"
+          fi ;;
+      esac
+    fi
+    printf '%s\n' "$l"
+  done <"$1"
+}
+# backends_debian (one mirror URL a line): a mirror that is not on debian.org or in ACNG_MIRRORS_KEEP is commented out.
+acng_backends_stream() {
+  local l u
+  while IFS= read -r l || [[ -n $l ]]; do
+    u=${l%%#*}; u=${u//[[:space:]]/}
+    if [[ $u == *://* ]] && ! acng_host_ok "$u"; then printf '# disabled by cp scripts (not a Debian mirror): %s\n' "$l"
+    else printf '%s\n' "$l"; fi
+  done <"$1"
+}
+
+tinyproxy_stream() {
+  awk -v allow="${TINYPROXY_ALLOW[*]:-}" -v upkeep="${TINYPROXY_UPSTREAM_KEEP:-no}" '
+    BEGIN { n = split(allow, A, " "); for (i = 1; i <= n; i++) WANT[A[i]] = 1; if (n) { WANT["127.0.0.1"] = 1; WANT["::1"] = 1 } }
+    function off(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ || /^[ \t]*$/ { print; next }
+    { k = tolower($1) }
+    k == "upstream" && tolower(upkeep) != "yes" { off($0); next }
+    # A directive that takes one value is written once: a later copy is commented out (tinyproxy keeps the last one).
+    k ~ /^(xtinyproxy|disableviaheader|user|group|loglevel)$/ && (k in ONE) { off($0); next }
+    k ~ /^(xtinyproxy|disableviaheader|user|group|loglevel)$/ { ONE[k] = 1 }
+    k == "xtinyproxy" { print "XTinyproxy No"; next }
+    k == "disableviaheader" { print "DisableViaHeader Yes"; via = 1; next }
+    k == "user" { print "User tinyproxy"; next }
+    k == "group" { print "Group tinyproxy"; next }
+    k == "loglevel" && tolower($2) ~ /^(critical|error|warning|notice)$/ { print "LogLevel Connect"; next }
+    k == "connectport" { if (($2 == "443" || $2 == "563") && !($2 in CP)) { CP[$2] = 1; print } else off($0); next }
+    k == "allow" {
+      if (n) { if ($2 in WANT && !($2 in HAVE)) { HAVE[$2] = 1; print } else off($0); next }
+      if ($2 == "0.0.0.0/0" || $2 == "::/0" || $2 == "0/0") { off($0); next }
+      print; next
+    }
+    { print }
+    END {
+      if (!via) print "DisableViaHeader Yes"
+      if (!("443" in CP)) print "ConnectPort 443"
+      if (!("563" in CP)) print "ConnectPort 563"
+      for (i = 1; i <= n; i++) if (!(A[i] in HAVE)) { print "Allow " A[i]; HAVE[A[i]] = 1 }
+      if (n && !("127.0.0.1" in HAVE)) print "Allow 127.0.0.1"
+    }' "$1"
+}
+
+# rsyncd.conf(5) hardening, shared by Linux (110-apps-desktop.sh) and FreeBSD (freebsd/110-apps-desktop.sh).
+# rsyncd_stream CONF prints CONF with: a module that offers / or a system folder (not in RSYNC_MODULES_KEEP) commented
+# out whole; pre-xfer/post-xfer/early exec lines that run a program from no package commented out; uid/gid root
+# replaced by the owner/group of the module's path (nobody/nogroup when that is root); use chroot, strict modes and
+# transfer logging yes in every module; RSYNC_HOSTS_ALLOW (the README's network) as "hosts allow" in every module;
+# with RSYNC_LIST="no" (default) "list = no", so the module names are not shown to anyone who asks.
+rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }
+rsyncd_stream() { # conf -> stdout
+  local bad="" p
+  while read -r p; do rsync_prog_bad "$p" && bad+=" $p"; done < <(grep -Ei '^[[:space:]]*(pre-xfer|post-xfer|early) exec[[:space:]]*=' "$1" | grep -oE '/[^[:space:]"'"'"';]+')
+  local owners="" sec path
+  while IFS=$'\t' read -r sec path; do
+    [[ -d $path ]] && owners+="$sec=$(stat -c %U "$path" 2>/dev/null || stat -f %Su "$path"):$(stat -c %G "$path" 2>/dev/null || stat -f %Sg "$path") "
+  done < <(awk '/^[ \t]*\[/ {s=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",s); next} /^[ \t]*path[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[ \t]+$/,"",v); print s "\t" v}' "$1")
+  awk -v bad=" $bad " -v keep=" ${RSYNC_MODULES_KEEP[*]} " -v allow="${RSYNC_HOSTS_ALLOW:-}" -v list="${RSYNC_LIST:-no}" -v owners=" $owners " '
+    function low(x) { return tolower(x) }
+    function owner(s, w,  i, j, o) { i = index(owners, " " s "="); if (!i) return ""; o = substr(owners, i + length(s) + 2); j = index(o, " "); o = substr(o, 1, j - 1)
+                                     split(o, a, ":"); return w == "u" ? a[1] : a[2] }
+    function flush(  i, k, need) {
+      if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; return }
+      drop = (path ~ /^\/(etc|root|boot|usr|var|bin|sbin|lib|lib64|proc|sys|dev|home)?\/?$/ && index(keep, " " sec " ") == 0)
+      for (i = 1; i <= n; i++) print (drop && buf[i] !~ /^[ \t]*$/ ? "# disabled by cp scripts (module offers a system folder): " buf[i] : buf[i])
+      if (!drop) {
+        split("use chroot|strict modes|transfer logging", need, "|")
+        for (k = 1; k <= 3; k++) if (!(need[k] in seen)) print "    " need[k] " = yes"
+        if (allow != "" && !("hosts allow" in seen)) print "    hosts allow = " allow
+        if (low(list) == "no" && !("list" in seen)) print "    list = no"
+      }
+      n = 0; delete seen
+    }
+    /^[ \t]*\[/ { flush(); sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); path = ""; buf[++n] = $0; next }
+    /^[ \t]*[#;]/ || !/=/ { buf[++n] = $0; next }
+    { k = $0; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k); k = low(k)
+      v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); ind = $0; sub(/[^ \t].*$/, "", ind)
+      if (k == "path") path = v
+      if (k ~ /^(pre-xfer|post-xfer|early) exec$/) { p = v; if (match(p, /\/[^ \t"\047;]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { buf[++n] = "# disabled by cp scripts (program from no package): " $0; next } }
+      if (sec != "") seen[k] = 1
+      if (sec != "" && (k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }
+      if (sec != "" && k == "hosts allow" && allow != "" && v != allow) { buf[++n] = ind "hosts allow = " allow; next }
+      if (sec != "" && k == "list" && low(list) == "no" && low(v) !~ /^(no|false|0)$/) { buf[++n] = ind "list = no"; next }
+      if ((k == "uid" || k == "gid") && low(v) ~ /^(root|0)$/) {
+        o = owner(sec, k == "uid" ? "u" : "g"); if (o == "" || o == "root") o = (k == "uid" ? "nobody" : "nogroup")
+        buf[++n] = ind k " = " o; next }
+      buf[++n] = $0 }
+    END { flush() }' "$1"
+}
+
+chrony_stream() {
+  awk -v su="$2" -v allow="${CHRONY_ALLOW[*]:-}" -v servers="${CHRONY_SERVERS[*]:-}" -v keeplocal="${CHRONY_LOCAL_KEEP:-no}" '
+    function dis(why) { print "# disabled by cp scripts (" why "): " $0 }
+    BEGIN { na = split(allow, A, " "); ns = split(servers, S, " "); for (i = 1; i <= ns; i++) SV[S[i]] = 1 }
+    /^[ \t]*[#!;%]/ || NF == 0 { print; next }
+    $1 == "user" { if ($2 != su && su != "") { print "user " su; next } }
+    $1 == "cmdallow" { if (!($2 ~ /^(127\.0\.0\.1(\/32)?|::1(\/128)?|localhost)$/)) { dis("chronyc commands only from this machine"); next } }
+    $1 == "bindcmdaddress" { if (!($2 ~ /^(127\.0\.0\.1|::1|\/.*)$/)) { dis("command port on the loopback address only"); next } }
+    $1 == "local" { if (tolower(keeplocal) != "yes") { dis("no local reference clock"); next } }
+    $1 == "allow" { if ((NF == 1 || $2 == "all" || $2 == "0.0.0.0/0" || $2 == "::/0") && na) {
+        print "# disabled by cp scripts (README networks only): " $0; for (i = 1; i <= na; i++) print "allow " A[i]; next } }
+    ($1 == "server" || $1 == "pool" || $1 == "peer") && ns { if (!($2 in SV) && $2 !~ /(^|\.)pool\.ntp\.org$/) { dis("time server the README does not name"); next } }
+    { print }' "$1"
+}
+
 dnsmasq_stream() {
   awk -v bad=" $2 " -v own=" $3 " -v troot="${DNSMASQ_TFTP_ROOT:-}" -v servers="${DNSMASQ_SERVERS[*]:-}" '
     function addr_bad(v,   n, a, ip, names, i, known, local) {
@@ -478,6 +1917,18 @@ pg_apply() { # version cluster key=value ...
   fi
   rm -rf "$bak"
 }
+# A sudoers Defaults line whose env_keep (=, +=) passes a variable that makes a shell or interpreter run a file it
+# names, or changes how one starts, into root's environment: prints the first such variable. BASH_ENV/ENV run a file
+# at every shell start; the others load code into Python, Perl, Ruby, Node, glibc's converters or a traced shell.
+SUDO_ENV_RISKY="BASH_ENV ENV LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH PYTHONSTARTUP PYTHONHOME PERL5LIB PERL5OPT PERLLIB RUBYLIB RUBYOPT NODE_OPTIONS NODE_PATH GCONV_PATH SHELLOPTS BASHOPTS PS4 GIT_EXEC_PATH"
+sudo_env_keep_risky() {
+  [[ $1 =~ ^[[:space:]]*Defaults[^[:space:]]*[[:space:]] ]] || return 1
+  local v w l; l=$(sed -nE 's/.*env_keep[[:space:]]*[+]?=[[:space:]]*(.*)/\1/p' <<<"$1"); [[ -n $l ]] || return 1
+  l=${l//[\",]/ }
+  for w in $l; do for v in $SUDO_ENV_RISKY; do [[ $w == "$v" ]] && { echo "$v"; return 0; }; done; done
+  return 1
+}
+
 
 # squid (110-apps-desktop.sh). squid_open_lines FILE: active "http_access allow all" lines (every client let through).
 squid_open_lines() { grep -nE '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+all[[:space:]]*(#.*)?$' "$1" 2>/dev/null; }
@@ -508,7 +1959,7 @@ squid_fix_stream() {
 # sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
 # editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule
 # gives to every user (ALL) or to a group other than the admin groups. Nothing for Defaults/aliases/admin groups.
-SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
+SUDO_ESCAPE_BINS='less|more|most|pg|man|vi|vim|vim\.basic|vim\.tiny|view|rvim|nvim|nano|pico|ed|emacs|joe|mcedit|ex|find|awk|gawk|mawk|nawk|sed|perl|python[0-9.]*|ruby|lua[0-9.]*|php[0-9.]*|node|tclsh[0-9.]*|wish|bash|sh|dash|zsh|ksh|csh|tcsh|fish|env|tar|zip|rsync|scp|ssh|ftp|socat|nc|logrotate|tcpdump|nohup|install|cpio|7z|7za|unzip|ncat|nmap|gdb|strace|script|expect|git|make|tee|cp|mv|dd|chmod|chown|crontab|systemctl|journalctl|apt|apt-get|dpkg|pip[0-9.]*|docker|mount|xargs|time|timeout|nice|ionice|taskset|watch|flock|setarch|busybox|openssl|wget|curl|mysql|psql|sqlite3|tmux|screen'
 sudo_rule_escape() {
   local l=$1 who cmds c
   who=${l%%[[:space:]]*}
@@ -525,23 +1976,33 @@ sudo_rule_escape() {
   return 1
 }
 # sudo_weak_default LINE: the weakened option in a Defaults line (a negative timestamp_timeout keeps the password
-# for ever; visiblepw shows it), or nothing.
+# for ever; visiblepw shows it; !syslog stops sudo logging what it runs; !use_pty lets a command keep running on the
+# caller's terminal after sudo ends, CIS 5.3.2; timestamp_type=global lets a password typed in one terminal unlock
+# sudo in every other session of that user, sudoers(5); a umask that leaves the write bit for others, e.g. umask=0000,
+# makes every file a command run through sudo creates writable by everyone; closefrom_override lets the caller keep
+# open file descriptors into the command; !sudoedit_checkdir and sudoedit_follow let sudoedit edit through a folder
+# the user can write to or a symbolic link, the way to edit any file as root, sudoers(5)), or nothing.
+SUDO_WEAK_ERE='closefrom_override|!sudoedit_checkdir|sudoedit_follow|timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|visiblepw|!syslog|!use_pty|timestamp_type[[:space:]]*=[[:space:]]*global|umask[[:space:]]*=[[:space:]]*0*[0-7]?[0-7]?[0145]'
 sudo_weak_default() {
   [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
-  grep -oE 'timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|(^|[[:space:],])visiblepw' <<<"$1" | head -1 | sed -E 's/^[[:space:],]+//'
+  local t; t=$(sed -E 's/^[[:space:]]*Defaults[^[:space:]]*[[:space:]]*//' <<<"$1")
+  tr ',' '\n' <<<"$t" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | grep -xE "$SUDO_WEAK_ERE" | head -1
 }
 # sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
 # line left with nothing is commented out).
 sudo_drop_default_stream() {
-  awk '
+  awk -v weak="^(${SUDO_WEAK_ERE//\[\[:space:\]\]/[ \t]})\$" '
     /^[ \t]*Defaults/ {
-      l = $0
-      gsub(/,[ \t]*timestamp_timeout[ \t]*=[ \t]*-[0-9]+/, "", l); gsub(/timestamp_timeout[ \t]*=[ \t]*-[0-9]+[ \t]*,?[ \t]*/, "", l)
-      gsub(/,[ \t]*visiblepw/, "", l); gsub(/[ \t]visiblepw[ \t]*,?[ \t]*/, " ", l)
-      if (l != $0) {
-        t = l; sub(/^[ \t]*Defaults[^ \t]*[ \t]*/, "", t)
-        if (t ~ /^[ \t]*$/) { print "# disabled by cp scripts: " $0; next }
-        sub(/[ \t]+$/, "", l); print l; next
+      hd = $0; match(hd, /^[ \t]*Defaults[^ \t]*[ \t]*/); pre = substr(hd, 1, RLENGTH); rest = substr(hd, RLENGTH + 1)
+      n = split(rest, o, ","); out = ""; drop = 0
+      for (i = 1; i <= n; i++) { x = o[i]; gsub(/^[ \t]+|[ \t]+$/, "", x)
+        if (x ~ weak) { drop = 1; continue }
+        if (x == "") continue
+        y = o[i]; if (out == "") sub(/^[ \t]+/, "", y)   # the kept options keep their own spacing
+        out = out (out == "" ? "" : ",") y }
+      if (drop) {
+        if (out == "") { print "# disabled by cp scripts: " $0; next }
+        print pre out; next
       }
     }
     { print }' "$1"
@@ -686,16 +2147,41 @@ _path_spellings() { # path -> SPELLINGS array
   [[ -n $r && $r != "$p" ]] && SPELLINGS+=("$r")
   case $p in /usr/*) SPELLINGS+=("${p#/usr}") ;; *) SPELLINGS+=("/usr$p") ;; esac
 }
-is_pkg_file() { # call directly, not inside $(...), so the cache is kept
-  local l c
-  if (( ! _DPKG_LOADED )); then
-    # Read from a real file: bash reads a pipe one byte at a time, which is several times slower.
-    local t; t=$(mktemp)
-    cat /var/lib/dpkg/info/*.list >"$t" 2>/dev/null
-    while IFS= read -r l; do _DPKG_FILES[$l]=1; done <"$t"
-    rm -f "$t"
-    _DPKG_LOADED=1
+# pkg_cache_load: every packaged file -> its package, once per shell. One awk over all /var/lib/dpkg/info/*.list
+# (the package is the list's name without :arch; a path in several lists goes to the first), then
+# /var/lib/dpkg/diversions: a diverted path keeps the package whose list has it (as dpkg -S answers after its
+# "diversion by" lines), and the moved-aside copy (the "to" name, in no list) goes to that same package. Call it in the parent shell before a loop
+# that runs pkg_owner inside $(...); is_pkg_file and pkg_owner load it themselves when called directly.
+pkg_cache_load() {
+  (( _DPKG_LOADED )) && return 0
+  local t p f
+  # Read from a real file: bash reads a pipe one byte at a time, which is several times slower.
+  t=$(mktemp) || return 1
+  awk 'FNR == 1 { p = FILENAME; sub(/^.*\//, "", p); sub(/\.list$/, "", p); sub(/:.*/, "", p) } $0 != "" && !($0 in seen) { seen[$0] = 1; print p "\t" $0 }' \
+    /var/lib/dpkg/info/*.list >"$t" 2>/dev/null
+  while IFS=$'\t' read -r p f; do _DPKG_FILES[$f]=$p; done <"$t"
+  if [[ -f /var/lib/dpkg/diversions ]]; then
+    # Three lines per diversion: the path, where the original went, the diverting package (":" = a local one).
+    awk 'NR % 3 == 1 { from = $0 } NR % 3 == 2 { to = $0 } NR % 3 == 0 { print from "\t" to "\t" $0 }' /var/lib/dpkg/diversions >"$t"
+    local from to by
+    local orig l
+    while IFS=$'\t' read -r from to by; do
+      # When the diverting package lists the path too, it owns the path and the other package the moved-aside copy.
+      if [[ $by != : ]] && grep -qxF -- "$from" /var/lib/dpkg/info/"$by".list /var/lib/dpkg/info/"$by":*.list 2>/dev/null; then
+        orig=""
+        for l in $(grep -lxF -- "$from" /var/lib/dpkg/info/*.list 2>/dev/null); do
+          l=${l##*/}; l=${l%.list}; l=${l%%:*}; [[ $l != "$by" ]] && { orig=$l; break; }
+        done
+        _DPKG_FILES[$from]=$by; [[ -n $orig ]] && _DPKG_FILES[$to]=$orig
+      elif [[ -n ${_DPKG_FILES[$from]:-} && -z ${_DPKG_FILES[$to]:-} ]]; then _DPKG_FILES[$to]=${_DPKG_FILES[$from]}; fi
+    done <"$t"
   fi
+  rm -f "$t"
+  _DPKG_LOADED=1
+}
+is_pkg_file() { # call directly, not inside $(...), so the cache is kept
+  local c
+  pkg_cache_load
   _path_spellings "$1"
   for c in "${SPELLINGS[@]}"; do [[ -n ${_DPKG_FILES[$c]:-} ]] && return 0; done
   return 1
@@ -704,11 +2190,16 @@ is_pkg_file() { # call directly, not inside $(...), so the cache is kept
 # Such a file is in no package's file list, but it is stock. The hash is the package's own version.
 is_ucf_file() { [[ -f /var/lib/ucf/hashfile ]] && awk -v f="$1" '$2==f {ok=1} END {exit !ok}' /var/lib/ucf/hashfile; }
 ucf_unchanged() { [[ $(md5sum "$1" 2>/dev/null | cut -d' ' -f1) == "$(awk -v f="$1" '$2==f {print $1; exit}' /var/lib/ucf/hashfile 2>/dev/null)" ]]; }
-pkg_owner() { # prints the owning package name (slow; use is_pkg_file for yes/no)
+pkg_owner() { # prints the owning package name; nothing and 1 for a file in no package
   local c out
   _path_spellings "$1"
+  if (( _DPKG_LOADED )); then
+    for c in "${SPELLINGS[@]}"; do [[ -n ${_DPKG_FILES[$c]:-} ]] && { echo "${_DPKG_FILES[$c]}"; return 0; }; done
+    return 1
+  fi
+  # Cache not loaded in this shell (inside $(...) without pkg_cache_load first): ask dpkg, about 1.5 s a file.
   for c in "${SPELLINGS[@]}"; do
-    out=$(dpkg -S "$c" 2>/dev/null | head -1 | cut -d: -f1)
+    out=$(dpkg -S "$c" 2>/dev/null | grep -v '^diversion by ' | head -1 | cut -d: -f1)
     [[ -n $out ]] && { echo "$out"; return 0; }
   done
   return 1

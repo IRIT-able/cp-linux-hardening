@@ -21,7 +21,7 @@ import ipaddress
 import socket
 import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
 from urllib.parse import unquote
-import collections, json, urllib.parse
+import collections, html, json, shlex, urllib.parse
 
 APPLY = "--apply" in sys.argv
 SHOW = "--show" in sys.argv  # only the evidence a player would open, no answer tries
@@ -48,12 +48,12 @@ def question_files():
 
 
 def split(text):
-    """-> (head lines incl. ruler, question text, index of the last ANSWER line)"""
+    """-> (lines, question text, indexes of the ANSWER lines below the ruler)"""
     lines = text.splitlines()
     ruler = max((i for i, l in enumerate(lines) if re.fullmatch(r"\s*={20,}\s*", l)), default=-1)
     ans = [i for i, l in enumerate(lines) if i > ruler and l.strip().upper().startswith("ANSWER:")]
     q = "\n".join(l for i, l in enumerate(lines) if i > ruler and i not in ans).strip()
-    return lines, q, (ans[-1] if ans else None)
+    return lines, q, ans
 
 
 # ---------------------------------------------------------------- evidence helpers
@@ -81,11 +81,27 @@ def quoted_tokens(q):
     return [t.strip() for t in toks if t.strip()]
 
 
+def spaced_paths(q, words=6):
+    """Absolute paths that may run on through spaces, longest first: from each "/" that starts a path, the text up to
+    1..words further words, trailing punctuation cut. Only names that exist are worth anything to the caller."""
+    out = []
+    for m in re.finditer(r"(?<![\w/])/[^\s\"'`]", q):
+        parts = q[m.start():].split("\n")[0].split(" ")
+        for n in range(min(len(parts), words + 1), 1, -1):
+            t = " ".join(parts[:n]).rstrip("?.,;:)!")
+            if t not in out:
+                out.append(t)
+    return out
+
+
 def path_in(q):
     for t in quoted_tokens(q):
         if t.startswith("/") and os.path.exists(t):
             return t
     for t in re.findall(r"(/[\w.\-/]+[\w])", q):  # an absolute path written in the sentence, not quoted
+        if os.path.isfile(t):
+            return t
+    for t in spaced_paths(q):  # an unquoted path with spaces in it ("/srv/x/My Report.dat")
         if os.path.isfile(t):
             return t
     for user, name in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+(\.?[\w.-]+)\s+file\b", q, re.I):  # "tamsyn's .plan file"
@@ -360,8 +376,8 @@ def example_shape(q):
     if not m:
         return None
     ex = m.group(1).rstrip(".,;")
-    if not (re.search(r"[A-Za-z]", ex) and re.search(r"\d", ex)) and not re.fullmatch(r"\d{6,}", ex):
-        return None
+    if not (re.search(r"[A-Za-z]", ex) and re.search(r"\d", ex)) and not re.fullmatch(r"\d{6,}|0\d{2,}", ex):
+        return None   # a zero-padded number ("0000") is a fixed-width code, so its width is the shape
     rx = ""
     for run in re.findall(r"[A-Z]+|[a-z]+|\d+|.", ex):
         if run.isdigit():
@@ -373,15 +389,43 @@ def example_shape(q):
     return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
 
 
+def example_shape_loose(q):
+    """For an EXAMPLE whose letter and digit runs are joined by separators ("M-SCRATCH-F1", "LANE_3/B"): the same
+    pattern with any run lengths ("W-ELIM-H1" fits). None for an example with no separator or no letters."""
+    m = re.search(r"EXAMPLE:\s*([^\s)]+)\s*\)?", q, re.I)
+    if not m:
+        return None
+    ex = m.group(1).rstrip(".,;")
+    if not re.search(r"[A-Za-z]", ex) or not re.search(r"[A-Za-z0-9][-_/][A-Za-z0-9]", ex) or "." in ex:
+        return None
+    rx = ""
+    for run in re.findall(r"[A-Z]+|[a-z]+|\d+|.", ex):
+        rx += r"\d+" if run.isdigit() else ("[A-Z]+" if run.isupper() else "[a-z]+") if run.isalpha() else re.escape(run)
+    return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
+
+
 def pick_from_sentence(q, text):
     """The word or number a question asks for, from one sentence of evidence ("set to 71 percent" -> 71).
     The preposition the question starts with ("To what", "With what", "From which") is tried first, then "to".
     An all-digit EXAMPLE in the question asks for a number. None when nothing fits."""
-    shape = example_shape(q)
-    if shape:
-        hits = [h for h in shape.findall(text) if h not in q]
+    for shape in (example_shape(q), example_shape_loose(q)):
+        if shape:
+            hits = [h for h in shape.findall(text) if h not in q]
+            if hits:
+                return hits[0]
+    # An EXAMPLE that is a file name ("pattern.jc"): a file name with that extension in the evidence, without its folder.
+    fx = re.search(r"EXAMPLE:\s*[\w-]+\.([A-Za-z0-9]{1,5})\s*\)", q)
+    if fx and fx.group(1).lower() in ("com", "org", "net", "edu", "gov", "io", "uk", "de", "info", "biz", "local", "lan", "example"):
+        fx = None  # a domain, not a file name
+    if fx and re.search(r"\bfile\b|\bfile name\b|\bspreadsheet\b|\bdocument\b", q, re.I) and not re.search(r"\bfull path\b", q, re.I):
+        hits = [os.path.basename(h) for h in re.findall(r"[\w./-]+\.%s\b" % re.escape(fx.group(1)), text) if h not in q]
         if hits:
             return hits[0]
+    # "To which buyer / customer / company": the whole capitalised name after the preposition ("sold to Hart & Co, ...").
+    if re.search(r"\b(which|what)\s+(buyer|customer|client|company|firm|organi[sz]ation|business|shop|dealer|person)\b|\bto whom\b", q, re.I):
+        m = re.search(r"\b(?:to|by|for)\s+([A-Z][\w'&.-]*(?:\s+(?:&\s+)?[A-Z][\w'&.-]*){0,4})", text)
+        if m and m.group(1).split()[0].lower() not in STOP_SENT:
+            return m.group(1).rstrip(".")
     # "Which code?" (the noun alone): the value that follows that noun in the evidence ("voucher code TIDE-25").
     m = re.search(r"\b(?:which|what)\s+(number|name|code|id|word|label|key|password|tag)\b", q, re.I)
     if m:
@@ -393,6 +437,16 @@ def pick_from_sentence(q, text):
         hit = re.search(r"\b" + re.escape(m.group(1)) + r"s?\s+(?:no\.?\s*|number\s+|#)?([A-Za-z0-9][A-Za-z0-9._-]*)", text, re.I)
         if hit:
             return hit.group(1).rstrip(".,;:")
+    # "Which fault ... ( EXAMPLE: two words )": the phrase after that noun and a colon ("fault found: winch seized,"),
+    # up to the next comma or full stop (at most six words: the example's length is only a hint).
+    m = re.search(r"\b(?:which|what)\s+([a-z]{3,})\b", q, re.I)
+    ex = re.search(r"EXAMPLE:\s*([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*)+)\s*\)", q)
+    if m and ex and m.group(1).lower() not in STOP_SENT:
+        hit = re.search(r"\b" + re.escape(m.group(1)) + r"\w*\b[^:\n]{0,24}:\s*([^,.;:\n]+)", text, re.I)
+        if hit:
+            words = hit.group(1).split()[:6]
+            if words:
+                return " ".join(words)
     qw = set(w.lower() for w in re.findall(r"[A-Za-z0-9.-]+", q))
     numeric = bool(re.search(r"EXAMPLE:\s*\d+\s*\)?\s*$|\(\s*EXAMPLE:\s*\d+", q, re.I)) or re.search(r"\b(how many|percent|number)\b", q, re.I)
     m = re.match(r"\W*(to|with|from|by|into|as)\s+(what|which|whom)\b", q, re.I)
@@ -528,6 +582,24 @@ def s_history_port(q):
             ports.add(port)
             ev.append(f"{p}: {l.strip()[:80]}")
     return sorted(ports), "; ".join(ev[:4]) or "no listener started in any shell history"
+
+
+def s_history_printer_host(q):
+    """The host a printer queue made from a shell history sends its jobs to (lpadmin -v URI, lpoptions/lp -h)."""
+    users = re.findall(r"\b([a-z_][a-z0-9_-]*)'s\b", q) + re.findall(r"^([a-z_][a-z0-9_-]*)\s+(?:tried|used|ran|typed)\b", q)
+    hosts, ev = [], []
+    for p, l in history_lines():
+        if users and not any(f"/{u}/" in p for u in users):
+            continue
+        hs = []
+        if re.search(r"\blpadmin\b", l):
+            hs = re.findall(r"-v\s*[\"']?[a-z][a-z0-9+.-]*://(?:[^@/\s\"']+@)?([^/\s:\"']+)", l, re.I)
+        elif re.search(r"\b(lp|lpr|lpoptions)\b", l):
+            hs = re.findall(r"\s-[hH]\s*([A-Za-z0-9.-]+\.[A-Za-z]{2,}|\d+(?:\.\d+){3})", l)
+        for h in hs:
+            if h.lower() not in hosts:
+                hosts.append(h.lower()); ev.append(f"{p}: {l.strip()[:80]}")
+    return hosts, "; ".join(ev[:4]) or "no printer queue made in any shell history"
 
 
 def s_history_host(q):
@@ -683,7 +755,149 @@ def s_buildid(q):
     return [], "no binary named in the question was found"
 
 
+UNIT_DIRS = ("/lib/systemd/system", "/usr/lib/systemd/system")
+ETC_UNITS = "/etc/systemd/system"
+USER_UNIT_DIRS = ("/usr/lib/systemd/user",)
+
+
+def unit_ports(text):
+    """Ports in ListenStream/ListenDatagram/ListenSequentialPacket lines (an empty line resets the list)."""
+    ports = []
+    for l in text.splitlines():
+        m = re.match(r"\s*Listen(?:Stream|Datagram|SequentialPacket)\s*=\s*(\S*)", l)
+        if m:
+            v = m.group(1)
+            if not v:
+                ports = []
+            elif re.search(r"(?:^|:)(\d{1,5})$", v):
+                ports.append(re.search(r"(\d{1,5})$", v).group(1))
+    return ports
+
+
+def s_unit_extra_port(q):
+    """A question about a service listening on an extra port: that service's socket or service overrides under
+    /etc/systemd/system (drop-ins or a full copy) name a port its packaged unit does not."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z][\w.-]{2,}", q)}
+    found, seen = set(), []
+    for d in UNIT_DIRS:
+        for f in glob.glob(f"{d}/*.socket") + glob.glob(f"{d}/*.service"):
+            name = os.path.basename(f).rsplit(".", 1)[0]
+            if name.lower() not in words:
+                continue
+            stock = set(unit_ports(open(f, errors="replace").read()))
+            over = sorted(glob.glob(f"{ETC_UNITS}/{os.path.basename(f)}.d/*.conf"))
+            if os.path.isfile(f"{ETC_UNITS}/{os.path.basename(f)}"):
+                over.insert(0, f"{ETC_UNITS}/{os.path.basename(f)}")
+            for o in over:
+                try:
+                    extra = set(unit_ports(open(o, errors="replace").read())) - stock
+                except OSError:
+                    continue
+                if extra:
+                    found |= extra
+                    seen.append(o)
+    return sorted(found), "extra listen port in " + ", ".join(seen) if seen else "no unit override with another port"
+
+
+def unit_exec_progs(text):
+    """The programs Exec* lines of a unit or drop-in start (the first word, a leading - @ : + ! prefix left off)."""
+    out = []
+    for l in text.splitlines():
+        m = re.match(r"\s*Exec(?:Start|StartPre|StartPost|Reload|Stop|StopPost|Condition)\s*=\s*[-@:+!]*\s*(\S+)", l)
+        if m and m.group(1).startswith("/"):
+            out.append(m.group(1))
+    return out
+
+
+def s_unit_extra_prog(q):
+    """"Starting <service> also starts one more program": a program an override under /etc/systemd/system (drop-in or
+    full copy) of that service starts that its packaged unit does not."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z][\w.-]{2,}", q)}
+    found, seen = [], []
+    for d in UNIT_DIRS:
+        for f in glob.glob(f"{d}/*.service"):
+            name = os.path.basename(f).rsplit(".", 1)[0]
+            if name.lower() not in words:
+                continue
+            stock = set(unit_exec_progs(open(f, errors="replace").read()))
+            over = sorted(glob.glob(f"{ETC_UNITS}/{os.path.basename(f)}.d/*.conf"))
+            if os.path.isfile(f"{ETC_UNITS}/{os.path.basename(f)}"):
+                over.insert(0, f"{ETC_UNITS}/{os.path.basename(f)}")
+            for o in over:
+                try:
+                    extra = [x for x in unit_exec_progs(open(o, errors="replace").read()) if x not in stock]
+                except OSError:
+                    continue
+                if extra:
+                    found += extra
+                    seen.append(o)
+    return list(dict.fromkeys(found)), "extra program in " + ", ".join(seen) if seen else "no unit override with another program"
+
+
+PLAYLIST_GLOBS = ["/var/lib/mpd/playlists/*", "/var/lib/mpd/playlists/**/*", "/srv/**/*.m3u", "/srv/**/*.m3u8", "/srv/**/*.pls",
+                  "/home/*/.config/mpd/playlists/*", "/home/*/Music/**/*.m3u", "/home/*/.local/share/*/playlists/*"]
+
+
+def s_playlist_stream_host(q):
+    """The server a saved playlist streams from: a URL in an .m3u/.pls (MPD's playlist folder and the usual places),
+    a host off the private networks first when the question says it is not the site's."""
+    hosts = []
+    for g in PLAYLIST_GLOBS:
+        for f in glob.glob(g, recursive=True):
+            try:
+                if os.path.isfile(f) and os.path.getsize(f) < 512 * 1024:
+                    hosts += re.findall(r"(?i)\b(?:https?|mms|rtsp|rtmp|icy)://(?:[^@/\s]+@)?([\w.-]+)", open(f, errors="replace").read())
+            except OSError:
+                continue
+    hosts = list(dict.fromkeys(h.lower() for h in hosts))
+    if re.search(r"\b(not (the|our|ours)|outside|external|another)\b", q, re.I):
+        hosts = [h for h in hosts if not PRIVATE_RE.match(h)] or hosts
+    return hosts, f"stream hosts in playlists: {hosts[:4]}"
+
+
+TERM_HOOK_FILES = ["/etc/bash.bashrc", "/etc/bash_completion", "/etc/bash_completion.d/*", "/usr/share/bash-completion/completions/*",
+                   "/etc/profile.d/*.sh", "/etc/zsh/zshrc", "/etc/zsh/zshenv", "/etc/fish/conf.d/*.fish", "/etc/xdg/autostart/*.desktop"]
+
+
+def s_terminal_hook_prog(q):
+    """"Opening a terminal runs one more program": a program named in a file every interactive shell reads (bash.bashrc,
+    bash completion, profile.d, zsh, fish) that no package installed; the system's own programs left out."""
+    out, where = [], []
+    for g in TERM_HOOK_FILES:
+        for f in sorted(glob.glob(g)):
+            if not os.path.isfile(f) or (is_pkg_path(f) and not f.endswith("bash.bashrc")):
+                continue
+            try:
+                t = open(f, errors="replace").read(64 * 1024)
+            except OSError:
+                continue
+            for l in t.splitlines():
+                l = l.split("#", 1)[0]
+                for v in re.findall(r"(?<![\w.~$-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):
+                    if not STOCK_BIN_RE.match(v) and not v.startswith(("/dev/", "/proc/", "/sys/", "/etc/", "/usr/share/", "/tmp/")):
+                        out.append(v); where.append(f)
+    return list(dict.fromkeys(out)), f"terminal start-up files with a program: {sorted(set(where))[:4]}"
+
+
+LISTENER_WORDS = {"nc", "ncat", "netcat", "socat", "shell", "bash", "sh", "dash", "zsh", "socket", "backdoor", "listener", "port",
+                  "python", "python3", "perl", "ruby", "php", "node", "cron", "crontab", "systemd", "timer"}
+
+
+def q_programs(q):
+    """Services the question names (a word with a packaged system or user unit), netcat and shell words left out."""
+    def unit(w):
+        return any(os.path.isfile(f"{d}/{w}.{k}") for d in UNIT_DIRS + USER_UNIT_DIRS for k in ("service", "socket"))
+    return sorted({w for w in re.findall(r"[a-z][a-z0-9_.-]{2,}", q.lower()) if w not in LISTENER_WORDS and unit(w)})
+
+
 def s_port(q):
+    named = q_programs(q)
+    if named:
+        # "Which port does <program> ...": only a live listener or start-up line of that program answers.
+        live = {p for p, prog, cmd, pid in listeners() if any(n in prog.lower() or n in cmd.lower() for n in named)}
+        if live:
+            return sorted(live), "live listeners of " + ", ".join(named)
+        return [], "the question names " + ", ".join(named) + ": the general backdoor-port search does not answer it"
     ports, ev = backdoor_ports()
     return sorted(ports), ev
 
@@ -817,20 +1031,863 @@ def s_browser_upload(q):
     return hosts, "browser history upload hosts " + ", ".join(hosts[:6])
 
 
+def ics_text(paths):
+    """Calendar files with folded lines joined (RFC 5545: a line that starts with a space or tab continues the one before)."""
+    out = []
+    for f in paths:
+        try:
+            out.append((f, re.sub(r"\r?\n[ \t]", "", open(f, errors="replace").read())))
+        except OSError:
+            continue
+    return out
+
+
+def s_ics_attendee(q):
+    """An e-mail address in a stored calendar (Radicale collections, .ics files in a named home): the attendee or
+    organiser the question asks for; "from outside" -> an address whose domain is not the usual one."""
+    paths = []
+    for root in ["/var/lib/radicale/collections", "/var/db/radicale", "/var/lib/radicale"] + named_homes(q):
+        paths += glob.glob(root + "/**/*.ics", recursive=True)
+    paths = sorted(set(paths))
+    names = [n for n in re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b)", q)] + re.findall(r"\bfor ([a-z_][a-z0-9_-]+)\b", q)
+    mine = [f for f in paths if any("/" + n + "/" in f for n in names)]
+    paths = mine or paths
+    want = "ORGANIZER" if re.search(r"\borgani[sz]", q, re.I) else "ATTENDEE"
+    addrs = []
+    for f, t in ics_text(paths):
+        for l in t.splitlines():
+            if l.upper().startswith((want, "ATTENDEE" if want == "ATTENDEE" else want)):
+                addrs += [a.lower() for a in re.findall(r"mailto:([^\s;:,\"<>]+@[^\s;:,\"<>]+)", l, re.I)]
+    if not addrs:
+        return [], f"no {want} address in {len(paths)} calendar file(s)"
+    dom = collections.Counter(a.split("@")[1] for a in addrs)
+    if re.search(r"\b(outside|external|not (a |one of )?(the )?member|stranger|guest)\b", q, re.I) and len(dom) > 1:
+        common = dom.most_common(1)[0][0]
+        addrs = [a for a in addrs if a.split("@")[1] != common]
+    return sorted(set(addrs)), f"{want} addresses in {len(paths)} calendar file(s): {sorted(set(addrs))[:6]}"
+
+
+def audit_events(text):
+    """auditd records grouped by event id (msg=audit(TIME:ID)) -> {id: [record lines]}."""
+    ev = collections.OrderedDict()
+    for l in text.splitlines():
+        m = re.search(r"msg=audit\(([\d.]+:\d+)\)", l)
+        if m:
+            ev.setdefault(m.group(1), []).append(l)
+    return ev
+
+
+def proctitle_text(v):
+    """proctitle=HEX (arguments split by NUL) or proctitle="plain" -> the command line."""
+    v = v.strip()
+    if v.startswith('"'):
+        return v.strip('"')
+    try:
+        return binascii.unhexlify(v).replace(b"\0", b" ").decode(errors="replace").strip()
+    except (binascii.Error, ValueError):
+        return v
+
+
+def s_audit_proctitle(q):
+    """A command line from the kernel audit log (PROCTITLE, hex-encoded): of the account the question names, and
+    from it the file the question asks for (an archive, a script) or the whole command."""
+    rot = bool(re.search(r"\b(kept|rotated|previous|older|old|archived)\b", q, re.I))
+    text = all_logs(["audit/audit.log"], rotated_only=rot) or all_logs(["audit/audit.log"])
+    uids = set()
+    for n in re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b|\s+user\b)", q) + re.findall(r"\b(?:account|user)\s+([a-z_][a-z0-9_-]*)\b", q):
+        try:
+            uids.add(str(pwd.getpwnam(n).pw_uid))
+        except KeyError:
+            pass
+    cmds = []
+    for eid, recs in audit_events(text).items():
+        pt = [m.group(1) for r in recs for m in [re.search(r"\bproctitle=(\"[^\"]*\"|[0-9A-Fa-f]+)", r)] if m]
+        if not pt:
+            continue
+        sysc = " ".join(r for r in recs if "type=SYSCALL" in r)
+        if uids and not any(re.search(r"\b(?:a?uid|euid)=" + u + r"\b", sysc) for u in uids):
+            continue
+        cwd = next((m.group(1) for r in recs for m in [re.search(r"\bcwd=\"([^\"]+)\"", r)] if m), "")
+        cmds.append((proctitle_text(pt[0]), cwd))
+    if not cmds:
+        return [], "no PROCTITLE record" + (" for that account" if uids else "")
+    if re.search(r"\b(archive|tarball|zip|backup file|which file|what file|file did|file name)\b", q, re.I):
+        ext = r"\.(?:tar\.gz|tar\.bz2|tar\.xz|tgz|tbz2?|txz|tar|zip|7z|rar|gz|bz2|xz|zst)" if re.search(r"archive|tarball|zip|tgz", q, re.I) else r"\.[A-Za-z0-9]{1,5}"
+        files = []
+        for c, cwd in cmds:
+            for tok in c.split():
+                if re.search(ext + r"$", tok) and not tok.startswith("-"):
+                    files.append(tok if tok.startswith("/") or not cwd else os.path.join(cwd, tok))
+        if files:
+            return sorted(set(files)), f"audit command lines: {[c for c, _ in cmds][:4]}"
+    return sorted({c for c, _ in cmds}), f"audit command lines: {[c for c, _ in cmds][:4]}"
+
+
+def s_alternatives_target(q):
+    """The program an alternatives link group was pointed at (update-alternatives log, rotated copies too), the
+    group the question names first; a program no package provides when the question says so."""
+    rot = bool(re.search(r"\b(old|older|rotated|compressed|previous)\b", q, re.I))
+    text = all_logs(["alternatives.log"], rotated_only=rot) or all_logs(["alternatives.log"])
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"link group (\S+) updated to point to (/\S+)", l) or \
+            re.search(r"--(?:set|install)\s+(?:/\S+\s+)?(\S+)\s+(/\S+)", l)
+        if m:
+            hits.append((m.group(1), m.group(2)))
+    if not hits:
+        return [], "no alternatives change in the log"
+    qw = set(re.findall(r"[a-z][a-z0-9.-]+", q.lower()))
+    grp = [h for h in hits if h[0].lower() in qw or h[0].split(".")[0].lower() in qw]
+    hits = grp or hits
+    if re.search(r"no (debian |ubuntu |mint )?package|not (from|in|provided by) (a|any) package|unpackaged", q, re.I):
+        hits = [h for h in hits if not is_pkg_path(h[1])] or hits
+    return sorted({t for _, t in hits}), f"alternatives changes: {hits[:6]}"
+
+
+def mail_client_hosts(homes):
+    """(host, file) for outgoing mail servers set up in mail programs: Thunderbird prefs.js, Evolution sources,
+    mutt/neomutt smtp_url, msmtp/ssmtp-style host lines. Identity addresses are returned with kind "id"."""
+    out, ids = [], []
+    for h in homes:
+        for f in glob.glob(h + "/.thunderbird/*/prefs.js") + glob.glob(h + "/.mozilla-thunderbird/*/prefs.js") + glob.glob(h + "/snap/thunderbird/common/.thunderbird/*/prefs.js"):
+            t = open(f, errors="replace").read()
+            out += [(m, f) for m in re.findall(r"user_pref\(\"mail\.smtpserver\.[^\"]+\.hostname\",\s*\"([^\"]+)\"", t)]
+            ids += re.findall(r"user_pref\(\"mail\.identity\.[^\"]+\.useremail\",\s*\"([^\"]+)\"", t)
+        for f in glob.glob(h + "/.config/evolution/sources/*.source"):
+            t = open(f, errors="replace").read()
+            if re.search(r"^\[Mail Transport\]", t, re.M):
+                out += [(m, f) for m in re.findall(r"^Host=(\S+)", t, re.M)]
+            ids += re.findall(r"^Address=(\S+@\S+)", t, re.M)
+        for f in [h + "/.muttrc", h + "/.mutt/muttrc", h + "/.config/mutt/muttrc", h + "/.neomuttrc", h + "/.config/neomutt/neomuttrc"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                out += [(m, f) for m in re.findall(r"smtp_url\s*=\s*[\"']?smtps?://(?:[^@/\s\"']+@)?([^:/\s\"']+)", t)]
+                ids += re.findall(r"set\s+from\s*=\s*[\"']?[^\"'\n]*?([\w.+-]+@[\w.-]+)", t)
+        for f in [h + "/.msmtprc", h + "/.config/msmtp/config", h + "/.mailrc"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                out += [(m, f) for m in re.findall(r"^\s*host\s+(\S+)", t, re.M)]
+                out += [(m, f) for m in re.findall(r"smtp=smtps?://(?:[^@/\s]+@)?([^:/\s]+)", t)]
+                ids += re.findall(r"^\s*from\s+(\S+@\S+)", t, re.M)
+    return out, ids
+
+
+def s_mail_smtp_host(q):
+    """The outgoing mail server a mail program in the named account's home sends through; with "a second" /
+    "not the organisation's" -> the one whose domain is not the account's own mail domain."""
+    homes = named_homes(q) or home_dirs()
+    hosts, ids = mail_client_hosts(homes)
+    if not hosts:
+        return [], "no outgoing mail server in a mail program's settings"
+    vals = sorted({h.lower() for h, _ in hosts})
+    if len(vals) > 1 and re.search(r"\b(second|another|other|extra|not the|outside|foreign)\b", q, re.I):
+        reg = lambda x: ".".join(x.lower().rsplit("@", 1)[-1].split(".")[-2:])
+        own = collections.Counter(reg(i) for i in ids) or collections.Counter(reg(h) for h in vals)
+        top = own.most_common(1)[0][0]
+        vals = [h for h in vals if reg(h) != top] or vals
+    return vals, f"outgoing mail servers: {sorted({(h, os.path.basename(f)) for h, f in hosts})[:6]}"
+
+
+def s_known_hosts_ip(q):
+    """An address the named account's SSH client remembers (known_hosts): one outside the network the question
+    gives (CIDR), otherwise one that is not private."""
+    homes = named_homes(q) or home_dirs()
+    ips = []
+    for h in homes:
+        for f in [h + "/.ssh/known_hosts", h + "/.ssh/known_hosts.old", h + "/.ssh/known_hosts2"]:
+            if not os.path.isfile(f):
+                continue
+            for l in open(f, errors="replace").read().splitlines():
+                if not l.strip() or l.startswith(("#", "|")):
+                    continue
+                first = l.split()[0] if not l.startswith("@") else (l.split()[1] if len(l.split()) > 1 else "")
+                for part in first.split(","):
+                    part = re.sub(r"^\[([^\]]+)\](?::\d+)?$", r"\1", part)
+                    try:
+                        ips.append(str(ipaddress.ip_address(part)))
+                    except ValueError:
+                        continue
+    if not ips:
+        return [], "no plain address in known_hosts"
+    net = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", q)
+    if net and re.search(r"\b(outside|not (in|on|part of)|beyond|foreign)\b", q, re.I):
+        n = ipaddress.ip_network(net.group(1), strict=False)
+        ips = [i for i in ips if ipaddress.ip_address(i).version != n.version or ipaddress.ip_address(i) not in n]
+    elif re.search(r"\b(outside|external|internet|public)\b", q, re.I):
+        ips = [i for i in ips if not ipaddress.ip_address(i).is_private] or ips
+    return sorted(set(ips)), f"known_hosts addresses: {sorted(set(ips))[:6]}"
+
+
+def radicale_config_text():
+    t = ""
+    for f in ["/etc/radicale/config", "/usr/local/etc/radicale/config", "/etc/radicale/config.d"]:
+        if os.path.isfile(f):
+            t += open(f, errors="replace").read() + "\n"
+    for h in home_dirs():
+        if os.path.isfile(h + "/.config/radicale/config"):
+            t += open(h + "/.config/radicale/config", errors="replace").read() + "\n"
+    return t
+
+
+def s_radicale_hook(q):
+    """The command Radicale runs after each change ([storage] hook), or the program at its start."""
+    t = radicale_config_text()
+    hooks = [m.group(1).strip() for m in re.finditer(r"^\s*hook\s*=\s*(\S.*)$", t, re.M)]
+    hooks = [h for h in hooks if h]
+    if not hooks:
+        return [], "no storage hook in Radicale's config"
+    if re.search(r"\b(executable|program|binary|script)\b", q, re.I) or re.search(r"EXAMPLE:\s*/", q):
+        progs = []
+        for h in hooks:
+            toks = h.split()
+            p = toks[0] if toks else ""
+            if os.path.basename(p) in ("sh", "bash", "dash", "env") and len(toks) > 1:
+                p = next((x.strip("'\"") for x in toks[1:] if x.strip("'\"").startswith("/")), p)
+            progs.append(p)
+        return sorted(set(progs)), f"Radicale hook: {hooks[:2]}"
+    return sorted(set(hooks)), f"Radicale hook: {hooks[:2]}"
+
+
+
+def s_sieve_redirect(q):
+    """Where a user's Sieve script sends mail (redirect / redirect :copy "address"), for the account the question names."""
+    homes = named_homes(q) or home_dirs()
+    files = []
+    for h in homes:
+        files += [h + "/.dovecot.sieve"] + glob.glob(h + "/sieve/*.sieve") + glob.glob(h + "/.sieve/*.sieve") + glob.glob(h + "/Maildir/sieve/*.sieve")
+    users = [os.path.basename(h) for h in homes]
+    for d in ["/var/lib/dovecot/sieve", "/usr/local/etc/dovecot/sieve", "/etc/dovecot/sieve", "/var/vmail", "/var/mail/sieve"]:
+        files += [f for f in glob.glob(d + "/**/*.sieve", recursive=True) if not named_homes(q) or any("/" + u + "/" in f or os.path.basename(f).startswith(u) for u in users)]
+    addrs = []
+    for f in files:
+        if not os.path.isfile(f):
+            continue
+        t = open(f, errors="replace").read()
+        addrs += re.findall(r'\bredirect\b(?:\s+:\w+)*\s+"([^"]+@[^"]+)"', t, re.I)
+    return sorted({a.lower() for a in addrs}), f"Sieve redirects in {len([f for f in files if os.path.isfile(f)])} script(s): {addrs[:4]}"
+
+
+def s_pw_userlog(q):
+    """FreeBSD pw(8) keeps /var/log/userlog: "DATE TIME [caller:usermod] name:*:uid:gid:...". The account given the
+    user ID the question names (0 -> not root or toor), at night first when the question says so."""
+    text = logs(["/var/log/userlog", "/var/log/userlog.*"])
+    want = re.search(r"\buser ID (\d+)|\bUID (\d+)", q, re.I)
+    uid = (want.group(1) or want.group(2)) if want else "0"
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"(\d{2}):\d{2}:\d{2}\s+\[[^\]:]+:(?:user)?(?:mod|add)\]\s+([^:\s]+):[^:]*:(\d+):", l)
+        if m and m.group(3) == uid and not (uid == "0" and m.group(2) in ("root", "toor")):
+            hits.append((int(m.group(1)), m.group(2)))
+    if not hits:
+        return [], f"no pw log line giving user ID {uid}"
+    if re.search(r"\b(night|overnight|small hours|after midnight)\b", q, re.I):
+        hits = [h for h in hits if h[0] >= 21 or h[0] < 6] or hits
+    return sorted({n for _, n in hits}), f"pw log: user ID {uid} given to {sorted({n for _, n in hits})}"
+
+
+def s_log_password_account(q):
+    """An account whose typed password a mail server logged (Dovecot auth_verbose_passwords / auth_debug_passwords):
+    "(given password: ...)", "password=...", or a PLAIN response in base64 ("\0user\0password")."""
+    rot = bool(re.search(r"\b(previous|older|rotated|compressed|old)\b", q, re.I))
+    text = all_logs(["maillog", "mail.log", "mail.info", "mail.err", "dovecot.log", "dovecot-info.log", "dovecot/*.log"], rotated_only=rot) or \
+        all_logs(["maillog", "mail.log", "dovecot.log"])
+    users = []
+    for l in text.splitlines():
+        m = re.search(r"\b[\w-]+\(([^,()\s]+)(?:,[^)]*)?\):[^\n]*?(?:given password|password=|Password mismatch \(given)", l, re.I)
+        if m:
+            users.append(m.group(1))
+            continue
+        m = re.search(r"\bresp=([A-Za-z0-9+/=]{8,})", l)
+        if m and re.search(r"\bPLAIN\b|\bplain\b", l):
+            try:
+                parts = base64.b64decode(m.group(1) + "=" * (-len(m.group(1)) % 4)).split(b"\0")
+                if len(parts) >= 3 and parts[1]:
+                    users.append(parts[1].decode(errors="replace"))
+            except (binascii.Error, ValueError):
+                pass
+    if re.search(r"\bfail", q, re.I):
+        fails = [u for l in text.splitlines() if re.search(r"mismatch|fail|invalid", l, re.I)
+                 for m in [re.search(r"\b[\w-]+\(([^,()\s]+)", l)] if m and m.group(1) in users for u in [m.group(1)]]
+        users = fails or users
+    return sorted(set(users)), f"logged passwords for {sorted(set(users))[:6]}" if users else "no password written into a mail log"
+
+
+def s_dovecot_include(q):
+    """The extra settings file Dovecot's config reads from somewhere unusual (!include / !include_try outside the
+    config folder, or a hidden file)."""
+    out = []
+    for d in ["/etc/dovecot", "/usr/local/etc/dovecot"]:
+        for f in glob.glob(d + "/**/*", recursive=True):
+            if not os.path.isfile(f):
+                continue
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.match(r"\s*!include(?:_try)?\s+\"?([^\"\s]+)", l)
+                if not m:
+                    continue
+                t = m.group(1) if m.group(1).startswith("/") else os.path.join(os.path.dirname(f), m.group(1))
+                if not t.startswith(d + "/") or re.search(r"/\.[^/]+", t[len(d):]):
+                    if not t.startswith(("/usr/share/dovecot/", "/usr/local/share/dovecot/")):
+                        out.append(t)
+    return sorted(set(out)), f"Dovecot includes outside its folder: {sorted(set(out))[:4]}"
+
+
+def s_device_perm(q):
+    """The device a boot-time device setting opens to every user: FreeBSD devfs.conf "perm DEV MODE" /
+    devfs.rules "add path DEV mode MODE", Linux udev rules MODE="0666" (others may read/write)."""
+    devs = []
+    for f in ["/etc/devfs.conf"]:
+        if os.path.isfile(f):
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.match(r"\s*perm\s+(\S+)\s+0?([0-7]{3})\b", l)
+                if m and int(m.group(2)[-1]) & 6:
+                    devs.append(m.group(1))
+    for f in ["/etc/devfs.rules"]:
+        if os.path.isfile(f):
+            for l in open(f, errors="replace").read().splitlines():
+                m = re.search(r"\badd\b.*\bpath\s+['\"]?([^'\"\s]+)['\"]?.*\bmode\s+0?([0-7]{3})\b", l)
+                if m and not l.lstrip().startswith("#") and int(m.group(2)[-1]) & 6:
+                    devs.append(m.group(1))
+    for f in glob.glob("/etc/udev/rules.d/*.rules"):
+        for l in open(f, errors="replace").read().splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            mm = re.search(r'MODE\s*:?=\s*"0?([0-7]{3})"', l)
+            k = re.search(r'KERNEL\s*==\s*"([^"]+)"', l)
+            if mm and k and int(mm.group(1)[-1]) & 6:
+                devs.append(k.group(1))
+    clean = sorted({re.sub(r"[\d*?\[\]]+$", "", d) or d for d in devs})
+    return clean, f"device permissions opened: {sorted(set(devs))[:6]}"
+
+
+def s_prosody_store_link(q):
+    """A link in a message Prosody keeps in its data store (offline messages, archives): /var/lib/prosody/<host with
+    dots as %2e>/offline/*.list|*.dat. The host of the link, or the whole URL when asked."""
+    files = []
+    for d in ["/var/lib/prosody", "/var/db/prosody", "/usr/local/var/lib/prosody"]:
+        files += [f for f in glob.glob(d + "/**/*", recursive=True) if os.path.isfile(f)]
+    if re.search(r"\boffline\b|undelivered|while .{0,20}away|was offline", q, re.I):
+        files = [f for f in files if "/offline/" in f] or files
+    urls = []
+    for f in files:
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        t = t.replace("&amp;", "&")
+        urls += re.findall(r"https?://[^\s\"'<>\\\]]+", t)
+    if not urls:
+        return [], f"no link in {len(files)} Prosody store file(s)"
+    if re.search(r"\b(URL|full address|link itself)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted(set(urls)), f"links in Prosody's store: {urls[:4]}"
+    hosts = sorted({urllib.parse.urlparse(u).hostname for u in urls if urllib.parse.urlparse(u).hostname})
+    return hosts, f"links in Prosody's store: {urls[:4]}"
+
+
+def xmpp_accounts(homes):
+    """(jid, server, file) for chat accounts in XMPP clients: Pidgin accounts.xml, Gajim, Psi+, Dino, Profanity."""
+    out = []
+    for h in homes:
+        f = h + "/.purple/accounts.xml"
+        if os.path.isfile(f):
+            t = open(f, errors="replace").read()
+            for acc in re.findall(r"<account>(.*?)</account>", t, re.S):
+                if "prpl-jabber" not in acc and "xmpp" not in acc.lower():
+                    continue
+                m = re.search(r"<name>([^<]+)</name>", acc)
+                cs = re.search(r"<setting name=['\"]connect_server['\"][^>]*>([^<]+)<", acc)
+                if m:
+                    jid = m.group(1).split("/")[0]
+                    out.append((jid, (cs.group(1) if cs else jid.split("@")[-1]).strip(), f))
+        for f in glob.glob(h + "/.config/gajim/*.ini") + glob.glob(h + "/.config/gajim/config") + glob.glob(h + "/.local/share/gajim/*.ini") + \
+                 glob.glob(h + "/.local/share/profanity/accounts") + glob.glob(h + "/.config/psi*/profiles/*/accounts.xml"):
+            t = open(f, errors="replace").read()
+            for m in re.finditer(r"\b(?:jid|name)\s*[=>]\s*([\w.+-]+@[\w.-]+\.[a-z]{2,})", t, re.I):
+                out.append((m.group(1), m.group(1).split("@")[1], f))
+            for m in re.finditer(r"\b(?:hostname|server|custom_host|host)\s*[=>]\s*([\w.-]+\.[a-z]{2,})", t, re.I):
+                out.append(("", m.group(1), f))
+    return out
+
+
+def s_xmpp_account_server(q):
+    """The server of a chat (XMPP) account in the named account's client; "outside"/"second" -> not the usual domain."""
+    homes = named_homes(q) or home_dirs()
+    accs = xmpp_accounts(homes)
+    if not accs:
+        return [], "no XMPP account in a chat client's settings"
+    servers = sorted({sv.lower() for _, sv, _ in accs})
+    if len(servers) > 1 and re.search(r"\b(second|another|other|outside|external|not the)\b", q, re.I):
+        reg = lambda x: ".".join(x.split(".")[-2:])
+        local = collections.Counter(reg(sv) for sv in servers)
+        for f in glob.glob("/etc/prosody/conf.d/*.lua") + glob.glob("/etc/prosody/prosody.cfg.lua") + glob.glob("/etc/ejabberd/*.yml"):
+            for vh in re.findall(r"VirtualHost\s+[\"']([^\"']+)[\"']", open(f, errors="replace").read()):
+                # Only a domain one of the accounts uses counts: a stock VirtualHost "localhost" says nothing.
+                if reg(vh.lower()) in local:
+                    local[reg(vh.lower())] += 10
+        top = local.most_common(1)[0][0]
+        servers = [sv for sv in servers if reg(sv) != top] or servers
+    return servers, f"XMPP accounts: {[(j, sv) for j, sv, _ in accs][:6]}"
+
+
+def s_nm_pac_host(q):
+    """The host serving the proxy auto-config script (pac-url) of a saved NetworkManager connection (Wi-Fi first)."""
+    hits = []
+    for f in glob.glob("/etc/NetworkManager/system-connections/*") + glob.glob("/run/NetworkManager/system-connections/*"):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        m = re.search(r"^\s*pac-url\s*=\s*(\S+)", t, re.M)
+        if m:
+            hits.append((bool(re.search(r"^\s*type\s*=\s*(wifi|802-11-wireless)", t, re.M)), m.group(1), f))
+    if re.search(r"\bwi-?fi|wireless\b", q, re.I):
+        hits = [h for h in hits if h[0]] or hits
+    if not hits:
+        return [], "no saved connection with a pac-url"
+    if re.search(r"\b(URL|address of the script)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted({u for _, u, _ in hits}), f"pac-url: {[u for _, u, _ in hits]}"
+    return sorted({urllib.parse.urlparse(u).hostname or u for _, u, _ in hits}), f"pac-url: {[u for _, u, _ in hits]}"
+
+
+def s_bookmark_remote(q):
+    """A file manager sidebar bookmark to another machine (~/.config/gtk-3.0/bookmarks, ~/.gtk-bookmarks):
+    the account it logs in with, its host, or the whole location, as the question asks."""
+    homes = named_homes(q) or home_dirs()
+    locs = []
+    for h in homes:
+        for f in [h + "/.config/gtk-3.0/bookmarks", h + "/.gtk-bookmarks", h + "/.config/gtk-4.0/bookmarks", h + "/.local/share/user-places.xbel"]:
+            if os.path.isfile(f):
+                t = open(f, errors="replace").read()
+                locs += re.findall(r"\b((?:sftp|ssh|smb|ftp|ftps|dav|davs|nfs|afp)://[^\s\"<>]+)", t)
+    if not locs:
+        return [], "no bookmark to another machine"
+    parsed = [urllib.parse.urlparse(u) for u in locs]
+    if re.search(r"\b(account|user ?name|log(s)? in (with|as))\b", q, re.I):
+        return sorted({unquote(p.username) for p in parsed if p.username}), f"remote bookmarks: {locs[:4]}"
+    if re.search(r"\b(host|machine|server)\b", q, re.I) and not re.search(r"\bfolder|path\b", q, re.I):
+        return sorted({p.hostname for p in parsed if p.hostname}), f"remote bookmarks: {locs[:4]}"
+    return sorted(set(locs)), f"remote bookmarks: {locs[:4]}"
+
+
+def s_flatpak_remote_url(q):
+    """A Flatpak source besides Flathub: .flatpakrepo files (Url=) in /etc/flatpak/remotes.d, users' downloads and
+    homes, and remotes in /var/lib/flatpak/repo/config and ~/.local/share/flatpak/repo/config."""
+    urls = []
+    files = glob.glob("/etc/flatpak/remotes.d/*") + glob.glob("/usr/share/flatpak/remotes.d/*")
+    for h in home_dirs():
+        files += glob.glob(h + "/**/*.flatpakrepo", recursive=True)[:50]
+    files += glob.glob("/opt/**/*.flatpakrepo", recursive=True)[:20] + glob.glob("/srv/**/*.flatpakrepo", recursive=True)[:20]
+    for f in files:
+        try:
+            urls += re.findall(r"^\s*Url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+        except OSError:
+            pass
+    for f in ["/var/lib/flatpak/repo/config"] + [h + "/.local/share/flatpak/repo/config" for h in home_dirs()]:
+        if os.path.isfile(f):
+            urls += re.findall(r"^\s*url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+    urls = [u for u in urls if "flathub.org" not in u and "dl.flathub" not in u]
+    if re.search(r"\.flatpakrepo\b", q):
+        fr = []
+        for f in files:
+            if f.endswith(".flatpakrepo") or "/remotes.d/" in f:
+                try:
+                    fr += re.findall(r"^\s*Url\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+                except OSError:
+                    pass
+        urls = [u for u in fr if "flathub" not in u] or urls
+    return sorted(set(urls)), f"non-Flathub Flatpak sources: {sorted(set(urls))[:4]}"
+
+
+def s_screensaver_nopass(q):
+    """The account a screensaver's PAM file lets unlock without a password: pam_succeed_if user = X (or user in A:B),
+    pam_listfile allow, or pam_permit for one user, in /etc/pam.d/*screensaver* / *lock*."""
+    names = []
+    for f in glob.glob("/etc/pam.d/*screensaver*") + glob.glob("/etc/pam.d/*lock*") + glob.glob("/etc/pam.d/*-unlock*"):
+        for l in open(f, errors="replace").read().splitlines():
+            if l.lstrip().startswith("#") or not re.match(r"\s*auth\b", l):
+                continue
+            if re.search(r"\bsufficient\b|\[success=done[^\]]*\]", l) and "pam_succeed_if" in l:
+                m = re.search(r"\buser\s+(?:=|eq)\s+(\S+)", l) or re.search(r"\buser\s+in\s+(\S+)", l)
+                if m:
+                    names += m.group(1).split(":")
+            if "pam_listfile" in l and "sense=allow" in l and re.search(r"\bsufficient\b", l):
+                m = re.search(r"\bfile=(\S+)", l)
+                if m and os.path.isfile(m.group(1)):
+                    names += [x.strip() for x in open(m.group(1), errors="replace").read().split() if x.strip()]
+    return sorted(set(names)), f"screensaver PAM lets in without a password: {sorted(set(names))}" if names else "no screensaver PAM rule lets an account in without a password"
+
+
+ARCHIVE_RE = r"\.(?:tar(?:\.(?:gz|bz2|xz|zst))?|tgz|tbz2?|txz|zip|7z|rar|gz|bz2|xz|zst|cpio)$"
+
+
+def s_monitor_agent_cmd(q):
+    """A command a monitoring agent ran on request (Zabbix "Executing command", "system.run[...]"; NRPE "Running
+    command"), from its log, rotated logs first when asked. Answers the archive it made, the program, or the command."""
+    rot = bool(re.search(r"\b(previous|older|rotated|compressed|old)\b", q, re.I))
+    globs = []
+    for n in ["zabbix/zabbix_agentd.log", "zabbix/zabbix_agent2.log", "zabbix-agent/zabbix_agentd.log", "zabbix_agentd.log",
+              "nagios/nrpe.log", "nrpe.log", "zabbix-agent2/zabbix_agent2.log"]:
+        globs += [f"/var/log/{n}.*"] if rot else [f"/var/log/{n}", f"/var/log/{n}.*"]
+    text = logs(globs) or (logs([g.replace(".*", "") for g in globs]) if rot else "")
+    cmds = []
+    for l in text.splitlines():
+        m = re.search(r"(?:Executing command|executing command|Running command|run command)[:\s]+['\"]?(.+?)['\"]?\s*$", l) or \
+            re.search(r"system\.run\[\s*\"?(.+?)\"?\s*(?:,\s*\w+)?\]", l)
+        if m:
+            cmds.append(m.group(1).strip().strip("'\""))
+    if not cmds:
+        return [], "no command in the monitoring agent's log"
+    if re.search(r"\b(archive|tarball|zip|compressed file)\b", q, re.I):
+        out = []
+        for c in cmds:
+            toks = re.findall(r"(?:^|\s)(?:-[a-zA-Z]*f\s*)?(/[^\s'\";|&]+)", c)
+            out += [t for t in toks if re.search(ARCHIVE_RE, t, re.I)]
+        return sorted(set(out)), f"agent commands: {cmds[:4]}"
+    if re.search(r"\bwhich program\b|\bprogram\b.{0,40}\brun\b", q, re.I):
+        return sorted({c.split()[0] for c in cmds}), f"agent commands: {cmds[:4]}"
+    return sorted(set(cmds)), f"agent commands: {cmds[:4]}"
+
+
+def s_crash_report_dir(q):
+    """The folder of the program a crash report names (apport /var/crash/*.crash "ExecutablePath:", systemd-coredump
+    "Executable:", FreeBSD *.core names). Program names the question gives are preferred."""
+    paths = []
+    for f in glob.glob("/var/crash/*.crash") + glob.glob("/var/crash/*/*.crash") + glob.glob("/var/lib/apport/coredump/*"):
+        try:
+            t = open(f, errors="replace").read(200000)
+        except OSError:
+            continue
+        m = re.search(r"^ExecutablePath:\s*(\S+)", t, re.M) or re.search(r"^\s*Executable:\s*(\S+)", t, re.M)
+        if m:
+            paths.append(m.group(1))
+    for l in journal("-t systemd-coredump").splitlines():
+        m = re.search(r"Process \d+ \(([^)]+)\).*?dumped core", l)
+        e = re.search(r"Executable:\s*(\S+)", l)
+        if e:
+            paths.append(e.group(1))
+    paths = [p for p in paths if not is_pkg_path(p)] or paths
+    if not paths:
+        return [], "no crash report with a program path"
+    if re.search(r"\b(folder|directory)\b", q, re.I):
+        return sorted({os.path.dirname(p) for p in paths}), f"crashed programs: {paths[:4]}"
+    return sorted(set(paths)), f"crashed programs: {paths[:4]}"
+
+
+def s_browser_protocol_handler(q):
+    """The web site a browser profile hands a link type to (Firefox handlers.json "mailto"/"webcal"/... uriTemplate,
+    or prefs gecko.handlerService / network.protocol-handler). Host by default, the template when a URL is asked."""
+    scheme = (re.search(r"\b(mailto|webcal|irc|ircs|news|tel|sms|magnet|ftp)\b", q, re.I) or re.search(r"\b(e-?mail)\b", q, re.I))
+    sch = scheme.group(1).lower() if scheme else "mailto"
+    sch = "mailto" if sch.startswith("e") else sch
+    homes = named_homes(q) or home_dirs()
+    urls = []
+    for h in homes:
+        for prof in glob.glob(h + "/.mozilla/firefox/*/") + glob.glob(h + "/snap/firefox/common/.mozilla/firefox/*/") + \
+                glob.glob(h + "/.thunderbird/*/"):
+            f = prof + "handlers.json"
+            if os.path.isfile(f):
+                try:
+                    d = json.load(open(f, errors="replace"))
+                    for hd in (d.get("schemes", {}).get(sch, {}).get("handlers") or []):
+                        if isinstance(hd, dict) and hd.get("uriTemplate"):
+                            urls.append(hd["uriTemplate"])
+                except (ValueError, AttributeError):
+                    pass
+            for pf in [prof + "prefs.js", prof + "user.js"]:
+                if os.path.isfile(pf):
+                    t = open(pf, errors="replace").read()
+                    urls += re.findall(r'"(?:gecko\.handlerService\.schemes\.' + sch + r'\.\d+\.uriTemplate|network\.protocol-handler\.app\.' + sch + r')"\s*,\s*"([^"]+)"', t)
+    if not urls:
+        return [], f"no {sch} handler in a browser profile"
+    if re.search(r"\b(URL|address of the page|full address)\b", q) and not re.search(r"\bhost\b", q, re.I):
+        return sorted(set(urls)), f"{sch} handlers: {urls[:4]}"
+    return sorted({urllib.parse.urlparse(u).hostname or u for u in urls}), f"{sch} handlers: {urls[:4]}"
+
+
+def s_office_macro_prog(q):
+    """The program a LibreOffice Basic macro starts (Shell("prog", ...) in ~/.config/libreoffice/*/user/basic/*/*.xba,
+    the same in documents' Basic folders under the user's home)."""
+    homes = named_homes(q) or home_dirs()
+    progs = []
+    for h in homes:
+        files = glob.glob(h + "/.config/libreoffice/*/user/basic/*/*.xba") + glob.glob(h + "/.openoffice*/*/user/basic/*/*.xba")
+        for f in files:
+            t = html.unescape(open(f, errors="replace").read())
+            progs += re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I)
+            progs += [m.split()[0] for m in re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I) if " " in m]
+    progs = [p.split()[0] for p in progs]
+    return sorted(set(progs)), f"macro programs: {sorted(set(progs))[:4]}" if progs else "no Shell() call in a Basic macro"
+
+
+def mail_filter_forwards(homes):
+    """(address, file) for mail client filters that forward, redirect or copy to an address: Thunderbird
+    msgFilterRules.dat (action Forward / Reply... actionValue), Evolution filters.xml, Claws matcherrc, Sylpheed."""
+    out = []
+    for h in homes:
+        for f in glob.glob(h + "/.thunderbird/*/*/*/msgFilterRules.dat") + glob.glob(h + "/.thunderbird/*/Mail/*/msgFilterRules.dat") + \
+                glob.glob(h + "/.thunderbird/*/ImapMail/*/msgFilterRules.dat") + glob.glob(h + "/.icedove/*/*/*/msgFilterRules.dat"):
+            t = open(f, errors="replace").read()
+            for m in re.finditer(r'action="(Forward|Redirect|Copy to folder|Reply)"\s*\n\s*actionValue="([^"]+)"', t):
+                if "@" in m.group(2):
+                    out.append((m.group(2), f))
+        for f in glob.glob(h + "/.config/evolution/mail/filters.xml") + glob.glob(h + "/.evolution/mail/filters.xml"):
+            t = html.unescape(open(f, errors="replace").read())
+            for m in re.finditer(r'<part name="(?:forward|redirect)[^"]*">.*?<value[^>]*>\s*(?:<address>)?\s*([^<\s]+@[^<\s]+)', t, re.S):
+                out.append((m.group(1), f))
+        for f in glob.glob(h + "/.claws-mail/matcherrc") + glob.glob(h + "/.sylpheed*/filter.xml"):
+            t = open(f, errors="replace").read()
+            out += [(a, f) for a in re.findall(r'\b(?:forward|redirect|forward_as_attachment)\s+\d*\s*"?([\w.+-]+@[\w.-]+)', t, re.I)]
+    return out
+
+
+def s_mail_filter_forward(q):
+    """The address a mail client's message filter forwards or copies mail to; "outside" -> not the local domain."""
+    homes = named_homes(q) or home_dirs()
+    got = mail_filter_forwards(homes)
+    addrs = sorted({a.lower() for a, _ in got})
+    if not addrs:
+        return [], "no forwarding filter in a mail client"
+    if len(addrs) > 1 and re.search(r"\b(outside|external|not the|another domain)\b", q, re.I):
+        reg = lambda x: ".".join(x.lower().split(".")[-2:])
+        # Local: the mail server folders the filter files sit in (Thunderbird ImapMail/<server>), local-only TLDs,
+        # then the most common domain.
+        local = {reg(p) for _, f in got for p in re.findall(r"/(?:ImapMail|Mail)/([^/]+)/", f)}
+        local |= {reg(a.split("@")[1]) for a in addrs if re.search(r"\.(lan|local|internal|corp|home|localdomain)$", a)}
+        if not local:
+            local = {collections.Counter(reg(a.split("@")[1]) for a in addrs).most_common(1)[0][0]}
+        addrs = [a for a in addrs if reg(a.split("@")[1]) not in local] or addrs
+    return addrs, f"mail filter forwards: {addrs[:4]}"
+
+
+def s_avahi_service_port(q):
+    """The port (or type, or name) an Avahi service file announces; with "never set up"/"unknown", files no package
+    installed first (/etc/avahi/services/*.service, /usr/local/etc/avahi/services)."""
+    if re.search(r"\b(lines?|logs?|logged|tagged|journal)\b", q, re.I):
+        return [], "a question about log lines, not about a service file"
+    files = glob.glob("/etc/avahi/services/*.service") + glob.glob("/usr/local/etc/avahi/services/*.service")
+    if not files:
+        return [], "no Avahi service file"
+    if re.search(r"\b(never set up|not set up|unknown|nobody|did not|didn't|planted|odd|extra|added)\b", q, re.I):
+        files = [f for f in files if not is_pkg_path(f)] or files
+    ports, types, names = [], [], []
+    for f in files:
+        t = open(f, errors="replace").read()
+        ports += re.findall(r"<port>\s*(\d+)\s*</port>", t)
+        types += re.findall(r"<type>\s*([^<\s]+)\s*</type>", t)
+        names += re.findall(r"<name[^>]*>\s*([^<]+?)\s*</name>", t)
+    if re.search(r"\bport\b", q, re.I):
+        return sorted(set(ports)), f"Avahi services: ports {ports[:4]} types {types[:4]}"
+    if re.search(r"\btype\b", q, re.I):
+        return sorted(set(types)), f"Avahi services: types {types[:4]}"
+    return sorted(set(names)), f"Avahi services: names {names[:4]}"
+
+
+def burp_dirs():
+    out = []
+    for f in ["/etc/burp/burp-server.conf", "/usr/local/etc/burp/burp-server.conf"]:
+        if os.path.isfile(f):
+            out += re.findall(r"^\s*directory\s*=\s*(\S+)", open(f, errors="replace").read(), re.M)
+    return [d for d in out if os.path.isdir(d)] or [d for d in ["/var/spool/burp", "/var/lib/burp", "/var/db/burp"] if os.path.isdir(d)]
+
+
+def s_burp_restore_log(q):
+    """A file a burp restore log (restorelog/restorelog.gz in a client's backup folder) shows being restored. The client
+    the question names is preferred; Windows-style paths too."""
+    m = re.search(r"\b(?:for|of)\s+([A-Za-z0-9][\w.-]*)['’]?s?\b", q)
+    names = re.findall(r"\b([a-z0-9][\w-]*-(?:pc|laptop|desk|server|srv|client))\b", q, re.I)
+    files = []
+    for d in burp_dirs():
+        files += glob.glob(d + "/*/*/restorelog*") + glob.glob(d + "/*/*/log*") + glob.glob(d + "/*/restorelog*")
+    if names:
+        files = [f for f in files if any("/" + n + "/" in f for n in names)] or files
+    paths = []
+    for f in files:
+        t = logs([f])
+        if "restore" not in t.lower() and "restorelog" not in f:
+            continue
+        for l in t.splitlines():
+            if re.search(r"restor", l, re.I) or "restorelog" in f:
+                paths += re.findall(r"([A-Za-z]:[\\/][^\s'\"]+|/(?:home|srv|etc|var|root|Users)/[^\s'\"]+)", l)
+    paths = [p for p in paths if not p.endswith(("/", "\\"))]
+    return sorted(set(paths)), f"restored files: {sorted(set(paths))[:4]}" if paths else "no restore log with a file path"
+
+
+def burp_conf_values(key):
+    """(value, file) of a burp server setting in burp-server.conf and the client config folder."""
+    out = []
+    for base in ["/etc/burp", "/usr/local/etc/burp"]:
+        for f in [base + "/burp-server.conf"] + glob.glob(base + "/clientconfdir/*") + glob.glob(base + "/clientconfdir/incexc/*"):
+            if not os.path.isfile(f):
+                continue
+            for mm in re.finditer(r"^\s*" + key + r"\s*=\s*(.+?)\s*$", open(f, errors="replace").read(), re.M):
+                out.append((mm.group(1), f))
+    return out
+
+
+def s_burp_restore_client(q):
+    """The client a burp restore_client line lets restore another client's files."""
+    got = burp_conf_values("restore_client")
+    vals = sorted({v.strip() for v, _ in got for v in v.split(",") if v.strip()})
+    return vals, f"restore_client: {[(v, os.path.basename(f)) for v, f in got][:4]}" if got else "no restore_client line"
+
+
+def s_burp_script(q):
+    """The program burp runs as a server or client script (server_script_post / _pre, notify_success_script, ...)."""
+    keys = "server_script_post|server_script_pre|server_script|notify_success_script|notify_failure_script|timer_script|backup_script_post|backup_script_pre|restore_script_post|restore_script_pre"
+    if re.search(r"\bafter\b", q, re.I):
+        keys = "server_script_post|backup_script_post|restore_script_post|notify_success_script"
+    elif re.search(r"\bbefore\b", q, re.I):
+        keys = "server_script_pre|backup_script_pre|restore_script_pre"
+    got = burp_conf_values("(?:" + keys + ")")
+    vals = [v.split()[0] for v, _ in got]
+    unk = [v for v in vals if not is_pkg_path(v)]
+    vals = unk or vals
+    return sorted(set(vals)), f"burp scripts: {vals[:4]}" if vals else "no burp script setting"
+
+
+def s_systemd_default_env(q):
+    """A variable systemd hands every service (DefaultEnvironment= in system.conf, system.conf.d, user.conf):
+    its value (the file BASH_ENV/ENV makes shells read when asked for a file), or its name."""
+    pairs = []
+    for f in ["/etc/systemd/system.conf", "/etc/systemd/user.conf"] + glob.glob("/etc/systemd/system.conf.d/*.conf") + \
+            glob.glob("/etc/systemd/user.conf.d/*.conf") + glob.glob("/usr/lib/systemd/system.conf.d/*.conf") + \
+            glob.glob("/run/systemd/system.conf.d/*.conf"):
+        if not os.path.isfile(f):
+            continue
+        for l in open(f, errors="replace").read().splitlines():
+            m = re.match(r"\s*DefaultEnvironment\s*=\s*(.+)$", l)
+            if m:
+                for a in shlex.split(m.group(1)):
+                    if "=" in a:
+                        pairs.append(tuple(a.split("=", 1)))
+    if not pairs:
+        return [], "no DefaultEnvironment setting"
+    if re.search(r"\b(file|read first|path)\b", q, re.I):
+        sh_vars = [v for k, v in pairs if k in ("BASH_ENV", "ENV", "ZDOTDIR", "PYTHONSTARTUP", "LD_PRELOAD", "PERL5OPT")] or [v for _, v in pairs]
+        return sorted(set(sh_vars)), f"DefaultEnvironment: {pairs[:4]}"
+    if re.search(r"\b(name|which variable)\b", q, re.I):
+        return sorted({k for k, _ in pairs}), f"DefaultEnvironment: {pairs[:4]}"
+    return sorted({f"{k}={v}" for k, v in pairs}), f"DefaultEnvironment: {pairs[:4]}"
+
+
+def s_dhcp_lease_server(q):
+    """The DHCP server of a kept lease (NetworkManager internal *.lease SERVER_ADDRESS=, dhclient leases
+    dhcp-server-identifier); a subnet named as "not the ..." (or "outside") drops leases inside it."""
+    leases = []
+    files = sorted(set(glob.glob("/var/lib/NetworkManager/*lease*")))
+    if not re.search(r"\bNetworkManager\b", q, re.I) or not files:
+        files += glob.glob("/var/lib/dhcp/*.leases") + glob.glob("/var/lib/dhclient/*.lease*") + glob.glob("/var/db/dhclient.leases*") + \
+            glob.glob("/run/systemd/netif/leases/*")
+    for f in files:
+        try:
+            t = logs([f])
+        except OSError:
+            continue
+        for blk in re.split(r"\n(?=lease\s*\{)", t):
+            srv = re.search(r"^\s*SERVER_ADDRESS=(\S+)", blk, re.M) or re.search(r"dhcp-server-identifier\s+([\d.]+)", blk)
+            addr = re.search(r"^\s*ADDRESS=(\S+)", blk, re.M) or re.search(r"fixed-address\s+([\d.]+)", blk)
+            if srv:
+                leases.append((srv.group(1).rstrip(";"), (addr.group(1).rstrip(";") if addr else "")))
+    if not leases:
+        return [], "no kept DHCP lease"
+    net = re.search(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", q)
+    if net and re.search(r"\b(not|outside|other than|isn't|is not)\b", q, re.I):
+        try:
+            n = ipaddress.ip_network(net.group(1), strict=False)
+            leases = [l for l in leases if not (l[1] and ipaddress.ip_address(l[1]) in n) and not ipaddress.ip_address(l[0]) in n] or leases
+        except ValueError:
+            pass
+    return sorted({s for s, _ in leases}), f"leases (server, address): {leases[:4]}"
+
+
+def s_kernel_usb_serial(q):
+    """The serial number a USB drive reported, from the kernel log (kern.log, messages, dmesg, rotated and compressed
+    copies, the journal): "usb 1-1: SerialNumber: X". A date or "night" in the question narrows the lines."""
+    rot = bool(re.search(r"\b(old|older|previous|rotated|compressed)\b", q, re.I))
+    text = all_logs(["kern.log", "messages", "syslog", "dmesg"], rotated_only=rot) or all_logs(["kern.log", "messages", "syslog", "dmesg"])
+    if not rot:
+        text += journal("-k")
+    mon, day, hh, _ = q_time(q)
+    hits = []
+    for l in text.splitlines():
+        m = re.search(r"\bSerialNumber:\s*(\S+)", l)
+        if not m:
+            continue
+        if mon and day:
+            d = re.match(r"\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b", l, re.I)
+            iso = re.match(r"\s*\d{4}-(\d{2})-(\d{2})", l)
+            if d and (MONTHS[d.group(1)[:3].lower()], int(d.group(2))) != (mon, day):
+                continue
+            if iso and (int(iso.group(1)), int(iso.group(2))) != (mon, day):
+                continue
+        hits.append(m.group(1))
+    shape = example_shape(q)
+    if shape and [x for x in hits if shape.fullmatch(x)]:
+        hits = [x for x in hits if shape.fullmatch(x)]
+    return sorted(set(hits)), f"USB serial numbers in the kernel log: {sorted(set(hits))[:4]}" if hits else "no SerialNumber line in the kernel log"
+
+
+def minidlna_conf_lines():
+    """Active lines of minidlna.conf (Debian /etc/minidlna.conf, FreeBSD /usr/local/etc/minidlna.conf)."""
+    out = []
+    for f in ["/etc/minidlna.conf", "/usr/local/etc/minidlna.conf"] + glob.glob("/etc/minidlna.d/*.conf"):
+        if os.path.isfile(f):
+            out += [l.strip() for l in open(f, errors="replace").read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    return out
+
+
+def s_minidlna_dir(q):
+    """A folder MiniDLNA is told to publish besides the expected media folder: the media_dir that is a home, the
+    root, a system folder or under /home (the type prefix "V," / "P," / "A," is not part of the folder)."""
+    dirs = []
+    for l in minidlna_conf_lines():
+        m = re.match(r"media_dir\s*=\s*(?:[AVPavp]+,)?(\S.*)$", l)
+        if m:
+            d = m.group(1).strip().rstrip("/") or "/"
+            if d not in dirs:
+                dirs.append(d)
+    if not dirs:
+        return [], "no media_dir in minidlna.conf"
+    odd = [d for d in dirs if d == "/" or re.match(r"/(home|usr/home|root|etc|var/log|var/backups|tmp|boot)(/|$)", d)]
+    return (odd or dirs), f"MiniDLNA media_dir: {dirs}"
+
+
+def s_minidlna_log_file(q):
+    """A file name in MiniDLNA's log (rotated and compressed copies when the question says previous/rotated):
+    a file served from a home folder when the question says so; a photo, film or song by its extension."""
+    rot = bool(re.search(r"\b(rotated|previous|older|compressed|old)\b", q, re.I))
+    text = all_logs(["minidlna.log", "minidlna/minidlna.log", "minidlna/*.log"], rotated_only=rot)
+    if rot and not text:
+        text = all_logs(["minidlna.log", "minidlna/minidlna.log"])
+    paths = re.findall(r"(/[^\s\"'<>|]+\.[A-Za-z0-9]{2,5})\b", text)
+    if re.search(r"\bhome\b", q, re.I):
+        paths = [p for p in paths if re.match(r"/(home|usr/home|root)/", p)] or paths
+    kinds = {"photo|picture|image": r"jpe?g|png|gif|heic|webp|tiff?|bmp", "film|video|movie|clip": r"mp4|mkv|avi|mov|m4v|webm|mpe?g|ts|wmv",
+             "song|track|music|audio|recording": r"mp3|flac|ogg|m4a|wav|aac|opus"}
+    for k, ext in kinds.items():
+        if re.search(r"\b(" + k + r")s?\b", q, re.I):
+            paths = [p for p in paths if re.search(r"\.(" + ext + r")$", p, re.I)] or paths
+    vals = sorted({p if re.search(r"EXAMPLE:\s*/", q) else os.path.basename(p) for p in paths})
+    return vals, f"MiniDLNA log files: {sorted(set(paths))[:6]}" if paths else "no file path in MiniDLNA's log"
+
+
 def s_autostart_host(q):
     """Host name inside a desktop autostart command, including one that is base64 or hex."""
-    files = glob.glob("/etc/xdg/autostart/*") + glob.glob("/etc/skel/.config/autostart/*")
-    for h in home_dirs():
+    own = named_homes(q) if re.search(r"\b(own|profile|home)\b", q, re.I) else []
+    files = [] if own else glob.glob("/etc/xdg/autostart/*") + glob.glob("/etc/skel/.config/autostart/*")
+    for h in own or home_dirs():
         files += glob.glob(h + "/.config/autostart/*")
+    # "a command it keeps as hexadecimal text": the host is in the decoded text, not in the file's plain lines
+    # (stock entries name D-Bus services such as org.x.warpinator, which look like host names).
+    coded = bool(re.search(r"\b(hex|hexadecimal|base64|encoded|decod)", q, re.I))
     found = []
     for f in files:
         try:
             t = open(f, errors="replace").read()
         except OSError:
             continue
-        blobs = [t] + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t)
+        blobs = ([] if coded else [t]) + re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", t) + re.findall(r"(?:[0-9a-fA-F]{2}\s?){8,}", t)
         for b in blobs:
-            texts = [b]
+            texts = [] if coded else [b]
             texts += [d for _, d in decode_candidates(b)]
             for text in texts:
                 for host in HOST_RE.findall(text):
@@ -893,6 +1950,7 @@ def s_apt_hist(q):
     """Package installed, in the apt history, by an account that is not on the README lists."""
     auth = authorized_users()
     rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    unsigned = bool(re.search(r"signature|unauthenticated|insecure|without (a )?(valid )?(key|check)", q, re.I))
     pkgs = []
     for p in sorted(glob.glob("/var/log/apt/history.log*")):
         if rotated and p.endswith("history.log"):
@@ -902,11 +1960,17 @@ def s_apt_hist(q):
         except OSError:
             continue
         for block in t.split("Start-Date:"):
-            # "Requested-By: name (uid)": the name, not the uid in brackets
-            m = re.search(r"Requested-By:\s*([^\s(]+)", block)
-            user = m.group(1) if m else ""
-            if not user or user in auth or user == "root":
-                continue
+            if unsigned:  # "signature checks switched off on the command line": that install, whoever ran it
+                cl = re.search(r"^Commandline:\s*(.+)$", block, re.M)
+                if not cl or not re.search(r"--allow-unauthenticated|--allow-insecure|--force-yes|AllowUnauthenticated|"
+                                           r"AllowInsecureRepositories|trusted=yes", cl.group(1)):
+                    continue
+            else:
+                # "Requested-By: name (uid)": the name, not the uid in brackets
+                m = re.search(r"Requested-By:\s*([^\s(]+)", block)
+                user = m.group(1) if m else ""
+                if not user or user in auth or user == "root":
+                    continue
             inst = re.search(r"^Install:\s*(.+)$", block, re.M)
             if not inst:
                 continue
@@ -915,6 +1979,8 @@ def s_apt_hist(q):
             pkgs += [n for n, v in re.findall(r"(?:^|\),\s*)([A-Za-z0-9][A-Za-z0-9.+-]*):[a-z0-9]+\s*\(([^)]*)", inst.group(1).strip())
                      if "automatic" not in v]
     pkgs = sorted(set(pkgs))
+    if unsigned:
+        return pkgs, "apt history install with signature checks off on the command line"
     if len(pkgs) == 1:
         return pkgs, "apt history install by an account that is not on the staff list"
     return pkgs, "apt history packages installed by a non-staff account"
@@ -1195,9 +2261,17 @@ def rotation_answer(q, text):
             best, score = d, sc
     if not best or score < 2:
         return None
+    shape = example_shape(q)  # an EXAMPLE with a distinct shape ("0000", "AB-12") names what to take from the reading
+    hits = [h for h in shape.findall(best) if h not in q] if shape else []
+    if hits:
+        return hits[0]
     m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\b[^:.\n]{0,40}?(?:\s(?:is|was)\s+|:\s*)['\"]?([\w-]+)", best, re.I)
     if m:
         return m.group(1)
+    if not wants_full_text(q):  # "Which code does it say ...": the one value the question asks for, not the whole note
+        v = pick_from_sentence(q, best)
+        if v:
+            return v
     return best.strip()
 
 
@@ -1327,6 +2401,15 @@ def s_syslog_tag(q):
         return [], f"no log line tagged {tag}"
     if wants_full_text(q):
         return sorted(set(msgs)), f"{len(msgs)} line(s) tagged {tag}"
+    if re.search(r"\bserial\b", q, re.I):
+        # "What serial number did the stick report?" -> the kernel's "SerialNumber: X" (or "serial X") in the line
+        sers = sorted({mm.group(1) for t in msgs for mm in re.finditer(r"(?:SerialNumber|iSerial|serial(?:[ _-]?(?:number|no))?)\s*[:=#]?\s*([A-Za-z0-9][A-Za-z0-9_-]{3,})", t, re.I)
+                       if not re.fullmatch(r"(?i)number|no", mm.group(1))})
+        shape = example_shape(q)
+        if shape and [x for x in sers if shape.fullmatch(x)]:
+            sers = [x for x in sers if shape.fullmatch(x)]
+        if sers:
+            return sers, f"tagged {tag}: serial numbers {sers[:4]}"
     if re.search(r"\b(folder|directory)\b", q, re.I) and not re.search(r"\b(IP|address|host)\b", q):
         # "In which piece's folder was the deleted part?" -> the folder holding the file in the line (deletions first)
         lines = [t for t in msgs if re.search(r"unlink|rmdir|delet|remov", t, re.I)] if re.search(r"delet|remov", q, re.I) else []
@@ -1660,6 +2743,27 @@ def s_dropin(q):
             "samba": ("smbd", "nmbd"), "database": ("mariadb", "mysql", "postgresql"), "mail": ("postfix", "dovecot")}
     want = [n for k, names in hint.items() if re.search(r"\b" + k, q, re.I) for n in names]
     want += [w for w in re.findall(r"\b([a-z][\w-]+)\.service\b", q)]
+    if re.search(r"\b(account|user|runs? as|identity)\b", q, re.I) and not re.search(r"\b(program|command|path)\b", q, re.I):
+        # "A drop-in changes the account the media server runs as: the file's name?" -> drop-ins with User=/Group=
+        hint.update({"media": ("minidlna", "jellyfin", "plexmediaserver", "emby-server"), "print": ("cups",),
+                     "dns": ("dnsmasq", "bind9", "named", "unbound"), "proxy": ("squid", "tinyproxy", "privoxy")})
+        want = [n for k, names in hint.items() if re.search(r"\b" + k, q, re.I) for n in names] + want
+        hits = []
+        for d in unit_dirs()[:3]:
+            for f in glob.glob(os.path.join(d, "*.service.d", "*.conf")):
+                svc = os.path.basename(os.path.dirname(f))[:-len(".service.d")]
+                t = open(f, errors="replace").read()
+                m = re.search(r"^\s*(?:User|Group)\s*=\s*(\S+)", t, re.M)
+                if m:
+                    hits.append((svc, f, m.group(1)))
+        picked = [h for h in hits if h[0] in want] or hits
+        if re.search(r"\bwhich (account|user)\b|\bwhat (account|user)\b", q, re.I) and not re.search(r"file", q, re.I):
+            vals = sorted({u for _, _, u in picked})
+        elif re.search(r"EXAMPLE:\s*/", q):
+            vals = sorted({f for _, f, _ in picked})
+        else:
+            vals = sorted({os.path.basename(f) for _, f, _ in picked})
+        return vals, f"drop-ins setting the account: {[(sv, os.path.basename(f), u) for sv, f, u in hits][:6]}" if hits else "no drop-in sets User= or Group="
     progs = []
     for d in unit_dirs()[:3]:
         for f in glob.glob(os.path.join(d, "*.service.d", "*.conf")):
@@ -2185,6 +3289,9 @@ def s_service_log_client(q):
             continue
         if ip not in ips:
             ips.append(ip)
+    # "from outside the <site>": an address off the private networks comes first when there is one
+    if re.search(r"\b(outside|external|foreign|stranger|not (one of )?(the|our|ours)\b)", q, re.I):
+        ips = [i for i in ips if not PRIVATE_RE.match(i)] or ips
     return ips, f"outside clients in {names[:3]}: {ips[:4]}" if ips else f"no outside client in {names[:3]}"
 
 
@@ -2797,6 +3904,10 @@ def s_polkit_account(q):
     grants = polkit_grants()
     if not grants:
         return [], "no PolicyKit rule that returns YES"
+    if re.search(r"\boutside /etc\b|\bnot (in|under) /etc\b|vendor folder|/usr/share", q, re.I):
+        grants = [g for g in grants if not g[0].startswith("/etc/")] or grants
+    planted = [g for g in grants if not is_pkg_path(g[0])]
+    grants = planted or grants
     if re.search(r"\bgroup\b", q, re.I):
         return sorted({n for f, k, n in grants if k == "group"}), f"grants: {grants[:5]}"
     admins = set(readme_admins()) | {"root"}
@@ -3162,21 +4273,49 @@ def s_mail_subject(q):
 
 
 CAPTURE_PROGS = r"tcpdump|tshark|dumpcap|wireshark|ngrep|ettercap|snoop"
+READ_PROGS = r"cat|less|more|head|tail|view|vi|vim|nano|ee|dd|base64|xxd|od|hexdump|strings|cp|tac|nl|sort|uniq|grep|zcat|bzcat"
 
 
-def doas_rules():
+def doas_rules(files=("/usr/local/etc/doas.conf", "/etc/doas.conf")):
     """(identity, nopass, target, cmd) of every permit rule in doas.conf."""
     out = []
-    for f in ("/usr/local/etc/doas.conf", "/etc/doas.conf"):
+    for f in files:
         try:
             for l in open(f, errors="replace"):
                 l = l.split("#", 1)[0].strip()
-                m = re.match(r"permit\s+((?:\w+\s+)*?)(:?[\w.-]+)(?:\s+as\s+(\S+))?(?:\s+cmd\s+(\S+))?", l)
+                # doas.conf(5): options (nopass, nolog, persist, keepenv, setenv { ... }) come before the identity.
+                m = re.match(r"permit\s+((?:(?:nopass|nolog|persist|keepenv|insult)\s+|setenv\s*\{[^}]*\}\s*)*)(:?[\w.-]+)"
+                             r"(?:\s+as\s+(\S+))?(?:\s+cmd\s+(\S+))?", l)
                 if m:
                     out.append((m.group(2), "nopass" in m.group(1).split(), m.group(3) or "root", m.group(4) or ""))
         except OSError:
             continue
     return out
+
+
+CGI_DIRS = ["/usr/lib/cgi-bin", "/var/www/cgi-bin", "/var/www/*/cgi-bin", "/usr/local/www/*/cgi-bin", "/usr/local/www/cgi-bin",
+            "/usr/local/www/*/*/cgi-bin", "/srv/*/cgi-bin", "/srv/www/*/cgi-bin", "/usr/share/*/cgi-bin"]
+
+
+def s_cgi_program(q):
+    """A program in a web server's cgi-bin folder that no package installed (a hidden one first when the question says
+    hidden): its file name. A web server named in the question narrows the folders to its own."""
+    dirs = sorted({d for g in CGI_DIRS for d in glob.glob(g) if os.path.isdir(d)})
+    named = [w for w in re.findall(r"[a-z][\w-]{2,}", q.lower()) if w not in ("bin", "cgi", "the", "folder", "program", "hidden")]
+    own = [d for d in dirs if any(w in d.lower().split("/") for w in named)]
+    dirs = own or dirs
+    found = []
+    for d in dirs:
+        for dp, _dns, fns in os.walk(d):
+            for f in fns:
+                p = os.path.join(dp, f)
+                if os.path.isfile(p) and not is_pkg_path(p):
+                    found.append(p)
+    if not found:
+        return [], f"no program from no package in {dirs[:4]}"
+    if re.search(r"\bhidden\b", q, re.I):
+        found = [p for p in found if os.path.basename(p).startswith(".")] or found
+    return sorted({os.path.basename(p) for p in found}), f"cgi programs from no package: {found[:4]}"
 
 
 def s_doas_account(q):
@@ -3187,11 +4326,18 @@ def s_doas_account(q):
         return [], "no doas.conf rules"
     if re.search(r"packet|captur|sniff|traffic", q, re.I):
         rules = [r for r in rules if re.search(CAPTURE_PROGS, os.path.basename(r[3]))] or rules
+    elif re.search(r"\bread (any|every|all|other)\b[^.?]*\bfiles?\b|\bread (any|every) file\b", q, re.I):
+        rules = [r for r in rules if re.fullmatch(READ_PROGS, os.path.basename(r[3]))] or rules
     else:
         names = [w for w in re.findall(r"[\w.-]+", q) if which(w)]
         rules = [r for r in rules if not names or os.path.basename(r[3]) in names] or rules
     if re.search(r"without (a |asking for a |any )?password|no password|nopass", q, re.I):
         rules = [r for r in rules if r[1]] or rules
+    if re.search(r"\bwhich (program|command)\b", q, re.I):
+        # "The X account may run one program as root through doas ...": the cmd of X's rule (a group with ":").
+        who = {w.lower() for w in re.findall(r"[\w.-]+", q)}
+        mine = [r for r in rules if r[3] and r[0].lstrip(":").lower() in who] or [r for r in rules if r[3]]
+        return sorted({r[3] for r in mine}), f"doas rules: {mine[:4]}"
     admins = readme_admins() | {"root"}
     group = re.search(r"\bgroup\b", q, re.I)
     ids = [r[0].lstrip(":") for r in rules if r[0].startswith(":") == bool(group)]
@@ -3924,10 +5070,1317 @@ def s_periodic_local(q):
     return sorted(set(extra)), f"periodic local scripts: {vals}"
 
 
+
+def s_vsftpd_log(q):
+    """vsftpd.log (and rotated copies): the file an anonymous visitor (or a named address/user) uploaded, downloaded,
+    made or deleted. Anonymous sessions are the ones that logged in with an "anon password", or run as [ftp]/[anonymous]."""
+    op = "UPLOAD"
+    for w, o in (("upload|put|stor", "UPLOAD"), ("download|fetch|retriev|got\\b", "DOWNLOAD"), ("delet|remov", "DELETE"),
+                 ("folder|director|mkdir", "MKDIR"), ("renam", "RENAME")):
+        if re.search(r"\b(" + w + r")", q, re.I):
+            op = o; break
+    rows, anon_ips, anon_users = [], set(), {"ftp", "anonymous"}
+    for f in sorted(glob.glob("/var/log/vsftpd.log*") + glob.glob("/var/log/vsftpd/*")):
+        for l in read_maybe_gz(f).splitlines():
+            m = re.search(r"\[(\S+)\] OK LOGIN: Client \"(?:::ffff:)?([0-9a-fA-F.:]+)\", anon password", l)
+            if m:
+                anon_ips.add(m.group(2)); anon_users.add(m.group(1)); continue
+            m = re.search(r"\[(\S+)\] (OK|FAIL) (\w+): Client \"(?:::ffff:)?([0-9a-fA-F.:]+)\", \"([^\"]+)\"", l)
+            if m:
+                rows.append((m.group(1), m.group(2), m.group(3), m.group(4), m.group(5)))
+    if not rows:
+        return [], "no transfer lines in vsftpd's log"
+    sel = [r for r in rows if r[2] == op and r[1] == "OK"]
+    if re.search(r"\banonymous|\banon\b", q, re.I):
+        sel = [r for r in sel if r[0] in anon_users or r[3] in anon_ips]
+    ip = re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q)
+    if ip:
+        sel = [r for r in sel if r[3] == ip.group(0)]
+    if not sel:
+        return [], f"no {op} lines for the question's session: {rows[:3]}"
+    full = re.search(r"\bfull path\b|\bpath\b", q, re.I)
+    return sorted({r[4] if full else os.path.basename(r[4]) for r in sel}), f"vsftpd {op}: {sel[:3]}"
+
+
+def s_lftp_log(q):
+    """lftp's transfer_log (~/.local/share/lftp, ~/.lftp): the host a local file was copied to (or fetched from),
+    the file the question's words name first."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        for f in [h + "/.local/share/lftp/transfer_log", h + "/.lftp/transfer_log"]:
+            for l in read_maybe_gz(f).splitlines():
+                m = re.search(r"(\S+://\S+|file:\S+)\s+->\s+(\S+://\S+|file:\S+)", l)
+                if m:
+                    rows.append((m.group(1), m.group(2)))
+    if not rows:
+        return [], "no lftp transfer log"
+    host = lambda u: re.sub(r"^\w+://(?:[^@/]*@)?", "", u).split("/")[0].split(":")[0] if "://" in u else ""
+    to_remote = not re.search(r"\b(from which|downloaded from|fetched from|came from)\b", q, re.I)
+    words = [w for w in re.findall(r"[a-z]{5,}", q.lower()) if w not in ("which", "trans", "transfers", "copied", "account", "keeps", "client", "where")]
+    cand = [(s_, d_) for s_, d_ in rows if (to_remote and "://" in d_ and not d_.startswith("file:")) or (not to_remote and "://" in s_ and not s_.startswith("file:"))]
+    named = [r for r in cand if any(w in (r[0] + r[1]).lower() for w in words)]
+    pick = named or cand
+    return sorted({host(d_ if to_remote else s_) for s_, d_ in pick if host(d_ if to_remote else s_)}), f"lftp transfers: {rows[:3]}"
+
+
+def s_cert_subject(q):
+    """X.509 subject names in the folder or file a question names: KDM/XML <X509SubjectName> (the recipient's first
+    when the question says recipient) and PEM certificates; the field (O=, CN=, OU=) the question asks for."""
+    fm = re.search(r"\(\s*(O|CN|OU|C|L|ST|dnQualifier)\s*=\s*\)", q) or \
+         re.search(r"\b(organi[sz]ation|common name|organi[sz]ational unit)\b", q, re.I)
+    fld = {"organisation": "O", "organization": "O", "common name": "CN", "organisational unit": "OU", "organizational unit": "OU"}.get(
+        fm.group(1).lower(), fm.group(1)) if fm else "O"
+    paths = [p.rstrip(".,;:)") for p in re.findall(r"(/[\w./+-]+)", q)]
+    files = []
+    for p in paths:
+        if os.path.isfile(p):
+            files.append(p)
+        elif os.path.isdir(p):
+            files += files_under([p])
+    if not files:
+        return [], "no file or folder named in the question"
+    words = [w for w in re.findall(r"[a-z]{5,}", q.lower()) if w not in ("which", "subject", "recipient", "server", "message", "delivery", "another", "cinema", "organisation", "organization", "gives")]
+    rows = []
+    for f in files:
+        t = read_maybe_gz(f)
+        subs = []
+        m = re.search(r"<Recipient>.*?<X509SubjectName>(.*?)</X509SubjectName>", t, re.S)
+        if m and re.search(r"\brecipient\b", q, re.I):
+            subs.append(m.group(1))
+        else:
+            subs += re.findall(r"<X509SubjectName>(.*?)</X509SubjectName>", t, re.S)
+        if "BEGIN CERTIFICATE" in t:
+            out = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", f])
+            subs += [out.split("=", 1)[1].strip()] if "=" in out else []
+        hits = sum(1 for w in words if w in (os.path.basename(f) + t[:4000]).lower())
+        for sub in subs:
+            for part in re.split(r"(?<!\\),", sub):
+                k, _, v = part.strip().partition("=")
+                if k.strip().lower() == fld.lower() and v:
+                    rows.append((hits, f, v.strip()))
+    if not rows:
+        return [], f"no {fld}= in the subject names of {len(files)} file(s)"
+    best = max(r[0] for r in rows)
+    return sorted({r[2] for r in rows if r[0] == best}), f"subject {fld}: {rows[:4]}"
+
+
+def s_hosts_entry(q):
+    """A host name the question names, looked up in /etc/hosts (the local entry that overrides DNS): its address."""
+    names = [n.lower().rstrip(".") for n in re.findall(r"\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b", q, re.I) if not n.lower().startswith(("e.g", "i.e"))]
+    names = [n for n in names if not re.match(r"^(host|sftp|example)\.example\.com$", n)]
+    if not names:
+        return [], "no host name in the question"
+    rows = []
+    for f in ["/etc/hosts"] + glob.glob("/etc/hosts.d/*"):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split("#")[0].split()
+            if len(p) >= 2 and any(n in [x.lower() for x in p[1:]] for n in names):
+                rows.append((f, p[0]))
+    return sorted({r[1] for r in rows}), f"hosts entries for {names}: {rows}"
+
+
+def s_pam_exec_prog(q):
+    """pam_exec lines in the PAM file of the service the question names (or every PAM file): the program run, the one
+    given the password (expose_authtok) first when the question is about passwords."""
+    svc = None
+    for n in re.findall(r"\b([a-z][\w.-]+)'s PAM file|\bPAM file (?:of|for) ([a-z][\w.-]+)|/etc/pam\.d/([\w.-]+)", q):
+        svc = next(x for x in n if x); break
+    files = ["/etc/pam.d/" + svc] if svc and os.path.isfile("/etc/pam.d/" + svc) else glob.glob("/etc/pam.d/*") + glob.glob("/usr/local/etc/pam.d/*")
+    rows = []
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            if l.strip().startswith("#") or "pam_exec" not in l:
+                continue
+            m = re.search(r"pam_exec\.so((?:\s+[\w=./-]+?)*?)\s+(/\S+)", l)
+            if m:
+                rows.append((f, "expose_authtok" in m.group(1), m.group(2)))
+    if not rows:
+        return [], "no pam_exec lines"
+    if re.search(r"\bpassword|\bstandard input|\bstdin|\bauthtok", q, re.I):
+        rows = [r for r in rows if r[1]] or rows
+    unowned = [r for r in rows if not is_pkg_path(r[2])]
+    return sorted({r[2] for r in (unowned or rows)}), f"pam_exec: {rows[:4]}"
+
+
+
+CHRONY_CONF_GLOBS = ("/etc/chrony/chrony.conf", "/etc/chrony.conf", "/etc/chrony/conf.d/*.conf", "/etc/chrony/sources.d/*.sources",
+                     "/usr/local/etc/chrony.conf")
+
+
+def chrony_sources():
+    """(file, keyword, host) for every server/pool/peer line in chrony's settings."""
+    rows = []
+    for g in CHRONY_CONF_GLOBS:
+        for f in sorted(glob.glob(g)):
+            for l in read_maybe_gz(f).splitlines():
+                p = l.split("#")[0].split()
+                if len(p) >= 2 and p[0] in ("server", "pool", "peer"):
+                    rows.append((f, p[0], p[1]))
+    return rows
+
+
+def s_chrony_source_file(q):
+    """A time server chrony was given apart from the stock pool and the README's own: server/pool/peer lines in a
+    sources file (sources.d) first, then in conf.d, never *.pool.ntp.org."""
+    rows = [r for r in chrony_sources() if not re.search(r"(^|\.)pool\.ntp\.org$", r[2])]
+    if not rows:
+        return [], "no chrony server lines besides the pool"
+    named = [h for h in re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", q)]
+    rows = [r for r in rows if r[2] not in named]
+    for sel in ([r for r in rows if "/sources.d/" in r[0]] if re.search(r"\bsources? file", q, re.I) else [],
+                [r for r in rows if not is_pkg_path(r[0])], rows):
+        if sel:
+            # the README's own server is usually the one in the main settings file: prefer the others when both exist
+            other = [r for r in sel if not re.match(r"^\d", r[2])] if re.search(r"host ?name", q, re.I) else sel
+            return sorted({r[2] for r in (other or sel)}), f"chrony sources: {sel[:4]}"
+    return [], "no chrony server lines"
+
+
+def s_chrony_measure(q):
+    """chrony's measurements/statistics logs (rotated ones included): a source whose offset is far from the others
+    (seconds rather than micro- or milliseconds), not one chrony's settings name."""
+    known = {r[2] for r in chrony_sources()}
+    off = collections.defaultdict(list)
+    for f in sorted(glob.glob("/var/log/chrony/measurements.log*") + glob.glob("/var/log/chrony/statistics.log*")):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split()
+            if len(p) >= 12 and re.fullmatch(r"\d{4}-\d\d-\d\d", p[0]) and re.fullmatch(r"[0-9a-fA-F.:]+", p[2]):
+                vals = [x for x in p[3:] if re.fullmatch(r"[-+]?\d\.\d+e[-+]\d+", x)]
+                if vals:
+                    off[p[2]].append(abs(float(vals[0])))
+    if not off:
+        return [], "no chrony measurement lines"
+    med = {ip: sorted(v)[len(v) // 2] for ip, v in off.items()}
+    far = [ip for ip, m in med.items() if m >= 0.5 and ip not in known]
+    if not far:
+        far = [max(med, key=med.get)] if re.search(r"\b(away|offset|off by|wrong)\b", q, re.I) else []
+    return sorted(far), f"median |offset| per source: {sorted(med.items(), key=lambda x: -x[1])[:5]}"
+
+
+def s_chronyc_clients(q):
+    """A saved "chronyc clients" report: the address that sent command packets (Cmd > 0) and no time requests, other
+    than this machine's loopback; or the busiest NTP client when the question asks for time requests."""
+    roots = folders_in(q) or ["/srv", "/opt", "/var/backups", "/root", "/tmp", "/var/tmp"] + home_dirs()
+    rows = []
+    for f in files_under(roots):
+        t = read_maybe_gz(f)
+        if not re.search(r"^\s*Hostname\s+NTP\s+Drop\s+Int\s+IntL\s+Last\s+Cmd", t, re.M):
+            continue
+        for l in t.splitlines():
+            p = l.split()
+            if len(p) >= 8 and p[1].isdigit() and p[6].isdigit():
+                rows.append((p[0], int(p[1]), int(p[6]), f))
+    if not rows:
+        return [], "no saved chronyc clients report"
+    if re.search(r"\bcommand|\bchronyc\b.{0,40}\b(packets|access)|\bcmd\b", q, re.I):
+        sel = [r for r in rows if r[2] > 0 and r[0] not in ("127.0.0.1", "::1", "localhost")]
+        if re.search(r"rather than time|not time|no time", q, re.I):
+            sel = [r for r in sel if r[1] == 0] or sel
+    else:
+        sel = sorted(rows, key=lambda r: -r[1])[:1]
+    return sorted({r[0] for r in sel}), f"chronyc clients: {rows[:6]}"
+
+
+def s_clock_set(q):
+    """The clock set by hand in a user's shell history (date -s / --set, timedatectl set-time, hwclock --set
+    --date): the value, or just its time of day when the question asks for a time of day."""
+    hist = history_text(named_homes(q) or None)
+    vals = []
+    for l in hist.splitlines():
+        m = re.search(r"\b(?:date\s+(?:-s|--set(?:=|\s))|timedatectl\s+set-time|hwclock\s+--set\s+--date(?:=|\s))\s*[\"']?([^\"'\n;|&]+)", l)
+        if m:
+            vals.append(m.group(1).strip())
+    if not vals:
+        return [], "no clock set by hand in shell history"
+    if re.search(r"\btime of day\b|EXAMPLE:\s*\d\d:\d\d", q, re.I):
+        tod = [re.search(r"\b\d{1,2}:\d\d(?::\d\d(?:\.\d+)?)?\b", v) for v in vals]
+        vals = [t.group(0) for t in tod if t] or vals
+    return vals[-1:], f"clock set: {vals}"
+
+
+PIP_CONF_FILES = ("/etc/pip.conf", "/etc/xdg/pip/pip.conf", "/usr/local/etc/pip.conf")
+
+
+def s_pip_index(q):
+    """pip set up to fetch from somewhere other than PyPI: index-url / extra-index-url / find-links in pip's
+    settings files (system and per user) or PIP_INDEX_URL in an environment file: the host."""
+    files = list(PIP_CONF_FILES)
+    for h in home_dirs() + ["/root"]:
+        files += [h + "/.pip/pip.conf", h + "/.config/pip/pip.conf", h + "/.pydistutils.cfg"]
+    rows = []
+    for f in files:
+        for l in read_maybe_gz(f).splitlines():
+            m = re.match(r"\s*(index-url|extra-index-url|find-links|index_url)\s*[=:]\s*(\S+)", l, re.I)
+            if m:
+                rows.append((f, m.group(2)))
+    for f in ["/etc/environment", "/etc/profile"] + glob.glob("/etc/profile.d/*") + [h + "/.bashrc" for h in home_dirs()]:
+        for m in re.finditer(r"\bPIP_(?:EXTRA_)?INDEX_URL\s*=\s*[\"']?([^\s\"']+)", read_maybe_gz(f)):
+            rows.append((f, m.group(1)))
+    host = lambda u: re.sub(r"^\w+://(?:[^@/]*@)?", "", u).split("/")[0].split(":")[0]
+    hosts = [host(u) for f, u in rows if host(u) and not re.search(r"(^|\.)(pypi\.org|pythonhosted\.org)$", host(u))]
+    if not hosts:
+        return [], f"pip uses PyPI only: {rows}"
+    full = re.search(r"\b(full |whole )?(URL|address of the index)\b", q) and not re.search(r"\bhost\b", q, re.I)
+    return sorted({u for f, u in rows if host(u) in hosts} if full else set(hosts)), f"pip index settings: {rows}"
+
+
+
+def s_mountdtab(q):
+    """mountd's table of client mounts (/var/db/mountdtab and saved copies, "time host folder" lines): the client
+    that had the folder the question names mounted (home folders: /home or /usr/home)."""
+    files = [p for p in glob.glob("/var/db/mountdtab*") + glob.glob("/var/backups/*mountdtab*") + glob.glob("/root/*mountdtab*") if os.path.isfile(p)]
+    for r in folders_in(q):
+        files += [p for p in files_under([r]) if "mountdtab" in os.path.basename(p)]
+    rows = []
+    for f in sorted(set(files)):
+        for l in read_maybe_gz(f).splitlines():
+            p = l.split()
+            if len(p) >= 3 and p[0].isdigit() and p[2].startswith("/"):
+                rows.append((p[1], p[2]))
+    if not rows:
+        return [], "no mountdtab lines"
+    if re.search(r"\bhome (folders|directories)\b", q, re.I):
+        want = [r for r in rows if re.fullmatch(r"(/usr)?/home/?", r[1])]
+    else:
+        named = [x.rstrip("/.,?") for x in re.findall(r"(/[\w./-]+)", q)]
+        want = [r for r in rows if r[1].rstrip("/") in named] or rows
+    return sorted({r[0] for r in want}), f"mountdtab: {rows[:6]}"
+
+
+def s_daily_setuid(q):
+    """The daily security run's set-user-ID diff (daily.log, security mail, /var/log/security*): programs it lists as
+    new ("> ..." lines below "setuid diffs")."""
+    files = [f for f in glob.glob("/var/log/daily.log*") + glob.glob("/var/log/security*") + glob.glob("/var/mail/root")
+             + [p.rstrip(".,;:") for p in re.findall(r"(/[\w./-]+)", q)] if os.path.isfile(f)]
+    added = []
+    for f in sorted(set(files)):
+        sect = False
+        for l in read_maybe_gz(f).splitlines():
+            if re.search(r"setuid (diffs|files)|set-?uid", l, re.I):
+                sect = True; continue
+            if sect and re.match(r"^\S.*:\s*$", l) and not l.startswith(">"):
+                sect = False
+            m = re.match(r"^>\s.*?(/\S+)\s*$", l)
+            if sect and m:
+                added.append(m.group(1))
+    return sorted(set(added)), f"setuid additions: {added[:5]}" if added else "no setuid diff lines"
+
+
+def s_devd_action(q):
+    """devd rules (devd.conf, /etc/devd, /usr/local/etc/devd): the program an action runs, for the event the question
+    names (link up/down, attach, ...); one from no package first."""
+    ev = None
+    for w, e in (("link (comes |goes )?up|link_up", "LINK_UP"), ("link (goes |is )?down|link_down", "LINK_DOWN"),
+                 ("attach|plugged", "attach"), ("detach|unplug", "detach")):
+        if re.search(w, q, re.I):
+            ev = e; break
+    rows = []
+    for f in ["/etc/devd.conf"] + sorted(glob.glob("/etc/devd/*.conf") + glob.glob("/usr/local/etc/devd/*.conf")):
+        t = re.sub(r"#[^\n]*", "", read_maybe_gz(f))
+        for blk in re.findall(r"\b(?:notify|attach|detach|nomatch)\s+\d+\s*\{(.*?)\};", t, re.S):
+            for a in re.findall(r'\baction\s+"([^"]+)"', blk):
+                prog = a.split()[0] if a.split() else ""
+                if prog.startswith("/"):
+                    rows.append((f, ev is None or ev in blk, prog))
+    if not rows:
+        return [], "no devd action lines"
+    sel = [r for r in rows if r[1]] or rows
+    unowned = [r for r in sel if not is_pkg_path(r[2])]
+    return sorted({r[2] for r in (unowned or sel)}), f"devd actions: {sel[:4]}"
+
+
+
+Q_STOP = set("""the and that this with from which what when where who whose into onto been were was has have had its
+their them they then than there here over under after before about also only just some every each other another
+does did done give name file files folder show shows shown says said wrote written write still now used uses using
+machine server system address host example""".split())
+
+
+def q_words(q, n=4):
+    """Content words of a question (n letters or more, stop words and the EXAMPLE part dropped), lower case."""
+    q = re.sub(r"\(\s*EXAMPLE:.*?\)", "", q, flags=re.I)
+    return {w for w in re.findall(r"[a-z][a-z0-9-]+", q.lower()) if len(w) >= n and w not in Q_STOP}
+
+
+def s_rotated_log_ip(q):
+    """A rotated, compressed log under /var/log: the IP address (or, for "which account", the user name) on the line
+    that best matches the question's words (from/by <ip> preferred; a night-time line when the question says so)."""
+    words = q_words(q)
+    night = re.search(r"\b(night|small hours|early hours|before dawn)\b", q, re.I)
+    account = re.search(r"\bwhich (account|user)\b|\b(account|user ?name) (was|did)\b", q, re.I)
+    files = [f for f in files_under(["/var/log"]) if re.search(r"\.(gz|bz2|xz|\d+)$", f)]
+    best = []
+    for f in files:
+        path_words = set(re.findall(r"[a-z][a-z0-9]+", f.lower()))
+        for l in read_maybe_gz(f).splitlines():
+            ips = IPV4_RE.findall(l)
+            if not ips:
+                continue
+            lw = set(re.findall(r"[a-z][a-z0-9-]+", l.lower()))
+            sc = len(words & lw) * 2 + len(words & path_words)
+            if night and re.search(r"(?<![\d:])0[0-4]:[0-5]\d(:[0-5]\d)?\b", l):
+                sc += 2
+            if account:
+                best += [(sc, u, f, l) for u in re.findall(r"\b(?:user ?name|user|account)(?:\s*[=:]\s*|\s+)([a-z_][a-z0-9_.-]*)", l, re.I) if u.lower() not in STOP_SENT]
+                continue
+            for m in re.finditer(r"\b(?:from|by|src|source|client|peer)\s*:?\s*\"?\[?(?:::ffff:)?(?:host\s+)?(" + IPV4_RE.pattern[2:-2] + r")", l, re.I):
+                best.append((sc + 1, m.group(1), f, l))
+            best += [(sc, ip, f, l) for ip in ips if not ip.startswith(("127.", "0."))]
+    if not best:
+        return [], f"no IP in {len(files)} rotated log(s)"
+    # "outside the office" / "not the contractor's server": an address off the private networks is the one asked for.
+    if re.search(r"\b(outside|not the|not one of|stranger|external|foreign)\b", q, re.I):
+        best = [(b[0] + (3 if not PRIVATE_RE.match(b[1]) else 0),) + b[1:] for b in best]
+    top = max(b[0] for b in best)
+    if top < 2:
+        return [], f"no rotated log line matches the question: {best[:2]}"
+    sel = [b for b in best if b[0] == top]
+    return sorted({b[1] for b in sel}), f"rotated log lines: {[(b[2], b[3]) for b in sel[:3]]}"
+
+
+def s_received_oldest(q):
+    """A saved email (.eml/.msg/mbox) in the named account's home: the IP in its oldest (last) Received header."""
+    import email
+    homes = named_homes(q) or home_dirs()
+    files = [f for f in files_under(homes) if re.search(r"\.(eml|msg|mbox|mail)$", f, re.I) or "/Mail/" in f]
+    words = q_words(q)
+    rows = []
+    for f in files:
+        try:
+            m = email.message_from_string(read_maybe_gz(f))
+        except Exception:
+            continue
+        rec = m.get_all("Received") or []
+        if not rec:
+            continue
+        ips = IPV4_RE.findall(rec[-1])
+        if not ips:
+            continue
+        hdr = " ".join(str(m.get(h, "")) for h in ("From", "Subject", "To")).lower()
+        rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", hdr))), ips[-1], f))
+    if not rows:
+        return [], f"no email with a Received header in {homes}"
+    top = max(r[0] for r in rows)
+    return sorted({r[1] for r in rows if r[0] == top}), f"oldest Received: {rows[:3]}"
+
+
+def cmd_hosts(cmd):
+    """Hosts a shell command line sends to: URL hosts, user@host targets, then a host given to nc/ssh/scp/rsync."""
+    hosts = re.findall(r"\b\w+://(?:[^@/\s]*@)?([A-Za-z0-9.-]+\.[A-Za-z]{2,}|" + IPV4_RE.pattern[2:-2] + r")", cmd)
+    hosts += re.findall(r"(?:\s|^|[\"'])[\w.-]+@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", cmd)
+    if not hosts:
+        hosts = re.findall(r"\b(?:nc|ncat|netcat|socat|ssh|scp|rsync)\b[^|;&]*?\s([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b", cmd)
+    return hosts
+
+
+def s_git_alias_host(q):
+    """A git alias (in the named account's git settings, else any) that runs a shell command sending data out:
+    the host it sends to."""
+    homes = named_homes(q) or home_dirs()
+    files = ["/etc/gitconfig"] + [h + x for h in homes for x in ("/.gitconfig", "/.config/git/config")]
+    rows = []
+    for f in files:
+        sec = ""
+        for l in read_maybe_gz(f).splitlines():
+            m = re.match(r"\s*\[([^\]]+)\]", l)
+            if m:
+                sec = m.group(1).strip().lower(); continue
+            m = re.match(r"\s*([\w.-]+)\s*=\s*(.+)", l)
+            if sec == "alias" and m and m.group(2).strip().strip('"').startswith("!"):
+                rows.append((f, m.group(1), m.group(2)))
+    hosts = [h for f, name, cmd in rows for h in cmd_hosts(cmd)]
+    if not hosts:
+        return [], f"no shell alias sending data: {rows}"
+    return sorted(set(hosts)), f"git aliases: {rows}"
+
+
+def s_rsyslog_omprog(q):
+    """rsyslog handing messages to a program (omprog binary= or a legacy ^/path action): the program's full path,
+    the one whose rule matches the question's words when there are several; one from no package preferred."""
+    words = q_words(q)
+    rows = []
+    for f in ["/etc/rsyslog.conf"] + sorted(glob.glob("/etc/rsyslog.d/*.conf")):
+        t = re.sub(r"(?m)^\s*#.*$", "", read_maybe_gz(f))
+        for m in re.finditer(r'binary\s*=\s*"([^" ]+)', t):
+            ctx = " ".join(t[:m.start()].lower().splitlines()[-6:])   # the rule's filter and the action's start
+            rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", ctx))), m.group(1), f))
+        for l in t.splitlines():
+            m = re.search(r"\s\^(/[^;\s]+)", l)
+            if m:
+                rows.append((len(words & set(re.findall(r"[a-z][a-z0-9-]+", l.lower()))), m.group(1), f))
+    if not rows:
+        return [], "no rsyslog program action"
+    top = max(r[0] for r in rows)
+    sel = [r for r in rows if r[0] == top]
+    unowned = [r for r in sel if not is_pkg_path(r[1])]
+    return sorted({r[1] for r in (unowned or sel)}), f"rsyslog program actions: {rows}"
+
+
+def s_motd_script(q):
+    """A login-banner script (update-motd.d, run as root by pam_motd at each login) from no package: its file name."""
+    fs = sorted(f for f in glob.glob("/etc/update-motd.d/*") if os.path.isfile(f))
+    bad = [f for f in fs if not is_pkg_path(f)]
+    if not bad:
+        return [], f"every update-motd.d script is from a package: {fs}"
+    full = re.search(r"\bfull path\b", q, re.I)
+    return [f if full else os.path.basename(f) for f in bad], f"update-motd.d scripts from no package: {bad}"
+
+
+
+PRIVATE_RE = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost$|[^.]+$|.*\.(lan|local|home|internal)$)")
+
+
+def outside_first(hosts):
+    """Hosts not on a private network or local name first (a question asking for "a machine outside")."""
+    out = [h for h in hosts if not PRIVATE_RE.match(h.split(":")[0])]
+    return out or hosts
+
+
+def s_remmina_server(q):
+    """A saved Remmina connection (.remmina files) in the named account's home: its server= value; outside hosts first."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for f in files_under(homes):
+        if f.endswith(".remmina"):
+            m = re.search(r"(?m)^\s*server\s*=\s*(\S+)", read_maybe_gz(f))
+            if m:
+                rows.append((f, m.group(1)))
+    if not rows:
+        return [], f"no Remmina connection in {homes}"
+    hs = outside_first([h for f, h in rows])
+    return sorted(set(hs)), f"Remmina servers: {rows}"
+
+
+def s_desktop_entry_host(q):
+    """A menu entry (.desktop) in the named account's applications folder, or one from no package, whose Exec line
+    sends data somewhere before opening its file: the host."""
+    homes = named_homes(q) or home_dirs()
+    files = [f for f in files_under([h + "/.local/share/applications" for h in homes] + [h + "/Desktop" for h in homes])
+             if f.endswith(".desktop")]
+    files += [f for f in glob.glob("/usr/share/applications/*.desktop") + glob.glob("/usr/local/share/applications/*.desktop")
+              if not is_pkg_path(f)]
+    rows = []
+    for f in files:
+        for m in re.finditer(r"(?m)^\s*Exec\s*=\s*(.+)$", read_maybe_gz(f)):
+            hs = cmd_hosts(m.group(1))
+            if hs:
+                rows.append((f, hs))
+    if not rows:
+        return [], f"no menu entry sends data: {len(files)} file(s)"
+    return sorted({h for f, hs in rows for h in outside_first(hs)}), f"menu entries: {rows}"
+
+
+def s_lo_recent_host(q):
+    """LibreOffice's recent documents (registrymodifications.xcu PickList) in the named account's profile: the host
+    of a document opened over the network (smb, sftp, ftp, http, dav); outside hosts first."""
+    homes = named_homes(q) or home_dirs()
+    hosts = []
+    for f in files_under([h + "/.config/libreoffice" for h in homes]):
+        if f.endswith("/user/registrymodifications.xcu"):
+            for u in re.findall(r"PickList[^>]*>\s*<node oor:name=\"([^\"]+)\"", read_maybe_gz(f)):
+                m = re.match(r"(?:smb|sftp|ftp|ftps|https?|davs?|webdav|ssh)://(?:[^@/]*@)?([^/:]+)", u)
+                if m:
+                    hosts.append(m.group(1))
+    if not hosts:
+        return [], f"no network document in LibreOffice's recent list ({homes})"
+    return sorted(set(outside_first(hosts))), f"LibreOffice recent network documents: {hosts}"
+
+
+def s_xrdp_startwm(q):
+    """A program xrdp's session scripts (startwm.sh, reconnectwm.sh) start that no package installed: its full path."""
+    progs = []
+    for f in ("/etc/xrdp/startwm.sh", "/etc/xrdp/reconnectwm.sh"):
+        for l in read_maybe_gz(f).splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            for p0 in re.findall(r"(?:^|[\s;&|(`\"'=])(/(?:usr|opt|var|srv|tmp|etc|bin|sbin|home)/[\w./+-]+)", l):
+                if os.path.exists(p0) and not is_pkg_path(p0):
+                    progs.append(p0)
+    if not progs:
+        return [], "xrdp session scripts start only packaged programs"
+    return sorted(set(progs)), f"xrdp session script programs from no package: {progs}"
+
+
+def s_pkla_grant_all(q):
+    """A PolicyKit local authority file (.pkla) whose section grants every action (Action=*) to every user
+    (Identity=unix-user:* or unix-group:*) with a yes result: its file name (full path when asked)."""
+    files = glob.glob("/etc/polkit-1/localauthority/*/*.pkla") + glob.glob("/var/lib/polkit-1/localauthority/*/*.pkla")
+    bad = []
+    for f in files:
+        for sec in re.split(r"(?m)^\s*\[", read_maybe_gz(f)):
+            kv = dict((k.strip().lower(), v.strip()) for k, v in re.findall(r"(?m)^\s*([A-Za-z]+)\s*=\s*(.*)$", sec))
+            ident, act = kv.get("identity", ""), kv.get("action", "")
+            yes = any(kv.get(k, "").lower() == "yes" for k in ("resultany", "resultinactive", "resultactive"))
+            if yes and re.search(r"unix-(user|group):\*", ident) and re.fullmatch(r"\*|.*;\s*\*.*", act):
+                bad.append(f)
+    if not bad:
+        return [], f"no .pkla grants every action: {files}"
+    full = re.search(r"\bfull path\b", q, re.I)
+    return sorted({f if full else os.path.basename(f) for f in bad}), f"grant-all .pkla files: {bad}"
+
+
+# ---------- proxy, rsync, newsyslog, viminfo, capture, package checksums ----------
+TINYPROXY_CONFS = ("/etc/tinyproxy/tinyproxy.conf", "/etc/tinyproxy.conf",
+                   "/usr/local/etc/tinyproxy/tinyproxy.conf", "/usr/local/etc/tinyproxy.conf")
+
+
+def s_tinyproxy_port_client(q):
+    """The client address whose tinyproxy CONNECT went to the port the question names. tinyproxy logs the client on
+    a "Connect (file descriptor N): IP" line and the request on "Request (file descriptor N): CONNECT host:port";
+    the process id and descriptor join the two."""
+    pm = re.search(r"\bport\s+(\d{1,5})\b", q, re.I)
+    if not pm:
+        return [], "no port named in the question"
+    port = pm.group(1)
+    logs = sorted(set(glob.glob("/var/log/tinyproxy/tinyproxy.log*") + glob.glob("/var/log/tinyproxy.log*")))
+    ips, ev = [], []
+    for f in logs:
+        client = {}
+        for line in read_maybe_gz(f).splitlines():
+            m = re.search(r"\[(\d+)\]:\s+Connect \(file descriptor (\d+)\):\s+(\S+)", line)
+            if m:
+                client[(m.group(1), m.group(2))] = m.group(3)
+                continue
+            m = re.search(r"\[(\d+)\]:\s+Request \(file descriptor (\d+)\):\s+(?:CONNECT\s+|\w+\s+\w+://)([^/\s:]+):(\d+)", line)
+            if m and m.group(4) == port:
+                ip = client.get((m.group(1), m.group(2)))
+                if ip and ip not in ips:
+                    ips.append(ip); ev.append(f"{f}: {ip} -> {m.group(3)}:{port}")
+    return ips, "; ".join(ev[:4]) or f"no tinyproxy request to port {port} in {logs[:3]}"
+
+
+def s_tinyproxy_upstream(q):
+    """The upstream proxy tinyproxy hands requests to: "Upstream http host:port", "Upstream socks5 user:pw@host:port"
+    or the old "upstream host:port" (tinyproxy.conf(5)); "Upstream none" is not one."""
+    hosts, ev = [], []
+    for f in TINYPROXY_CONFS:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            m = re.match(r"\s*upstream\s+(?:(?:http|socks4|socks5)\s+)?(?:\S+@)?([A-Za-z0-9.-]+):\d+", line, re.I)
+            if m and m.group(1).lower() != "none" and m.group(1) not in hosts:
+                hosts.append(m.group(1)); ev.append(f"{f}: {line.strip()[:80]}")
+    return hosts, "; ".join(ev) or "no Upstream line in tinyproxy.conf"
+
+
+def s_viminfo_subst(q):
+    """What a substitute command in a user's .viminfo put in: the replacement of ":s/old/new/" lines in the
+    command-line history and the "Last Substitute String" entry, narrowed to the kind of value the EXAMPLE shows."""
+    homes = named_homes(q) or home_dirs()
+    reps, ev = [], []
+    for h in homes:
+        f = os.path.join(h, ".viminfo")
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for i, line in enumerate(lines):
+            m = re.match(r":[%\d,.$'<>]*s(?:ubstitute)?([^\w\s\\|\"])(.*?)(?<!\\)\1(.*?)(?:(?<!\\)\1.*)?$", line)
+            if m:
+                reps.append(m.group(3).replace("\\" + m.group(1), m.group(1))); ev.append(f"{f}: {line[:80]}")
+            elif line.startswith("# Last Substitute String") and i + 1 < len(lines) and lines[i + 1].startswith("$"):
+                reps.append(lines[i + 1][1:]); ev.append(f"{f}: last substitute string")
+    vals = []
+    cidr = re.search(r"EXAMPLE:\s*\d+\.\d+\.\d+\.\d+/\d+", q)
+    for r in reps:
+        if cidr:
+            got = re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}\b", r)
+        elif re.search(r"EXAMPLE:\s*\d+\.\d+\.\d+\.\d+\s*\)", q):
+            got = IPV4_RE.findall(r)
+        else:
+            got = [pick_from_sentence(q, r) or r.strip()]
+        for g in got:
+            if g and g not in vals and g not in q:
+                vals.append(g)
+    return vals, "; ".join(ev[:4]) or f"no substitute command in .viminfo under {homes[:3]}"
+
+
+def s_b64_script_host(q):
+    """The host a base64-encoded command in a user's script sends to ("echo <b64> | base64 -d | sh"): every base64
+    run in small text files under the named home is decoded, and the hosts of the decoded command are kept."""
+    homes = named_homes(q) or home_dirs()
+    hosts, ev = [], []
+    for f in files_under(homes, limit=3000):
+        try:
+            if os.path.getsize(f) > 65536:
+                continue
+            text = open(f, errors="strict").read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for tok in re.findall(r"[A-Za-z0-9+/]{16,}={0,2}", text):
+            try:
+                dec = base64.b64decode(tok + "=" * (-len(tok) % 4), validate=True).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not dec.isprintable() and "\n" not in dec:
+                continue
+            for h in cmd_hosts(dec):
+                if h not in hosts:
+                    hosts.append(h); ev.append(f"{f}: {dec.strip()[:70]}")
+    return outside_first(hosts), "; ".join(ev[:4]) or "no base64 command with a host under " + ", ".join(homes[:3])
+
+
+def s_basic_auth(q):
+    """The password (or user) in an HTTP "Authorization: Basic" header in a text capture or log: base64 of user:pw."""
+    dirs = folders_in(q) or ["/var/tmp", "/tmp", "/root"] + home_dirs()
+    found, ev = [], []
+    for f in files_under(dirs, limit=4000):
+        try:
+            if os.path.getsize(f) > 5_000_000:
+                continue
+        except OSError:
+            continue
+        for tok in re.findall(r"Authorization:\s*Basic\s+([A-Za-z0-9+/]+={0,2})", read_maybe_gz(f)):
+            try:
+                dec = base64.b64decode(tok + "=" * (-len(tok) % 4)).decode("utf-8")
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if ":" in dec and dec not in found:
+                found.append(dec); ev.append(f"{f}: Basic {tok[:24]}")
+    want_user = re.search(r"\b(which|what)\s+(user ?name|user|account|login)\b", q, re.I) and not re.search(r"password", q, re.I)
+    vals = []
+    for d in found:
+        v = d.split(":", 1)[0] if want_user else d.split(":", 1)[1]
+        if v not in vals:
+            vals.append(v)
+    return vals, "; ".join(ev[:4]) or f"no Basic authorization header under {dirs[:3]}"
+
+
+def s_pkg_verify(q):
+    """A packaged file whose contents no longer match the package's checksum: dpkg --verify (the third flag is 5)
+    on Debian and Mint, pkg check -s on FreeBSD; narrowed to the folder the question names. Config files are left out."""
+    folders = folders_in(q)
+    bad, why = [], ""
+    if shutil.which("dpkg"):
+        try:
+            out = subprocess.run(["dpkg", "--verify"], capture_output=True, text=True, timeout=1200).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        for line in out.splitlines():
+            m = re.match(r"(\S{9})\s+(c\s+)?(/\S.*)$", line)
+            if m and m.group(1)[2] == "5" and not m.group(2):
+                bad.append(m.group(3).strip())
+        why = "dpkg --verify"
+    elif shutil.which("pkg"):
+        try:
+            r = subprocess.run(["pkg", "check", "-s", "-a"], capture_output=True, text=True, timeout=1200)
+            out = r.stdout + r.stderr
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        bad = re.findall(r"checksum mismatch for (/\S+)", out)
+        why = "pkg check -s -a"
+    if folders:
+        bad = [b for b in bad if any(b.startswith(f.rstrip("/") + "/") for f in folders)]
+    bad = sorted(set(bad))
+    return bad, f"{why}: {', '.join(bad[:6])}" if bad else f"{why or 'no package tool'}: no changed file" + (f" in {folders}" if folders else "")
+
+
+def s_newsyslog_rcmd(q):
+    """The command a newsyslog entry with the R flag runs after rotating (newsyslog.conf(5): the field after the flags
+    is then a command path, not a pid file). An entry for the log the question names comes first."""
+    files = ["/etc/newsyslog.conf"] + sorted(glob.glob("/etc/newsyslog.conf.d/*") + glob.glob("/usr/local/etc/newsyslog.conf.d/*"))
+    words = [w.lower() for w in re.findall(r"\b([a-z][a-z0-9_-]{2,})'s\b", q)]
+    named, other, ev = [], [], []
+    for f in files:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            fl = line.split()
+            i = 2 if len(fl) > 1 and (":" in fl[1] or not fl[1].isdigit()) else 1
+            if len(fl) < i + 6:
+                continue
+            flags, path = fl[i + 4], fl[i + 5]
+            if "R" in flags.upper() and not flags.startswith("/") and path.startswith("/"):
+                (named if any(w in fl[0].lower() for w in words) else other).append(path)
+                ev.append(f"{f}: {line.strip()[:80]}")
+    vals = sorted(set(named or other))
+    return vals, "; ".join(ev[:4]) or "no newsyslog entry with the R flag"
+
+
+def s_login_conf_user(q):
+    """The account whose ~/.login_conf sets a loader variable (LD_PRELOAD, LD_LIBRARY_PATH) for every program it runs."""
+    users, ev = [], []
+    for pw in pwd.getpwall():
+        f = os.path.join(pw.pw_dir, ".login_conf")
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        if re.search(r"setenv\s*=[^:]*\bLD_[A-Z_]+=", text) and pw.pw_name not in users:
+            users.append(pw.pw_name); ev.append(f)
+    return users, ", ".join(ev) or "no ~/.login_conf with a loader variable"
+
+
+def s_lookalike_host(q):
+    """A look-alike host in a user's browser history: one that differs only slightly from another host visited
+    there (a dash, a swapped or extra letter, another top-level domain)."""
+    import difflib
+    homes = named_homes(q) or home_dirs()
+    hosts = []
+    for h in homes:
+        for db in browser_dbs(h):
+            for u in history_urls(db):
+                m = re.match(r"\w+://(?:[^@/]*@)?([^/:?#]+)", u)
+                if m and m.group(1).lower() not in hosts:
+                    hosts.append(m.group(1).lower())
+
+    def core(h):
+        parts = [p for p in h.split(".") if p not in ("www", "m")]
+        return "".join(parts[:-1] or parts).replace("-", "")
+    pairs = []
+    for a in hosts:
+        for b in hosts:
+            if a < b and core(a) and core(b):
+                r = difflib.SequenceMatcher(None, core(a), core(b)).ratio()
+                if r >= 0.8 or (core(a) != core(b) and (core(a) in core(b) or core(b) in core(a))) or (core(a) == core(b)):
+                    pairs.append((a, b))
+    if not pairs:
+        return [], f"no two similar hosts in the browser history of {homes[:3]}"
+    # Of each pair, the look-alike is the one with a dash, extra word or more letters than the other.
+    vals = sorted({max(p, key=lambda h: (h.count("-"), len(core(h)))) for p in pairs})
+    return vals, "similar hosts: " + "; ".join(f"{a} / {b}" for a, b in pairs[:4])
+
+
+# ---------- fish history times, apt-cacher-ng, user crontabs, the dynamic linker ----------
+def s_fish_time(q):
+    """fish history ("- cmd: ..." then "  when: EPOCH"): when the command the question describes ran, in UTC. A
+    question about adding or appending picks a command that appends (tee -a, >>); otherwise the question's words."""
+    homes = named_homes(q) or home_dirs()
+    rows = []
+    for h in homes:
+        f = os.path.join(h, ".local/share/fish/fish_history")
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for m in re.finditer(r"^- cmd:\s*(.*)\n\s+when:\s*(\d+)", text, re.M):
+            rows.append((int(m.group(2)), m.group(1)))
+    if not rows:
+        return [], "no fish history"
+    pick = []
+    if re.search(r"\b(add|added|append|appended|wrote|put)\b", q, re.I):
+        pick = [r for r in rows if re.search(r"\btee\s+(-a|--append)\b|>>", r[1])]
+    if len(pick) != 1:
+        words = q_words(q)
+        pool = pick or rows
+        best = max(sum(w in r[1].lower() for w in words) for r in pool)
+        pick = [r for r in pool if best and sum(w in r[1].lower() for w in words) == best]
+    if not pick:
+        return [], f"{len(rows)} fish history entries, none matches"
+    fmt = "%H:%M:%S" if re.search(r"EXAMPLE:\s*\d{1,2}:\d{2}:\d{2}", q) else "%Y-%m-%d" if re.search(r"EXAMPLE:\s*\d{4}-", q) else "%H:%M"
+    return sorted({time.strftime(fmt, time.gmtime(r[0])) for r in pick}), "fish: " + "; ".join(r[1][:60] for r in pick[:3])
+
+
+ACNG_DIR = "/etc/apt-cacher-ng"
+
+
+def s_acng_local_file(q):
+    """A file of this machine fetched through apt-cacher-ng's published local folder (LocalDirs): transfer log lines
+    "TIME|O|SIZE|CLIENT|PATH" whose path is not a package repository path; the path is percent-decoded."""
+    rotated = bool(re.search(r"older|compressed|rotated|archived|previous", q, re.I))
+    logs = sorted(glob.glob("/var/log/apt-cacher-ng/apt-cacher.log*"))
+    if rotated:
+        logs = [f for f in logs if not f.endswith("apt-cacher.log")] or logs
+    local = set()
+    try:
+        for l in open(os.path.join(ACNG_DIR, "acng.conf"), errors="replace"):
+            m = re.match(r"\s*LocalDirs\s*:\s*(.*)", l, re.I)
+            if m:
+                local |= {e.split()[0] for e in m.group(1).split(";") if e.split()}
+    except OSError:
+        pass
+    vals, ev = [], []
+    for f in logs:
+        for line in read_maybe_gz(f).splitlines():
+            parts = line.split("|")
+            if len(parts) < 5 or parts[1] not in ("O", "I"):
+                continue
+            path = parts[4].strip()
+            if re.search(r"/(dists|pool)/|\.(deb|udeb|dsc|gpg)$|InRelease$|Release$|Packages", path):
+                continue
+            head, _, rest = path.partition("/")
+            if not rest or (local and head not in local):
+                continue
+            v = "/" + unquote(rest).lstrip("/")
+            if v not in vals:
+                vals.append(v); ev.append(f"{f}: {parts[3]} {path[:60]}")
+    return vals, "; ".join(ev[:4]) or "no apt-cacher-ng transfer of a local file"
+
+
+def s_acng_mirror(q):
+    """The upstream server in apt-cacher-ng's lists (backends_* files, Remap- lines) that is not a Debian, Ubuntu or
+    Mint mirror."""
+    official = r"(^|\.)(debian\.org|ubuntu\.com|canonical\.com|linuxmint\.com|debian\.net)$"
+    hosts, ev = [], []
+    for f in sorted(glob.glob(os.path.join(ACNG_DIR, "backends_*")) + glob.glob(os.path.join(ACNG_DIR, "*.conf"))):
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            line = line.split("#", 1)[0]
+            if f.endswith(".conf") and not re.match(r"\s*Remap-", line, re.I):
+                continue
+            for h in re.findall(r"\b\w+://(?:[^@/\s]*@)?([A-Za-z0-9.-]+)", line):
+                if not re.search(official, h.lower()) and h not in hosts:
+                    hosts.append(h); ev.append(f"{f}: {line.strip()[:70]}")
+    return hosts, "; ".join(ev[:4]) or "every apt-cacher-ng upstream is an official mirror"
+
+
+LISTENER_RE = re.compile(r"\b(nc|ncat|netcat|nc\.traditional|nc\.openbsd)\b[^|;&]*\s-[a-z]*l|socat\b.*\b(TCP|UDP)\d?-LISTEN|"
+                         r"python3?\s+-m\s+http\.server|\bbash\s+-i\b.*/dev/tcp", re.I)
+
+
+def s_user_cron_listener(q):
+    """The account whose own crontab (crontab -e, in the cron spool) starts or restarts a listener."""
+    users, ev = [], []
+    for f in sorted(glob.glob("/var/spool/cron/crontabs/*") + glob.glob("/var/spool/cron/*")):
+        if not os.path.isfile(f):
+            continue
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for l in lines:
+            if l.lstrip().startswith("#") or not LISTENER_RE.search(l):
+                continue
+            u = os.path.basename(f)
+            if u not in users:
+                users.append(u); ev.append(f"{f}: {l.strip()[:70]}")
+    return users, "; ".join(ev[:4]) or "no user crontab starts a listener"
+
+
+LDSO_STOCK = re.compile(r"^/(usr/)?(local/)?lib(32|64|x32)?(/[a-z0-9_]+-linux-gnu[a-z0-9_]*)?/?$|^/usr/lib/[a-z0-9_]+-linux-gnu/"
+                        r"(libfakeroot|mesa|mesa-egl|libc\.so)?/?$")
+
+
+def s_ldso_dir(q):
+    """The extra folder the dynamic linker searches (ld.so.conf and ld.so.conf.d): one that is not a stock library
+    folder. A folder from a file no package installed comes first."""
+    files = ["/etc/ld.so.conf"] + sorted(glob.glob("/etc/ld.so.conf.d/*"))
+    planted, other, ev = [], [], []
+    for f in files:
+        try:
+            lines = open(f, errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for l in lines:
+            l = l.split("#", 1)[0].strip()
+            if not l.startswith("/") or LDSO_STOCK.match(l):
+                continue
+            owned = subprocess.run(["dpkg", "-S", f], capture_output=True, text=True).returncode == 0 if shutil.which("dpkg") else True
+            (other if owned else planted).append(l.rstrip("/") or "/"); ev.append(f"{f}: {l}")
+    vals = sorted(set(planted or other))
+    return vals, "; ".join(ev[:4]) or "no extra folder in ld.so.conf"
+
+
+
+# ---- "<program> in <user>'s account ...": a value from that program's own files in the home -------------------------
+APP_ALIASES = {"s3cmd": [".s3cfg"], "gnupg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"], "gpg": [".gnupg/dirmngr.conf", ".gnupg/gpg.conf"],
+               "pulseaudio": [".config/pulse/"], "pulse": [".config/pulse/"], "xsane": [".sane/xsane/"], "yt-dlp": ["yt-dlp"],
+               "youtube-dl": ["youtube-dl"], "ncftp": [".ncftp/"], "lftp": [".lftp", "lftp/"], "msmtp": ["msmtp"],
+               "wget": [".wgetrc"], "curl": [".curlrc"], "npm": [".npmrc"], "pip": ["pip/pip.conf", ".pip/"], "git": [".gitconfig", ".config/git/"],
+               # GNOME Files (Nautilus) keeps its bookmarks and saved server connections in GTK's own files
+               "files": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"], "nautilus": [".config/gtk-3.0/bookmarks", ".config/gtk-3.0/servers"],
+               # "the code editor": Visual Studio Code and its builds
+               "code": [".config/Code/User/", ".config/VSCodium/User/", ".config/Code - OSS/User/"],
+               "vscode": [".config/Code/User/"], "vscodium": [".config/VSCodium/User/"],
+               # Mercurial reads ~/.hgrc and each repository's .hg/hgrc; GNU screen ~/.screenrc
+               "mercurial": [".hgrc", ".hg/hgrc", ".config/hg/"], "hg": [".hgrc", ".hg/hgrc", ".config/hg/"],
+               "screen": [".screenrc"]}
+APP_RE = r"^\s*(?:the\s+)?(?:GNU\s+)?([A-Za-z0-9][\w.+-]{1,30})(?:\s+(?:client|program|app|editor|browser|tool))?\s+in\s+[a-z_][\w.-]*'s\s+(?:account|home)\b"
+
+
+def app_files(app, home, cap=64 * 1024):
+    """The program's own settings files in a home: a path that names it (letters and digits only), or a known alias."""
+    key = re.sub(r"[^a-z0-9]", "", app.lower())
+    aliases = APP_ALIASES.get(app.lower(), [])
+    out = []
+    for f in files_under([home]):
+        rel = os.path.relpath(f, home)
+        flat = re.sub(r"[^a-z0-9]", "", rel.lower())
+        if not ((len(key) >= 3 and key in flat) or any(a in rel for a in aliases)):
+            continue
+        try:
+            if os.path.getsize(f) > cap or os.path.islink(f):
+                continue
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        if "\0" not in t:
+            out.append((f, t))
+    return out
+
+
+def app_hosts(text):
+    text = re.sub(r"%\([^)]*\)s\.?", "", text)  # s3cmd's %(bucket)s. prefix
+    text = re.sub(r'"[\w.-]+"\s*:', " ", text)  # a JSON key such as "http.proxy": is not a host
+    hosts = []
+    for h in HOST_RE.findall(text):
+        hl = h.lower()
+        if IGNORE_HOSTS.search(hl) or re.search(r"\.(conf|cfg|ini|json|rc|txt|log|sh|py|so|db|kdbx|xml|desktop|list|pa|fdb|gdb|sqlite3?|mdb|accdb|"
+                                                 r"csv|xlsx?|ods|odt|docx?|pdf|zip|gz|tgz|bak|pem|crt|key|png|jpe?g)$", hl):
+            continue
+        hosts.append(hl)
+    hosts += IPV4_RE.findall(text)
+    # %(bucket)s.s3.example.com leaves "s.s3.example.com": a name that ends in another found name is that name.
+    return [h for h in dict.fromkeys(hosts) if not any(o != h and h.endswith("." + o) and h.count(".") - o.count(".") == 1
+                                                         and len(h.split(".")[0]) <= 2 for o in hosts)]
+
+
+def s_app_account_value(q):
+    """A host, program, password, library, port or file name from the named account's settings of the program the
+    question starts with ("XSane in lucy's account ... which host?"). Lines that share the question's words count
+    more; "outside"/"not the ...'s" puts hosts off the private networks first."""
+    m = re.search(APP_RE, q, re.I)
+    if not m:
+        return [], "the question does not start with a program in an account"
+    app = m.group(1)
+    homes = named_homes(q)
+    if not homes:
+        return [], "no home of the account the question names"
+    files = [x for h in homes for x in app_files(app, h)]
+    if not files:
+        return [], f"no settings file of {app} in {homes}"
+    words = q_words(q) - set(re.findall(r"[a-z0-9]+", app.lower()))
+    outside = re.search(r"\b(outside|not the|not one of|external|other than|stranger|rival)\b", q, re.I)
+    cands = {}
+
+    def add(v, line, extra=0):
+        lw = set(re.findall(r"[a-z][a-z0-9]+", line.lower()))
+        sc = len(words & lw) + extra
+        if outside and not PRIVATE_RE.match(v.split(":")[0]) and not v.startswith("/"):
+            sc += 2
+        cands[v] = max(cands.get(v, -1), sc)
+
+    # the program's own name ("the Files program") does not say what kind of value is asked for
+    ql = (q[:m.start()] + " " + q[m.end():]).lower()  # "<program> [program|client] in <user>'s account" itself
+    # "... runs a command that downloads a script from a server ... Which host?": the asked-for kind wins over words
+    # earlier in the story
+    ask = re.search(r"\b(?:which|what(?: is the)?)\s+(user ?name|login name|account name|host|server|address|domain|program|script|command|port|password|secret|library|file)\b", q, re.I)
+    if ask:
+        ql = ask.group(0).lower()
+    for f, t in files:
+        lines = t.splitlines()
+        for i, l in enumerate(lines):
+            ctx = l + " " + (lines[i - 1] if i else "")  # a value on the line after its key (xsane.rc)
+            if re.search(r"\b(user ?name|login name|account name)\b", ql):
+                for v in re.findall(r"(?i)^\s*[\"']?(?:user(?:name)?|login|account|auth[-_]?user)[\"']?\s*[=:]\s*[\"']?([^\s\"',;@]+)", l):
+                    add(v, ctx, 2)
+            elif re.search(r"\bpassword\b", ql):
+                for e in re.findall(r"\*encoded\*([A-Za-z0-9+/=]{4,})", l):
+                    try:
+                        add(base64.b64decode(e + "=" * (-len(e) % 4)).decode(), ctx, 3 if app_hosts(l) else 0)
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+                for v in re.findall(r"(?i)\b(?:pass(?:word|wd)?|secret)\b[\"']?\s*[=:]\s*[\"']?([^\s\"',;]+)", l):
+                    if not v.startswith("*encoded*"):
+                        add(v, ctx, 1)
+            elif re.search(r"\blibrary\b", ql):
+                for v in re.findall(r"(/[\w./+-]+\.so(?:\.\d+)*)\b", l):
+                    add(v, ctx, 1)
+            elif re.search(r"\bport\b", ql):
+                for v in re.findall(r"(?i)\bport\b\s*[=: ]\s*(\d{2,5})\b", l):
+                    add(v, ctx, 1)
+                if re.search(r"module-native-protocol-tcp", l) and not re.search(r"\bport=", l):
+                    add("4713", ctx, 2)  # the module's own default
+            elif re.search(r"\b(program|script|command)\b", ql):
+                for v in re.findall(r"(?<![\w.~:/-])(/[\w.+-]+(?:/[\w.+-]+)+)", l):  # not the path part of a URL
+                    if re.search(r"\.(conf|cfg|ini|json|log|txt|csv|db)$", v) or re.search(r"(?i)(dir|folder|path|location|download)[\w-]*[\"']?\s*[=:]?\s*[\"']?$", l.split(v)[0][-40:]):
+                        continue
+                    add(v, ctx, 2 if re.search(r"(?i)script|exec|command|program|run|hook|done", l) else 0)
+            elif re.search(r"\b(called|file name|filename|which file)\b", ql):
+                for v in re.findall(r"(/[\w./+ -]*?[\w-]+\.[A-Za-z0-9]{2,6})\b", l):
+                    add(os.path.basename(v), ctx, (2 if "/media/" in v and re.search(r"\b(usb|stick|removable)\b", ql) else 0)
+                        + (1 if re.search(r"(?i)last|active|recent", l) else 0))
+            elif re.search(r"\b(host|server|address|domain)\b", ql):
+                for v in app_hosts(l):
+                    add(v, ctx, 1)
+    if not cands:
+        return [], f"{app} files {[f for f, _ in files][:4]}: no value of the kind asked"
+    top = max(cands.values())
+    best = sorted(v for v, s in cands.items() if s == top)
+    return best, f"{app} files {[f for f, _ in files][:4]}; candidates {sorted(cands.items(), key=lambda x: -x[1])[:5]}"
+
+
+# ---- a home file that preloads a library into every program --------------------------------------------------------------
+def s_home_preload(q):
+    """LD_PRELOAD set in the named account's start-up or session files (.pam_environment, .profile, .bashrc,
+    environment.d ...): the library it loads; /etc/ld.so.preload when no account is named."""
+    if re.search(r"\blogin class\b|\bcups\b|\bfilters?\b|\bbackends?\b", q, re.I):
+        return [], "a login class or CUPS question has its own solver"
+    homes = named_homes(q)
+    out, where = [], []
+    files = ["/etc/ld.so.preload", "/etc/environment"] if not homes else []
+    for h in homes:
+        files += [os.path.join(h, n) for n in (".pam_environment", ".profile", ".bashrc", ".bash_profile", ".zshrc", ".zshenv",
+                                               ".xsessionrc", ".xprofile", ".config/plasma-workspace/env")]
+        files += sorted(glob.glob(os.path.join(h, ".config/environment.d/*")))
+    for f in files:
+        try:
+            t = open(f, errors="replace").read(64 * 1024)
+        except OSError:
+            continue
+        hits = re.findall(r"(/[\w./+-]+\.so(?:\.\d+)*)", "\n".join(l for l in t.splitlines() if "LD_PRELOAD" in l or f.endswith("ld.so.preload")))
+        if hits:
+            out += hits
+            where.append(f)
+    return list(dict.fromkeys(out)), f"LD_PRELOAD in {where[:4] or files[:4]}"
+
+
+# ---- Snapcast streams --------------------------------------------------------------------------------------------------
+def s_snap_stream(q):
+    """snapserver.conf stream sources: "runs a program" -> the process:// program; "takes sound from any machine" /
+    "port" -> the port of a server-mode tcp:// source."""
+    f = "/etc/snapserver.conf"
+    try:
+        srcs = re.findall(r"(?m)^\s*(?:source|stream)\s*=\s*(\S+)", open(f, errors="replace").read())
+    except OSError:
+        return [], "no /etc/snapserver.conf"
+    if re.search(r"\b(program|runs|command)\b", q, re.I) and not re.search(r"\bport\b", q, re.I):
+        out = [re.sub(r"\?.*", "", s[len("process://"):]) for s in srcs if s.startswith("process://")]
+        return out, f"process:// sources {out}"
+    if re.search(r"\bport\b", q, re.I):
+        out = [m.group(1) for s in srcs if s.startswith("tcp://") and "mode=client" not in s
+               for m in [re.match(r"tcp://[^:/?]*:(\d+)", s)] if m]
+        return out, f"server-mode tcp:// sources {out}"
+    return [], f"sources {srcs[:5]}"
+
+
+# ---- SANE ----------------------------------------------------------------------------------------------------------------
+SANE_DIR = "/etc/sane.d"
+
+
+def s_sane_backend(q):
+    """A SANE backend that did not come with SANE: the names in a dll.d file no package installed."""
+    out, seen = [], []
+    for f in sorted(glob.glob(os.path.join(SANE_DIR, "dll.d", "*"))):
+        seen.append(f)
+        if is_pkg_path(f):
+            continue
+        out += [l.strip() for l in open(f, errors="replace") if l.strip() and not l.lstrip().startswith("#")]
+    return sorted(set(out)), f"dll.d files {seen[:6]}"
+
+
+def s_sane_net_host(q):
+    """A host SANE's net backend looks for scanners on (net.conf); hosts off the private networks first."""
+    try:
+        lines = [l.strip() for l in open(os.path.join(SANE_DIR, "net.conf"), errors="replace")]
+    except OSError:
+        return [], "no net.conf"
+    hosts = [l for l in lines if l and not l.startswith("#") and "=" not in l and l not in ("localhost", "127.0.0.1", "::1")]
+    if re.search(r"\b(outside|external|not the)\b", q, re.I):
+        hosts = outside_first(hosts)
+        hosts = [h for h in hosts if not PRIVATE_RE.match(h)] or hosts
+    return hosts, f"net.conf hosts {hosts[:5]}"
+
+
+# ---- a shell hook that sends each command line away ------------------------------------------------------------------
+SHELL_HOOK_FILES = ["/etc/profile", "/etc/bash.bashrc", "/etc/environment", "/etc/zsh/zshrc", "/etc/zshrc"]
+
+
+def s_shell_hook_host(q):
+    """The host a PROMPT_COMMAND or DEBUG trap in a system shell start-up file sends the typed commands to."""
+    files = SHELL_HOOK_FILES + sorted(glob.glob("/etc/profile.d/*")) + sorted(glob.glob("/etc/environment.d/*"))
+    out, where = [], []
+    for f in files:
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.splitlines():
+            if re.search(r"^\s*((export\s+)?PROMPT_COMMAND=|trap\s)", l):
+                hs = app_hosts(re.sub(r"/dev/(tcp|udp)/", " ", l))
+                if hs:
+                    out += hs
+                    where.append(f)
+    return list(dict.fromkeys(outside_first(out))), f"PROMPT_COMMAND / DEBUG trap lines in {where[:4]}"
+
+
+# ---- munin-node plugins -----------------------------------------------------------------------------------------------------
+MUNIN_PLUGIN_DIR = "/etc/munin/plugins"
+STOCK_BIN_RE = re.compile(r"^/(usr/)?(s?bin)/|^/usr/share/munin/|^/usr/lib/munin/")
+
+
+def s_munin_plugin_prog(q):
+    """A munin-node plugin that did not come with munin (not a link into the package's plugin folder, or a file no
+    package installed): the programs it starts that are not the system's own."""
+    out, odd = [], []
+    for p in sorted(glob.glob(os.path.join(MUNIN_PLUGIN_DIR, "*"))):
+        tgt = os.path.realpath(p)
+        if os.path.islink(p) and (tgt.startswith(("/usr/share/munin/", "/usr/lib/munin/")) and is_pkg_path(tgt)):
+            continue
+        odd.append(p)
+        try:
+            t = open(tgt, errors="replace").read(64 * 1024)
+        except OSError:
+            continue
+        for l in t.splitlines():
+            if l.lstrip().startswith("#"):
+                continue
+            out += [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", l) if not STOCK_BIN_RE.match(v)
+                    and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))
+                    # a program: a path that exists must be a file that can be run (not a header or data file it reads)
+                    and not (os.path.exists(v) and not (os.path.isfile(v) and os.access(v, os.X_OK)))
+                    # nor a source, header or document path (a stock plugin's comment-free text may name one)
+                    and not v.startswith(("/usr/src/", "/usr/include/", "/usr/share/doc/"))
+                    and not re.search(r"\.(h|c|hpp|txt|md|html?|conf|cfg|ini|json|xml|log)$", v)]
+    out = list(dict.fromkeys(out))
+    # a program that is on the disk and can be run beats a path that is not there
+    there = [v for v in out if os.path.isfile(v) and os.access(v, os.X_OK)]
+    return there or out, f"plugins not linked to munin's own: {odd[:5]}"
+
+
+# ---- package-manager hooks: dpkg post-invoke / pre-invoke and APT's DPkg::Pre-/Post-Invoke ------------------------------
+PKG_HOOK_FILES = ["/etc/dpkg/dpkg.cfg", "/etc/dpkg/dpkg.cfg.d/*", "/etc/apt/apt.conf", "/etc/apt/apt.conf.d/*"]
+
+
+def pkg_hook_cmds(files=None):
+    """(file, command) of every dpkg pre-/post-invoke and APT DPkg::Pre-/Post-Invoke (and Pre-Install-Pkgs) command."""
+    out = []
+    for f in sorted({x for g in (files or PKG_HOOK_FILES) for x in glob.glob(g)}):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.splitlines():
+            l = l.strip()
+            if l.startswith(("#", "//")):
+                continue
+            m = re.match(r"(?i)(?:pre|post)-invoke\s*=?\s*(.+)$", l)
+            if m:
+                out.append((f, m.group(1).strip()))
+                continue
+            for c in re.findall(r'(?i)DPkg::(?:Pre|Post)-(?:Invoke|Install-Pkgs)\s*\{?\s*((?:"[^"]*"\s*;?\s*)+)', l):
+                out += [(f, x) for x in re.findall(r'"([^"]*)"', c)]
+    return out
+
+
+def s_pkg_hook_prog(q):
+    """The program a package-manager hook runs on every install or removal, from a hook line that no package wrote first
+    (the stock hooks stay last): the absolute programs it names that are not the system's own."""
+    planted, stock = [], []
+    for f, c in pkg_hook_cmds():
+        progs = [v for v in re.findall(r"(?<![\w.~-])(/[\w.+-]+(?:/[\w.+-]+)+)", c) if not STOCK_BIN_RE.match(v)
+                 and not v.startswith(("/dev/", "/proc/", "/sys/", "/tmp/", "/var/", "/etc/"))]
+        (stock if is_pkg_path(f) else planted).extend(progs)
+    vals = list(dict.fromkeys(planted or stock))
+    return vals, f"package hooks: {pkg_hook_cmds()[:4]}"
+
+
+# ---- sudoers: the one program a rule lets an account run -------------------------------------------------------------------
+def sudo_rules(files=("/etc/sudoers", "/etc/sudoers.d/*")):
+    """(who, nopass, commands) of every user rule in sudoers (aliases and Defaults left out)."""
+    out = []
+    for f in sorted({x for g in files for x in glob.glob(g)}):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for l in t.replace("\\\n", " ").splitlines():
+            l = l.split("#", 1)[0].strip()
+            m = re.match(r"([%\w.+-]+)\s+[^=\s]+\s*=\s*(?:\([^)]*\)\s*)?(.*)$", l)
+            if not m or m.group(1) in ("Defaults", "User_Alias", "Cmnd_Alias", "Host_Alias", "Runas_Alias") or l.startswith("Defaults"):
+                continue
+            rest = m.group(2); nopass = bool(re.search(r"\bNOPASSWD:", rest))
+            cmds = [c.strip() for c in re.sub(r"\b(NO)?(PASSWD|EXEC|SETENV|LOG_INPUT|LOG_OUTPUT):", "", rest).split(",") if c.strip()]
+            out.append((m.group(1), nopass, cmds))
+    return out
+
+
+def s_sudo_one_prog(q):
+    """"An account may run one program as root (without a password) through sudo": the program of the rule that names
+    one command, an account the README does not list as an administrator first, the account the question names first."""
+    want_np = bool(re.search(r"without (a |asking for a |any )?password|no password|nopasswd|"
+                             r"never (typing|giving|entering|being asked for|asked for) (a |any )?password", q, re.I))
+    admins = readme_admins() | {"root"}
+    who = {w.lower() for w in re.findall(r"[\w.-]+", q)}
+    rules = [r for r in sudo_rules() if len(r[2]) == 1 and r[2][0] != "ALL" and (r[1] or not want_np)]
+    named = [r for r in rules if r[0].lstrip("%").lower() in who]
+    rules = named or [r for r in rules if r[0].lstrip("%") not in admins] or rules
+    return list(dict.fromkeys(r[2][0].split()[0] for r in rules)), f"sudo rules with one command: {rules[:4]}"
+
+
+# ---- sudo's secure_path ------------------------------------------------------------------------------------------------------
+STOCK_PATH_DIRS = {"/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", "/snap/bin"}
+
+
+def s_sudo_secure_path(q):
+    """A folder sudo's secure_path adds to the system's own (sudoers and sudoers.d)."""
+    out, seen = [], []
+    for f in ["/etc/sudoers"] + sorted(glob.glob("/etc/sudoers.d/*")):
+        try:
+            t = open(f, errors="replace").read()
+        except OSError:
+            continue
+        for v in re.findall(r"(?m)^\s*Defaults\b[^\n#]*\bsecure_path\s*=\s*\"?([^\"\n]+)", t):
+            seen.append((f, v))
+            out += [d.rstrip("/") for d in v.split(":") if d and d.rstrip("/") not in STOCK_PATH_DIRS]
+    return list(dict.fromkeys(out)), f"secure_path lines {seen[:4]}"
+
+
 KINDS = [
+    (r"\bsnap(server|cast)\b.{0,120}\bstreams?\b|\bstreams?\b.{0,120}\bsnap(server|cast)\b", s_snap_stream),
+    (r"\bSANE\b.{0,80}\bbackend\b", s_sane_backend),
+    (r"\b(load|preload)s?\b.{0,40}\b(an? )?(extra|another|one more|additional)\b.{0,20}\blibrary\b", s_home_preload),
+    (r"\bSANE\b.{0,120}\b(look|search)\w*\b.{0,40}\bscanners?\b.{0,80}\b(machine|host|server)\b", s_sane_net_host),
+    (r"\b(every|each)\b.{0,40}\bshell\b.{0,80}\b(sends?|passes|copies|forwards)\b.{0,60}\bcommand", s_shell_hook_host),
+    (r"\bmunin(-node)?\b.{0,60}\bplugin\b.{0,160}\b(program|starts|runs)\b", s_munin_plugin_prog),
+    (r"\bsudo\b.{0,80}\b(looks? for|searches)\b.{0,40}\bprograms?\b.{0,80}\b(folder|directory)\b", s_sudo_secure_path),
+    (r"\bpackages?\b.{0,40}\b(installed|removed|upgraded)\b.{0,120}\b(one more|another|extra|also)\b.{0,40}\b(program|command)\b.{0,20}\bruns?\b", s_pkg_hook_prog),
+    (r"(?=.*\bwhich (program|command)\b)(?!.*\bdoas\b).*\b(may|can|allowed to|able to)\b.{0,30}\b(run|start|use)\b.{0,20}\bone\b.{0,20}\b(program|command)\b.{0,20}\bas root\b", s_sudo_one_prog),
+    (r"\baudit (log|daemon|trail)\b.{0,240}\b(hex|hexadecimal|proctitle|command line)|\bauditd\b.{0,240}\bcommand", s_audit_proctitle),
+    (r"\bhistory\b.{0,300}\b(printer|print queue|queue)\b.{0,200}\b(host|server|address)\b", s_history_printer_host),
+    (r"\bapt\b.{0,40}\bhistory\b.{0,240}\b(signature|unauthenticated|insecure)|\b(signature|unauthenticated)\b.{0,240}\bapt\b.{0,40}\bhistory\b", s_apt_hist),
+    (r"\bfish\b.{0,240}\b(what time|when did|when was)\b|\b(what time|when did|when was)\b.{0,240}\bfish\b", s_fish_time),
+    (r"\bapt-cacher-ng\b.{0,240}\b(log|transfer)\b.{0,240}\b(file|path)\b", s_acng_local_file),
+    (r"\b(upstream|backends?)\b.{0,120}\b(list|mirror|server)\b.{0,160}\b(not a|isn't a|other than)\b.{0,40}\bmirror\b|\bcache'?s? upstream\b|(?=.*\b(host|server|name)\b).*\bapt-cacher-ng\b.{0,160}\b(backends?|upstream)\b", s_acng_mirror),
+    (r"(?=.*\bwhich (account|user)\b|.*\bwhose\b)(.*\blistener\b.{0,160}\bcrontab\b|.*\bcrontab\b.{0,160}\blistener\b)", s_user_cron_listener),
+    (r"\bdynamic linker\b|\bld\.so\.conf\b|\bldconfig\b", s_ldso_dir),
+    (r"\btinyproxy\b.{0,240}\bport\s+\d+\b.{0,160}\b(address|IP|device|client)\b|\b(address|IP|device|client)\b.{0,160}\btinyproxy\b.{0,160}\bport\s+\d+", s_tinyproxy_port_client),
+    (r"\btinyproxy\b.{0,200}(another proxy|\bupstream\b|parent proxy|\bpass(es|ed)?\b.{0,40}\bon\b)", s_tinyproxy_upstream),
+    (r"\.?viminfo\b|\bvim\b.{0,80}(substitut|command[- ]line history)", s_viminfo_subst),
+    (r"(\bscripts?\b.{0,160}\bbase64|\bbase64\b.{0,160}\bscripts?\b).{0,200}\b(host|domain|server)\b", s_b64_script_host),
+    (r"\bbasic auth", s_basic_auth),
+    (r"\b(checksum|hash|digest)\b.{0,80}\bpackage\b|\bpackage\b.{0,80}\b(checksum|hash|digest)\b|dpkg --verify|\bdebsums\b|\bpkg check\b", s_pkg_verify),
+    (r"\brsync\w*\b.{0,240}\b(which|what) file\b|\b(which|what) file\b.{0,240}\brsync", s_rsync_log_file),
+    (r"\bnewsyslog\b.{0,240}\bR flag\b|\bR flag\b.{0,240}\bnewsyslog\b", s_newsyslog_rcmd),
+    (r"(personal|own|user'?s?) login class\b|\.login_conf\b|\blogin class file\b", s_login_conf_user),
+    (r"\blook-?alike\b|\bspoof(ed)? (site|page|domain|host)\b|\bfake (site|page|login|booking|shop)\b|\btypo-?squat", s_lookalike_host),
+    (r"\b(sh|shell|bash|zsh|ksh|command) history\b.{0,200}\b(scp|sftp|rsync)\b|\b(scp|sftp)\b.{0,200}\b(sh|shell|bash|zsh|ksh) history\b", s_history_upload_host),
+    (r"\bRemmina\b", s_remmina_server),
+    (r"(\b(menu entry|launcher|applications folder)\b|\.desktop\b).{0,200}\b(sends?|copies|uploads?)\b.{0,120}\bhost\b", s_desktop_entry_host),
+    (r"\bLibreOffice\b.{0,80}\brecent\w*\b.{0,200}\b(host|server|machine|share)\b", s_lo_recent_host),
+    (r"\bremote desktop session\b.{0,120}\b(starts?|runs?)\b.{0,80}\bprogram\b|\bstartwm\b", s_xrdp_startwm),
+    (r"\bPolicyKit local authority\b|\.pkla\b", s_pkla_grant_all),
+    (r"\bReceived\b.{0,40}\bheaders?\b", s_received_oldest),
+    (r"\bgit\b.{0,40}\b(settings|config\w*|alias\w*)\b.{0,200}\b(host|server)\b|\bgit alias\b", s_git_alias_host),
+    (r"\brsyslog\b.{0,120}\b(pass\w*|hand\w*|feed\w*|pipe\w*|send\w*)\b.{0,120}\b(program|script)\b|\bomprog\b", s_rsyslog_omprog),
+    (r"\b(welcome message|motd|message of the day)\b.{0,200}\bscript\b|\bupdate-motd\b", s_motd_script),
+    (r"\bmountd\b.{0,80}\btable\b|\bmountdtab\b|\bclient mounts\b", s_mountdtab),
+    (r"\b(daily|periodic) security\b.{0,200}\b(set-?user-?ID|setuid|suid)\b|\bdaily\.log\b.{0,200}\b(set-?user-?ID|setuid)\b", s_daily_setuid),
+    (r"\bdevd\b.{0,200}\b(program|script|runs|action)\b", s_devd_action),
+    (r"\bchrony\b.{0,60}\b(measurements?|statistics)\b.{0,30}\blog\b", s_chrony_measure),
+    (r"\bchronyc\b.{0,80}\breport\b.{0,200}\b(command|address|machine)|\bchronyc clients\b", s_chronyc_clients),
+    (r"\bchrony\b.{0,120}\b(time server|source)\b.{0,80}\b(sources? file|conf\.d|settings file)\b|\bsources? file\b.{0,80}\bchrony\b|\bchrony sources? file\b.{0,120}\b(time server|host)", s_chrony_source_file),
+    (r"\b(system )?clock\b.{0,30}\bset\b.{0,30}\bby hand\b|\bset the (system )?clock\b|\bdate -s\b", s_clock_set),
+    (r"\bpip\b.{0,200}\b(download|fetch|install)\w*\b.{0,120}\b(host|index|server|somewhere)\b|\bpip\b.{0,60}\bindex\b", s_pip_index),
+    (r"\bvsftpd\b.{0,30}\blog\b.{0,240}\b(upload\w*|download\w*|delet\w*|renam\w*|made|creat\w*)\b", s_vsftpd_log),
+    (r"\blftp\b", s_lftp_log),
+    (r"\b(KDM|key delivery message|certificate|X\.?509)\b.{0,240}\b(subject|recipient|issuer)\b.{0,120}(\((O|CN|OU)=\)|organi[sz]ation|common name)|\b(KDM|key delivery message)\b.{0,240}(\((O|CN|OU)=\)|organi[sz]ation|common name).{0,120}\b(subject|recipient|issuer)\b|\bsubject name\b.{0,80}\((O|CN|OU)=\)", s_cert_subject),
+    (r"\b(local entry|hosts file|/etc/hosts)\b.{0,200}\b(IP|address)\b|\bno longer looks up\b.{0,200}\b(in DNS|IP)\b", s_hosts_entry),
+    (r"\bpam_exec\b|\bPAM file\b.{0,200}\b(program|script)\b|\bpassword\b.{0,120}\bfed to\b.{0,40}\bprogram\b", s_pam_exec_prog),
     (r"\bperiodic\b.{0,160}\b(local script|_local|\.local)\b|\b(daily|weekly|monthly)_local\b", s_periodic_local),
     (r"\blogin class\b.{0,200}\b(folder|director\w+|path)\b|\blogin\.conf\b.{0,120}\bpath\b|\bENV_(SU)?PATH\b", s_login_class_path),
-    (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b", s_host_trust),
+    (r"\.[sr]hosts\b|\bhosts\.equiv\b|\bhost-based trust\b|\btrusts? (an? )?(outside )?host\b"
+     r"|\b(machine|host|computer)\b[^.?]{0,60}\blog (in|on)\b[^.?]{0,30}\bwithout (a |any |asking for a )?password\b(?![^?]*\b(account|user)\?)", s_host_trust),
     (r"\bat\s*\(1\)|\b(at|cron) (spool|job|queue)\b.{0,200}\b(base64|decod\w*|encoded)\b|\bspool\b.{0,120}\bjob\b.{0,160}\b(base64|decod\w*)\b", s_spool_decoded),
     (r"\bftpd\b.{0,240}\b(deleted|removed|renamed|uploaded|downloaded|erased)\b|-l given twice\b.{0,240}\b(deleted|removed|uploaded)\b", s_ftpd_session_op),
     (r"\brclone\b", s_rclone),
@@ -3949,6 +6402,7 @@ KINDS = [
     (r"(file-?transfer|xferlog|tftp|ftp)\b.{0,60}\blog\b.{0,200}\b(how many|which files?|download|upload)|\blog\b.{0,80}\b(tftp|ftp)\b.{0,120}\b(how many|download)", s_xfer_count),
     (r"\b(phone|handset|device)\b.{0,80}\bconfig\w*\b.{0,120}\b(call server|sip|proxy|registrar|server)\b", s_phone_server),
     (r"\bsubject\b.{0,80}\b(encoded|mailbox|message|e-?mail)\b|\b(encoded|mime)\b.{0,40}\bsubject\b|\bencoded-words?\b", s_mail_subject),
+    (r"\bcgi-bin\b[^?]*\b(file name|filename|program|script|called|named)\b|\b(file name|program|script)\b[^?]*\bcgi-bin\b", s_cgi_program),
     (r"\bdoas\b", s_doas_account),
     (r"\bcapabilit(y|ies)\b.{0,200}\b(package|copy of)\b|\bcopy of a program\b.{0,200}\bpackage\b", s_cap_copy_package),
     (r"\brsync\b.{0,80}\blog\b|\blog\b.{0,80}\brsync\b", s_rsync_log_file),
@@ -3982,7 +6436,8 @@ KINDS = [
     (r"redis.{0,40}history.{0,200}key|key.{0,120}redis.{0,40}history", s_redis_history_key),
     (r"(mosquitto|mqtt).{0,40}log.{0,200}client id|client id.{0,200}(mosquitto|mqtt).{0,40}log", s_mqtt_client_id),
     (r"broker.{0,120}(copies|bridge|forwards|mirrors|sends).{0,200}(IP|address|host)|bridge.{0,120}(IP|address|host)", s_mqtt_bridge_address),
-    (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)", s_service_log_client),
+    (r"\b[a-z0-9_-]+ log\b.{0,200}client.{0,160}(address|\bIP\b)|client from outside.{0,160}(address|\bIP\b)|"
+     r"\b[a-z0-9_-]+ logs?\b.{0,120}\b(foreign|outside|external)\b.{0,20}\b(IP|address)\b.{0,60}\b(callers?|clients?)\b", s_service_log_client),
     (r"paste site|pastebin|uploaded something", s_paste_site),
     (r"(scheduled job|encoded string|cron).{0,160}\b(IP|address)\b|\bIP\b.{0,160}(scheduled job|cron)", s_cron_ip),
     (r"installed.{0,40}removed|removed a few minutes|package manager.{0,40}(older|compressed)", s_pkg_removed),
@@ -3996,13 +6451,43 @@ KINDS = [
     (r"log in /[\w./-]+.{0,80}\b(IP|address)\b|\b(IP|address)\b.{0,80}(in|from) /[\w./-]+\.log", s_path_ip),
     (r"\bpf\b.{0,80}anchor|anchor.{0,80}\bpf\b|anchor'?s name", s_pf_anchor),
     (r"history.{0,120}(base64|encoded|decoded).{0,200}\b(IP|address|host)\b", s_history_b64_ip),
+    (r"radicale.{0,200}\b(hook|after (each|every) (change|save)|each time a calendar)|calendar server.{0,200}\bhook\b|after (each|every) change to the (stored )?calendars|each time a calendar is (saved|changed)", s_radicale_hook),
+    (r"\bcalendar\b.{0,240}\b(e-?mail|address|invited|invites|attendee|organi[sz]er)\b|\.ics\b.{0,200}\b(e-?mail|address)", s_ics_attendee),
+    (r"\balternatives\b", s_alternatives_target),
+    (r"\bsieve\b", s_sieve_redirect),
+    (r"\b(zabbix|nrpe|monitoring agent)\b.{0,200}\b(command|ran|run)\b", s_monitor_agent_cmd),
+    (r"\bcrash(ed)? report\b|/var/crash\b|\bprogram that crashed\b|\bapport\b|\.crash\b", s_crash_report_dir),
+    (r"\b(firefox|browser|thunderbird)\b.{0,200}\b(mailto|webcal|e-?mail) links?\b|\b(mailto|webcal):?\s+links?\b.{0,200}\b(web ?site|host|site)\b", s_browser_protocol_handler),
+    (r"\b(libreoffice|openoffice)\b.{0,120}\b(macro|basic)\b|\bbasic macro\b|\boffice suite\b.{0,120}\b(macro|library|Shell)|\bShell\(\)", s_office_macro_prog),
+    (r"\b(message|mail) filter\b|\bfilter (rule )?in .{0,40}\bmail (program|client)\b", s_mail_filter_forward),
+    (r"\badvertis\w*\b.{0,160}\b(local network|LAN)\b|\bavahi\b.{0,200}\b(service|port|announce)|\bannouncement\b.{0,80}\bport\b", s_avahi_service_port),
+    (r"\bburp\b.{0,240}\brestore log\b|\brestore log\b.{0,200}\bburp\b", s_burp_restore_log),
+    (r"\bburp\b.{0,200}\b(restore the files of another|restore another|another client'?s? files|right to restore)", s_burp_restore_client),
+    (r"\bburp\b.{0,200}\b(runs?|starts?)\b.{0,60}\bprogram\b", s_burp_script),
+    (r"\bsystemd\b.{0,200}\b(environment variable|every service)\b|\bDefaultEnvironment\b", s_systemd_default_env),
+    (r"\bDHCP\b.{0,200}\b(lease|server)\b", s_dhcp_lease_server),
+    (r"\b(USB|thumb|flash|memory) (drive|stick|key)\b.{0,300}\bserial\b|\bserial number\b.{0,200}\b(kernel log|USB)\b", s_kernel_usb_serial),
+    (r"\bprosody\b.{0,240}\b(message|link)\b", s_prosody_store_link),
+    (r"\b(chat|xmpp|jabber|pidgin|gajim)\b.{0,200}\b(account|signs? in|logs? in)\b.{0,200}\b(server|domain|host)\b", s_xmpp_account_server),
+    (r"\b(proxy auto-?config|automatic proxy|pac(-| )?(url|file|script)|wpad)\b", s_nm_pac_host),
+    (r"\b(sidebar|bookmark|places)\b.{0,200}\b(another machine|other machine|remote|network folder|server)\b", s_bookmark_remote),
+    (r"\bflatpak\b.{0,200}\b(source|remote|repo(sitory)?|\.flatpakrepo)\b", s_flatpak_remote_url),
+    (r"\b(screensaver|screen ?lock(er|ing)?|lock screen)\b.{0,200}\b(without (typing |entering |a )?(a )?password|no password)", s_screensaver_nopass),
+    (r"\bpw\b.{0,80}\blog\b|/var/log/userlog|\buserlog\b", s_pw_userlog),
+    (r"\b(mail|imap|dovecot|pop3?) log\b.{0,200}\bpassword\b|\blog\b.{0,160}\brecorded a password\b|\bpassword\b.{0,80}\b(written|recorded|logged) (in|into) (the|a) (mail )?log", s_log_password_account),
+    (r"\bdovecot\b.{0,200}\b(pulls in|includes?|reads|loads)\b.{0,120}\b(settings|config(uration)?) file", s_dovecot_include),
+    (r"\bdevice (file )?setting|\bdevfs\b|\budev rule\b.{0,200}\b(readable|writable|mode)|\bdevice\b.{0,160}\b(readable|writable) by (every|all|any)", s_device_perm),
+    (r"\b(outgoing|sending|smtp)\b.{0,40}\b(mail )?server\b|\bsmtp host\b", s_mail_smtp_host),
+    (r"\bhost key\b.{0,200}\b(address|IP|machine)\b|\bknown_?hosts\b.{0,200}\b(address|IP)\b", s_known_hosts_ip),
+    (r"minidlna.{0,240}\b(folder|directory)\b.{0,80}\b(publish|serve|share|told|expose|offer)|minidlna.{0,240}\b(publish|serve|share|told|expose|offer)s?\b.{0,120}\b(folder|directory)\b", s_minidlna_dir),
+    (r"minidlna.{0,40}log.{0,240}\b(photo|picture|image|film|video|movie|song|track|file)\b", s_minidlna_log_file),
     (r"\btag(ged)?\s+[\"'(]?[A-Za-z0-9_.-]+|log.{0,60}message from .{0,60}\(tag", s_syslog_tag),
     (r"(mariadb|mysql|psql|postgres|sqlite|database client).{0,120}history|history.{0,80}(mariadb|mysql|sql\b|statements)", s_db_history),
     (r"how many (failed|unsuccessful|wrong).{0,80}(attempts|tries|logins|guesses)|failed (attempts|logins) \(status", s_fail_count),
     (r"(mail|e-?mail|message|mailbox).{0,160}\blink\b.{0,80}(domain|host|site|point)|\blink\b.{0,60}point(ed)? to", s_mail_link),
     (r"history.{0,160}(decod|hexadecimal|\bhex\b|base64|base32|rot-?\d+|\btr\b)", s_history_decode),
     (r"fail\w* to log in.{0,200}(which|what) (account|user)|(which|what) (account|user).{0,80}(finally|eventually|then) log|(which|what) (account|user).{0,80}(got|get|logged|signed) in.{0,160}fail", s_fail_then_login),
-    (r"drop-?in.{0,200}(program|path|command|start)", s_dropin),
+    (r"drop-?in.{0,200}(program|path|command|start)|drop-?in.{0,200}(account|user|runs? as)", s_dropin),
     (r"(cron|timer).{0,160}listen.{0,120}port|listen.{0,80}port.{0,120}(cron|timer)|port.{0,80}listen.{0,120}(cron|timer)", s_sched_listener_port),
     (r"percent-?encoded.{0,200}(e-?mail|address)|(e-?mail|address).{0,120}percent-?encoded", s_mail_encoded_addr),
     (r"\btrash\b.{0,160}(time|date|when)|(time|date|when).{0,120}\btrash\b", s_trash_time),
@@ -4031,10 +6516,14 @@ KINDS = [
     (r"mail.{0,60}(folder|box).{0,120}(name|who)|names? the .{0,40}source", s_mail_name),
     (r"(system ?log|syslog|log message|logged).{0,200}(host ?name|server|domain)|(host ?name|server).{0,120}(system ?log|logged)", s_log_host),
     (r"build[\s-]*id", s_buildid),
+    (r"(answer|listen)s? on (one more|another|a second|an extra|an additional) port|(one more|another|a second|an extra) port", s_unit_extra_port),
+    (r"\bstart(ing|s|ed)?\b.{0,60}\balso\b.{0,20}\bstarts?\b.{0,30}\b(one more|another|an extra|a second)\b.{0,20}\b(program|command|script)\b", s_unit_extra_prog),
+    (r"\bplaylists?\b.{0,120}\bstream\w*\b.{0,120}\b(server|host)\b|\bstream\w*\b.{0,80}\bplaylists?\b", s_playlist_stream_host),
+    (r"(?=.*\b(program|command|script|helper)\b)(?=.*\b(runs?|starts?)\b).*\b(opening|opens|open) a (terminal|shell)\b", s_terminal_hook_prog),
     (r"\bport\b", s_port),
     (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
     (r"decod|base64|base32|\bhex\b|binary string|rot-?13|cipher|encoded", s_decode),
-    (r"\b(owns?|owner)\b", s_owner),
+    (r"\b(owns|owner|owned)\b|\bwho own\b", s_owner),
     (r"(full|absolute)\s+path|where\s+is|location|directory", s_location),
     (r"\b(UID|GID|user id)\b", s_uid),
     (r"members? of|in the .* group|which users .* group", s_group),
@@ -4042,6 +6531,9 @@ KINDS = [
     (r"which package|what package|package (name|provides)", s_package),
     (r"which user.*(cron|schedul|backdoor)|whose crontab", s_cron_user),
     (r"\b(dnsmasq|dns|name server|named|bind)\b.{0,80}\blog\b.{0,240}\b(asking|asked|quer\w+|look(ed|s|ing)? up)\b", s_dns_query_repeat),
+    (r"\brotated\b.{0,40}\bcompressed\b.{0,240}\b(address|IP|account|user)\b|\bcompressed\b.{0,40}\brotated\b.{0,240}\b(address|IP|account|user)\b|"
+     r"\b(previous|older|earlier|last)\b,?\s+compressed\s+log\b.{0,240}\b(address|IP)\b", s_rotated_log_ip),
+    (APP_RE, s_app_account_value),
 ]
 
 
@@ -4058,7 +6550,9 @@ EV_LOG_DIR = "/var/log"
 EV_SPOOL_DIR = "/var/spool"
 # Settings files a program reads under another name: sudo's rules are in sudoers, cron's in crontab and cron.d.
 EV_CONF_EXTRA = {"sudo": ["sudoers", "sudoers.d"], "cron": ["crontab", "cron.d"], "logrotate": ["logrotate.d"],
-                 "pdns-recursor": ["powerdns"], "pdns-server": ["powerdns"], "pdns": ["powerdns"]}
+                 "pdns-recursor": ["powerdns"], "pdns-server": ["powerdns"], "pdns": ["powerdns"],
+                 # OpenSMTPD keeps its files in mail/ (FreeBSD /usr/local/etc/mail, Debian /etc/smtpd.conf)
+                 "opensmtpd": ["smtpd.conf", "mail/smtpd.conf", "mail/mailname", "mail/aliases"], "smtpd": ["mail/smtpd.conf", "smtpd.conf"]}
 EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
 EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
 EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
@@ -4148,6 +6642,29 @@ def ev_meta(path):
     if os.path.islink(path):
         m += f"  -> {os.readlink(path)}"
     return m
+
+
+def ev_xattrs(path):
+    """A file's user extended attributes as lines ("xattr user.xdg.origin.url = ..."): browsers and download tools record
+    where a file came from there. Linux through os.listxattr, FreeBSD through lsextattr/getextattr; nothing else."""
+    out = []
+    def show(name, val):
+        txt = val.decode("utf-8", "replace") if isinstance(val, bytes) else str(val)
+        txt = "".join(c if c.isprintable() else "." for c in txt.strip())
+        out.append(f"xattr {name} = {txt[:300]}")
+    try:
+        if hasattr(os, "listxattr"):
+            for n in sorted(os.listxattr(path, follow_symlinks=False))[:12]:
+                if n.startswith("user."):
+                    show(n, os.getxattr(path, n, follow_symlinks=False))
+        elif shutil.which("lsextattr"):
+            r = subprocess.run(["lsextattr", "-q", "user", path], capture_output=True, text=True, timeout=5)
+            for n in r.stdout.split()[:12]:
+                g = subprocess.run(["getextattr", "-q", "user", n, path], capture_output=True, timeout=5)
+                show("user." + n, g.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return out
 
 
 def ev_block(what, path, body=None, head=None, tail=None, see=None, keep="head"):
@@ -4382,7 +6899,7 @@ def ev_file(what, path, strip=False, keep="head", transform=None):
     """Blocks for one file: metadata, then text, a binary summary, SQLite tables or decoded mail."""
     if ev_skipped(path):
         return []
-    head = [ev_meta(path)]
+    head = [ev_meta(path)] + ev_xattrs(path)
     why = ev_secret(path)
     if why:
         return [ev_block(what, path, head=head + [f"(not printed: {why})"])]
@@ -4600,14 +7117,24 @@ def ev_git_repos(home, seconds=5):
 def ev_git(repo):
     gd = os.path.join(repo, ".git")
     out = ev_file("git config", os.path.join(gd, "config"), strip=True)
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0")
+    # A repo's own config is read when git runs in it, as root here: none of its settings may start a program
+    # (signature checks, fsmonitor, hooks, external diff and textconv drivers), and no other config is read.
+    # No fetch either: a repo claiming to be a partial clone would fetch a missing object through its own
+    # remote.*.uploadpack (GIT_NO_LAZY_FETCH, and GIT_ALLOW_PROTOCOL=none for git builds without it).
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_EXTERNAL_DIFF="", GIT_ASKPASS="/bin/false", SSH_ASKPASS="/bin/false",
+               GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="none")
+    safe = ["-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "gpg.program=/bin/false",
+            "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false", "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "core.pager=cat"]
     git = which("git")
-    for what, args in (("git reflog", ["reflog", "--date=iso", "-n", "60"]),
-                       ("git log, all branches", ["log", "--all", "--date=iso", "--stat", "-n", "10"])):
+    for what, args in (("git reflog", ["reflog", "--no-show-signature", "--date=iso", "-n", "60"]),
+                       ("git log, all branches", ["log", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--all", "--date=iso",
+                                                    "--stat", "-n", "10"])):
         text = ""
         if git:
             try:
-                r = subprocess.run([git, "-c", "safe.directory=*", "-C", repo] + args, capture_output=True, text=True,
+                r = subprocess.run([git] + safe + ["-C", repo] + args, capture_output=True, text=True,
                                    timeout=20, env=env)
                 text = r.stdout
             except Exception:
@@ -4802,6 +7329,22 @@ def ev_known_names():
     return names
 
 
+# Words that are one part of many system names (systemd-journal-flush, network-manager): never a program by themselves.
+EV_PART_STOP = {"journal", "system", "systemd", "server", "service", "daemon", "config", "update", "login", "session",
+                "network", "manager", "remote", "common", "client", "utils", "tools", "files", "agent", "local", "users"}
+# A phrase that names a kind of program rather than one: the installed programs of that kind.
+EV_KIND_PHRASES = [(r"\bname ?servers?\b|\bdns (server|resolver)\b|\bresolver\b|\brecursor\b",
+                    ["pdns-recursor", "pdns-server", "bind9", "named", "unbound", "dnsmasq", "knot-resolver", "nsd"]),
+                   (r"\bmail ?servers?\b|\bmail transfer\b|\bMTA\b|\bsmtp server\b|\brelay\w*\b.{0,40}\bmail\b",
+                    ["opensmtpd", "postfix", "exim4", "exim", "sendmail", "dma", "nullmailer"])]
+# Mail alias tables: "every message sent to <address> is handed to a program" is answered in one of these.
+EV_ALIAS_FILES = ["/etc/aliases", "/etc/mail/aliases", "/usr/local/etc/mail/aliases", "/etc/postfix/virtual",
+                  "/usr/local/etc/postfix/virtual", "/etc/smtpd/aliases", "/usr/local/etc/mail/virtuals"]
+# Rotated logs: "an older, compressed log" that names no program by a word of its own (a device or a site's tool).
+EV_ROTATED_GLOBS = ["/var/log/*.gz", "/var/log/*.bz2", "/var/log/*.xz", "/var/log/*.0", "/var/log/*.1",
+                    "/var/log/*/*.gz", "/var/log/*/*.bz2", "/var/log/*/*.xz", "/var/log/*/*.1"]
+
+
 def ev_named_programs(q, limit=6):
     known = ev_known_names()
     out = []
@@ -4811,7 +7354,7 @@ def ev_named_programs(q, limit=6):
         # The name in the question, a known alias, a version digit (exim -> exim4, php -> php8), a daemon "d".
         digit = next((n for n in sorted(known) if re.fullmatch(re.escape(w) + r"\d", n)), None)
         # A word that is one part of exactly one known name ("recursor" -> pdns-recursor, "radicale" stays itself).
-        parts = [n for n in sorted(known) if len(w) >= 5 and w in n.split("-") and n != w] if w not in known else []
+        parts = [n for n in sorted(known) if len(w) >= 5 and w in n.split("-") and n != w] if w not in known and w not in EV_PART_STOP else []
         part = parts[0] if len(parts) == 1 else None
         for c in (w, EV_ALIASES.get(w), digit, w + "d", w[:-1] if w.endswith("d") else None, part):
             if c and c in known and c not in EV_STOP and not EV_SKIP_RE.search(c):
@@ -4820,6 +7363,9 @@ def ev_named_programs(q, limit=6):
                 break
         if len(out) >= limit:
             break
+    for rx, names in EV_KIND_PHRASES:
+        if re.search(rx, q, re.I):
+            out += [n for n in names if n in known and n not in out]
     return out
 
 
@@ -4986,6 +7532,16 @@ def evidence_items(q):
             items += ev_program(x)
         except Exception as e:
             items.append((f"program {x}", x, lambda e=e, x=x: [ev_block(f"program {x}", x, head=[f"(failed: {e})"])]))
+    if re.search(r"\b(mail|message|e-?mail)s?\b.{0,80}\baddress\b|\baddress\b.{0,80}\b(handed|piped|delivered|forwarded) to\b|\baliases?\b", q, re.I):
+        for f in EV_ALIAS_FILES:
+            if os.path.isfile(f) and not ev_skipped(f):
+                items.append(("mail aliases", f, lambda f=f: ev_file("mail aliases, comments left out", f, strip=True)))
+    if re.search(r"\b(older|previous|compressed|rotated|archived)\b.{0,30}\blogs?\b", q, re.I):
+        own = {p for _w, p, _f in items if p}
+        rot = [f for g in EV_ROTATED_GLOBS for f in glob.glob(g) if os.path.isfile(f) and f not in own and not ev_skipped(f)]
+        # the newest rotations first: a planted one is changed after the system was set up
+        for f in sorted(set(rot), key=lambda f: -os.path.getmtime(f))[:6]:
+            items.append(("rotated log", f, lambda f=f: ev_file("rotated log", f)))
     return items
 
 
@@ -5042,20 +7598,21 @@ def main():
         raw = open(f, "rb").read()
         nl = "\r\n" if b"\r\n" in raw else "\n"
         text = raw.decode(errors="replace")
-        lines, q, ai = split(text)
+        lines, q, ans = split(text)
         print(f"\n===== {f}\n{q}")
         left = len(qfiles) - k
         if SHOW:
             print_evidence(q, left)
             continue
-        if ai is None:
+        if not ans:
             print("  !! no ANSWER: line below the ruler")
             todo.append(f)
             if not APPLY:
                 print_evidence(q, left)
             continue
-        if not BLANK_RE.match(lines[ai]):
-            print(f"  already answered: {lines[ai].strip()}")
+        done = [lines[i].strip() for i in ans if not BLANK_RE.match(lines[i])]
+        if done:
+            print(f"  already answered: {' | '.join(done)}")
             if not APPLY:
                 print_evidence(q, left)
             continue
@@ -5069,7 +7626,8 @@ def main():
                 if len(answers) >= 1:
                     break
         print(f"  tried: {why}")
-        multi = re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
+        # Two or more blank ANSWER lines also say the question has more than one answer.
+        multi = len(ans) > 1 or re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
         if len(answers) == 1 or (multi and answers):
             print("  answer: " + " | ".join(answers))
             if APPLY:
@@ -5077,7 +7635,9 @@ def main():
                 os.makedirs(bdir, exist_ok=True)
                 b = os.path.join(bdir, os.path.basename(f) + "." + time.strftime("%Y%m%d-%H%M%S"))
                 shutil.copy2(f, b)
-                new = lines[:ai] + [f"ANSWER: {a}" for a in answers] + lines[ai + 1:]
+                # Every blank ANSWER line goes; the answers take the place of the first one, one per line.
+                new = [l for i, l in enumerate(lines[:ans[0]])] + [f"ANSWER: {a}" for a in answers] + \
+                      [l for i, l in enumerate(lines) if i > ans[0] and i not in ans]
                 st = os.stat(f)
                 with open(f, "w", newline="") as fh:
                     fh.write(nl.join(new) + nl)

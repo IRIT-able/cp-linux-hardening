@@ -27,7 +27,10 @@ comment_matching() {
     { backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; }
 }
 # Listener / reverse-shell lines in start-up files (rc.local, shell rc files). PERSIST_FIX; scored on practice images.
-LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat|socat)[[:space:]][^#]*(-l|-e|exec:|tcp-listen)|/dev/(tcp|udp)/|bash -i|sh -i'
+# A listener or shell server: -l/-e/-c must be an option word of nc/ncat/netcat itself (not letters inside a host name
+# such as db-live), socat with an EXEC/SYSTEM address or a LISTEN socket, or /dev/tcp|udp wired to a shell's input or
+# output (>& or <&). A wait loop (nc -z host port, until </dev/tcp/host/port) is a client and does not count.
+LISTEN_RE='(^|[^[:alnum:]_])(nc(\.traditional|\.openbsd)?|ncat|netcat)([[:space:]]+[^#[:space:]]+)*[[:space:]]+(-[[:alnum:]]*[lec][[:alnum:]]*|--(listen|exec|sh-exec|lua-exec))([[:space:]=]|$)|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Tt][Cc][Pp]|[Uu][Dd][Pp])[46]?-[Ll][Ii][Ss][Tt][Ee][Nn]|/dev/(tcp|udp)/[^#]*(>&|<&)|(>&|<&)[^#]*/dev/(tcp|udp)/|bash -i|sh -i'
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
@@ -127,12 +130,22 @@ while IFS= read -r l; do report "/etc/crontab entry (stock Ubuntu has only run-p
 # ---------- systemd ----------
 section "systemd units that belong to no package (report only)"
 while IFS= read -r -d '' f; do
+  [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   owned "$f" && continue
   ex=$(grep -E '^(ExecStart|ExecStartPre|ExecStartPost|OnCalendar|OnBootSec)=' "$f" 2>/dev/null | tr '\n' ' ')
   is_protected_path "$ex" && continue
   case $(basename "$f") in snap*|*.mount) continue ;; esac
   report "$f : $ex"
+  # A service from no package whose command starts a listener or a shell on the network (nc -l, socat, /dev/tcp)
+  # is removed with its timer, also when nothing listens right now (a timer or the next boot starts it again).
+  u=$(basename "$f")
+  if [[ $u == *.service && $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE" &&
+     [[ ${PERSIST_UNIT_FIX,,} != no ]] && ! is_protected_service "${u%.service}"; then
+    tf=${f%.service}.timer; [[ -f $tf ]] || tf=""
+    if ! is_apply; then would "remove $f ${tf:+and its timer $tf}: it starts a network listener or shell"
+    elif forensics_gate "remove unit $u"; then fix "remove unit $u${tf:+ and its timer} (starts a network listener or shell)" remove_unit "$u" "$f" "$tf"; fi
+  fi
 done < <(find /etc/systemd/system /usr/local/lib/systemd /home/*/.config/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
 
 # ---------- boot and login scripts ----------
@@ -157,7 +170,14 @@ for f in /home/*/.config/autostart/* /root/.config/autostart/*; do
   report "user autostart entry $f : $(grep -m1 '^Exec=' "$f" 2>/dev/null)"
 done
 
-section "Shell start-up files (report only, except listeners and hijacks)"
+# Lines that switch shell history off (HISTFILE=/dev/null or empty, HISTSIZE/HISTFILESIZE 0, unset HISTFILE,
+# set +o history): commands typed afterwards leave no trace (CIS 5.4.5 keeps history; MITRE T1070.003).
+HISTOFF_RE='^[[:space:]]*((export|readonly|declare[[:space:]]+-[a-zA-Z]+)[[:space:]]+)?(HISTFILE=(/dev/null|""|'"''"')?([[:space:];]|$)|HIST(FILE)?SIZE=["'"'"']?0["'"'"']?([[:space:];]|$))|^[[:space:]]*unset[[:space:]]+(-v[[:space:]]+)?HIST(FILE|SIZE)|^[[:space:]]*set[[:space:]]+\+o[[:space:]]+history'
+# A PROMPT_COMMAND or DEBUG trap runs before every prompt or command; one that hands the shell's history or command
+# line to a network program (curl, wget, nc, socat, ssh, logger -n, /dev/tcp) sends what users type off the machine
+# (MITRE T1056 / T1041).
+EXFIL_RE='^[[:space:]]*((export[[:space:]]+)?PROMPT_COMMAND=|trap[[:space:]]).*((^|[^A-Za-z0-9_.-])(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|telnet)([^A-Za-z0-9_.-]|$)|logger[[:space:]].*-(n|-server)|/dev/(tcp|udp)/)'
+section "Shell start-up files (report only, except listeners, hijacks, history switched off and typed-command senders)"
 RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout)
 for f in /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do [[ -f $f ]] && RC+=("$f"); done
 for f in "${RC[@]}"; do
@@ -176,9 +196,9 @@ for f in "${RC[@]}"; do
     elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (from no package; hijacks sudo/su or PATH; copy in the backup folder)" rm -f -- "$f"; fi
     continue
   fi
-  if grep -Eq "$LISTEN_RE|$HIJACK_RE" "$f"; then
-    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack lines"
-    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE"; fi
+  if grep -Eq "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE" "$f"; then
+    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines"
+    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE"; fi
   fi
 done
 
@@ -214,9 +234,18 @@ missing_prog() {
   return 1
 }
 unowned_prog() { # line -> first absolute path in it that is not from a package
-  local p; while read -r p; do
+  # A file that is not executable and looks like data (a pid file read with cat, a log, a lock, a socket: in /run,
+  # /var/run, /var/log, /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is not a program
+  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE").
+  local p q; while read -r p; do
     [[ -n $p ]] || continue
-    if [[ -f $p ]]; then ! owned "$p" && { echo "$p"; return 0; }
+    if [[ -f $p ]]; then
+      owned "$p" && continue
+      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
+        q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
+        grep -Eq "(^|[[:space:];&|(\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
+      fi
+      echo "$p"; return 0
     elif missing_prog "$p"; then echo "$p"; return 0
     fi
   done < <(progs_in "$1"); return 1
@@ -308,7 +337,8 @@ for f in /etc/profile.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "profile.
 for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
   [[ -f $f ]] && hook_case "LightDM login script" "$f" '^[[:space:]]*(session-setup|session-cleanup|greeter-setup|display-setup|display-stopped)-script[[:space:]]*='
 done
-for f in /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do
+for f in /etc/gdm3/Init/* /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* \
+         /etc/gdm/Init/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do  # Init runs as root when the login screen starts
   [[ -f $f ]] && hook_case "GDM login script" "$f" '.'
 done
 # run-parts folders run every script in them as root; bash completion files are sourced by every interactive shell.
@@ -319,12 +349,21 @@ done
 for f in /etc/bash_completion.d/* /usr/share/bash-completion/completions/* /usr/local/share/bash-completion/completions/*; do
   [[ -f $f ]] && ! owned "$f" && hook_case "bash completion file" "$f" '/'
 done
-# Drop-in directories a boot, network, sleep, log or login event runs. Stock files belong to a package.
+# /etc/default files are sourced as root by a service's init script or unit (EnvironmentFile reads only VAR=value,
+# an init script runs every line): a line that starts a program, or a value filled by running one, runs it at every
+# start of the service. Plain VAR=value settings never match.
+for f in /etc/default/*; do
+  [[ -f $f ]] && hook_case "/etc/default file" "$f" '^[[:space:]]*(/|(exec|nohup|setsid|sh|bash|dash)[[:space:]])|\$\(|`'
+done
+# Drop-in directories a boot, network, sleep or login event runs. Stock files belong to a package.
 # A file from no package is the plant: removed (copy kept in the backup folder). Option HOOK_FIX.
+# /etc/logrotate.d and /etc/rsyslog.d are settings folders, not script folders: a site's own log setup lives there,
+# so their files are never removed; only the lines that run a program from no package are commented out (below, and
+# the rsyslog program actions in 50-services.sh).
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
          /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
          /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
-         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/logrotate.d/* /etc/rsyslog.d/* /etc/ssh/sshrc \
+         /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/ssh/sshrc \
          /etc/X11/Xsession.d/* /etc/X11/xinit/xinitrc.d/* /etc/lightdm/lightdm.conf.d/*.sh; do
   [[ -f $f ]] || continue
   owned "$f" && continue
@@ -337,6 +376,24 @@ for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-dow
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove hook script $f"
   elif forensics_gate "remove $f"; then fix "remove hook script $f (from no package; copy in the backup folder)" hook_remove "$f"; HOOKS_CHANGED=1; fi
+done
+# logrotate runs the commands between postrotate/prerotate/firstaction/lastaction and endscript as root after each
+# rotation. A command there that runs a program from no package is commented out; the file and its log entries stay.
+# Option HOOK_FIX.
+lr_cmds() { awk '/^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ {s=1; next} /^[ \t]*endscript[ \t]*$/ {s=0; next} s && !/^[ \t]*#/ {print NR ":" $0}' "$1"; }
+lr_comment() { # file line-numbers...
+  local f=$1; shift; backup_file "$f"; local n; for n in "$@"; do sed -i "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done
+}
+for f in /etc/logrotate.conf /etc/logrotate.d/*; do
+  [[ -f $f ]] || continue
+  is_protected_path "$f" && continue
+  lns=(); bad=()
+  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(lr_cmds "$f")
+  (( ${#lns[@]} )) || continue
+  report "logrotate script in $f runs a program from no package: ${bad[*]}"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
 # Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
 # runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
@@ -362,17 +419,59 @@ done
 for f in /etc/vim/vimrc /etc/vim/vimrc.local /etc/vim/vimrc.tiny /etc/vimrc /usr/share/vim/vimrc /etc/xdg/nvim/sysinit.vim; do
   [[ -f $f ]] && hook_case "vim start-up command" "$f" '(^|[[:space:]|])(silent!?[[:space:]]*)?!|system[[:space:]]*\(|systemlist[[:space:]]*\(|job_start|jobstart|call[[:space:]]+term_start'
 done
+# environment.d sets the environment of every systemd user session, desktop logins included: a PROMPT_COMMAND there
+# runs at every shell prompt of that session. A prompt is a shell's own business, so the line is commented out in any
+# environment.d file (system, vendor or a user's own) and in /etc/environment.
+for f in /etc/environment /etc/environment.d/*.conf /usr/lib/environment.d/*.conf /usr/local/lib/environment.d/*.conf \
+         /home/*/.config/environment.d/*.conf /root/.config/environment.d/*.conf; do
+  [[ -f $f ]] || continue
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND=' "$f" || continue
+  report "$f sets PROMPT_COMMAND (runs at every shell prompt): $(grep -E '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND=' "$f" | head -1)"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out PROMPT_COMMAND"
+  elif forensics_gate "edit $f"; then fix "$f: comment out PROMPT_COMMAND" comment_matching "$f" '^[[:space:]]*(export[[:space:]]+)?PROMPT_COMMAND='; fi
+done
+# git runs core.fsmonitor as a program at nearly every command when it names one ("true" means git's own daemon), and
+# core.sshCommand in place of ssh. System and per-user git config: an fsmonitor program is commented out, an
+# sshCommand only when its program is from no package.
+FSMON_PROG_RE='^[[:space:]]*[Ff][Ss][Mm][Oo][Nn][Ii][Tt][Oo][Rr][[:space:]]*=[[:space:]]*(["'"'"']|[^[:space:]]*[/.]|[^[:space:]]+[[:space:]]+[^[:space:]#;])'
+for f in /etc/gitconfig /home/*/.gitconfig /home/*/.config/git/config /root/.gitconfig /root/.config/git/config; do
+  [[ -f $f ]] || continue
+  if grep -Eq "$FSMON_PROG_RE" "$f"; then
+    report "$f: core.fsmonitor runs a program at every git command: $(grep -Ei '^[[:space:]]*fsmonitor[[:space:]]*=' "$f" | head -1)"
+    if [[ ${HOOK_FIX,,} != no ]]; then
+      if ! is_apply; then would "$f: comment out core.fsmonitor"
+      elif forensics_gate "edit $f"; then fix "$f: comment out core.fsmonitor" comment_matching "$f" "$FSMON_PROG_RE"; fi
+    fi
+  fi
+  hook_case "git sshCommand" "$f" '^[[:space:]]*[Ss][Ss][Hh][Cc][Oo][Mm][Mm][Aa][Nn][Dd][[:space:]]*='
+done
 # LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
 # commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout \
          /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do
   [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
 done
+# PAM's environment files (pam_env: /etc/security/pam_env.conf, /etc/environment, ~/.pam_environment) set variables
+# for every login, before any shell runs. A stock system sets no loader variable there, so an LD_PRELOAD or
+# LD_LIBRARY_PATH line makes every program of every login load libraries from that place first: commented out
+# whatever it points at (HOOK_FIX). pam_env.conf writes them as "LD_PRELOAD DEFAULT=..." or "LD_PRELOAD=...".
+ldenv_comment() { safe_sed "$1" true 's/^([[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)([[:space:]=]).*)$/# disabled by cp scripts (loader variable for every login): \1/'; }
+for f in /etc/security/pam_env.conf /etc/environment /home/*/.pam_environment /root/.pam_environment; do
+  [[ -f $f ]] || continue
+  l=$(grep -E '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)([[:space:]=])' "$f" | head -3 | tr '\n' ' ')
+  [[ -n $l ]] || continue
+  report "$f sets a loader variable for every login: $l"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  forensics_gate "edit $f" && fix "$f: loader variable commented out" ldenv_comment "$f" && HOOKS_CHANGED=1
+done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
 # desktop login, a quiet way to persist (MITRE ATT&CK T1546.004), so it is commented out, or the file removed when that
 # is all it does. A user's own ~/bin is left.
-for f in /etc/xprofile /home/*/.xsessionrc /home/*/.xprofile /home/*/.xinitrc /home/*/.xsession /root/.xsessionrc /root/.xprofile /root/.xinitrc; do
+# xrdp runs startwm.sh (and reconnectwm.sh) for every remote desktop session the same way.
+for f in /etc/xprofile /home/*/.xsessionrc /home/*/.xprofile /home/*/.xinitrc /home/*/.xsession /root/.xsessionrc /root/.xprofile /root/.xinitrc \
+         /etc/xrdp/startwm.sh /etc/xrdp/reconnectwm.sh; do
   [[ -f $f ]] && hook_case "desktop login file" "$f" '(^|[[:space:];&|(`"=])/(usr|opt|var|srv|tmp|etc|bin|sbin|lib|dev/shm)/'
 done
 # A line in the skeleton home that runs a program from no package is copied into every new account.
@@ -411,7 +510,8 @@ for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/
   if ! is_apply; then would "remove polkit rule $f"
   elif forensics_gate "remove $f"; then fix "remove polkit rule $f (every user, no password; copy in the backup folder)" hook_remove "$f"; fi
 done
-for f in /etc/polkit-1/rules.d/*.rules; do
+# The vendor folders (/usr/share, /usr/local/share) are read the same way: a rule no package installed there is planted.
+for f in /etc/polkit-1/rules.d/*.rules /usr/share/polkit-1/rules.d/*.rules /usr/local/share/polkit-1/rules.d/*.rules; do
   [[ -f $f ]] || continue; owned "$f" && continue
   grep -q 'polkit.Result.YES' "$f" || continue
   report "polkit JavaScript rule from no package returns YES: $f"

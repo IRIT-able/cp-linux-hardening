@@ -37,7 +37,11 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   en=no; svc_enabled "$n" && en=yes
   run=no; svc_running "$n" && run=yes
   if [[ $en == yes && $run == yes ]]; then ok "$n is enabled ($rv) and running"
-  elif on REQUIRED_SERVICES_START; then fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
+  elif on REQUIRED_SERVICES_START; then
+    # Not running: its last lines in /var/log/messages go into the output, so the reason is kept with the run log.
+    [[ $run == yes ]] || { m=$(grep -E "[[:space:]]$n(\[[0-9]+\])?:" /var/log/messages 2>/dev/null | tail -15)
+      [[ -n $m ]] && { info "$n: its last lines in /var/log/messages:"; sed 's/^/      | /' <<<"$m" | tee -a "${CP_LOG:-/dev/null}"; }; }
+    fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
   else report "required service $n: enabled=$en running=$run"; fi
 done
 
@@ -50,7 +54,11 @@ for p in "${INSTALL_PACKAGES[@]}"; do
 done
 
 # ---------- syslogd ----------
-section "syslogd (no network socket: -ss)"
+section "syslogd (switched on, no network socket: -ss)"
+# syslogd_enable=NO keeps every log from being written (rc.conf(5) default YES).
+if [[ $(rc_get syslogd_enable 2>/dev/null) =~ ^[Nn][Oo]$ ]]; then
+  fix "syslogd_enable=YES (was NO: no system log at all)" rc_set syslogd_enable YES && is_apply && fix "start syslogd" service syslogd start
+else ok "syslogd_enable is on"; fi
 cur=$(rc_get syslogd_flags 2>/dev/null)
 if [[ " $cur " == *" -ss "* ]]; then ok "syslogd_flags=\"$cur\""
 elif on SYSLOGD_NO_NETWORK; then
@@ -136,6 +144,30 @@ elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
 else ok "inetd is off"; fi
 
 # ---------- other network daemons ----------
+section "NFS server (/etc/exports, mountd and nfsd options; NFS_FIX)"
+# exports(5), mountd(8), nfsd(8): mountd answers mount requests only from reserved ports (weak_mountd_authentication
+# off, no -n in mountd_flags) and nfsd only serves requests from reserved ports (nfs_reserved_port_only), so an
+# ordinary user on a client cannot forge them; export lines that keep the client's root as root go, and with
+# NFS_EXPORTS only the README's folders stay exported. mountd re-reads /etc/exports on a HUP.
+if [[ -f /etc/exports ]] && { [[ $(rc_get nfs_server_enable) == [Yy][Ee][Ss] ]] || grep -Eq '^[[:space:]]*/' /etc/exports; }; then
+  if [[ ${NFS_FIX:-yes} == [Nn][Oo] ]]; then report "NFS settings left (NFS_FIX=no)"
+  else
+    if [[ -n $(diff <(exports_stream /etc/exports) /etc/exports) ]]; then
+      diff <(exports_stream /etc/exports) /etc/exports | grep '^>' | sed 's/^> /      /' | tee -a "$CP_LOG"
+      if forensics_gate "edit /etc/exports"; then
+        fix "/etc/exports: comment out the export line(s) above (root kept as root, or a folder the README does not export)" \
+          edit_file_with /etc/exports exports_stream /etc/exports && { service mountd reload >/dev/null 2>&1 || pkill -HUP -x mountd; }
+      fi
+    else ok "/etc/exports keeps no client root as root$( (( ${#NFS_EXPORTS[@]} )) && echo " and exports only ${NFS_EXPORTS[*]}")"; fi
+    awk '!/^[ \t]*#/ && /^[ \t]*\// && !/-network|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]/' /etc/exports |
+      while IFS= read -r l; do report "/etc/exports exports to every host (no -network or host list): $l"; done
+    [[ $(rc_get weak_mountd_authentication) == [Yy][Ee][Ss] ]] && fix "rc.conf: weak_mountd_authentication=NO (mount requests only from reserved ports)" rc_set weak_mountd_authentication NO
+    mf=$(rc_get mountd_flags); [[ " $mf " == *" -n "* ]] && fix "rc.conf: mountd_flags without -n (was '$mf')" rc_set mountd_flags "$(sed -E 's/(^| )-n( |$)/ /g; s/^ +| +$//g' <<<"$mf")"
+    [[ $(rc_get nfs_reserved_port_only) == [Yy][Ee][Ss] ]] || fix "rc.conf: nfs_reserved_port_only=YES (nfsd serves only reserved ports)" rc_set nfs_reserved_port_only YES
+    [[ $(sysctl -n vfs.nfsd.nfs_privport 2>/dev/null) == 0 ]] && fix "sysctl vfs.nfsd.nfs_privport=1 now (rc.conf applies it at boot)" sysctl vfs.nfsd.nfs_privport=1
+  fi
+fi
+
 section "ftpd chroot list (/etc/ftpchroot)"
 if [[ -f /etc/ftpchroot ]]; then
   if [[ -n $(diff <(ftpchroot_stream /etc/ftpchroot) /etc/ftpchroot) ]]; then
@@ -143,6 +175,38 @@ if [[ -f /etc/ftpchroot ]]; then
       edit_file_with /etc/ftpchroot ftpchroot_stream /etc/ftpchroot
   else ok "/etc/ftpchroot names no / folder"; fi
   m=$(file_mode /etc/ftpchroot); (( 8#$m & 8#022 )) && fix "chmod go-w /etc/ftpchroot (was $m)" chmod go-w /etc/ftpchroot
+fi
+
+section "Pure-FTPd settings (PUREFTPD_FIX)"
+# pureftpd_conf_stream in lib/common.sh. PUREFTPD_ANONYMOUS="yes" when the README keeps anonymous FTP. The file goes
+# to root and no more than 644; pure-ftpd is restarted only when it runs.
+PF_CONF=/usr/local/etc/pure-ftpd.conf
+if [[ ! -f $PF_CONF ]]; then ok "no $PF_CONF"
+else
+  pf_mode=$(file_mode "$PF_CONF"); pf_new=$(pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}")
+  if [[ $pf_new == "$(cat "$PF_CONF")" ]] && (( (8#${pf_mode:-644} & 8#133) == 0 )); then ok "Pure-FTPd: no anonymous, chroot, no FXP, MinUID 1000, safe umask, $PF_CONF ${pf_mode}"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$PF_CONF") <(grep -Ev '^[[:space:]]*(#|$)' <<<"$pf_new") | grep -E '^[<>]' | while IFS= read -r l; do report "Pure-FTPd: $l"; done
+    pf_fix() {
+      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}" >"$PF_CONF.cp-new" && cat "$PF_CONF.cp-new" >"$PF_CONF"; rm -f "$PF_CONF.cp-new"
+      chown root "$PF_CONF"; chmod go-w,a-x "$PF_CONF"
+      service pure-ftpd status >/dev/null 2>&1 && service pure-ftpd restart >/dev/null 2>&1; return 0
+    }
+    if [[ ${PUREFTPD_FIX:-yes} == [Nn][Oo] ]]; then report "Pure-FTPd settings left (PUREFTPD_FIX=no)"
+    else fix "Pure-FTPd: $PF_CONF hardened (no anonymous unless PUREFTPD_ANONYMOUS, chroot, no FXP, MinUID 1000, umask 133:022, mode no more than 644)" pf_fix; fi
+  fi
+fi
+
+section "memcached settings (MEMCACHED_FIX)"
+# As on Linux (memcached_args_fix in lib/common.sh): memcached_flags in rc.conf only on 127.0.0.1 unless
+# MEMCACHED_REMOTE=yes, no UDP port, no -A shutdown command. Restarted when it runs.
+if [[ -x /usr/local/bin/memcached ]]; then
+  mcf_cur=$(rc_get memcached_flags); mcf_new=$(memcached_args_fix "$mcf_cur" "${MEMCACHED_REMOTE:-no}")
+  if [[ $(echo $mcf_cur) != "$mcf_new" ]]; then
+    bsd_mc_fix() { rc_set memcached_flags "$mcf_new" || return 1; svc_running memcached && { service memcached restart >/dev/null 2>&1 || return 1; }; return 0; }
+    if [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] ]]; then report "memcached_flags left (MEMCACHED_FIX=no): $mcf_cur"
+    else fix "memcached_flags=\"$mcf_new\" (was \"$mcf_cur\": loopback only, no UDP, no shutdown command)" bsd_mc_fix; fi
+  else ok "memcached_flags: loopback only, no UDP, no shutdown command"; fi
 fi
 
 section "Network services that are not in REQUIRED_SERVICES"

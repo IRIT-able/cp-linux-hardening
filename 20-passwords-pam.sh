@@ -55,15 +55,18 @@ fi
 FLC=/etc/security/faillock.conf
 if [[ -f $FLC ]]; then
   flc_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$FLC"; }
-  flc_set() { backup_file "$FLC"
-    if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
+  flc_set() { backup_file "$FLC"  # every active line (the last one counts); else the first commented one; else appended
+    if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "s/^[[:space:]]*$1[[:space:]]*=.*/$1 = $2/" "$FLC"
+    elif grep -Eq "^[[:space:]]*#[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
     else printf '%s = %s\n' "$1" "$2" >>"$FLC"; fi; }
   cur=$(flc_get deny)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= LOCKOUT_DENY )); then ok "$FLC: deny = $cur"
   else fix "$FLC: deny = $LOCKOUT_DENY (was ${cur:-unset})" flc_set deny "$LOCKOUT_DENY"; fi
+  # unlock_time: LOCKOUT_UNLOCK seconds (900 unless the README asks for longer); 0 (an admin must unlock) is kept.
+  ul=${LOCKOUT_UNLOCK:-900}; [[ $ul =~ ^[0-9]+$ ]] || ul=900
   cur=$(flc_get unlock_time)
-  if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= 900 )); then ok "$FLC: unlock_time = $cur"
-  else fix "$FLC: unlock_time = 900 (was ${cur:-unset})" flc_set unlock_time 900; fi
+  if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= ul )); then ok "$FLC: unlock_time = $cur"
+  else fix "$FLC: unlock_time = $ul (was ${cur:-unset})" flc_set unlock_time "$ul"; fi
 fi
 # deny= on a pam_faillock.so line wins over faillock.conf: one larger than LOCKOUT_DENY is lowered.
 for f in "$CA" /etc/pam.d/common-account; do
@@ -71,6 +74,11 @@ for f in "$CA" /etc/pam.d/common-account; do
   cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^deny=/) v=substr($i,6)} END{print v}' "$f")
   [[ $cur =~ ^[0-9]+$ ]] && (( cur > LOCKOUT_DENY || cur == 0 )) &&
     fix "$f: deny=$LOCKOUT_DENY on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/deny=[0-9]+/deny=$LOCKOUT_DENY/"
+  # unlock_time= on the line wins over faillock.conf too: a shorter lock is raised to LOCKOUT_UNLOCK.
+  ul=${LOCKOUT_UNLOCK:-900}; [[ $ul =~ ^[0-9]+$ ]] || ul=900
+  cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^unlock_time=/) v=substr($i,13)} END{print v}' "$f")
+  [[ $cur =~ ^[0-9]+$ ]] && (( cur != 0 && cur < ul )) &&
+    fix "$f: unlock_time=$ul on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/unlock_time=[0-9]+/unlock_time=$ul/"
 done
 
 # ---------- null passwords ----------
@@ -97,6 +105,18 @@ for f in /etc/pam.d/*; do
     fix "$f: comment out '$l' (users in its list sign in with any password)" safe_sed "$f" pam_sane \
       's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow.*)$/# disabled by cp scripts: \1/'
   done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow' "$f")
+done
+# "auth sufficient pam_wheel.so trust" (su): members of the group (wheel, or group=NAME) become root with no password at
+# all (pam_wheel(8) "trust"). Commented out; the plain "auth required pam_wheel.so" that limits su to a group stays.
+pwt_ere='^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_wheel\.so([[:space:]].*)?[[:space:]]trust([[:space:]]|$)'
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    npp=$((npp+1))
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets a group become root without a password: $l"; continue; fi
+    fix "$f: comment out '$l' (pam_wheel trust: a group gets root with no password)" safe_sed "$f" pam_sane \
+      "s/^(${pwt_ere#^}.*)$/# disabled by cp scripts: \\1/"
+  done < <(grep -E "$pwt_ere" "$f")
 done
 (( npp )) || ok "no auth stack ends with pam_permit"
 # "auth sufficient pam_succeed_if.so ... user ingroup NAME" lets that group in with any password.
@@ -134,8 +154,21 @@ fi
 # /etc/security/pwquality.conf is read by pam_pwquality and is what scoring checks look at, whether or not the
 # PAM module is in use yet (a planted minlen = 6 / ucredit = 0 there scored on a practice image).
 PWQ=/etc/security/pwquality.conf
+# credit_want ucredit|lcredit|dcredit|ocredit: the credit for "at least N" of that class: -N from PASS_MIN_UPPER,
+# PASS_MIN_LOWER, PASS_MIN_DIGITS, PASS_MIN_OTHER (README "at least two digits" = PASS_MIN_DIGITS=2), default 1.
+credit_want() {
+  local n
+  case $1 in ucredit) n=${PASS_MIN_UPPER:-1} ;; lcredit) n=${PASS_MIN_LOWER:-1} ;; dcredit) n=${PASS_MIN_DIGITS:-1} ;; *) n=${PASS_MIN_OTHER:-1} ;; esac
+  [[ $n =~ ^[1-9]$ ]] || n=1
+  echo "-$n"
+}
 if [[ -f $PWQ ]]; then
   pwq_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$PWQ"; }
+  # enforce_for_root is a flag to libpwquality, which also takes "enforce_for_root = 1"; checkers that read the file
+  # as key = value see a bare flag as empty, so the last line must be "enforce_for_root = 1" (a later "= 0" or a bare
+  # flag is rewritten).
+  pwq_root_on() { awk '{ sub(/#.*/,"") } /^[[:space:]]*enforce_for_root[[:space:]]*(=[[:space:]]*[0-9]*)?[[:space:]]*$/ { v = ($0 ~ /=[[:space:]]*0*1[[:space:]]*$/) ? 1 : 0 } END { exit !v }' "$PWQ"; }
+  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; echo "enforce_for_root = 1" >>"$PWQ"; }
   pwq_set() { # key value: replace an active or commented line, or append
     backup_file "$PWQ"
     if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$PWQ"; then
@@ -148,9 +181,9 @@ if [[ -f $PWQ ]]; then
   else fix "$PWQ: minlen = $PASS_MINLEN (was ${cur:-unset})" pwq_set minlen "$PASS_MINLEN"; fi
   if [[ ${PASS_CLASSES,,} != no ]]; then
     for k in ucredit lcredit dcredit ocredit; do
-      cur=$(pwq_get $k)
-      if [[ $cur =~ ^-[1-9]$ ]]; then ok "$PWQ: $k = $cur"
-      else fix "$PWQ: $k = -1 (was ${cur:-unset}): at least one of that character class" pwq_set $k -1; fi
+      cur=$(pwq_get $k); want=$(credit_want $k)
+      if [[ $cur =~ ^-[1-9]$ ]] && (( cur <= want )); then ok "$PWQ: $k = $cur"
+      else fix "$PWQ: $k = $want (was ${cur:-unset}): at least ${want#-} of that character class" pwq_set $k "$want"; fi
     done
     cur=$(pwq_get minclass)
     if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 3 )); then ok "$PWQ: minclass = $cur"
@@ -166,8 +199,8 @@ if [[ -f $PWQ ]]; then
   else fix "$PWQ: maxrepeat = $PASS_MAXREPEAT (was ${cur:-unset}): no character repeated more than that many times in a row" pwq_set maxrepeat "$PASS_MAXREPEAT"; fi
   for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
-    if [[ $1 == enforce_for_root ]]; then grep -Eq '^[[:space:]]*enforce_for_root' "$PWQ" && { ok "$PWQ: enforce_for_root"; continue; }
-      fix "$PWQ: enforce_for_root" eval "backup_file $PWQ; echo enforce_for_root >>$PWQ"; continue; fi
+    if [[ $1 == enforce_for_root ]]; then pwq_root_on && { ok "$PWQ: enforce_for_root"; continue; }
+      fix "$PWQ: enforce_for_root (the rules apply to root too)" pwq_root_set; continue; fi
     [[ $cur == 0 ]] && fix "$PWQ: $1 = 1 (was 0)" pwq_set "$1" 1
   done
 fi
@@ -179,8 +212,9 @@ set_pam_opt 'pam_unix\.so' pam_unix.so remember "$PASS_REMEMBER"
 if grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && [[ ${PASS_CLASSES,,} != no ]]; then
   for k in ucredit lcredit dcredit ocredit; do
     cur=$(awk -v k="$k" '/^[[:space:]]*#/ {next} /pam_pwquality\.so/ {for (i=1;i<=NF;i++) if (index($i,k"=")==1) v=substr($i,length(k)+2)} END{print v}' "$CPW")
-    if [[ $cur =~ ^-[1-9]$ ]]; then ok "pam_pwquality.so has $k=$cur"
-    else fix "set $k=-1 on pam_pwquality.so in $CPW (was ${cur:-unset}): at least one of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" -1)"; fi
+    want=$(credit_want $k)
+    if [[ $cur =~ ^-[1-9]$ ]] && (( cur <= want )); then ok "pam_pwquality.so has $k=$cur"
+    else fix "set $k=$want on pam_pwquality.so in $CPW (was ${cur:-unset}): at least ${want#-} of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" "$want")"; fi
   done
 fi
 # obscure: pam_unix's own check against palindromes, case-only and rotated changes of the old password.
@@ -193,15 +227,31 @@ fi
 CP_CAT="PASSWORDS"
 section "Password ageing defaults (/etc/login.defs)"
 LD=/etc/login.defs
+# PASS_MIN_LEN: read by useradd-era tools (login.defs(5)); the same minimum as pam_pwquality.
+cur=$(kv_space_get $LD PASS_MIN_LEN)
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_MINLEN )); then ok "PASS_MIN_LEN $cur"
+else fix "PASS_MIN_LEN $PASS_MINLEN (was ${cur:-unset})" kv_space_set $LD PASS_MIN_LEN "$PASS_MINLEN"; fi
 cur=$(kv_space_get $LD PASS_MAX_DAYS)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= PASS_MAX_DAYS )); then ok "PASS_MAX_DAYS $cur"
 else fix "PASS_MAX_DAYS $PASS_MAX_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MAX_DAYS "$PASS_MAX_DAYS"; fi
 cur=$(kv_space_get $LD PASS_MIN_DAYS)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= 7 )); then ok "PASS_MIN_DAYS $cur"
 else fix "PASS_MIN_DAYS $PASS_MIN_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MIN_DAYS "$PASS_MIN_DAYS"; fi
-cur=$(kv_space_get $LD PASS_WARN_AGE)
-if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 7 )); then ok "PASS_WARN_AGE $cur"
-else fix "PASS_WARN_AGE 7 (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE 7; fi
+cur=$(kv_space_get $LD PASS_WARN_AGE); wa=${PASS_WARN_AGE:-7}
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= wa )); then ok "PASS_WARN_AGE $cur"
+else fix "PASS_WARN_AGE $wa (was ${cur:-unset})" kv_space_set $LD PASS_WARN_AGE "$wa"; fi
+# New home folders: HOME_MODE in login.defs (useradd) and DIR_MODE in adduser.conf (adduser) no wider than
+# HOME_DIR_MODE (default 0750: other users cannot read a new home; CIS 6.2.x). Only made tighter.
+hm=${HOME_DIR_MODE:-0750}
+mode_wider() { [[ ! $1 =~ ^0?[0-7]{3}$ ]] || (( (8#$1 & ~8#$2) != 0 )); }
+cur=$(kv_space_get $LD HOME_MODE)
+if [[ -n $cur ]] && ! mode_wider "$cur" "$hm"; then ok "HOME_MODE $cur in $LD"
+else fix "HOME_MODE $hm in $LD (was ${cur:-unset}: new homes readable by other users)" kv_space_set $LD HOME_MODE "$hm"; fi
+if [[ -f /etc/adduser.conf ]]; then
+  cur=$(kv_eq_get /etc/adduser.conf DIR_MODE); cur=${cur//[\"\']/}
+  if [[ -n $cur ]] && ! mode_wider "$cur" "$hm"; then ok "DIR_MODE $cur in /etc/adduser.conf"
+  else fix "DIR_MODE=$hm in /etc/adduser.conf (was ${cur:-unset}: new homes readable by other users)" kv_eq_set /etc/adduser.conf DIR_MODE "$hm"; fi
+fi
 # UMASK: files new users create must not be writable by others (a planted 000 makes everything 666). Option UMASK_FIX.
 cur=$(kv_space_get $LD UMASK)
 # 027 or stricter: a README asked for "not more open than 027", and 022 lets everyone read new files.

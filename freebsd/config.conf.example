@@ -60,6 +60,7 @@ ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins 
 # =====================================================================================================================
 PASS_MINLEN=12                   # login.conf minpasswordlen and pam_passwdqc min=
 PASS_MAX_DAYS=90                 # login.conf passwordtime, and each user's password change date (pw usermod -p)
+PASS_WARN_AGE=7                  # login.conf warnpassword (days of warning before a password expires; raised only)
 PASS_CLASSES="yes"               # pam_passwdqc: refuse passwords with fewer than three character classes
 LOGIN_CONF_FIX="yes"             # /etc/login.conf default class: passwd_format=sha512, minpasswordlen, passwordtime; cap_mkdb
 PASSWDQC_ENABLE="yes"            # /etc/pam.d/passwd: pam_passwdqc.so requisite, enforce=everyone
@@ -72,7 +73,7 @@ WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get 
 # 30-ssh.sh
 # =====================================================================================================================
 SSH_HARDEN="yes"                 # PermitRootLogin no, PermitEmptyPasswords no (sshd -t checked, then service sshd reload)
-SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 4, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
+SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 3, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 
@@ -91,6 +92,9 @@ REQUIRED_SERVICES_START="yes"    # required services: <rcvar>=YES and service st
 SYSLOGD_NO_NETWORK="yes"         # syslogd_flags="-ss" (no network socket)
 SENDMAIL_DISABLE="yes"           # sendmail_enable=NONE and the submit/outbound/msp_queue daemons off (unless required)
 INETD_DISABLE="yes"              # inetd_enable=NO (telnetd, ftpd and friends run from it) unless required
+NFS_FIX="yes"                    # NFS server: mountd and nfsd only from reserved ports, /etc/exports without -maproot=root lines (mountd reloaded)
+NFS_EXPORTS=()                   # the README's exported folders, e.g. (/var/data/share): other export lines are commented out
+NFS_MAPROOT_KEEP="no"            # "yes" only when the README wants a client's root to keep root rights on an export
 INETD_KEEP=()                    # when inetd is required: the README's inetd services, e.g. (tftp); every other line is commented out
 INETD_FLAGS=()                   # the README's exact options for a kept service, e.g. ("ftp=-l -l -h"); the program name stays
 INETD_TFTP_DIR="/tftpboot"       # the folder a kept tftp line is locked into (-s) when it serves / today
@@ -123,6 +127,7 @@ SYSTEM_SHELL_FIX="yes"           # a service account with a login shell (and not
 # =====================================================================================================================
 SYSCTL_FIX="yes"                 # security.bsd.* and net.inet.* hardening in /etc/sysctl.conf, applied now
 SYSCTL_EXTRA="yes"               # also the ASLR sysctls (kern.elf64.aslr.*) and kern.randompid
+SYSCTL_WX="yes"                  # kern.elf64/elf32.allow_wx=0 (W^X); "no" if the README needs a program whose JIT writes and runs one mapping
 LOADER_FIX="yes"                 # /boot/loader.conf: security.bsd.allow_destructive_dtrace=0 and friends
 RC_HARDEN="yes"                  # rc.conf: clear_tmp_enable, icmp_drop_redirect, icmp_log_redirect ... (sysrc)
 ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
@@ -135,7 +140,9 @@ RCLOCAL_FIX="yes"                # remove listener lines from /etc/rc.local (sto
 RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener: disable and remove
 SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)
+PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
+PUREFTPD_ANONYMOUS="no"          # "yes" when the README keeps anonymous FTP
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
 LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
 
 # =====================================================================================================================
@@ -144,10 +151,39 @@ LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
 DM_HARDEN="yes"                  # LightDM: no guest, hidden user list, no remote login, X not on TCP
 APACHE_HARDEN="yes"              # ServerTokens Prod, ServerSignature Off, TraceEnable Off (apachectl configtest checked)
 NGINX_HARDEN="yes"               # server_tokens off; (nginx -t checked)
-PHP_HARDEN="yes"                 # expose_php Off, allow_url_include Off, display_errors Off in /usr/local/etc/php.ini
+PHP_HARDEN="yes"                 # php.ini: expose_php/display_errors/allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies; PHP-FPM pools: only .php, no security overrides
+PHPFPM_ALLOWED_CLIENTS=""        # PHP-FPM listen.allowed_clients from the README (the web server's address), e.g. "10.0.0.20"
+MEMCACHED_FIX="yes"              # memcached: only on 127.0.0.1, no UDP, no shutdown command
+MEMCACHED_REMOTE="no"            # "yes" when the README says other machines use this memcached
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+LIGHTTPD_HARDEN="yes"            # lighttpd: no version in server.tag, no folder listings, hidden files hidden, no links followed, no alias of / or system folders, no shell CGI, no status page
+LIGHTTPD_DIR_LISTING="no"        # "yes" when the README wants lighttpd to list folders
+LIGHTTPD_STATUS="no"             # "yes" when the README keeps lighttpd's status page
+SMTPD_HARDEN="yes"               # OpenSMTPD: no open relay, no mail handed to a program from no package, smtpd.conf not group/other-writable
+DOVECOT_HARDEN="yes"             # dovecot: TLS required, no plaintext/logged passwords, no trusted networks, no anonymous, first_valid_uid 1000, no stray includes, key 600
+DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off); "" leaves them
+DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
+AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
+BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+INFLUXDB_FIX="yes"               # InfluxDB 1.x influxd.conf: auth-enabled, no pprof, no Flux, log-enabled, subscriber insecure-skip-verify false; file not group/other-writable
+INFLUXDB_AUTH="yes"              # "no" when the README says InfluxDB clients do not log in
+GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
+GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create their own Gitea accounts
+GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
+THTTPD_FIX="yes"                 # thttpd.conf: dir= not /, chroot, cgipat only /cgi-bin/*, logfile not /dev/null, not root; hidden cgi-bin programs from no package moved aside
+THTTPD_LOG=""                    # thttpd's log when the README names one ("" = /var/log/thttpd.log)
+TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
+TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
+TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
+TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
+SYSCTL_ACCEPT_RA="no"            # "yes" when the README says the machine takes its IPv6 set-up from router advertisements
+LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to this when higher
+RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
+RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+RSYNC_HOSTS_ALLOW=""             # the README's network for "hosts allow" in every module, e.g. "10.0.0.0/24"
+RSYNC_LIST="no"                  # "yes" only if the README wants the module list shown to clients
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE, runs as redis
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept
@@ -170,6 +206,7 @@ FTP_ROOT="/var/ftp"              # where the README says the FTP files live
 # =====================================================================================================================
 PERIODIC_FIX="yes"               # periodic.conf: daily/security status reports on (chksetuid, loginfail, pkg audit ...)
 ACCOUNTING="yes"                 # process accounting on (accounting_enable=YES, lastcomm); "no" leaves it
+PERIODIC_MAIL_KEEP="no"          # "yes" keeps a periodic daily/weekly/monthly output address outside this machine (the README asks for it)
 FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
 PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
 PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities

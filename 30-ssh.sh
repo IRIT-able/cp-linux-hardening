@@ -47,11 +47,30 @@ want_at_most() {
   if [[ $ev =~ ^[0-9]+$ ]] && (( ev > 0 && ev <= m )); then ok "$k $ev (at most $m)"; return; fi
   want "$k" "$m" "$src"
 }
+# MaxStartups start:rate:full - how many unauthenticated connections may wait. A limit looser than the stock
+# 10:30:100 (start above 10 or full above 100) lets connections pile up before login; it goes back to 10:30:100.
+want_maxstartups() {
+  local ev s f; ev=$(effective maxstartups)
+  IFS=: read -r s _ f <<<"$ev"; f=${f:-$s}
+  if [[ $s =~ ^[0-9]+$ && $f =~ ^[0-9]+$ ]] && (( s <= 10 && f <= 100 )); then ok "MaxStartups ${ev:-default}"; return; fi
+  want MaxStartups 10:30:100 "$1"
+}
 # LogLevel: QUIET, FATAL and ERROR hide failed logins; INFO (the default) or VERBOSE/DEBUG are kept as they are.
 want_loglevel() {
   local ev; ev=$(effective loglevel)
   # sshd -T prints QUIET as SILENT.
   case ${ev,,} in quiet|silent|fatal|error) want LogLevel INFO "$1" ;; *) ok "LogLevel ${ev:-default}" ;; esac
+}
+
+# want_without Key ERE source: a list setting (Ciphers, MACs, KexAlgorithms) loses the algorithms the ERE matches;
+# the rest of the list in effect stays in its order. Nothing changes when none of them is in effect.
+want_without() {
+  local k=$1 re=$2 src=$3 ev nv
+  ev=$(effective "$k"); [[ -n $ev ]] || return 0
+  nv=$(tr ',' '\n' <<<"$ev" | grep -Ev "$re" | paste -sd, -)
+  if [[ $nv == "$ev" ]]; then ok "$k: none of the weak ones in effect"; return; fi
+  [[ -n $nv ]] || { report "$k: every algorithm in effect is weak ($ev) - left alone"; return; }
+  want "$k" "$nv" "$src"
 }
 
 section "Settings"
@@ -64,15 +83,27 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   # Drop-ins in sshd_config.d are read first and win; apply_setting edits them too. Scored on a practice image
   # (PermitUserEnvironment yes and MaxAuthTries 64 planted in drop-ins).
   want PermitUserEnvironment no "CIS; scored on a practice image"
-  want MaxAuthTries 4 "CIS (<= 6 scored on a practice image)"
+  want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
+  want HostbasedUsesNameFromPacketOnly no "OpenSSH default: the client's own claim of its host name is never trusted"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want X11Forwarding no "CIS (a README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+  want X11UseLocalhost yes "OpenSSH default: a forwarded X11 display listens on the loopback address only"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
+  want_maxstartups "CIS: MaxStartups 10:30:60 or the stock 10:30:100"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
+  # RequiredRSASize (OpenSSH 9.1+; sshd -T prints it only where it exists): RSA keys shorter than 2048 bits are refused.
+  rsa=$(effective requiredrsasize)
+  if [[ $rsa =~ ^[0-9]+$ ]] && (( rsa < 2048 )); then want RequiredRSASize 2048 "NIST SP 800-131A: RSA keys under 2048 bits are too weak"
+  elif [[ -n $rsa ]]; then ok "RequiredRSASize $rsa"; fi
+  want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
+  # CBC-mode ciphers (plaintext recovery attacks), RC4 and 3DES; MD5 and truncated MACs; SHA-1 Diffie-Hellman groups.
+  want_without Ciphers 'cbc|arcfour|3des' "CIS: no CBC, RC4 or 3DES ciphers"
+  want_without MACs 'md5|-96' "CIS: no MD5 or truncated MACs"
+  want_without KexAlgorithms 'group1-sha1|group14-sha1|group-exchange-sha1' "CIS: no SHA-1 key exchange"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
@@ -84,6 +115,8 @@ if [[ ${SSH_FORWARDING,,} != yes ]]; then
   want AllowStreamLocalForwarding no "Unix-socket forwarding"
   want AllowAgentForwarding no "an agent forwarded here lets root here use the caller's keys elsewhere"
   want DisableForwarding yes "the one switch for every kind of forwarding (OpenSSH 7.4+, sshd_config(5))"
+  want PermitOpen none "no forwarded connection to any other machine, even where a Match block allows forwarding"
+  want PermitListen none "no listening port opened for others through SSH (OpenSSH 7.8+)"
 fi
 
 # AuthorizedKeysFile with an extra location (a hidden key store outside the users' .ssh) - back to the default.
@@ -94,7 +127,8 @@ akf_fix() {
   for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
     [[ -f $f && -n $(akf_bad "$f") ]] || continue
     backup_file "$f"; t=$(mktemp) || return 1
-    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    # The default is written out, not only the bad line commented out, so the file itself says where keys are read.
+    awk 'tolower($1)=="authorizedkeysfile" && !m {print "# disabled by cp scripts: " $0; if (!w) print "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2"; w=1; next} tolower($1)=="match"{m=1} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
   done
   if ! sshd -t; then echo "sshd -t failed after the AuthorizedKeysFile edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
 }
@@ -150,4 +184,18 @@ if (( RELOAD )); then
     err "sshd -t fails - sshd NOT reloaded. Restore with: cp -a $CP_BACKUP/etc/ssh/. /etc/ssh/"
   fi
 fi
+section "SSH client settings (ssh_config, users' ~/.ssh/config)"
+# A LocalCommand runs a program each time someone connects out with ssh; a ProxyCommand from no package runs one in
+# its place. Both are ways to keep code running at every login; ssh_client_stream (lib/common.sh) has the rules.
+cf=(); for f in /etc/ssh/ssh_config /etc/ssh/ssh_config.d/*.conf; do [[ -f $f ]] && cf+=("$f"); done
+for h in $(awk -F: '$6 ~ "^/(home|root)" {print $6}' /etc/passwd | sort -u) /root; do [[ -f $h/.ssh/config ]] && cf+=("$h/.ssh/config"); done
+nc=0
+for f in "${cf[@]}"; do
+  cmp -s <(ssh_client_stream "$f") "$f" && continue
+  nc=$((nc+1))
+  diff <(ssh_client_stream "$f") "$f" | grep '^>' | sed "s|^> |      $f: |" | tee -a "$CP_LOG"
+  if [[ ${SSH_CLIENT_FIX:-yes} == [Nn][Oo] ]]; then report "$f: LocalCommand/ProxyCommand left (SSH_CLIENT_FIX=no)"
+  elif forensics_gate "edit $f"; then fix "$f: LocalCommand off, ProxyCommand from no package commented out" edit_file_with "$f" ssh_client_stream "$f"; fi
+done
+(( nc )) || ok "no ssh client config runs a LocalCommand or a ProxyCommand from no package"
 cp_done
