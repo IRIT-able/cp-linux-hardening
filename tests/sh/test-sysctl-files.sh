@@ -54,6 +54,7 @@ if sysctl -n net.ipv6.conf.default.forwarding >/dev/null 2>&1; then
 fi
 if sysctl -n net.ipv6.conf.all.accept_ra >/dev/null 2>&1; then
   eq "accept_ra_pinfo 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra_pinfo[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
+  eq "accept_ra_defrtr 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra_defrtr[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
   eq "accept_ra 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 fi
 rm -f /etc/sysctl.d/60-qa-sysrq.conf

@@ -40,6 +40,8 @@ eq "umask=0000 is weak" "umask=0000" "$(sudo_weak_default 'Defaults umask=0000')
 eq "umask = 0004 is weak (others may write)" "umask = 0004" "$(sudo_weak_default 'Defaults:quill umask = 0004')"
 eq "umask=0002 is fine (others may not write)" "" "$(sudo_weak_default 'Defaults umask=0002')"
 eq "umask=0022 is fine" "" "$(sudo_weak_default 'Defaults umask=0022')"
+eq "closefrom_override is weak" "closefrom_override" "$(sudo_weak_default 'Defaults env_reset, closefrom_override')"
+eq "!closefrom_override is fine" "" "$(sudo_weak_default 'Defaults !closefrom_override')"
 eq "umask=077 is fine" "" "$(sudo_weak_default 'Defaults umask=077')"
 eq "timestamp_type=global dropped, rest kept" "Defaults env_reset" "$(printf 'Defaults env_reset, timestamp_type = global\n' >"$T/s9"; sudo_drop_default_stream "$T/s9")"
 eq "a syslog facility is fine" "" "$(sudo_weak_default 'Defaults syslog=authpriv')"

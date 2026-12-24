@@ -136,6 +136,9 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     # A prefix in a router advertisement makes the host configure an address from it (SLAAC): off with RA.
     want net.ipv6.conf.all.accept_ra_pinfo 0 "no address prefixes from router advertisements" explicit
     want net.ipv6.conf.default.accept_ra_pinfo 0 "no address prefixes from router advertisements on new interfaces" explicit
+    # A router advertisement also installs a default route (accept_ra_defrtr): off with RA.
+    want net.ipv6.conf.all.accept_ra_defrtr 0 "no default route from router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra_defrtr 0 "no default route from router advertisements on new interfaces" explicit
   fi
   # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
   # address in a stable IPv6 address does not follow the machine around (a practice image planted 0).

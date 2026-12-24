@@ -144,9 +144,11 @@ fi
 PWQ=/etc/security/pwquality.conf
 if [[ -f $PWQ ]]; then
   pwq_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$PWQ"; }
-  # enforce_for_root is a flag; "enforce_for_root = 0" in the file turns it off again, so only a bare flag (or = 1) counts.
-  pwq_root_on() { awk '{ sub(/#.*/,"") } /^[[:space:]]*enforce_for_root[[:space:]]*(=[[:space:]]*[0-9]+)?[[:space:]]*$/ { v = ($0 ~ /=[[:space:]]*0+[[:space:]]*$/) ? 0 : 1 } END { exit !v }' "$PWQ"; }
-  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; echo enforce_for_root >>"$PWQ"; }
+  # enforce_for_root is a flag to libpwquality, which also takes "enforce_for_root = 1"; checkers that read the file
+  # as key = value see a bare flag as empty, so the last line must be "enforce_for_root = 1" (a later "= 0" or a bare
+  # flag is rewritten).
+  pwq_root_on() { awk '{ sub(/#.*/,"") } /^[[:space:]]*enforce_for_root[[:space:]]*(=[[:space:]]*[0-9]*)?[[:space:]]*$/ { v = ($0 ~ /=[[:space:]]*0*1[[:space:]]*$/) ? 1 : 0 } END { exit !v }' "$PWQ"; }
+  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; echo "enforce_for_root = 1" >>"$PWQ"; }
   pwq_set() { # key value: replace an active or commented line, or append
     backup_file "$PWQ"
     if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$PWQ"; then

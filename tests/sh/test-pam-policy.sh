@@ -26,10 +26,12 @@ printf '# difok = 1\nminlen = 8\n' >"$PWQ"
 pwq_set difok 5
 eq "difok" "5" "$(pwq_get difok)"
 eq "minlen kept" "8" "$(pwq_get minlen)"
-for c in "# enforce_for_root:no" "enforce_for_root = 0:no" "enforce_for_root:yes" "enforce_for_root = 1:yes" "enforce_for_root\nenforce_for_root = 0:no"; do
+for c in "# enforce_for_root:no" "enforce_for_root = 0:no" "enforce_for_root:no" "enforce_for_root = 1:yes" "enforce_for_root=1:yes" "enforce_for_root\nenforce_for_root = 0:no"; do
   printf "minlen = 8\n${c%:*}\n" >"$PWQ"
   eq "enforce_for_root on? (${c%:*})" "${c##*:}" "$(pwq_root_on && echo yes || echo no)"
 done
 printf 'minlen = 8\nenforce_for_root = 0\n' >"$PWQ"; pwq_root_set
-eq "enforce_for_root = 0 replaced by the flag" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root$' "$PWQ") $(grep -c '= *0' "$PWQ")"
+eq "enforce_for_root = 0 replaced by enforce_for_root = 1" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root = 1$' "$PWQ") $(grep -c '= *0' "$PWQ")"
+printf 'minlen = 8\nenforce_for_root\n' >"$PWQ"; pwq_root_set
+eq "a bare flag becomes enforce_for_root = 1" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root = 1$' "$PWQ") $(grep -c '^enforce_for_root$' "$PWQ")"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

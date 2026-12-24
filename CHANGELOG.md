@@ -4,6 +4,10 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- sysctl: with SYSCTL_ACCEPT_RA="no", accept_ra_defrtr is 0 too (no default route from router advertisements).
+- Firefox: prefs that turn off the warning before a secure page posts a form over HTTP, or the insecure password box warning, are commented out.
+- sudoers: Defaults closefrom_override is taken out like the other weakened defaults (the caller could pass open file descriptors into the command).
+- pwquality: enforce_for_root is written as "enforce_for_root = 1" (libpwquality takes it, and checkers that read the file as key = value see a bare flag as empty); a bare flag is rewritten.
 - Screen lock (GNOME): usb-protection on with level lockscreen, locked in the system dconf database: new USB devices are refused while the desktop is locked.
 - GDM: the Init scripts (run as root when the login screen starts) are checked like PostLogin: lines starting a program from no package are commented out.
 - sudoers: a Defaults umask that leaves the write bit for others (umask=0000) is taken out like the other weakened defaults (files made through sudo would be writable by everyone).

@@ -18,7 +18,8 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'pref("browser.safebrowsing.blockedURIs.enabled", false);' 'pref("security.fileuri.strict_origin_policy", false);' \
   'pref("browser.safebrowsing.downloads.remote.block_potentially_unwanted", false);' 'pref("network.http.referer.defaultPolicy", 3);' \
   'pref("network.http.referer.defaultPolicy", 2);' 'pref("security.mixed_content.upgrade_display_content", false);' \
-  'lockPref("security.tls.hello_downgrade_check", false);' 'pref("security.dialog_enable_delay", 0);' 'pref("security.dialog_enable_delay", 700);' >$P/qa-site.js
+  'lockPref("security.tls.hello_downgrade_check", false);' 'pref("security.dialog_enable_delay", 0);' 'pref("security.dialog_enable_delay", 700);' \
+  'pref("security.warn_submit_secure_to_insecure", false);' 'pref("security.insecure_field_warning.contextual.enabled", false);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -54,6 +55,7 @@ mkdir -p /etc/firefox/policies; printf '{"policies": {"DisableTelemetry": true, 
 eq "a planted policy turning it off ends with it on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
 eq "full-address referrer (3) commented out, the default (2) kept" "1 1" "$(grep -c '^// disabled.*referer.defaultPolicy", 3' $P/qa-site.js) $(grep -c '^pref("network.http.referer.defaultPolicy", 2)' $P/qa-site.js)"
 eq "dialog delay 0 commented, 700 kept" "1 1" "$(grep -c '^// disabled.*dialog_enable_delay", 0' $P/qa-site.js) $(grep -c '^pref("security.dialog_enable_delay", 700)' $P/qa-site.js)"
+eq "form-to-HTTP and insecure password box warnings no longer turned off" 2 "$(grep -cE '^// disabled.*(warn_submit_secure_to_insecure|insecure_field_warning\.contextual\.enabled)' $P/qa-site.js)"
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
 eq "sideloaded add-ons enabled (0): commented; 15 kept" "1 1" "$(grep -c '^// disabled.*autoDisableScopes", 0' $P/qa-site.js) $(grep -c '^pref("extensions.autoDisableScopes", 15)' $P/qa-site.js)"
 eq "camera allowed (1): commented; blocked (2) kept" "1 1" "$(grep -c '^// disabled.*default.camera", 1' $P/qa-site.js) $(grep -c '^pref("permissions.default.camera", 2)' $P/qa-site.js)"
