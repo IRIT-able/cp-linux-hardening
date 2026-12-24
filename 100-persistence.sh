@@ -170,7 +170,11 @@ done
 # Lines that switch shell history off (HISTFILE=/dev/null or empty, HISTSIZE/HISTFILESIZE 0, unset HISTFILE,
 # set +o history): commands typed afterwards leave no trace (CIS 5.4.5 keeps history; MITRE T1070.003).
 HISTOFF_RE='^[[:space:]]*((export|readonly|declare[[:space:]]+-[a-zA-Z]+)[[:space:]]+)?(HISTFILE=(/dev/null|""|'"''"')?([[:space:];]|$)|HIST(FILE)?SIZE=["'"'"']?0["'"'"']?([[:space:];]|$))|^[[:space:]]*unset[[:space:]]+(-v[[:space:]]+)?HIST(FILE|SIZE)|^[[:space:]]*set[[:space:]]+\+o[[:space:]]+history'
-section "Shell start-up files (report only, except listeners, hijacks and history switched off)"
+# A PROMPT_COMMAND or DEBUG trap runs before every prompt or command; one that hands the shell's history or command
+# line to a network program (curl, wget, nc, socat, ssh, logger -n, /dev/tcp) sends what users type off the machine
+# (MITRE T1056 / T1041).
+EXFIL_RE='^[[:space:]]*((export[[:space:]]+)?PROMPT_COMMAND=|trap[[:space:]]).*((^|[^A-Za-z0-9_.-])(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|telnet)([^A-Za-z0-9_.-]|$)|logger[[:space:]].*-(n|-server)|/dev/(tcp|udp)/)'
+section "Shell start-up files (report only, except listeners, hijacks, history switched off and typed-command senders)"
 RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout)
 for f in /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do [[ -f $f ]] && RC+=("$f"); done
 for f in "${RC[@]}"; do
@@ -189,9 +193,9 @@ for f in "${RC[@]}"; do
     elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (from no package; hijacks sudo/su or PATH; copy in the backup folder)" rm -f -- "$f"; fi
     continue
   fi
-  if grep -Eq "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE" "$f"; then
-    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack / history-off lines"
-    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack / history-off lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE"; fi
+  if grep -Eq "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE" "$f"; then
+    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines"
+    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE"; fi
   fi
 done
 

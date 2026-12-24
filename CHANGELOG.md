@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Shell start-up files: a PROMPT_COMMAND or DEBUG trap that hands history or the command line to a network program (curl, wget, nc, socat, ssh, logger -n, /dev/tcp) is commented out, as listeners and history-off lines are.
+- Tests: test-sysctl-files.sh no longer needs bc; test-history-off.sh no longer counts Ubuntu's stock ll alias.
 - Passwords: "enforce_for_root = 0" in pwquality.conf no longer counts as set: the line is replaced by the flag.
 - Kernel: bootp_relay 0 (all, default); with router advertisements off, accept_ra_pinfo 0 too (no address prefixes from them).
 - Firefox: system pref files that let images and frames from another site ask for a password (network.auth.subresource-http-auth-allow 2) or turn off any Safe Browsing list, blockedURIs included, have the line commented out.

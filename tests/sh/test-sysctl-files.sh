@@ -44,7 +44,7 @@ eq "SYSCTL_SYSRQ empty leaves it" 0 "$(grep -Ec '^[[:space:]]*kernel\.sysrq' /et
 printf 'kernel.sysrq = 1\n' >/etc/sysctl.d/60-qa-sysrq.conf
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out3" 2>&1)
 eq "SYSCTL_SYSRQ empty, a planted 1 (every function): back to 176" yes "$( (( $(cat /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*176') >= 1 )) && echo yes)"
-eq "... and the planted 1 is gone" 0 "$(grep -Ech '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | paste -sd+ | bc)"
+eq "... and the planted 1 is gone" 0 "$(grep -Ech '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | awk "{s+=\$1} END {print s+0}")"
 for k in arp_ignore=1 arp_announce=2 drop_gratuitous_arp=1 bootp_relay=0; do
   eq "${k%=*} written for all and default" 2 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.(all|default)\.${k%=*}[[:space:]]*=[[:space:]]*${k#*=}" /etc/sysctl.conf)"
 done
