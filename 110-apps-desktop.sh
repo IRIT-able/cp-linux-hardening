@@ -335,6 +335,9 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   # AutofillCreditCardEnabled false: Firefox neither offers to save card numbers nor fills them in (PCI DSS: card data is
   # not kept where any program running as the user can read it). FIREFOX_CARD_AUTOFILL="yes" leaves it on.
   [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "AutofillCreditCardEnabled": false}'
+  # InstallAddonsPermission Default false: no web site may offer to install an add-on (add-ons come only from an
+  # administrator's policy). FIREFOX_SITE_ADDONS="yes" when the README lets users install add-ons from sites.
+  [[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "InstallAddonsPermission": {"Default": false}}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -362,6 +365,7 @@ PY
      { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; } &&
      grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P" &&
      { [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || grep -Eq '"AutofillCreditCardEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
+     { [[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("policies",{}).get("InstallAddonsPermission",{}).get("Default") is False else 1)' "$P" 2>/dev/null; } &&
      grep -Eq '"EnableTrackingProtection"[^}]*"Value"[[:space:]]*:[[:space:]]*true' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"

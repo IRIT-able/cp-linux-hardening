@@ -130,6 +130,7 @@ FIREFOX_POLICY="yes"
 FIREFOX_PASSWORD_MANAGER="no"
 FIREFOX_HTTPS_ONLY="yes"         # Firefox policy HttpsOnlyMode "enabled"; "no" when the README's own sites are plain HTTP
 FIREFOX_CARD_AUTOFILL="no"       # "yes" when the README lets Firefox save and fill in card numbers (policy AutofillCreditCardEnabled)
+FIREFOX_SITE_ADDONS="no"         # "yes" when the README lets web sites offer add-on installs (policy InstallAddonsPermission.Default)
 # nginx: server_tokens off and autoindex off in every loaded config file (nginx -t checked, restored on failure).
 NGINX_HARDEN="yes"
 # Screen lock on, lock delay 0, idle 5 min for every user, locked in a system dconf db (GNOME and Cinnamon).
