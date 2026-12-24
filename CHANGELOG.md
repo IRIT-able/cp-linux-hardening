@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Firefox: network.http.referer.defaultPolicy 3 (the full address of every page sent to other sites) and security.mixed_content.upgrade_display_content false (images on secure pages over plain HTTP) in a defaults file are treated as weakening prefs.
 - sudo (Linux and FreeBSD): a Defaults env_keep that passes BASH_ENV, ENV, PYTHONSTARTUP/PYTHONHOME, PERL5OPT/PERLLIB, RUBYLIB/RUBYOPT, NODE_OPTIONS/NODE_PATH, GCONV_PATH, SHELLOPTS/BASHOPTS, PS4 or GIT_EXEC_PATH (as well as the LD_ and PYTHONPATH/PERL5LIB ones) is commented out, visudo-checked; recon.sh flags them.
 - Dovecot: a TLS private key whose group is ssl-cert (Debian's shared snakeoil key) is no longer made 600: it loses group write and all access for others, and the ssl-cert group keeps read, which PostgreSQL, Exim and FreeRADIUS need. Any other key is still made root's 600.
 - PowerDNS Recursor (PDNS_FIX, PDNS_ALLOW_FROM, PDNS_WEBSERVER, PDNS_FORWARD_KEEP): in recursor.conf and its include-dir, allow-from that answers the whole internet becomes the private networks (or PDNS_ALLOW_FROM), dnssec=off becomes process, quiet=yes, a version-string with a number becomes anonymous, the built-in web page is turned off and kept to this machine, and a zone forwarded to a public name server is dropped; restarted and put back if it does not come back; the include-dir loses write for others.
