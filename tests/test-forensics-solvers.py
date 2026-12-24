@@ -870,6 +870,12 @@ restore(); fa.is_pkg_path = real_pkg
 real_all, real_j = fa.all_logs, fa.journal
 fa.all_logs = lambda names, rotated_only=False: "Apr  1 22:02:09 deck avahi-daemon[55]: service announced by 203.0.113.61 on eth0, queue made\n"
 fa.journal = lambda args="": ""
+real_glob_a = fa.glob.glob
+fa.glob.glob = lambda pat, *a, **k: ([d + "/stock-apt-cacher-ng.service"] if pat.startswith("/etc/avahi/services") else real_glob_a(pat, *a, **k))
+open(d + "/stock-apt-cacher-ng.service", "w").write("<service-group><name>apt-cacher-ng proxy on %h</name><service><port>3142</port></service></service-group>\n")
+eq("... with a stock Avahi service file present too", ("s_syslog_tag", ["203.0.113.61"]), solve(
+    "Lines tagged avahi-daemon record a stranger announcing a service. Which IP address did it come from?"))
+fa.glob.glob = real_glob_a
 eq("tagged message IP", ("s_syslog_tag", ["203.0.113.61"]), solve(
     "Lines tagged avahi-daemon record a stranger announcing a service. Which IP address did it come from?"))
 fa.all_logs, fa.journal = real_all, real_j
@@ -1809,6 +1815,14 @@ open(d + "/hm4/arlo/.purple/accounts.xml", "w").write(
     "<?xml version='1.0'?><account><account><protocol>prpl-jabber</protocol><name>arlo@chat.ferry.qa.lan/desk</name></account>"
     "<account><protocol>prpl-jabber</protocol><name>arlo.k@talk.brineworks-im.example/phone</name></account></account>")
 fa.named_homes = lambda q: [d + "/hm4/arlo"] if "arlo" in q else []
+os.makedirs(d + "/prosody-stock", exist_ok=True); open(d + "/prosody-stock/prosody.cfg.lua", "w").write('VirtualHost "localhost"\n')
+real_glob_x = fa.glob.glob
+fa.glob.glob = lambda pat, *a, **k: ([d + "/prosody-stock/prosody.cfg.lua"] if pat == "/etc/prosody/prosody.cfg.lua" else
+                                     [] if pat.startswith(("/etc/prosody", "/etc/ejabberd")) else real_glob_x(pat, *a, **k))
+eq("... a stock VirtualHost localhost does not outvote the accounts", ("s_xmpp_account_server", ["talk.brineworks-im.example"]), solve(
+    "arlo's chat client logs in to another Jabber account on a server that does not belong to the firm. Which server? "
+    "( EXAMPLE: xmpp.example.net )"))
+fa.glob.glob = real_glob_x
 eq("second XMPP account's server", ("s_xmpp_account_server", ["talk.brineworks-im.example"]), solve(
     "arlo's chat client logs in to another Jabber account on a server that does not belong to the firm. Which server? "
     "( EXAMPLE: xmpp.example.net )"))

@@ -1336,7 +1336,9 @@ def s_xmpp_account_server(q):
         local = collections.Counter(reg(sv) for sv in servers)
         for f in glob.glob("/etc/prosody/conf.d/*.lua") + glob.glob("/etc/prosody/prosody.cfg.lua") + glob.glob("/etc/ejabberd/*.yml"):
             for vh in re.findall(r"VirtualHost\s+[\"']([^\"']+)[\"']", open(f, errors="replace").read()):
-                local[reg(vh.lower())] += 10
+                # Only a domain one of the accounts uses counts: a stock VirtualHost "localhost" says nothing.
+                if reg(vh.lower()) in local:
+                    local[reg(vh.lower())] += 10
         top = local.most_common(1)[0][0]
         servers = [sv for sv in servers if reg(sv) != top] or servers
     return servers, f"XMPP accounts: {[(j, sv) for j, sv, _ in accs][:6]}"
@@ -1575,6 +1577,8 @@ def s_mail_filter_forward(q):
 def s_avahi_service_port(q):
     """The port (or type, or name) an Avahi service file announces; with "never set up"/"unknown", files no package
     installed first (/etc/avahi/services/*.service, /usr/local/etc/avahi/services)."""
+    if re.search(r"\b(lines?|logs?|logged|tagged|journal)\b", q, re.I):
+        return [], "a question about log lines, not about a service file"
     files = glob.glob("/etc/avahi/services/*.service") + glob.glob("/usr/local/etc/avahi/services/*.service")
     if not files:
         return [], "no Avahi service file"

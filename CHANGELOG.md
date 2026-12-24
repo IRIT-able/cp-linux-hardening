@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics: a question about tagged log lines is no longer taken by the Avahi service-file solver when the system has stock Avahi service files; a stock VirtualHost (localhost) in Prosody no longer hides which chat account is on an outside server.
 - Forensics: a port question that names a service (one with a packaged unit) is answered only from that service's own live listener; the general backdoor-port search no longer answers it from an unrelated start-up line.
 - Forensics: a question about a service listening on an extra port reads that service's own socket and service overrides in /etc/systemd/system, before the general backdoor-port search.
 - login.defs PASS_MIN_LEN raised to PASS_MINLEN; the Cinnamon lock screen takes no keyboard shortcuts (locked dconf key); the Firefox policy turns tracking protection on (EnableTrackingProtection); whatweb, wapiti, skipfish, wpscan and joomscan (web scanners) join the hacking-tool list.
