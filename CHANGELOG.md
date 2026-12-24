@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- MPD (MPD_FIX, MPD_MAX_CONNECTIONS, MPD_DEFAULT_PERMISSIONS): follow_outside_symlinks and zeroconf_enabled "no", max_connections at most the README's limit (or 100), user mpd instead of root, and read-only rights for clients without the password when one is set; mpd.conf loses read access for others. Port, bind_to_address and password lines stay. mpd is restarted and the file put back if it does not come back.
 - Firefox autoconfig prefs: security.tls.hello_downgrade_check false and a security.dialog_enable_delay under 500 ms are commented out like the other prefs that turn security off.
 - Firefox policy (FIREFOX_CARD_AUTOFILL): AutofillCreditCardEnabled false, so card numbers are neither saved nor filled in, unless the README allows it.
 - Forensics: the munin plugin solver no longer gives a source, header or document path (one a stock plugin names but that is not installed), and a program that is on the disk and can be run comes before a path that is not there.

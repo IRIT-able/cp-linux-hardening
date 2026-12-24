@@ -164,6 +164,9 @@ SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
 FIREBIRD_FIX="yes"               # Firebird 3: no Legacy_Auth, WireCrypt on, no UDF/external files, no Redirection, DatabaseAccess Restrict, security.db RemoteAccess false
 FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separated ("" = the data folder, databases.conf paths and *.fdb folders found)
+MPD_FIX="yes"                    # MPD: follow_outside_symlinks/zeroconf_enabled "no", user mpd not root, read-only guests when a password is set, mpd.conf not readable by others
+MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above MPD's default 100
+MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
 NRPE_FIX="yes"                   # NRPE: dont_blame_nrpe/allow_bash_command_substitution/allow_weak_random_seed 0, TLSv1.2+, no any-address allowed_hosts, no -n in NRPE_OPTS
 NRPE_ALLOWED_HOSTS=()            # the monitoring server(s) the README names, e.g. (10.1.2.3); entries not in it (or loopback) leave allowed_hosts
 NRPE_ARGS="no"                   # "yes" when the README lets callers pass arguments; "no" comments out command[...] lines using $ARGn$

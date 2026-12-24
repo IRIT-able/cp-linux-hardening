@@ -846,6 +846,30 @@ if [[ -f $FBC && ${FIREBIRD_FIX,,} != no ]]; then
   fi
 fi
 
+section "MPD (MPD_FIX, MPD_MAX_CONNECTIONS, MPD_DEFAULT_PERMISSIONS)"
+# mpd_conf_stream in lib/common.sh: no files outside the music folder through links, no zeroconf announcement, a
+# connection limit, its own account instead of root, and read-only rights for clients without the password. mpd.conf
+# can hold that password, so it loses read access for others. mpd is restarted and the file put back if it does not
+# come back. Port, bind_to_address and password lines are never changed.
+MC=/etc/mpd.conf
+if [[ -f $MC && ${MPD_FIX,,} != no ]]; then
+  if cmp -s <(mpd_conf_stream "$MC") "$MC" && ! (( 8#$(stat -c %a "$MC") & 8#007 )); then ok "mpd: no outside links, no zeroconf, connection limit, own account, read-only guests, file not readable by others"
+  else
+    diff <(mpd_conf_stream "$MC") "$MC" | grep '^>' | while IFS= read -r l; do report "mpd: $MC: ${l#> }"; done
+    mp_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$MC" "$b"
+      edit_file_with "$MC" mpd_conf_stream "$MC" || { rm -f "$b"; return 1; }
+      chmod o-rwx "$MC"; id mpd >/dev/null 2>&1 && chgrp "$(id -gn mpd)" "$MC" 2>/dev/null; chmod g+r "$MC"
+      systemctl try-restart mpd 2>/dev/null || true; sleep 3
+      if systemctl is-enabled mpd >/dev/null 2>&1 && ! systemctl is-active --quiet mpd; then
+        cp -a "$b" "$MC"; rm -f "$b"; systemctl restart mpd 2>/dev/null; echo "mpd did not start with the new settings - file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if forensics_gate "edit MPD's settings"; then fix "MPD settings in $MC (restarted; put back if it does not start)" mp_fix; fi
+  fi
+fi
+
 section "NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS)"
 # nrpe_cfg_stream in lib/common.sh over nrpe.cfg and every nrpe.d drop-in: no arguments from the caller, no $(...) in
 # commands, no weak random seed, TLS 1.2 or newer, no allowed_hosts entry that lets any address in, and no command
