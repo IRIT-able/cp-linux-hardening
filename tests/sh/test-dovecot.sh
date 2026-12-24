@@ -46,4 +46,31 @@ rm -rf $D; tar -C / -xf /root/qa-dovecot.tar; printf 'ssl = no\n' >$D/conf.d/90-
 CP_TS=qa2; (cd "$W" && QA_DOWN=1 yes | QA_DOWN=1 bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)
 eq "rolled back when dovecot does not start" no "$(doveconf -h ssl)"
 rm -rf $D; tar -C / -xf /root/qa-dovecot.tar
+# mail kept under a system account (vmail, UID below 1000): first_valid_uid goes up to that UID, not to 1000; the
+# edit works without GNU sed -i (a sed that refuses -i stands in for BSD sed)
+id vmail >/dev/null 2>&1 || useradd -r -u 150 -d /var/vmail -s /usr/sbin/nologin vmail
+vu=$(id -u vmail); printf 'first_valid_uid = 0
+mail_uid = vmail
+mail_gid = vmail
+ssl = no
+' >$D/conf.d/90-qa.conf
+mkdir -p "$W/stub2"; printf '#!/bin/sh
+for a; do case $a in -i*|-[A-Za-z]*i*) echo "sed: no -i here" >&2; exit 1 ;; esac; done
+exec /bin/sed "$@"
+' >"$W/stub2/sed"
+chmod +x "$W/stub2/sed"
+CP_TS=qa3; (cd "$W" && PATH="$W/stub2:$PATH" yes | PATH="$W/stub2:$PATH" bash ./110-apps-desktop.sh --apply >"$W/out3" 2>&1)
+eq "vmail (UID $vu) keeps reading mail: first_valid_uid $vu" "$vu" "$(doveconf -h first_valid_uid)"
+eq "without sed -i the settings are still changed (ssl required)" required "$(doveconf -h ssl)"
+printf 'first_valid_uid = %s\nmail_uid = vmail\n' "$vu" >$D/conf.d/90-qa.conf
+CP_TS=qa4; (cd "$W" && yes | bash ./110-apps-desktop.sh --apply >"$W/out4" 2>&1)
+eq "first_valid_uid already at the mail UID: left" "$vu" "$(doveconf -h first_valid_uid)"
+rm -rf $D; tar -C / -xf /root/qa-dovecot.tar
+# no readable backup: nothing is changed and the folder is never removed
+printf 'ssl = no\n' >$D/conf.d/90-qa.conf
+mkdir -p "$W/stub3"; printf '#!/bin/sh\ncase "$*" in *-cf*) exit 2 ;; esac\nexec /bin/tar "$@"\n' >"$W/stub3/tar"; chmod +x "$W/stub3/tar"
+CP_TS=qa5; (cd "$W" && PATH="$W/stub3:$PATH" yes | PATH="$W/stub3:$PATH" bash ./110-apps-desktop.sh --apply >"$W/out5" 2>&1)
+eq "backup could not be made: settings left" no "$(doveconf -h ssl)"
+eq "backup could not be made: the config folder is still there" 1 "$([[ -f $D/dovecot.conf ]] && echo 1)"
+rm -rf $D; tar -C / -xf /root/qa-dovecot.tar
 echo "dovecot: $pass passed, $fail failed"; (( fail == 0 ))

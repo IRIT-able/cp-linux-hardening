@@ -945,7 +945,16 @@ dovecot_harden() {
   local uid; uid=$(doveconf -h first_valid_uid 2>/dev/null)
   local list=("$dv_plain=$dv_plain_want" "ssl=required" "auth_verbose_passwords=no" "auth_debug_passwords=no" "login_trusted_networks=")
   [[ " ${mech,,} " == *" anonymous "* ]] && list+=("auth_mechanisms=$mech_want")
-  [[ $uid =~ ^[0-9]+$ ]] && (( uid < 1000 )) && list+=("first_valid_uid=1000")
+  # Mail stored under a system account (mail_uid, or a static userdb's uid=, e.g. vmail) needs first_valid_uid at or
+  # below that UID: then it is raised only up to it, and left (with a report) when it is already there.
+  local mu low=1000 u; mu=$(doveconf -h mail_uid 2>/dev/null)
+  for u in $mu $(grep -rhE '^[^#]*(^|[[:space:]])uid=[A-Za-z0-9_.-]+' "$dir" 2>/dev/null | sed -E 's/#.*//' | grep -oE '(^|[[:space:]])uid=[A-Za-z0-9_.-]+' | sed -E 's/.*uid=//'); do
+    [[ $u =~ ^[0-9]+$ ]] || u=$(id -u "$u" 2>/dev/null); [[ $u =~ ^[0-9]+$ ]] && (( u > 0 && u < low )) && low=$u
+  done
+  if [[ $uid =~ ^[0-9]+$ ]] && (( uid < low )); then list+=("first_valid_uid=$low")
+  elif (( low < 1000 )) && [[ $uid =~ ^[0-9]+$ ]] && (( uid < 1000 )); then
+    report "dovecot first_valid_uid = $uid left: mail is stored under UID $low (mail_uid or userdb uid=), below 1000"
+  fi
   [[ -n ${DOVECOT_PROTOCOLS:-} ]] && list+=("protocols=$DOVECOT_PROTOCOLS")
   for kv in "${list[@]}"; do
     k=${kv%%=*}; want=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
@@ -971,7 +980,11 @@ dovecot_harden() {
     dv_apply() {
       local bak kv k v f hit extra; bak=$(mktemp -d) || return 1
       extra=$dir/conf.d/99-cp-hardening.conf; [[ -d $dir/conf.d ]] || extra=$dir/dovecot.conf
-      tar -C / -cf "$bak/dv.tar" "${dir#/}" 2>/dev/null
+      # The copy must be good before anything is changed, and before $dir is ever removed to put it back.
+      tar -C / -cf "$bak/dv.tar" "${dir#/}" 2>/dev/null && tar -tf "$bak/dv.tar" >/dev/null 2>&1 ||
+        { echo "could not make a readable backup of $dir; nothing changed"; rm -rf "$bak"; return 1; }
+      dv_back() { tar -tf "$bak/dv.tar" >/dev/null 2>&1 || { echo "the backup of $dir is unreadable; $dir left as it is"; return 1; }
+        rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; }
       for f in "${incs[@]}"; do
         backup_file "$f"
         awk -v d="$dir" '/^[ \t]*!include(_try)?[ \t]/ { t = $0; sub(/^[ \t]*!include(_try)?[ \t]+/, "", t); gsub(/"/, "", t)
@@ -981,16 +994,20 @@ dovecot_harden() {
       done
       for kv in "${todo[@]}"; do
         k=${kv%%=*}; v=${kv#*=}; hit=0
-        while read -r f; do backup_file "$f"; sed -Ei "s|^([[:space:]]*)${k}[[:space:]]*=.*|\1${k} = ${v}|" "$f"; hit=1; done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" "$dir" 2>/dev/null)
+        while read -r f; do
+          backup_file "$f"
+          awk -v k="$k" -v v="$v" '$0 ~ "^[ \t]*" k "[ \t]*=" { i = $0; sub(/[^ \t].*$/, "", i); print i k " = " v; next } { print }' "$f" >"$bak/kv" && cat "$bak/kv" >"$f"
+          hit=1
+        done < <(grep -rlE "^[[:space:]]*${k}[[:space:]]*=" "$dir" 2>/dev/null)
         (( hit )) || { [[ -f $extra ]] || echo "# cp-linux-hardening: settings the README asks for" >"$extra"; echo "$k = $v" >>"$extra"; }
       done
       for kv in "${todo[@]}"; do
         k=${kv%%=*}; v=${kv#*=}; cur=$(doveconf -h "$k" 2>/dev/null)
-        [[ $cur == "$v" || ( $k == ssl && $cur == required ) ]] || { echo "doveconf shows $k = $cur, not $v; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+        [[ $cur == "$v" || ( $k == ssl && $cur == required ) ]] || { echo "doveconf shows $k = $cur, not $v; restoring"; dv_back; rm -rf "$bak"; return 1; }
       done
-      doveconf -n >/dev/null 2>&1 || { echo "doveconf -n rejects the edited settings; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; rm -rf "$bak"; return 1; }
+      doveconf -n >/dev/null 2>&1 || { echo "doveconf -n rejects the edited settings; restoring"; dv_back; rm -rf "$bak"; return 1; }
       eval "$restart" >/dev/null 2>&1; sleep 1
-      if ! eval "$active" >/dev/null 2>&1; then echo "dovecot did not start; restoring"; rm -rf "$dir"; tar -C / -xf "$bak/dv.tar"; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
+      if ! eval "$active" >/dev/null 2>&1; then echo "dovecot did not start; restoring"; dv_back; eval "$restart" >/dev/null 2>&1; rm -rf "$bak"; return 1; fi
       rm -rf "$bak"
     }
     fix "dovecot: ${todo[*]}${incs:+ and stray includes} (doveconf checked, restart, rollback on failure)" dv_apply
