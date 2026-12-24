@@ -86,6 +86,9 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
 | `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
 | `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
+| `NetProviders` | Network providers that are not Windows' own in NetworkProvider\Order (they get every sign-in password; removed from the order) |
+| `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts in scripts.ini / psscripts.ini (the lists are quarantined) |
+| `AccessibilityAT` | Accessibility tools under Accessibility\ATs that are not Windows' own or run a program outside the Windows folder (registration and Configuration entry removed) |
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 | `AdDescription` | A domain account description that contains a password (the description is cleared) |
@@ -251,6 +254,9 @@ A real question file starts with an instructions block that shows an example que
 | `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
 | `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
 | `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
+| `NetProviders` | Network providers that are not Windows' own in NetworkProvider\Order (they get every sign-in password; removed from the order) |
+| `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts in scripts.ini / psscripts.ini (the lists are quarantined) |
+| `AccessibilityAT` | Accessibility tools under Accessibility\ATs that are not Windows' own or run a program outside the Windows folder (registration and Configuration entry removed) |
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 | `AdDescription` | A domain account description that contains a password (the description is cleared) |

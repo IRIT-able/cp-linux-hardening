@@ -470,7 +470,12 @@ foreach ($f in @(Get-ChildItem 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\
         if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(300, $msg.Body.Length)))" }
     }
 }
-W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
+W 'Saved Remote Desktop connection files (.rdp) in the user folders (where they connect, and as whom):'
+foreach ($f in @(Get-ChildItem 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Recurse -File -Force -Depth 2 -ErrorAction SilentlyContinue)) {
+    $l = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(full address|alternate full address|username|gatewayhostname|remoteapplicationprogram|alternate shell)\s*:' })
+    W "  $($f.FullName)   $(($l | ForEach-Object { $_.Trim() }) -join ' | ')"
+}
+W 'Browser history (Edge, Chrome, Firefox, including unused profiles):' 
 Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object {
     W "  $($_.FullName)"
     # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.

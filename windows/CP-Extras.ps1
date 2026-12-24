@@ -97,6 +97,56 @@ function Get-ExtraProfilerEnv {
             if ($e.$n) { [pscustomobject]@{ Where = $k.Where; Key = $k.Key; Name = $n; Value = "$($e.$n)" } } }
     }
 }
+# Network providers (NetworkProvider\Order ProviderOrder) get every password typed at sign-in. Windows lists RDPNP,
+# LanmanWorkstation and webclient (P9NP on Windows 11; vmhgfs / VBoxSF with VM guest tools).
+$ExtraStockNetProviders = 'RDPNP', 'LanmanWorkstation', 'webclient', 'P9NP', 'vmhgfs', 'hgfs', 'VBoxSF', 'PrlSF', 'Csc', 'CSCNP'
+function Get-ExtraNetProviders {
+    $o = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order' -Name ProviderOrder -ErrorAction SilentlyContinue).ProviderOrder)"
+    foreach ($n in @($o -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+        if ($n -in $ExtraStockNetProviders) { continue }
+        $dll = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider" -Name ProviderPath -ErrorAction SilentlyContinue).ProviderPath
+        [pscustomobject]@{ Name = $n; Dll = "$dll" }
+    }
+}
+# Local Group Policy startup / shutdown / logon / logoff scripts (scripts.ini and psscripts.ini, hidden files). Windows has none.
+function Get-ExtraGpScripts {
+    foreach ($scope in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.ini') {
+        $f = Join-Path $env:windir "System32\GroupPolicy\$scope\Scripts\$ini"
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $sec = ''; $cmd = @{}
+        foreach ($l in @(Get-Content -LiteralPath $f -Force -ErrorAction SilentlyContinue)) {
+            $t = "$l".Trim([char]0xFEFF, ' ', "`t")
+            if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; continue }
+            if ($t -match '^(\d+)CmdLine=(.*)$') { $cmd["$sec|$($matches[1])"] = $matches[2] }
+            elseif ($t -match '^(\d+)Parameters=(.*)$' -and $cmd.ContainsKey("$sec|$($matches[1])")) { $cmd["$sec|$($matches[1])"] += " $($matches[2])" }
+        }
+        foreach ($k in $cmd.Keys) { if ("$($cmd[$k])".Trim()) { [pscustomobject]@{ File = $f; Scope = $scope; Kind = ($k -split '\|')[0]; Command = "$($cmd[$k])".Trim() } } }
+    } }
+}
+# Accessibility tools registered under Accessibility\ATs. Windows registers its own (Narrator, osk, magnifierpane, ...) with a
+# program in System32; another name or a program elsewhere starts with the tool, also on the sign-in screen (Configuration).
+$ExtraStockATs = 'animations', 'audiodescription', 'caretbrowsing', 'caretwidth', 'colorfiltering', 'cursorindicator', 'cursorscheme',
+    'filterkeys', 'focusborderheight', 'focusborderwidth', 'highcontrast', 'keyboardcues', 'keyboardpref', 'livecaptions', 'magnifierpane',
+    'messageduration', 'minimumhitradius', 'mousekeys', 'mousetracking', 'Narrator', 'osk', 'overlappedcontent', 'showsounds', 'soundsentry',
+    'speechreco', 'stickykeys', 'togglekeys', 'voiceaccess', 'windowarranging', 'windowtracking', 'windowtrackingtimeout', 'windowtrackingzorder'
+function Get-ExtraAccessibilityATs {
+    $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility\ATs'
+    $sys = "$env:windir\"   # Windows' own tools live under the Windows folder (System32, speech\common, ...)
+    foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+        $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue
+        $exe = "$(if ($p.StartExe) { $p.StartExe } elseif ($p.ATExe) { $p.ATExe })"
+        $full = [Environment]::ExpandEnvironmentVariables($exe)
+        $outside = $full -and ($full -match '[\\/]') -and -not $full.StartsWith($sys, [StringComparison]::OrdinalIgnoreCase)
+        if ($k.PSChildName -notin $ExtraStockATs -or $outside) { [pscustomobject]@{ Name = $k.PSChildName; Path = $k.PSPath; Exe = $exe } }
+    }
+}
+function Get-ExtraAtConfiguration {   # names in the Configuration values (which tools start at sign-in and on the sign-in screen)
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility', 'Registry::HKEY_USERS\.DEFAULT\Software\Microsoft\Windows NT\CurrentVersion\Accessibility') {
+        $c = (Get-ItemProperty -LiteralPath $k -Name Configuration -ErrorAction SilentlyContinue).Configuration
+        if ($c) { [pscustomobject]@{ Key = $k; Names = @("$c" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } }
+    }
+}
+
 # Image File Execution Options entries whose GlobalFlag has 0x200 (FLG_MONITOR_SILENT_PROCESS_EXIT) set.
 function Get-ExtraSilentExitFlags {
     foreach ($k in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue) {
@@ -436,6 +486,38 @@ $Extras = [ordered]@{
                     if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
                     Ok "${what}: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
+    }
+    NetProviders = @{
+        Label  = 'Network providers that are not Windows'' own (NetworkProvider\Order: every password typed at sign-in is handed to them)'
+        Detect = { Get-ExtraNetProviders | ForEach-Object { "$($_.Name)$(if ($_.Dll) { " -> $($_.Dll)" })" } }
+        Fix    = { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order'
+            $bad = @(Get-ExtraNetProviders | ForEach-Object Name); if (-not $bad) { return }
+            $o = @("$((Get-ItemProperty $k -Name ProviderOrder).ProviderOrder)" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $bad })
+            Set-ItemProperty $k -Name ProviderOrder -Value ($o -join ',') -Type String
+            foreach ($n in $bad) { Ok "Removed network provider $n from the provider order (it was handed every sign-in password)"
+                $rk = "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider"
+                $dll = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty $rk -Name ProviderPath -ErrorAction SilentlyContinue).ProviderPath)")
+                if (Test-Path -LiteralPath $rk) { Remove-Item -LiteralPath $rk -Recurse -Force; Ok "Removed the NetworkProvider registration of $n" }
+                if ($dll -and (Test-Path -LiteralPath $dll) -and $dll -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $dll } } }
+    }
+    GpScripts = @{
+        Label  = 'Local Group Policy startup, shutdown, logon and logoff scripts (scripts.ini / psscripts.ini; Windows sets none)'
+        Detect = { Get-ExtraGpScripts | ForEach-Object { "$($_.Scope) $($_.Kind): $($_.Command)   ($($_.File))" } }
+        Fix    = { foreach ($f in @(Get-ExtraGpScripts | ForEach-Object File | Select-Object -Unique)) { Move-ToQuarantine $f; Ok "Removed local Group Policy script list $f" }
+            foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts') {
+                foreach ($s in 'Startup', 'Shutdown') { if (Test-Path -LiteralPath "$k\$s") { Get-ChildItem -LiteralPath "$k\$s" | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue } } }
+            gpupdate /target:computer /force | Out-Null }
+    }
+    AccessibilityAT = @{
+        Label  = 'Accessibility tools registered under Accessibility\ATs that are not Windows'' own or start a program outside the Windows folder (they run on the sign-in screen)'
+        Detect = { Get-ExtraAccessibilityATs | ForEach-Object { "$($_.Name) -> $($_.Exe)" }
+            $bad = @(Get-ExtraAccessibilityATs | ForEach-Object Name)
+            Get-ExtraAtConfiguration | ForEach-Object { $on = @($_.Names | Where-Object { $_ -in $bad }); if ($on) { "  set to start in $($_.Key): $($on -join ', ')" } } }
+        Fix    = { $bad = @(Get-ExtraAccessibilityATs)
+            foreach ($c in @(Get-ExtraAtConfiguration)) { $keep = @($c.Names | Where-Object { $_ -notin $bad.Name })
+                if ($keep.Count -ne $c.Names.Count) { Set-ItemProperty -LiteralPath $c.Key -Name Configuration -Value ($keep -join ',') -Type String; Ok "Accessibility Configuration in $($c.Key): removed $(@($c.Names | Where-Object { $_ -in $bad.Name }) -join ', ')" } }
+            foreach ($a in $bad) { Remove-Item -LiteralPath $a.Path -Recurse -Force; Ok "Removed accessibility tool registration $($a.Name) ($($a.Exe))"
+                $f = [Environment]::ExpandEnvironmentVariables("$($a.Exe)" -replace '^"([^"]+)".*$', '$1'); if ($f -and (Test-Path -LiteralPath $f) -and $f -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $f } } }
     }
     ComTasks = @{
         Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'

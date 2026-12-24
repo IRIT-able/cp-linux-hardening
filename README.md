@@ -64,7 +64,7 @@ Before a real competition round, check the current CyberPatriot rules with your 
 | `10-users.sh` … `120-updates.sh` | One module per category. Each takes `--audit` (default) or `--apply`, and `--config FILE`. |
 | `recon.sh` | Read-only reconnaissance before hardening: what the image author changed (files, packages, listeners, cron, accounts), ending in a prioritised list. `--deep` also diffs conffiles against freshly downloaded `.deb`s. Log: `/root/cp-recon-<time>.txt`. |
 | `forensics-helpers.sh` | Read-only search and decode tools for forensics questions. Answers nothing. |
-| `forensics-answer.py` | Works out answers to the `Forensics Question*.txt` files from evidence on the machine and prints them; `--apply` writes an answer only when exactly one was found (backup in `/root/cp-state/forensics-backup`). Check each answer. Linux and FreeBSD. |
+| `forensics-answer.py` | Works out answers to the `Forensics Question*.txt` files from evidence on the machine and prints them; `--apply` writes an answer only when exactly one was found (backup in `/root/cp-state/forensics-backup`). Without `--apply` it also prints, under each question, the evidence a player would open; `--show` prints only that. Check each answer. Linux and FreeBSD. |
 | `collect.sh` | Practice only: uploads the run log to a receiver on the host PC for debugging (default URL is a practice-network address; pass your own). Not needed normally. |
 | `lib/common.sh` | Shared code: logging, backups, config, protection rules. |
 | `freebsd/` | The FreeBSD 14/15 version: modules `10-users.sh` … `120-updates.sh`, `run-all.sh`, `full-audit.sh`, `config.conf.example`, `lib/`, and offline `tests/`. See "FreeBSD". |
