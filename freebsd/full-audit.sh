@@ -51,7 +51,7 @@ line "uptime: $(uptime)"
 # Required service -> TCP/UDP ports (for listeners and firewall rules)
 svc_ports() {
   case $(svc_key "$1") in
-    sshd) local p; p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | sort -u); echo "${p:-22}" ;;
+    sshd) local p; p=$(sshd -T 2>/dev/null | awk 'tolower($1)=="port"{print $2}' | sort -u); echo "${p:-22}" ;;
     vsftpd|ftpd|proftpd|pure-ftpd) echo 21 ;;
     apache24|nginx|lighttpd) echo "80 443" ;;
     samba_server) echo "137 138 139 445" ;;
@@ -755,7 +755,7 @@ for c in passwd_format minpasswordlen passwordtime warnpassword umask login-retr
 # ===================================================================================================================
 sec "A11 SSH"
 if command -v sshd >/dev/null; then
-  sshd -T 2>/dev/null >"$TMPD/sshd"
+  sshd -T 2>/dev/null | awk '{ $1 = tolower($1); print }' >"$TMPD/sshd"   # FreeBSD prints "Port 22"
   grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|permitemptypasswords|pubkeyauthentication|x11forwarding|strictmodes|maxauthtries|port|listenaddress|allowusers|allowgroups|denyusers|usepam|permituserenvironment|hostbasedauthentication|ignorerhosts|authorizedkeysfile|authorizedkeyscommand|gatewayports|allowtcpforwarding|permittunnel|banner|logingracetime|clientaliveinterval|subsystem) ' "$TMPD/sshd" | show
   sv() { awk -v k="$1" '$1==k {print $2; exit}' "$TMPD/sshd"; }
   [[ $(sv permitrootlogin) == yes ]] && flag 1 "sshd: PermitRootLogin yes"

@@ -13,7 +13,7 @@ if [[ $FW == none ]]; then skip "FIREWALL=none - the firewall is left alone"; cp
 
 # ---------- ports to let in ----------
 section "Ports for required services"
-SSH_PORTS=$( { /usr/sbin/sshd -T 2>/dev/null || /usr/local/sbin/sshd -T 2>/dev/null; } | awk '$1=="port"{print $2}' | sort -u | tr '\n' ' ')
+SSH_PORTS=$( { /usr/sbin/sshd -T 2>/dev/null || /usr/local/sbin/sshd -T 2>/dev/null; } | awk 'tolower($1)=="port"{print $2}' | sort -u | tr '\n' ' ')
 SSH_PORTS=${SSH_PORTS:-22}
 TCP=(); UDP=()
 for s in "${REQUIRED_SERVICES[@]}"; do

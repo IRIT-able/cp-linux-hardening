@@ -18,7 +18,8 @@ if [[ ! -f $CFG || ! -x $SSHD ]]; then
 fi
 is_protected_service sshd || report "sshd is present but not in REQUIRED_SERVICES - 50-services.sh will ask whether to disable it; settings are hardened anyway"
 
-effective() { "$SSHD" -T -f "$CFG" 2>/dev/null | awk -v k="${1,,}" '$1==k {print $2; exit}'; }
+# FreeBSD's sshd -T prints its keys as in sshd_config(5) ("Port 22"); Linux prints them in lower case.
+effective() { "$SSHD" -T -f "$CFG" 2>/dev/null | awk -v k="${1,,}" 'tolower($1)==k {print $2; exit}'; }
 file_value() { awk -v k="${1,,}" 'tolower($1)=="match"{exit} tolower($1)==k {print tolower($2); exit}' "$2"; }
 
 apply_setting() { # Key value : edit the main file (validated), then any Include'd drop-in that still overrides it

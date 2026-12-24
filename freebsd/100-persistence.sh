@@ -441,9 +441,9 @@ for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/aut
   if ! is_apply; then would "remove $k ($nk key(s); $ku is not in SSH_KEYS_KEEP)"
   elif forensics_gate "remove $k"; then unflag "$k"; backup_file "$k"; fix "remove $k ($nk key(s) the README does not mention; copy in the backup folder)" rm -f -- "$k"; fi
 done
-akf=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile"{$1=""; print}')
+akf=$(sshd -T 2>/dev/null | awk 'tolower($1)=="authorizedkeysfile"{$1=""; print}')
 [[ -n $akf && $akf != *".ssh/authorized_keys"* ]] && report "sshd AuthorizedKeysFile is unusual:$akf"
-akc=$(sshd -T 2>/dev/null | awk '$1=="authorizedkeyscommand"{print $2}')
+akc=$(sshd -T 2>/dev/null | awk 'tolower($1)=="authorizedkeyscommand"{print $2}')
 [[ -n $akc && $akc != none ]] && report "sshd AuthorizedKeysCommand runs $akc"
 # ldconfig(8) reads every hints file in /usr/local/libdata/ldconfig (and ldconfig32) at boot: a folder listed in one
 # from no package is searched for shared libraries before the system's own, so a planted library replaces a real one.
