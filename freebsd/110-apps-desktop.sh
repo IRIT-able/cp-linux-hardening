@@ -474,6 +474,13 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "OpenSMTPD (SMTPD_HARDEN)"
+# smtpd_harden (lib/common.sh, shared with Linux): no open relay, no mail handed to a program from no package,
+# smtpd.conf not writable by group or others; smtpd -n checks the result, smtpd restarted, rolled back if it fails.
+if command -v smtpd >/dev/null && [[ -f $LE/mail/smtpd.conf ]]; then
+  smtpd_harden "$LE/mail/smtpd.conf" "service smtpd restart" "service smtpd status"
+fi
+
 section "InfluxDB (INFLUXDB_FIX)"
 # influx_conf_stream (lib/common.sh): authentication on (INFLUXDB_AUTH="no" leaves it), no profiler, no Flux, every
 # request logged, subscriptions check certificates. influxd.conf loses write access for group and others, and

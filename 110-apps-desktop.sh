@@ -692,6 +692,11 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
     done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
   fi
 fi
+# OpenSMTPD (SMTPD_HARDEN): smtpd_harden in lib/common.sh has the rules (shared with FreeBSD).
+if command -v smtpd >/dev/null && [[ -f /etc/smtpd.conf ]] && dpkg -s opensmtpd >/dev/null 2>&1; then
+  section "OpenSMTPD (SMTPD_HARDEN)"
+  smtpd_harden /etc/smtpd.conf "systemctl restart opensmtpd" "systemctl is-active --quiet opensmtpd"
+fi
 # Dovecot (DOVECOT_HARDEN): dovecot_harden in lib/common.sh has the rules (shared with FreeBSD).
 if command -v doveconf >/dev/null && [[ -d /etc/dovecot ]]; then
   dovecot_harden /etc/dovecot "systemctl restart dovecot" "systemctl is-active --quiet dovecot"

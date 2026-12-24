@@ -586,6 +586,62 @@ radicale_stream() {
     END { sec_end() }' "$1"
 }
 
+# OpenSMTPD hardening, shared by Linux (/etc/smtpd.conf) and FreeBSD (/usr/local/etc/mail/smtpd.conf), smtpd.conf(5).
+# smtpd_mda_actions FILE: the names of actions that hand mail to a program ("action X mda "/path ..."") that no
+# package installed.
+smtpd_mda_actions() {
+  local name prog
+  while read -r name prog; do
+    prog=${prog#|}
+    [[ $prog == /* ]] || continue
+    is_pkg_file "$prog" || echo "$name"
+  done < <(sed -nE 's/^[[:space:]]*action[[:space:]]+"?([^"[:space:]]+)"?[[:space:]].*\<mda[[:space:]]+"[[:space:]]*([^"[:space:]]+).*/\1 \2/p' "$1")
+}
+# smtpd_conf_stream FILE "ACTION ..." -> the file with these lines commented out:
+#   a match rule for mail from any sender to any domain ("match from any for any", also "from src 0.0.0.0/0" or ::/0):
+#   that is an open relay;
+#   the named actions (programs from no package) and every match rule that uses one of them.
+smtpd_conf_stream() {
+  awk -v bad=" $2 " '
+    function quiet(l) { print "# disabled by cp scripts: " l }
+    /^[ \t]*#/ { print; next }
+    /^[ \t]*action[ \t]/ { n = $2; gsub(/"/, "", n); if (index(bad, " " n " ")) { quiet($0); next } }
+    /^[ \t]*match[ \t]/ {
+      l = $0; gsub(/"/, "", l)
+      if (match(l, /[ \t]action[ \t]+[^ \t]+/)) { a = substr(l, RSTART, RLENGTH); sub(/^[ \t]*action[ \t]+/, "", a); if (index(bad, " " a " ")) { quiet($0); next } }
+      if (l ~ /[ \t]from[ \t]+(any|src[ \t]+(0\.0\.0\.0\/0|::\/0))([ \t]|$)/ && l ~ /[ \t]for[ \t]+any([ \t]|$)/) { quiet($0); next }
+    }
+    { print }' "$1"
+}
+# smtpd_harden FILE RESTART-CMD ACTIVE-CMD: the edits above (SMTPD_HARDEN=no reports only), checked with smtpd -n,
+# smtpd restarted, the file put back if either fails. smtpd.conf loses write access for group and others.
+smtpd_harden() {
+  local f=$1 restart=$2 active=$3 bad new
+  [[ -f $f ]] || return 0
+  bad=$(smtpd_mda_actions "$f" | tr '\n' ' ')
+  new=$(mktemp) || return 1
+  smtpd_conf_stream "$f" "$bad" >"$new"
+  if cmp -s "$new" "$f"; then ok "smtpd: no open relay and no mail handed to a program from no package"
+  else
+    diff "$f" "$new" | sed -n 's/^> # disabled by cp scripts: /  /p' | while IFS= read -r l; do report "smtpd.conf: $l"; done
+    if [[ ${SMTPD_HARDEN:-yes} != [Nn][Oo] ]]; then
+      sm_apply() {
+        local bak; bak=$(mktemp) || return 1; cp -p "$f" "$bak"; backup_file "$f"
+        cat "$new" >"$f"
+        if ! smtpd -n -f "$f" >/dev/null 2>&1; then echo "smtpd -n rejects the edited file; restoring"; cat "$bak" >"$f"; rm -f "$bak"; return 1; fi
+        eval "$restart" >/dev/null 2>&1; sleep 1
+        if ! eval "$active" >/dev/null 2>&1; then echo "smtpd did not start; restoring"; cat "$bak" >"$f"; eval "$restart" >/dev/null 2>&1; rm -f "$bak"; return 1; fi
+        rm -f "$bak"
+      }
+      fix "smtpd.conf: open relay and program deliveries commented out (smtpd -n checked, restart, rollback on failure)" sm_apply
+    fi
+  fi
+  rm -f "$new"
+  local m; m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f" 2>/dev/null)
+  [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#022 )) && fix "chmod go-w $f (smtpd.conf was mode $m)" chmod go-w "$f"
+  return 0
+}
+
 # Dovecot hardening, shared by Linux (/etc/dovecot) and FreeBSD (/usr/local/etc/dovecot).
 # dovecot_harden DIR RESTART-CMD ACTIVE-CMD. With doveconf -h as the judge:
 #   no password over an unencrypted connection (disable_plaintext_auth = yes; 2.4: auth_allow_cleartext = no),
