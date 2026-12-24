@@ -3,6 +3,17 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth still is.
+- Evidence view: git log and reflog in a user's repo run with signature checks, pagers, fsmonitor, hooks, external diff and textconv off, so the repo's own config cannot start a program as root.
+- OpenDKIM: key files keep read for the daemon's own group (640, folders 750); a key the daemon reads only through others (or not at all after UserID root -> opendkim) becomes the daemon's; the daemon's access is checked before and after, and a change that takes a key from it is put back.
+- xrdp: security_layer becomes tls only when the xrdp account can read the certificate's key; otherwise negotiate, with a report.
+- FreeBSD: the persist.sh INI editor is now ini_kv_set_stream, so the shared ini_set_stream (Gitea, InfluxDB) works there; a test fails on any new function name both libraries define. influxd's edited config is checked with influxd config when the service is stopped (Linux and FreeBSD).
+- Dovecot: first_valid_uid is raised only up to the UID mail is stored under (mail_uid or a static userdb's uid=, e.g. vmail); settings are edited without sed -i (BSD sed); the config folder's backup must be readable before anything changes and before the folder is put back.
+- Listener check (100-persistence.sh): -l/-e/-c count only as nc/ncat options, socat only with EXEC/SYSTEM or LISTEN, /dev/tcp only when wired to a shell; wait loops such as "until nc -z db-live 5432" are left alone.
+- FreeBSD /etc/exports: a -maproot=root line for a folder in NFS_EXPORTS becomes -maproot=nobody and the share stays.
+- memcached, CUPS conversion rules and the FreeBSD start-up file check read a last line that has no newline.
+- Prosody: a key in the ssl-cert group stays root:ssl-cert 640.
+- pkg_owner: a diverted path that the diverting package also ships belongs to that package; the other package owns the moved-aside copy.
 - Windows audit: the tool-executable sweep of Program Files and ProgramData goes one top folder at a time, so a folder it cannot read is skipped instead of failing the FILES section (a practice domain controller showed 'Access is denied (line 477)').
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
 - tests/run-tests.sh, part deep-audit: each tests/sh/*.sh runs in its own container on both systems, 3 at a time (test-deep-audit.sh is its own job per system); a job that hits the 2400 s limit is named as TIME LIMIT in the result, not counted as a test failure.
