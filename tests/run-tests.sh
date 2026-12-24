@@ -33,7 +33,7 @@ forensics-ubuntu2204|linux|the same with Ubuntu 22.04 and its Python
 solvers|linux|forensics solvers added from the practice rounds
 forensics-show|linux|the evidence forensics-answer.py prints under each question (look-only and --show)
 freebsd-offline|linux|FreeBSD libraries and parsers on sample text (freebsd/tests)
-deep-audit|linux|recon.sh --deep from start to end in a container: all sections, changes nothing, a crash is not hidden
+deep-audit|linux|tests/sh/*.sh, each in its own container on both systems (3 at a time): recon.sh --deep from start to end, the service and module tests
 parse-ps|pwsh|every .ps1 and .psd1 parses, and uses no syntax Windows PowerShell 5.1 lacks
 pester|pwsh|Pester suite of the Windows toolkit on a fake host
 ps-offline|pwsh|windows/tests/*.ps1 that do not need Windows
@@ -86,11 +86,31 @@ p_forensics_show() { engine || return; local b; for b in $BASES; do image "$b" |
 p_freebsd_offline() { engine || return; image debian:12 || return 1   # in a container too: test-forensics.py reads the machine's accounts
   inside 'rc=0; for t in freebsd/tests/test-*.sh; do echo "== $t"; bash "$t" || rc=1; done; echo "== test-forensics.py"; python3 freebsd/tests/test-forensics.py || rc=1; exit $rc' >"$T/out" 2>&1; local rc=$?; cat "$T/out"
   count "$(awk '/^[0-9]+ passed, [0-9]+ failed/ {p+=$1; f+=$3} END {printf "%d ok, %d failed", p, f}' "$T/out") + test-forensics.py"; return $rc; }
-p_deep_audit() { engine || return; local b rc=0; : >"$T/inner"
-  for b in $BASES; do image "$b" || return 1
-    inside 'rc=0; for t in tests/sh/*.sh; do echo "== $t"; bash "$t" || rc=1; done; exit $rc' >"$T/out" 2>&1 || rc=1
-    echo "##### $b"; cat "$T/out"; sed -nE "s/^SKIP (.*)$/$b: \1/p" "$T/out" >>"$T/inner"; cat "$T/out" >>"$T/all"; done
-  count "$(grep -cE '^ok ' "$T/all") ok, $(grep -cE '^FAIL ' "$T/all") failed, 2 systems"; return $rc; }
+p_deep_audit() { # every tests/sh/*.sh in its own container, per system, 3 at a time (test-deep-audit.sh is one of them)
+  engine || return; local b t job=0 rc=0 tl=() bad=() f r okc failc
+  mkdir -p "$T/dj"; : >"$T/inner"
+  for b in $BASES; do image "$b" || return 1; done
+  for b in $BASES; do
+    IMG="localhost/cp-tests:${b//[:.]/-}"
+    for t in tests/sh/*.sh; do
+      job=$((job+1)); f="$T/dj/$(printf '%03d' "$job")-${b//[:.\/]/-}-$(basename "$t" .sh)"
+      while (( $(jobs -rp | wc -l) >= 3 )); do wait -n 2>/dev/null || true; done
+      ( IMG=$IMG; inside "bash $t" >"$f.out" 2>&1; echo $? >"$f.rc" ) &
+    done
+  done
+  wait
+  for f in "$T"/dj/*.rc; do
+    r=$(cat "$f"); f=${f%.rc}; t=${f##*/}; t=${t#*-}
+    echo "##### $t (exit $r)"; cat "$f.out"; cat "$f.out" >>"$T/all"
+    sed -nE "s/^SKIP (.*)$/$t: \1/p" "$f.out" >>"$T/inner"
+    case $r in 0) ;; 124|137) tl+=("$t"); rc=1 ;; *) bad+=("$t"); rc=1 ;; esac
+  done
+  okc=$(( $(grep -cE '^ok ' "$T/all") + $(grep -oE '[0-9]+ passed, [0-9]+ failed' "$T/all" | awk '{s+=$1} END {print s+0}') ))
+  failc=$(( $(grep -cE '^FAIL ' "$T/all") ))
+  N="$okc ok, $failc failed, $job files on 2 systems"
+  (( ${#bad[@]} )) && N+="; failed: ${bad[*]}"
+  (( ${#tl[@]} )) && N+="; TIME LIMIT (2400 s, not a test failure): ${tl[*]}"
+  return $rc; }
 p_parse_ps() { need pwsh || return; pwsh -NoProfile -File tests/Parse-All.ps1 >"$T/out" 2>&1; local rc=$?; cat "$T/out"; count "$(tail -n 1 "$T/out")"; return $rc; }
 p_pester() { need pwsh || return
   PSM=$PSMODULES pwsh -NoProfile -Command 'if ($env:PSM) { $env:PSModulePath = $env:PSM + [IO.Path]::PathSeparator + $env:PSModulePath }; if (Get-Module -ListAvailable Pester | Where-Object Version -eq 5.7.1) { ./tests/Run-Pester.ps1 -Path (Join-Path tests pester); exit $LASTEXITCODE } else { "NO-PESTER"; exit 3 }' >"$T/out" 2>&1; local rc=$?; cat "$T/out"

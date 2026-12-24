@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- tests/run-tests.sh, part deep-audit: each tests/sh/*.sh runs in its own container on both systems, 3 at a time (test-deep-audit.sh is its own job per system); a job that hits the 2400 s limit is named as TIME LIMIT in the result, not counted as a test failure.
 - Package lookups: pkg_owner answers from the dpkg file list loaded once (package names now stored with each path, diversions handled) instead of running dpkg -S for every file (about 1.5 s each); recon.sh and 80-permissions.sh load the list before their loops. Debian and Mint audits get much faster.
 - memcached (MEMCACHED_FIX, MEMCACHED_REMOTE), Linux /etc/memcached.conf and FreeBSD memcached_flags: listens only on 127.0.0.1 (every-address or missing -l), no UDP port (-U 0), no -A shutdown command; restarted, the Linux file restored if it does not start.
 - PAM: an "auth sufficient pam_wheel.so ... trust" line (members of a group become root with su and no password) is commented out in every /etc/pam.d file; the plain "auth required pam_wheel.so" group limit stays.
