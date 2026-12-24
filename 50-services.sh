@@ -747,6 +747,41 @@ if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
   [[ -z $XRDP_GROUP ]] && info "XRDP_GROUP is not set - if the README names who may start remote desktop sessions, set it (TerminalServerUsers)"
 fi
 
+section "OpenDKIM settings (OPENDKIM_FIX)"
+# opendkim.conf(5): runs as its own account, files it makes not usable by others (UMask 007), signs with rsa-sha256,
+# refuses keys under 1024 bits and key files others can read, no version header in signed mail, and InternalHosts
+# for every address replaced by the README's networks (OPENDKIM_INTERNAL). The config is checked with opendkim -n,
+# opendkim restarted, and the file comes back if it does not start. Key folders and key files: owner only.
+if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
+  od=/etc/opendkim.conf; od_svc=""; id opendkim >/dev/null 2>&1 && od_svc=opendkim
+  awk '!/^[ \t]*#/ && tolower($1)=="internalhosts" && $2 ~ /^(0\.0\.0\.0\/0|::\/0|0\/0|any)$/' "$od" | grep -q . && [[ -z ${OPENDKIM_INTERNAL:-} ]] &&
+    report "$od: InternalHosts lets every address have its mail signed - set OPENDKIM_INTERNAL to the README's network"
+  od_fix() {
+    local bak; bak=$(mktemp) || return 1; cp -a "$od" "$bak"
+    edit_file_with "$od" opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" || { rm -f "$bak"; return 1; }
+    if ! opendkim -n -x "$od" >/dev/null 2>&1; then cp -a "$bak" "$od"; rm -f "$bak"; echo "opendkim -n refused the new settings - file restored"; return 1; fi
+    systemctl restart opendkim 2>/dev/null; sleep 1
+    if systemctl is-enabled --quiet opendkim 2>/dev/null && ! systemctl is-active --quiet opendkim; then
+      cp -a "$bak" "$od"; systemctl restart opendkim 2>/dev/null; rm -f "$bak"; echo "opendkim did not start with the new settings - file restored"; return 1
+    fi
+    rm -f "$bak"
+  }
+  if ! diff -q <(opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}") "$od" >/dev/null; then
+    if [[ ${OPENDKIM_FIX:-yes} == [Nn][Oo] ]]; then report "OpenDKIM settings left (OPENDKIM_FIX=no)"
+    else fix "OpenDKIM: account, UMask, rsa-sha256, key size, safe keys, version header, InternalHosts in $od (checked, restarted)" od_fix; fi
+  else ok "OpenDKIM: own account, UMask, rsa-sha256, 1024-bit keys, safe keys, no version header"; fi
+  m=$(stat -c %a "$od"); (( 8#$m & 8#022 )) && fix "chmod go-w $od (was $m)" chmod go-w "$od"
+  od_keys=(); while read -r k; do [[ -f $k ]] && od_keys+=("$k"); done < <(
+    awk '!/^[ \t]*#/ && tolower($1)=="keyfile" { print $2 }' "$od"
+    kt=$(awk '!/^[ \t]*#/ && tolower($1)=="keytable" { v=$2; sub(/^(refile|file):/, "", v); print v }' "$od")
+    [[ -n $kt && -f $kt ]] && awk '!/^[ \t]*#/ { n = split($2, a, ":"); if (n >= 3) print a[3] }' "$kt")
+  for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] && for k in "$d"/*; do [[ -f $k ]] && od_keys+=("$k"); done; done
+  for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] || continue; m=$(stat -c %a "$d"); (( 8#$m & 8#077 )) && fix "chmod 700 $d (DKIM key folder, was $m)" chmod 700 "$d"; done
+  for k in $(printf '%s\n' "${od_keys[@]}" | sort -u); do
+    [[ $k == *.txt ]] && continue   # the public half (DNS record) may be read
+    m=$(stat -c %a "$k"); (( 8#$m & 8#077 )) && fix "chmod 600 $k (DKIM private key, was $m)" chmod 600 "$k"; done
+fi
+
 section "nbd-server settings (NBD_FIX)"
 # nbd-server(5): the server runs as its own account, does not hand every client the list of exports, runs no
 # prerun/postrun program that no package installed, offers no system folder or file, and the README's read-only

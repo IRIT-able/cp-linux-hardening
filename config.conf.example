@@ -221,6 +221,8 @@ XRDP_FIX="yes"                   # xrdp: TLS, crypt_level high, TLS 1.2/1.3 only
 XRDP_GROUP=""                    # the README's remote desktop group (TerminalServerUsers, AlwaysGroupCheck=true)
 NBD_FIX="yes"                    # nbd-server: own account, no export list, no unknown prerun/postrun, no system exports
 NBD_READONLY_EXPORTS=()          # nbd export names the README says are handed out read-only, e.g. (domeshow)
+OPENDKIM_FIX="yes"               # OpenDKIM: own account, UMask 007, rsa-sha256, 1024-bit keys, safe keys, no version header
+OPENDKIM_INTERNAL=""             # OpenDKIM InternalHosts from the README, e.g. "10.47.0.0/16" (replaces an every-address value)
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
 CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
 CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): other server/pool/peer lines go

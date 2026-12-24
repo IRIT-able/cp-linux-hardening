@@ -499,6 +499,27 @@ nbd_stream() {
 # nbd-server authfile lines that let every address attach (0.0.0.0/0, ::/0), commented out. $1 the file.
 nbd_allow_stream() { sed -E 's@^([[:space:]]*(0\.0\.0\.0/0|::/0|0/0)[[:space:]]*)$@# \1@' "$1"; }
 
+# OpenDKIM settings (opendkim.conf(5)), to stdout. $1 the file, $2 the service account (opendkim) or empty, $3 the
+# README's InternalHosts networks or empty. UserID root -> the service account; UMask that leaves files
+# usable by others -> 007; SignatureAlgorithm rsa-sha1 -> rsa-sha256; MinimumKeyBits under 1024 -> 1024;
+# RequireSafeKeys false -> true (a key file others can read is refused); SoftwareHeader yes -> no (no version in
+# signed mail); InternalHosts for every address (0.0.0.0/0, ::/0, any) -> $3 when given (left otherwise: mail from
+# anywhere is signed as the lettershop's own, so it is reported).
+opendkim_stream() {
+  awk -v svc="$2" -v ih="$3" '
+    function bad_umask(u) { if (u !~ /^0?[0-7]{3}$/) return 0; return substr(u, length(u), 1) != "7" }
+    /^[ \t]*#/ || NF < 2 { print; next }
+    { k = tolower($1); ind = $0; sub(/[^ \t].*/, "", ind); sep = $0; sub(/^[ \t]*[^ \t]+/, "", sep); sub(/[^ \t].*/, "", sep) }
+    k == "userid" && ($2 == "root" || $2 ~ /^root:/ || $2 == "0") && svc != "" { print ind $1 sep svc; next }
+    k == "umask" && bad_umask($2) { print ind $1 sep "007"; next }
+    k == "signaturealgorithm" && tolower($2) == "rsa-sha1" { print ind $1 sep "rsa-sha256"; next }
+    k == "minimumkeybits" && $2 ~ /^[0-9]+$/ && $2 + 0 < 1024 { print ind $1 sep "1024"; next }
+    k == "requiresafekeys" && tolower($2) ~ /^(false|no|0|off)$/ { print ind $1 sep "true"; next }
+    k == "softwareheader" && tolower($2) ~ /^(true|yes|1|on)$/ { print ind $1 sep "no"; next }
+    k == "internalhosts" && ih != "" && ($2 ~ /^(0\.0\.0\.0\/0|::\/0|0\/0|any)$/) { print ind $1 sep ih; next }
+    { print }' "$1"
+}
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol
