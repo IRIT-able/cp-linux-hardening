@@ -338,7 +338,9 @@ if (-not $mp.RealTimeProtectionEnabled) { F 'Defender real-time protection off' 
 if (-not $mp.AntivirusEnabled) { F 'Defender antivirus off' }
 if (-not $mp.BehaviorMonitorEnabled) { F 'Defender behavior monitoring off' }
 $pr = Get-MpPreference
-foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension', 'ExclusionIpAddress') { foreach ($v in $pr.$k) { if ($v -and $v -notmatch '^C:\\CyberPatriot') { F "Defender $k : $v" } } }
+# Exclusions the scoring software needs (the competition client, or the practice engine C:\Bluefire\bluefire-engine.exe): keep, not a finding.
+$ScoringExclusionRx = 'CyberPatriot|CCSClient|Bluefire'
+foreach ($k in 'ExclusionPath', 'ExclusionProcess', 'ExclusionExtension', 'ExclusionIpAddress') { foreach ($v in $pr.$k) { if ($v -and $v -notmatch $ScoringExclusionRx) { F "Defender $k : $v" } } }
 W "  PUA $($pr.PUAProtection) MAPS $($pr.MAPSReporting) Cloud block $($pr.CloudBlockLevel) Script scan off $($pr.DisableScriptScanning) Archive scan off $($pr.DisableArchiveScanning) Email $($pr.DisableEmailScanning) RemovableScan off $($pr.DisableRemovableDriveScanning) NetProt $($pr.EnableNetworkProtection) CFA $($pr.EnableControlledFolderAccess)"
 if ($pr.PUAProtection -ne 1) { F "Defender PUA protection $($pr.PUAProtection)" }
 if ($pr.DisableScriptScanning) { F 'Defender script scanning off' }
@@ -668,7 +670,7 @@ foreach ($p in 'C:\CyberPatriot', "$env:ProgramFiles\CyberPatriot", "${env:Progr
 Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  service $($_.Name) [$($_.State)] $($_.PathName)" }
 Get-Process | Where-Object { "$($_.Path)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  process $($_.Name) $($_.Path)" }
 Get-ScheduledTask | Where-Object { "$($_.TaskName) $($_.Actions.Execute)" -match 'CCSClient|CyberPatriot' } | ForEach-Object { W "  task $($_.TaskPath)$($_.TaskName)" }
-$mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) { if ("$x" -match 'CyberPatriot|CCSClient') { W "  Defender exclusion $x (the scoring client's own - keep)" } }
+$mp = Get-MpPreference; foreach ($x in @($mp.ExclusionPath) + @($mp.ExclusionProcess)) { if ("$x" -match $ScoringExclusionRx) { W "  Defender exclusion $x (the scoring software's own - keep)" } }
 Get-ChildItem ([Environment]::GetFolderPath('CommonDesktopDirectory')), ([Environment]::GetFolderPath('Desktop')) -Filter '*README*' -Force | ForEach-Object { W "  README $($_.FullName) - everything it requires stays" }
 
 # ------------------------------------------------------------------------------------------------
