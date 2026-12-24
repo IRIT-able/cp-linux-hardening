@@ -1177,6 +1177,10 @@ if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
   for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
 fi
 
+section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
+# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf.
+[[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf
+
 section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
 # tacplus_harden in lib/common.sh: no "default authentication" (every account of this machine could log in to the
 # devices), no unknown authorization program, no user that was not set up, tac_plus.conf 600. tacacs_plus is

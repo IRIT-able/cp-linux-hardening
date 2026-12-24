@@ -47,7 +47,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -1298,6 +1298,56 @@ tinc_host_stream() {
 # commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
 # without it the host files are only listed. RESTART is a command that restarts tincd when it runs and fails when it
 # does not come back; then every file is put back. Shared by Linux and FreeBSD 50-services.sh.
+# dnsdist_conf_stream FILE KEEPSPOOF: dnsdist.conf (Lua, "--" comments) with these lines commented out:
+# - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
+# - setACL/addACL that let in every address (0.0.0.0/0, ::/0);
+# - TeeAction (a copy of every question to another server), and RemoteLogAction/DnstapLogAction/remote loggers that
+#   send to an address outside the private networks;
+# - SpoofAction/SpoofCNAMEAction/SpoofRawAction (dnsdist answering a name with an address of its own) unless KEEPSPOOF
+#   is yes (DNSDIST_KEEP_SPOOF, when the README wants local answers).
+dnsdist_conf_stream() {
+  awk -v keepspoof="${2,,}" '
+    function lo(a) { return a ~ /^["\047]?(\[?::1\]?|127\.|localhost)/ }
+    function priv(a) { return a ~ /^["\047]?(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|\[?::1\]?|localhost|fd)/ }
+    function arg1(l, f,  t) { t = l; sub("^.*" f "[ \t]*\\([ \t]*", "", t); sub(/[,)].*/, "", t); return t }
+    {
+      l = $0
+      if (l ~ /^[ \t]*--/) { print; next }
+      why = ""
+      if (l ~ /controlSocket[ \t]*\(/ && !lo(arg1(l, "controlSocket"))) why = "console reachable from other machines"
+      else if (l ~ /(^|[^A-Za-z])webserver[ \t]*\(/ && !lo(arg1(l, "webserver"))) why = "web server reachable from other machines"
+      else if (l ~ /(set|add)ACL[ \t]*\(/ && l ~ /0\.0\.0\.0\/0|::\/0/) why = "lets in every address"
+      else if (l ~ /TeeAction[ \t]*\(/) why = "sends a copy of every question to another server"
+      else if (l ~ /(RemoteLogAction|DnstapLogAction|newRemoteLogger|newFrameStreamTcpLogger|newFrameStreamUnixLogger)[ \t]*\(/ && match(l, /["\047][0-9a-fA-F.:\[\]]+["\047]/) && !priv(substr(l, RSTART, RLENGTH))) why = "sends questions to an outside server"
+      else if (l ~ /Spoof(CNAME|Raw|SVC)?Action[ \t]*\(/ && keepspoof != "yes") why = "answers a name with an address of its own"
+      if (why != "") print "-- disabled by cp scripts (" why "): " l; else print l
+    }' "$1" </dev/null
+}
+
+# dnsdist_harden CONF: dnsdist_conf_stream on CONF; dnsdist --check-config must accept the result; dnsdist is
+# restarted when it ran, and the file put back if it does not come back.
+dnsdist_harden() {
+  local c=$1 new d
+  [[ -f $c ]] || return 0
+  new=$(mktemp) || return 1
+  dnsdist_conf_stream "$c" "${DNSDIST_KEEP_SPOOF:-no}" >"$new"
+  if cmp -s "$new" "$c"; then rm -f "$new"; ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
+  diff "$new" "$c" | grep '^<' | while IFS= read -r d; do report "dnsdist: $c: ${d#< }"; done
+  if command -v dnsdist >/dev/null 2>&1 && ! dnsdist --check-config -C "$new" >/dev/null 2>&1; then
+    report "dnsdist: the edited $c does not pass dnsdist --check-config - left as it is"; rm -f "$new"; return 0
+  fi
+  dnsdist_fix() {
+    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
+    backup_file "$c"; put_back "$new" "$c" || { rm -f "$b"; return 1; }
+    if systemctl is-active --quiet dnsdist 2>/dev/null; then
+      systemctl restart dnsdist 2>/dev/null; sleep 2
+      if ! systemctl is-active --quiet dnsdist; then cp -p "$b" "$c"; systemctl restart dnsdist 2>/dev/null; rm -f "$b"; echo "dnsdist did not come back with the new settings - file put back"; return 1; fi
+    fi
+    rm -f "$b"
+  }
+  if forensics_gate "edit dnsdist's settings in $c"; then fix "dnsdist $c: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix; else rm -f "$new"; fi
+}
+
 # tacplus_conf_stream FILE BADPROGS KEEP ALLOWED: tac_plus.conf with
 # - "default authentication" lines commented out (they let every Unix account of the server log in to the devices);
 # - "before/after authorization" lines whose program is in BADPROGS (newline list; no package installed it) commented

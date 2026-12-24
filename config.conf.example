@@ -182,6 +182,8 @@ TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, n
 TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
 TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
 TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
+DNSDIST_FIX="yes"                # dnsdist: console and web server only on this machine, no ACL for every address, no TeeAction or outside loggers, no spoofed answers
+DNSDIST_KEEP_SPOOF="no"          # "yes" when the README wants dnsdist to answer some names itself (SpoofAction)
 COLLECTD_FIX="yes"               # collectd: Forward false, no outside Server, SecurityLevel None raised, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
 COLLECTD_SERVERS=()              # hosts the README says collectd sends to; empty = only private, loopback and .lan/.local hosts
 COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign when an AuthFile is set)
