@@ -404,6 +404,16 @@ if shutil.which("git"):
 else:
     print("SKIP git evidence (no git)")
 
+# ---------------- a compressed file without a compression extension (a gzip-compressed XML book) is shown decompressed
+import gzip as _gz
+book = f"{homes['tobiah']}/Documents/ledger-2027.book"
+os.makedirs(os.path.dirname(book), exist_ok=True)
+with _gz.open(book, "wb") as g:
+    g.write(b'<?xml version="1.0"?>\n<book><trn><payee>Gorse Lane Supplies</payee><value>-418.20</value></trn></book>\n')
+out = "\n".join(map(str, fa.ev_render(fa.ev_file("file in the home of tobiah", book)[0])))
+check("gzip file without .gz: decompressed text shown", "Gorse Lane Supplies" in out and "-418.20" in out and "not text" not in out, out)
+check("... with zcat in the hint", f"zcat {book}" in fa.ev_see(book) or "zcat" in fa.ev_see(book), fa.ev_see(book))
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

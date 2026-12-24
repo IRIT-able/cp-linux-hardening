@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Forensics evidence view: a file compressed with gzip, bzip2 or xz but without that extension (a GnuCash book is gzip-compressed XML) is recognised by its first bytes and shown decompressed, with zcat/bzcat/xzcat in the hint.
 - Passwords (20): new option PASS_MIN_CLASS (default 3) for pwquality minclass; the README's "all four kinds of character" = 4. Raised only.
 - SSH (Linux and FreeBSD, SSH_EXTRA): PrintLastLog yes, so every login shows the previous one.
 - FreeBSD pf (40): an anchor that pf.conf loads from its own file ("load anchor ... from ...") is checked like pf.conf itself; a pass-in rule there for a port no required service uses, or without a port, makes pf.conf be rewritten (the new one loads no anchor).

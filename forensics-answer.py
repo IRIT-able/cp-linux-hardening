@@ -6745,11 +6745,27 @@ def ev_raw(path, cap=4_000_000):
         r = subprocess.run(["zstdcat", "-q", path], capture_output=True, timeout=30)
         return r.stdout[:cap]
     with open(path, "rb") as f:
-        return f.read(cap)
+        raw = f.read(cap)
+    # A compressed file without the extension (a GnuCash book is gzip-compressed XML): by its first bytes.
+    for magic, opener in ((b"\x1f\x8b", gzip.open), (b"BZh", bz2.open), (b"\xfd7zXZ\x00", lzma.open)):
+        if raw.startswith(magic):
+            try:
+                with opener(path, "rb") as f:
+                    return f.read(cap)
+            except (OSError, EOFError, lzma.LZMAError):
+                break
+    return raw
 
 
 def ev_see(path):
-    cat = {".gz": "zcat", ".bz2": "bzcat", ".xz": "xzcat", ".zst": "zstdcat"}.get(os.path.splitext(path)[1], "cat")
+    cat = {".gz": "zcat", ".bz2": "bzcat", ".xz": "xzcat", ".zst": "zstdcat"}.get(os.path.splitext(path)[1], "")
+    if not cat:
+        try:
+            with open(path, "rb") as f:
+                b = f.read(6)
+        except OSError:
+            b = b""
+        cat = "zcat" if b.startswith(b"\x1f\x8b") else "bzcat" if b.startswith(b"BZh") else "xzcat" if b.startswith(b"\xfd7zXZ") else "cat"
     return f"sudo {cat} {ev_q(path)} | less"
 
 
