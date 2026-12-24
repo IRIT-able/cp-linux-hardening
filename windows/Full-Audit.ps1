@@ -16,7 +16,7 @@ function Sec($t) {
     $script:cur = [pscustomobject]@{ Name = $t; Start = Get-Date; Sec = 0; Errors = 0; Note = '' }; $secLog.Add($script:cur)
     W ''; W ('=' * 100); W $t; W ('=' * 100)
 }
-trap { if ($script:cur) { $script:cur.Errors++; if (-not $script:cur.Note) { $script:cur.Note = "$($_.Exception.Message)".Trim() } }; continue }
+trap { if ($script:cur) { $script:cur.Errors++; if (-not $script:cur.Note) { $script:cur.Note = "$("$($_.Exception.Message)".Trim()) (line $($_.InvocationInfo.ScriptLineNumber))" } }; continue }
 function F($t) { $flags.Add("$t"); W "  !! $t" }
 function T($obj) { ($obj | Format-Table -AutoSize -Wrap | Out-String -Width 250).TrimEnd() -split "`r?`n" | ForEach-Object { W "  $_" } }
 function Reg($path, $name) { try { (Get-ItemProperty -LiteralPath $path -Name $name -ErrorAction Stop).$name } catch { $null } }
@@ -476,7 +476,7 @@ W '  --- Tool / unknown program folders in Program Files'
 Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)' -Directory -Force | ForEach-Object { W "  $($_.FullName)"; if ($_.Name -match $badRe -and $_.Name -notmatch 'Common Files|Windows|Microsoft|Internet Explorer|Reference|MSBuild|ModifiableWindowsApps|VMware|Google|Mozilla|Notepad\+\+|7-Zip|WinMerge|Wireshark|Npcap|CyberPatriot') { F "Program folder $($_.FullName)" } }
 Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData' -Recurse -File -Force -Include *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $tools -and $_.FullName -notmatch 'Wireshark|Npcap|nmap' } | ForEach-Object { F "Tool exe $($_.FullName)" }
 W '  --- Executables in System32 / Windows root not signed'
-Get-ChildItem "$env:windir\*.exe", "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\ADWS\*.exe", "$env:windir\System32\*.dll" -File -Force | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-120) } | ForEach-Object { $s = Get-AuthenticodeSignature -LiteralPath $_.FullName; if ($s.Status -ne 'Valid') { F "Unsigned recent binary $($_.FullName) ($($_.LastWriteTime))" } }
+Get-ChildItem "$env:windir\*.exe", "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\ADWS\*.exe", "$env:windir\System32\*.dll" -File -Force | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-120) } | ForEach-Object { $s = try { Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop } catch { $null }; if ($s -and $s.Status -ne 'Valid') { F "Unsigned recent binary $($_.FullName) ($($_.LastWriteTime))" } }
 
 # ------------------------------------------------------------------------------------------------
 Sec 'BROWSERS, CERTIFICATES, EVENT LOGS, UPDATES, MISC'

@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
 
 - Forensics: questions about Mercurial in an account read ~/.hgrc and .hg/hgrc, and "GNU screen in <user>'s account" reads ~/.screenrc.
 - Forensics evidence view: a question about the mail server shows the installed MTA's own files (OpenSMTPD's mail/smtpd.conf too), one about mail to an address handed to a program shows the alias tables, and one about an older, compressed log that no program word names shows the newest rotated logs, decompressed.
