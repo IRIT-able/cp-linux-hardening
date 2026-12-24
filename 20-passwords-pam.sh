@@ -106,6 +106,18 @@ for f in /etc/pam.d/*; do
       's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow.*)$/# disabled by cp scripts: \1/'
   done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow' "$f")
 done
+# "auth sufficient pam_wheel.so trust" (su): members of the group (wheel, or group=NAME) become root with no password at
+# all (pam_wheel(8) "trust"). Commented out; the plain "auth required pam_wheel.so" that limits su to a group stays.
+pwt_ere='^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_wheel\.so([[:space:]].*)?[[:space:]]trust([[:space:]]|$)'
+for f in /etc/pam.d/*; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    npp=$((npp+1))
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets a group become root without a password: $l"; continue; fi
+    fix "$f: comment out '$l' (pam_wheel trust: a group gets root with no password)" safe_sed "$f" pam_sane \
+      "s/^(${pwt_ere#^}.*)$/# disabled by cp scripts: \\1/"
+  done < <(grep -E "$pwt_ere" "$f")
+done
 (( npp )) || ok "no auth stack ends with pam_permit"
 # "auth sufficient pam_succeed_if.so ... user ingroup NAME" lets that group in with any password.
 for f in /etc/pam.d/*; do
