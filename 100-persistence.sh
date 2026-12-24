@@ -150,6 +150,32 @@ while IFS= read -r -d '' f; do
   fi
 done < <(find /etc/systemd/system /usr/local/lib/systemd /home/*/.config/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
 
+# A .path unit (systemd.path(5)) from no package starts its service whenever a watched file or folder changes. When
+# that service runs a program no package installed, both are removed: "changing the data starts an unknown program"
+# is a trigger nobody set up through a package. A required service, PERSIST_UNIT_FIX=no or a packaged program
+# leaves them (reported above).
+path_unit_remove() { # path-unit-file service-unit-file
+  local pu svc; pu=$(basename "$1"); svc=$(basename "$2")
+  systemctl disable --now "$pu" 2>/dev/null; systemctl stop "$svc" 2>/dev/null
+  backup_file "$1"; backup_file "$2"; rm -f "$1" "$2" "/etc/systemd/system/paths.target.wants/$pu" "/etc/systemd/system/multi-user.target.wants/$pu"
+  systemctl daemon-reload 2>/dev/null; return 0
+}
+for f in /etc/systemd/system/*.path; do
+  [[ -f $f ]] || continue; owned "$f" && continue
+  su=$(awk -F= '/^[ \t]*Unit[ \t]*=/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f"); [[ -n $su ]] || su=$(basename "${f%.path}").service
+  sf=/etc/systemd/system/$su; [[ -f $sf ]] || continue
+  owned "$sf" && continue
+  is_protected_service "${su%.service}" && continue
+  prog=$(awk -F= '/^[ \t]*ExecStart[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/^[-@:+!]+/, "", v); sub(/[ \t].*/, "", v); print v; exit }' "$sf")
+  [[ -n $prog ]] || continue
+  [[ $prog == */* ]] || prog=$(command -v "$prog" 2>/dev/null) || continue
+  [[ -e $prog ]] && owned "$prog" && continue
+  report "$f starts $su on file changes, which runs $prog (from no package)"
+  [[ ${PERSIST_UNIT_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f and $sf (a file change starts $prog, from no package)"
+  elif forensics_gate "remove $f and $su"; then fix "remove path unit $(basename "$f") and $su (a file change starts $prog, from no package)" path_unit_remove "$f" "$sf"; fi
+done
+
 # ---------- boot and login scripts ----------
 section "rc.local, init scripts, autostart (report only)"
 if [[ -f /etc/rc.local ]]; then

@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Linux: a job, unit or shell line with `ssh -i KEY` or `wget -nc -l 2` is no longer taken for a shell server or netcat listener and disabled.
+- Persistence (Linux): a systemd .path unit from no package whose service runs a program no package installed is removed with that service (a file change would start it). A required service, a packaged program or PERSIST_UNIT_FIX=no leaves them; they are still reported.
 - OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth and ! auth still are.
 - uWSGI (UWSGI_FIX, default yes): app files in /etc/uwsgi/apps-enabled no longer run as root (uid/gid become www-data), lose a raw-protocol TCP socket when an HTTP or unix socket still serves the app, lose the stats server, log every request again, and lose a pythonpath in a folder anyone can write to and an attach-daemon/exec/hook/cron program no package installed. uWSGI is restarted and the files come back if it does not start. The settings folders and the app's code folder lose group and other write. The test image has uwsgi.
 - sudo (Linux and FreeBSD): a Defaults mailerpath= naming a program no package installed is commented out (sudo runs its mailer as root for every warning mail); SETENV: tags are taken out of rules (NOSETENV: stays), so no rule lets its user set the command's environment. visudo must accept the result.
