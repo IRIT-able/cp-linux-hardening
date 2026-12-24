@@ -141,6 +141,8 @@ RCD_FIX="yes"                    # rc.d scripts from no package and not base tha
 SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
 TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
 TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
+TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
+TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
 PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
 PUREFTPD_ANONYMOUS="no"          # "yes" when the README keeps anonymous FTP

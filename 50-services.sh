@@ -1177,6 +1177,19 @@ if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
   for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
 fi
 
+section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
+# tacplus_harden in lib/common.sh: no "default authentication" (every account of this machine could log in to the
+# devices), no unknown authorization program, no user that was not set up, tac_plus.conf 600. tacacs_plus is
+# restarted when it ran, and the file put back if it does not come back.
+tacplus_restart_l() {
+  local u; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && break; u=""; done
+  [[ -n $u ]] || return 0
+  systemctl restart "$u" 2>/dev/null; sleep 2; systemctl is-active --quiet "$u"
+}
+if [[ ${TACPLUS_FIX,,} != no ]]; then
+  for tc in /etc/tacacs+/tac_plus.conf /etc/tac_plus.conf; do [[ -f $tc ]] && tacplus_harden "$tc" tacplus_restart_l; done
+fi
+
 section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
 # collectd_conf_stream in lib/common.sh over collectd.conf and every collectd.conf.d drop-in: no forwarding of the
 # readings it receives, no Server outside (COLLECTD_SERVERS lists the README's), SecurityLevel None raised in a Listen

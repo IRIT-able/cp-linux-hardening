@@ -47,7 +47,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -1298,6 +1298,79 @@ tinc_host_stream() {
 # commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
 # without it the host files are only listed. RESTART is a command that restarts tincd when it runs and fails when it
 # does not come back; then every file is put back. Shared by Linux and FreeBSD 50-services.sh.
+# tacplus_conf_stream FILE BADPROGS KEEP ALLOWED: tac_plus.conf with
+# - "default authentication" lines commented out (they let every Unix account of the server log in to the devices);
+# - "before/after authorization" lines whose program is in BADPROGS (newline list; no package installed it) commented
+#   out;
+# - user blocks commented out: with KEEP (space list, TACPLUS_USERS) every user not in it; without KEEP a user whose
+#   login is a cleartext password and who is not in ALLOWED (the README's accounts).
+tacplus_conf_stream() {
+  awk -v bad="$2" -v keep=" $3 " -v allowed=" $4 " '
+    function opens(l,  t) { t = l; return gsub(/\{/, "", t) }
+    function closes(l,  t) { t = l; return gsub(/\}/, "", t) }
+    function tr(l,  p) {
+      if (l ~ /^[ \t]*#/) return l
+      if (l ~ /^[ \t]*default[ \t]+authentication[ \t]*=/) return "# disabled by cp scripts (lets every account of this server log in): " l
+      if (match(l, /(before|after)[ \t]+authorization[ \t]+"?\/[^ \t"]+/)) {
+        p = substr(l, RSTART, RLENGTH); sub(/^.*authorization[ \t]+"?/, "", p)
+        if (index("\n" bad "\n", "\n" p "\n")) return "# disabled by cp scripts (runs a program from no package): " l
+      }
+      return l
+    }
+    function flush(  i, drop) {
+      drop = (keep != "  ") ? !index(keep, " " uname " ") : (clear && !index(allowed, " " uname " "))
+      for (i = 1; i <= nb; i++) print (drop && buf[i] !~ /^[ \t]*#/) ? "# disabled by cp scripts (tac_plus user not set up): " buf[i] : tr(buf[i])
+      nb = 0; inuser = 0
+    }
+    {
+      if (!inuser && $0 ~ /^[ \t]*user[ \t]*=[ \t]*[^ \t{]+/ && $0 !~ /^[ \t]*#/) {
+        u = $0; sub(/^[ \t]*user[ \t]*=[ \t]*/, "", u); sub(/[ \t{].*/, "", u); uname = u
+        inuser = 1; depth = 0; clear = 0; nb = 0; seen = 0
+      }
+      if (inuser) {
+        buf[++nb] = $0
+        if ($0 !~ /^[ \t]*#/) {
+          if ($0 ~ /login[ \t]*=[ \t]*cleartext/) clear = 1
+          if (opens($0)) seen = 1
+          depth += opens($0) - closes($0)
+          if (seen && depth <= 0) flush()
+        }
+        next
+      }
+      print tr($0)
+    }
+    END { if (inuser) flush() }' "$1" </dev/null
+}
+
+# tacplus_harden CONF RESTARTCMD: tacplus_conf_stream on CONF, then mode 600; RESTARTCMD (eval) restarts tac_plus
+# when it was running. Files are put back when it does not come back.
+tacplus_harden() {
+  local c=$1 rs=$2 bad="" p allowed keep m new
+  [[ -f $c ]] || return 0
+  while IFS= read -r p; do
+    [[ -n $p && -f $p ]] || continue
+    is_pkg_file "$p" || bad+="$p"$'\n'
+  done < <(grep -vE '^[[:space:]]*#' "$c" | grep -oE '(before|after)[[:space:]]+authorization[[:space:]]+"?/[^[:space:]"]+' | sed -E 's/.*authorization[[:space:]]+"?//')
+  keep="${TACPLUS_USERS[*]}"
+  allowed="${AUTHORIZED_ADMINS[*]} ${AUTHORIZED_USERS[*]} $CURRENT_USER"
+  new=$(mktemp) || return 1
+  tacplus_conf_stream "$c" "$bad" "$keep" "$allowed" >"$new"
+  m=$(stat -c %a "$c" 2>/dev/null || stat -f %Lp "$c")
+  if cmp -s "$new" "$c" && (( (8#$m & 8#077) == 0 )); then rm -f "$new"; ok "tac_plus $c: no default authentication, no unknown authorization program, no user that was not set up, mode $m"; return 0; fi
+  diff "$new" "$c" | grep '^<' | while IFS= read -r p; do report "tac_plus: $c: ${p#< }"; done
+  (( (8#$m & 8#077) )) && report "tac_plus: $c is mode $m (others can read its keys and passwords)"
+  [[ -z $keep ]] && report "tac_plus $c: set TACPLUS_USERS to the README's device users, and any other user block is turned off"
+  tacplus_fix() {
+    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
+    backup_file "$c"
+    put_back "$new" "$c" || { rm -f "$b"; return 1; }
+    chmod 600 "$c"
+    if ! eval "$rs"; then cp -p "$b" "$c"; rm -f "$b"; eval "$rs" >/dev/null 2>&1; echo "tac_plus did not come back with the new settings - file put back"; return 1; fi
+    rm -f "$b"
+  }
+  if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication off, unknown authorization programs off, users not set up off, mode 600" tacplus_fix; else rm -f "$new"; fi
+}
+
 tinc_harden() {
   local d=$1 rs=$2 tc=$1/tinc.conf name f l p n keep chg=() scr=() keys=() extra=() hosts=()
   [[ -f $tc ]] || return 0

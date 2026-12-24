@@ -232,6 +232,19 @@ if [[ -d /usr/local/etc/tinc && ${TINC_FIX:-yes} != [Nn][Oo] ]]; then
   for td in /usr/local/etc/tinc /usr/local/etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" tinc_restart_b; done
 fi
 
+# tac_plus (net/tac_plus4): as on Linux (tacplus_harden in lib/common.sh) for /usr/local/etc/tac_plus.conf, and
+# tac_plus_flags without debug output (-d writes passwords to its log).
+tacplus_restart_b() { service tac_plus status >/dev/null 2>&1 || return 0; service tac_plus restart >/dev/null 2>&1; sleep 2; service tac_plus status >/dev/null 2>&1; }
+if [[ -f /usr/local/etc/tac_plus.conf && ${TACPLUS_FIX:-yes} != [Nn][Oo] ]]; then
+  tacplus_harden /usr/local/etc/tac_plus.conf tacplus_restart_b
+  tpf=$(rc_get tac_plus_flags)
+  if [[ $tpf =~ (^|[[:space:]])-d[[:space:]]*[0-9]* ]]; then
+    tpn=$(sed -E 's/(^|[[:space:]])-d[[:space:]]*[0-9]*//g; s/^[[:space:]]+|[[:space:]]+$//g' <<<"$tpf")
+    tacplus_flags_fix() { rc_set tac_plus_flags "$tpn" && tacplus_restart_b; }
+    fix "rc.conf: tac_plus_flags \"$tpf\" -> \"$tpn\" (no debug output, which logs passwords)" tacplus_flags_fix
+  else ok "rc.conf: tac_plus_flags has no debug option"; fi
+fi
+
 section "Network services that are not in REQUIRED_SERVICES"
 KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
        ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server

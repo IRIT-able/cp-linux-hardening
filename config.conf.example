@@ -180,6 +180,8 @@ MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" 
 MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
 TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
 TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
+TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
+TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
 COLLECTD_FIX="yes"               # collectd: Forward false, no outside Server, SecurityLevel None raised, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
 COLLECTD_SERVERS=()              # hosts the README says collectd sends to; empty = only private, loopback and .lan/.local hosts
 COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign when an AuthFile is set)
