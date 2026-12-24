@@ -223,9 +223,9 @@ sudoers_comment() { # file line: comment out that exact active line
   awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
   if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
-sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
+sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
+  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
   if "$VISUDO" -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
@@ -258,14 +258,19 @@ else
         else report "$f: passes $ev to commands run as root: $line"; fi
         continue
       fi
+      if mp=$(sudo_mailer_unknown "$line"); then
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out mailerpath=$mp (a program no package installed; sudo runs its mailer as root): $line" sudoers_comment "$f" "$line"
+        else report "$f: sudo mails through $mp, which no package installed: $line"; fi
+        continue
+      fi
       if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
         if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
         else report "$f: weakened default: $line"; fi
         continue
       fi
       case $line in
-        *NOPASSWD*|*'!authenticate'*)
-          if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
+        *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,]SETENV:*)
+          if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV/!authenticate): $line" sudoers_strip "$f"
           else report "$f: no-password rule: $line"; fi ;;
         Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out '$line' (passes loader/interpreter variables to root)" sudoers_comment "$f" "$line"

@@ -1988,6 +1988,15 @@ sudo_weak_default() {
   local t; t=$(sed -E 's/^[[:space:]]*Defaults[^[:space:]]*[[:space:]]*//' <<<"$1")
   tr ',' '\n' <<<"$t" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | grep -xE "$SUDO_WEAK_ERE" | head -1
 }
+# sudo_mailer_unknown LINE: the program a Defaults mailerpath= names when no package installed it. sudo runs its
+# mailer as root for every warning mail (a wrong password, an unlisted user), so that program is a root hook.
+sudo_mailer_unknown() {
+  [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
+  local m; m=$(sed -nE 's/.*mailerpath[[:space:]]*=[[:space:]]*"?([^",[:space:]]+).*/\1/p' <<<"$1")
+  [[ -n $m ]] || return 1
+  [[ -e $m ]] && is_pkg_file "$m" && return 1
+  printf '%s\n' "$m"
+}
 # sudo_drop_default_stream FILE: the file with those options taken out of every active Defaults line (a Defaults
 # line left with nothing is commented out).
 sudo_drop_default_stream() {

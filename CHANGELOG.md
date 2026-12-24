@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth and ! auth still are.
+- sudo (Linux and FreeBSD): a Defaults mailerpath= naming a program no package installed is commented out (sudo runs its mailer as root for every warning mail); SETENV: tags are taken out of rules (NOSETENV: stays), so no rule lets its user set the command's environment. visudo must accept the result.
 - SSH (Linux and FreeBSD): AcceptEnv loses library and interpreter variables a client could send (LD_*, PYTHON*, PERL5*, RUBY*, NODE_*, BASH_ENV, ENV, IFS, PATH and a wildcard that matches one); LANG, LC_* and the like stay, and a line left empty is commented out. sshd -t must accept the result. SSH_EXTRA=no only reports it.
 - Evidence view: git log and reflog in a user's repo run with signature checks, pagers, fsmonitor, hooks, external diff and textconv off, so the repo's own config cannot start a program as root.  It never fetches a missing object (GIT_NO_LAZY_FETCH, GIT_ALLOW_PROTOCOL=none).
 - OpenDKIM: a weak UMask (000) is now replaced on Debian too (the rule used a regex count Debian 12's mawk does not support). Key files keep read for the daemon's own group (640, folders 750); a key the daemon reads only through others (or not at all after UserID root -> opendkim) becomes the daemon's; the daemon's access is checked before and after, and a change that takes a key from it is put back.

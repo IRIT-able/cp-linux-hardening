@@ -238,9 +238,9 @@ sudoers_comment() { # file line: comment out that exact active line
   awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
   if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
-sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
+sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
+  sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(^|[[:space:]:=,])SETENV:[[:space:]]*/\1/g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
   if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_secure_path() { # file line: the stock secure_path in place of that line
@@ -278,26 +278,31 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
       else report "$f: passes $ev to commands run as root: $line"; fi
       continue
     fi
+    if mp=$(sudo_mailer_unknown "$line"); then
+      if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out mailerpath=$mp (a program no package installed; sudo runs its mailer as root): $line" sudoers_comment "$f" "$line"
+      else report "$f: sudo mails through $mp, which no package installed: $line"; fi
+      continue
+    fi
     if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
       if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
       else report "$f: weakened default: $line"; fi
       continue
     fi
     case $line in
-      *NOPASSWD*|*'!authenticate'*)
+      *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,]SETENV:*)
         if [[ $f == /etc/sudoers.d/* && ! $line =~ NOPASSWD:[[:space:]]*ALL ]] && is_pkg_file "$f"; then
           info "$f (shipped by a package): no-password rule for one command: $line"
         elif [[ ${SUDOERS_FIX,,} != no ]]; then
-          fix "$f: require a password again (remove NOPASSWD/!authenticate): $line" sudoers_strip "$f"
+          fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV/!authenticate): $line" sudoers_strip "$f"
         else report "$f: no-password rule: $line"; fi ;;
       Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
-        # Loader/interpreter variables passed through to root (LD_PRELOAD = run any code as root). Scored on a
-        # practice image. Commented out (visudo-checked) with SUDOERS_FIX.
+        # Loader/interpreter variables passed through to root (LD_PRELOAD = run any code as root). Commented
+        # out (visudo-checked) with SUDOERS_FIX.
         if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that passes environment variables to root: $line" sudoers_comment "$f" "$line"
         else report "$f: passes environment variables to root: $line"; fi ;;
       Defaults*secure_path*)
         # The directories sudo searches for the commands it runs as root. One anyone can write to (/var/tmp/x, a home)
-        # lets them plant "apt" or "ls" there and have it run as root. Scored on a practice image.
+        # lets them plant "apt" or "ls" there and have it run as root.
         sp=$(sed -nE 's/.*secure_path[[:space:]]*=[[:space:]]*"?([^"]*)"?.*/\1/p' <<<"$line")
         bad=$(secure_path_bad "$sp")
         if [[ -z $bad ]]; then :
