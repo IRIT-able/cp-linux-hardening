@@ -173,7 +173,7 @@ ae_fix() {
   for f in "${ae_files[@]}"; do
     b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
     backup_file "$f"; t=$(mktemp) || return 1
-    ssh_acceptenv_stream "$f" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    if ssh_acceptenv_stream "$f" "$b" >"$t"; then put_back "$t" "$f" || return 1; else rm -f "$t"; return 1; fi
   done
   if ! sshd -t; then echo "sshd -t failed after the AcceptEnv edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
 }
