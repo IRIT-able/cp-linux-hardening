@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: Defender exclusions for the scoring software (CyberPatriot, CCSClient, and the practice engine C:\Bluefire\bluefire-engine.exe) are kept quiet in both of Full-Audit's exclusion checks, as the toolkit already does; every other exclusion is still flagged. New test windows/tests/Test-AuditScoringExclusion.ps1.
+- Forensics: an EXAMPLE made of letter-and-digit groups split by spaces (a vehicle plate, a postcode) now gives the whole answer with its spaces from a tagged log line, taken from the line that best matches the question's words; before, the answer stopped at its first space.
 - Windows: the forensics report and Full-Audit now find Thunderbird mail folders (mbox files without an extension), .eml files and saved .rdp files below the user folders. Their wildcard-path searches with -Recurse found nothing, because PowerShell treats the last part of a wildcard path as a name filter; the new Get-FilesUnder resolves the folders first. New test windows/tests/Test-FilesUnder.ps1.
 - Windows: the forensics report lists Key Admins and Enterprise Key Admins with the other privileged domain groups, and Full-Audit flags any user in them (both are empty in a stock domain; a member can add shadow credentials to other accounts). New test windows/tests/Test-AuditKeyAdmins.ps1.
 - Linux: a job, unit or shell line with `ssh -i KEY` or `wget -nc -l 2` is no longer taken for a shell server or netcat listener and disabled.

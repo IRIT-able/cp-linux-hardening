@@ -206,6 +206,14 @@ redirect("/var/log/", d + "/varlog/")
 eq("syslog tag", ("s_syslog_tag", ["31"]), solve(
     "A heating controller logs under the tag glass-heat. To what temperature (degrees) was greenhouse B moved, according to the system log? ( EXAMPLE: 20 )"))
 restore()
+os.makedirs(d + "/varlog2")
+open(d + "/varlog2/messages", "w").write(
+    "Mar  4 06:40:12 depot gatectl[77]: van KX21 MPD checked out by the yard, odometer 48211\n"
+    "Mar  4 07:02:51 depot gatectl[77]: van PL70 RHZ fuel card used at an unknown pump, entry typed in by hand\n")
+redirect("/var/log/", d + "/varlog2/")
+eq("tag message, an EXAMPLE with a space keeps the whole value", ("s_syslog_tag", ["PL70 RHZ"]), solve(
+    "Messages tagged gatectl come from the depot barrier. Name the van whose fuel entry was keyed manually. ( EXAMPLE: AB12 CDE )"))
+restore()
 
 # --- base64 command in a user's history
 real_h = fa.history_lines
@@ -899,7 +907,7 @@ ud = tempfile.mkdtemp(); open(ud + "/lampd.service", "w").write("[Service]\nExec
 real_ud2, real_uud = fa.UNIT_DIRS, fa.USER_UNIT_DIRS; fa.UNIT_DIRS = (ud,); fa.USER_UNIT_DIRS = ()
 eq("a common word that is no service does not count as a named program", [], fa.q_programs("Give the time and the port the last host entry names."))
 eq("a question naming another program is not answered from an unrelated start-up line", [], fa.s_port(
-    "The lampd daemon accepts clients from anywhere; on which TCP port? ( EXAMPLE: 1234 )")[0])
+    "Give the TCP port number on which lampd takes connections from any address. ( EXAMPLE: 1234 )")[0])
 fa.listeners = lambda: [("8123", "lampd", "/usr/bin/lampd --any", "77"), ("7310", "nc", "nc -lk 7310", "78")]
 eq("... but that program's own live listener is", ["8123"], fa.s_port("On which port does lampd accept clients?")[0])
 fa.UNIT_DIRS, fa.USER_UNIT_DIRS = real_ud2, real_uud; shutil.rmtree(ud)
@@ -1274,7 +1282,7 @@ fake["/etc/login.conf"] = ("default:\\\n\t:path=/sbin /bin /usr/sbin /usr/bin /u
     "root:\\\n\t:path=/tmp/.cache/sbin /sbin /bin /usr/sbin /usr/bin:\\\n\t:tc=default:\n")
 fake["/etc/login.defs"] = ""
 eq("login class path folder", ("s_login_class_path", ["/tmp/.cache/sbin"]), solve(
-    "The superuser's login class searches an extra folder for commands before the usual ones. Which folder?"))
+    "Which directory does root's login class put ahead of the standard command path?"))
 fake["/etc/periodic.conf"] = 'weekly_local="/etc/weekly.local"\n'
 fake["/etc/periodic.conf.local"] = 'weekly_local="/etc/weekly.local /var/db/.k/w-sync"\n'
 eq("periodic weekly extra script", ("s_periodic_local", ["/var/db/.k/w-sync"]), solve(

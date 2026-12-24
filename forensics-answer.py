@@ -389,6 +389,23 @@ def example_shape(q):
     return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
 
 
+def example_shape_spaced(q):
+    """For an EXAMPLE of letter-and-digit groups split by spaces ("AB12 CDE", a vehicle plate or a postcode):
+    the same shape with the spaces kept, so the answer is not cut at its first space. None otherwise."""
+    m = re.search(r"EXAMPLE:\s*([^)]+?)\s*\)?\s*$", q, re.I)
+    if not m:
+        return None
+    ex = m.group(1).strip().rstrip(".,;")
+    parts = ex.split()
+    if len(parts) < 2 or len(parts) > 4 or not all(re.fullmatch(r"[A-Za-z0-9]{1,8}", w) for w in parts) \
+            or not re.search(r"[A-Za-z]", ex) or not re.search(r"\d", ex):
+        return None
+    rx = ""
+    for run in re.findall(r"[A-Z]+|[a-z]+|\d+|\s+", ex):
+        rx += r"\s+" if run.isspace() else r"\d{%d}" % len(run) if run.isdigit() else ("[A-Z]{%d}" if run.isupper() else "[a-z]{%d}") % len(run)
+    return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
+
+
 def example_shape_loose(q):
     """For an EXAMPLE whose letter and digit runs are joined by separators ("M-SCRATCH-F1", "LANE_3/B"): the same
     pattern with any run lengths ("W-ELIM-H1" fits). None for an example with no separator or no letters."""
@@ -2435,6 +2452,16 @@ def s_syslog_tag(q):
         ips = sorted({ip for t in msgs for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", t) if not ip.startswith(("127.", "0."))})
         if ips:
             return ips, f"tagged {tag}: {msgs[:3]}"
+    spaced = example_shape_spaced(q)
+    if spaced:
+        # "For which lorry ...? ( EXAMPLE: AB12 CDE )" -> the whole plate, spaces included
+        stop = {"the", "for", "which", "what", "was", "that", "this", "with", "from", "into", "than", "instead", "did", "its", "and", "logs", "under", "tag"}
+        qw = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", q) if w.lower() not in stop}
+        scored = [(len(qw & {w.lower() for w in re.findall(r"[A-Za-z]{3,}", t)}), t) for t in msgs if spaced.search(t)]
+        best = max((n for n, _ in scored), default=0)
+        hits = sorted({re.sub(r"\s+", " ", mm.group(0)) for n, t in scored if n == best for mm in spaced.finditer(t)})
+        if hits:
+            return hits, f"tagged {tag}: shaped like the EXAMPLE in {msgs[:2]}"
     vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
     if not vals and re.search(r"\b(which|what)\s+\w+\s*\??\s*(\(|$)", q.strip(), re.I):
         # "Which boat?" when the line names it without the noun ("single scull Kestrel signed out"): the one
