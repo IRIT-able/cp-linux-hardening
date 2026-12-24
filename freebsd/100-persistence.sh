@@ -550,13 +550,13 @@ section "Kernel modules (kldstat, loader.conf *_load, rc.conf kld_list)"
 mapfile -t LOADED < <(kldstat 2>/dev/null | awk 'NR > 1 {n = $5; sub(/\.ko$/, "", n); print n}')
 kl=$(rc_get kld_list 2>/dev/null)
 info "loaded: ${LOADED[*]:-?}"; info "kld_list: ${kl:-(empty)}"
-kld_remove() { # module
-  local m=$1 cur
-  if in_list "$m" "${LOADED[@]}"; then kldunload "$m" || echo "kldunload $m failed (in use, or another module depends on it); it stays loaded until a reboot"; fi
+kld_remove() { # module; fails when the module is still loaded afterwards (the boot settings are changed anyway)
+  local m=$1 cur unl=0
+  if in_list "$m" "${LOADED[@]}"; then kldunload "$m" || { echo "kldunload $m failed (in use, or another module depends on it); it stays loaded until a reboot"; unl=1; }; fi
   yes_value "$(loader_get "${m}_load" 2>/dev/null)" && { loader_set "${m}_load" NO || return 1; }
   cur=$(rc_get kld_list 2>/dev/null)
   if [[ " $cur " =~ [[:space:]/]$m(\.ko)?[[:space:]] ]]; then rc_set kld_list "$(kld_list_without "$cur" "$m")" || return 1; fi
-  return 0
+  return $unl
 }
 for m in "${KLD_REMOVE[@]}"; do
   why=()
@@ -564,6 +564,7 @@ for m in "${KLD_REMOVE[@]}"; do
   yes_value "$(loader_get "${m}_load" 2>/dev/null)" && why+=("${m}_load=YES in loader.conf")
   [[ " $kl " =~ [[:space:]/]$m(\.ko)?[[:space:]] ]] && why+=("in kld_list")
   (( ${#why[@]} )) || continue
+  if use=$(kld_tunnel_in_use "$m") && [[ -n $use ]]; then report "kernel module $m: ${why[*]} - kept: $use"; continue; fi
   if [[ ${KLD_FIX,,} == no ]]; then report "kernel module $m: ${why[*]} (KLD_FIX=no)"; continue; fi
   fix "kernel module $m: ${why[*]} - unload it and stop loading it at boot" kld_remove "$m"
 done

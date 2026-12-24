@@ -255,6 +255,25 @@ loader_get()   { layered_get "$1" /boot/defaults/loader.conf /boot/loader.conf /
 periodic_get() { layered_get "$1" "${PERIODIC_FILES[@]}"; }
 yes_value() { [[ ${1,,} == yes || ${1,,} == true || ${1,,} == on || $1 == 1 ]]; }
 
+# kld_tunnel_in_use MODULE: prints why a tunnel driver is in use by the machine's own setup (nothing when it is not):
+# if_wg when wireguard is a required service or a wg interface is set up (wireguard_enable/_interfaces, cloned_interfaces
+# or ifconfig_wg* in rc.conf, a config in /usr/local/etc/wireguard); if_gif / if_gre when rc.conf creates or sets up such
+# an interface. Such a driver is reported, not unloaded. WG_DIR and the rc files can be pointed elsewhere for tests.
+kld_tunnel_in_use() {
+  local m=$1 kind f rc=() r
+  case $m in if_wg) kind=wg ;; if_gif) kind=gif ;; if_gre) kind=gre ;; *) return 0 ;; esac
+  for f in "${RC_FILES[@]:1}" /etc/rc.conf.d/*; do [[ -f $f ]] && rc+=("$f"); done
+  if [[ $kind == wg ]]; then
+    for r in "${REQUIRED_SERVICES[@]}"; do [[ $r == wireguard* || $r == wg* ]] && { echo "wireguard is a required service"; return 0; }; done
+    yes_value "$(rc_get wireguard_enable 2>/dev/null)" && { echo "wireguard_enable=YES in rc.conf"; return 0; }
+    [[ -n $(rc_get wireguard_interfaces 2>/dev/null) ]] && { echo "wireguard_interfaces is set in rc.conf"; return 0; }
+    compgen -G "${WG_DIR:-/usr/local/etc/wireguard}/*.conf" >/dev/null && { echo "a WireGuard config is in ${WG_DIR:-/usr/local/etc/wireguard}"; return 0; }
+  fi
+  [[ " $(rc_get cloned_interfaces 2>/dev/null) " =~ [[:space:]]$kind[0-9]*[[:space:]] ]] && { echo "cloned_interfaces in rc.conf creates a $kind interface"; return 0; }
+  (( ${#rc[@]} )) && grep -Eqs "^[[:space:]]*(ifconfig_$kind[0-9]+|create_args_$kind[0-9]+)=" "${rc[@]}" && { echo "rc.conf sets up a $kind interface"; return 0; }
+  return 0
+}
+
 # sh_set file key value: replace every active assignment of key (or append one), quoted. Pure awk, no sed -i.
 sh_set_stream() { # file key value -> stdout
   awk -v k="$2" -v v="$3" '
