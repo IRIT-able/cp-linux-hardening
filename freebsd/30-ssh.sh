@@ -76,6 +76,7 @@ if on SSH_EXTRA; then
   want PermitUserEnvironment no "OpenSSH default"
   want PermitUserRC no "sshd_config(5): sshd runs each user's own ~/.ssh/rc at every login; one planted there runs on every SSH login"
   want ExposeAuthInfo no "OpenSSH default: no file in the session tells programs which key or method the user logged in with"
+  want PrintLastLog yes "OpenSSH default: every login shows the last one, so a user sees a login that was not theirs"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
   want HostbasedUsesNameFromPacketOnly no "the client's own claim of its host name is never trusted for host-based logins (OpenSSH default)"
