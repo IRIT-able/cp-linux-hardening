@@ -169,7 +169,12 @@ if [[ -f $rcf ]]; then
   fi
 fi
 
-pr_key_mode() { chown root:prosody "$1" 2>/dev/null || chown root:root "$1"; chmod 640 "$1"; }
+# A key shared through the ssl-cert group (Debian's snakeoil key and others) stays root:ssl-cert 640: PostgreSQL, Exim,
+# Dovecot and the rest read it through that group. Any other key becomes root:prosody 640.
+pr_key_mode() {
+  if [[ ${2:-} == ssl-cert ]]; then chown root:ssl-cert "$1"; else chown root:prosody "$1" 2>/dev/null || chown root:root "$1"; fi
+  chmod 640 "$1"
+}
 section "MiniDLNA settings (MINIDLNA_FIX)"
 # minidlna_stream in lib/common.sh has the rules: no wide_links, never root, only the README's media folders
 # (MINIDLNA_MEDIA_DIRS). The service is restarted; if it does not come back, the old file is put back.
@@ -614,7 +619,8 @@ if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
     [[ -f $k ]] || continue
     m=$(stat -c %a "$k"); g=$(stat -c %G "$k")
     if (( 8#$m & 8#137 )) || [[ $g != prosody && $g != root && $g != ssl-cert ]]; then
-      fix "prosody key $k: root:prosody 640 (was $m, group $g)" pr_key_mode "$k"
+      if [[ $g == ssl-cert ]]; then fix "prosody key $k: root:ssl-cert 640, the group other services read it through (was $m)" pr_key_mode "$k" ssl-cert
+      else fix "prosody key $k: root:prosody 640 (was $m, group $g)" pr_key_mode "$k"; fi
     fi
   done < <(pr_keys)
 fi
