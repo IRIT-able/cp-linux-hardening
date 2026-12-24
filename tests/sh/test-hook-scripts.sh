@@ -11,7 +11,7 @@ LOG=$T/log
 owned() { [[ $1 == "$T/pkg/"* ]]; }
 report() { echo "REPORT $*" >>"$LOG"; }; would() { echo "WOULD $*" >>"$LOG"; }
 fix() { local m=$1; shift; echo "FIX $m" >>"$LOG"; "$@"; }
-is_apply() { true; }; forensics_gate() { true; }; backup_file() { :; }
+is_apply() { true; }; forensics_gate() { true; }; backup_file() { :; }; put_back() { cat "$1" >"$2"; rm -f "$1"; }; remove_kept() { rm -f -- "$1"; }
 HOOK_FIX=yes
 mkdir -p "$T/pkg" "$T/opt"; printf '#!/bin/sh\n' >"$T/pkg/tool"; printf '#!/bin/sh\n' >"$T/opt/beacon"
 # a run-parts script that only starts an unknown program: the file goes

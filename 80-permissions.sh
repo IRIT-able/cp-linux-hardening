@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 80-permissions.sh - permissions and ownership. Catalog: "File permissions & ownership".
-# Auto-fixes only: the account database files, and world-writable regular files under /etc, /usr, /boot.
+# Auto-fixes: the account database files, world-writable files and folders of the system, shared temporary folders,
+# system files owned by a user account, private keys, home folders, SUID/SGID and file capabilities.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 cp_init "PERMISSIONS" "$@"
 
@@ -27,6 +28,25 @@ check_file /etc/sudoers  440 root root   "$STD"
 check_file /etc/crontab  644 root root   "$STD"
 [[ -f /etc/ssh/sshd_config ]] && check_file /etc/ssh/sshd_config 644 root root "$STD"
 for k in /etc/ssh/ssh_host_*_key; do [[ -f $k ]] && check_file "$k" 600 root root "$STD"; done
+check_file /etc/security/opasswd 600 root root "CIS: old password hashes"
+check_file /boot/grub/grub.cfg 600 root root "CIS: boot loader settings"
+for f in /var/log/auth.log /var/log/btmp /var/log/audit/audit.log; do   # who logged in, and failed log-ins (which can hold passwords)
+  [[ -f $f ]] || continue; m=$(stat -c %a "$f")
+  if (( 8#$m & 8#007 )); then fix "chmod o-rwx $f (was $m: every user can read or change the log-in records) [CIS]" chmod o-rwx "$f"
+  else ok "$f mode $m"; fi
+done
+
+# The shared temporary folders: without the sticky bit any user can delete or swap another user's files (CIS).
+# Option SYSDIR_PERM_FIX, also for the system folders below.
+section "Shared temporary folders"
+for d in /tmp /var/tmp /dev/shm; do
+  [[ -d $d && ! -L $d ]] || continue
+  m=$(stat -c %a "$d")
+  if [[ $m == 1777 ]]; then ok "$d mode 1777"
+  elif [[ ${SYSDIR_PERM_FIX,,} == no ]]; then report "$d is mode $m, not 1777 (SYSDIR_PERM_FIX=no)"
+  else fix "chmod 1777 $d (was $m: the sticky bit keeps users from deleting each other's files) [CIS]" chmod 1777 "$d"; fi
+  [[ $(stat -c %u "$d") == 0 ]] || fix "chown root:root $d (was $(stat -c %U:%G "$d"))" chown root:root "$d"
+done
 
 section "Readable copies of the password hashes"
 # A copy of /etc/shadow left where any user can read it (a backup, a cache file): every hash can be cracked offline.
@@ -46,6 +66,15 @@ done < <(timeout 300 find /etc /home /root /tmp /var/tmp /var/backups /var/cache
 
 section "World-writable files in system directories"
 ww_keep() { local k; for k in "${WW_DIR_KEEP[@]}"; do k=${k%/}; [[ -n $k && ( $1 == "$k" || $1 == "$k"/* ) ]] && return 0; done; return 1; }
+# Folders only root should add files to: a cron job, a unit, a program or a log written there by any user is run or
+# trusted by root.
+sysdir() {
+  case $1 in
+    /|/etc|/etc/*|/usr|/usr/*|/boot|/boot/*|/root|/root/*|/home|/opt|/srv|/var|/var/log|/var/log/*|/var/backups|/var/backups/*|\
+    /var/cache|/var/cache/apt|/var/cache/apt/*|/var/lib|/var/lib/dpkg|/var/lib/dpkg/*|/var/lib/apt|/var/lib/apt/*|\
+    /var/lib/systemd|/var/lib/systemd/*|/var/spool|/var/spool/cron|/var/spool/cron/*) return 0 ;;
+  esac; return 1
+}
 n=0
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
@@ -65,6 +94,11 @@ done < <(find /var/lib /var/spool -xdev \( -path /var/lib/php/sessions -o -path 
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   [[ $f == /var/lib/* || $f == /var/spool/* ]] && [[ $(stat -c %U "$f") == root ]] && continue
+  # Logs, root's files and the start-up files of a home (.bashrc, .profile, .ssh/...): whoever can write them can hide
+  # traces or run commands as that account. Data files elsewhere stay a report: a program may need them.
+  if [[ ${SYSDIR_PERM_FIX,,} != no && ( $f == /var/log/* || $f == /var/backups/* || $f == /var/spool/cron/* || $f == /root/* || $f =~ ^/home/[^/]+/\.[^/]+$ || $f =~ ^/home/[^/]+/\.ssh/ ) ]]; then
+    fix "chmod o-w $f (was $(stat -c %a "$f"), world-writable)" chmod o-w "$f"; continue
+  fi
   report "world-writable: $f ($(stat -c '%a %U' "$f")) - fix by hand if it is not meant to be: chmod o-w"
 done < <(find /opt /srv /var /home /root -xdev \( -path /var/tmp -o -path /var/crash -o -path /var/lib/php/sessions -o -path '*/.cache' \) -prune -o -type f -perm -0002 -print0 2>/dev/null)
 while IFS= read -r -d '' d; do
@@ -75,8 +109,58 @@ while IFS= read -r -d '' d; do
   # the README keeps writable for everyone (a public drop box); a folder under one of those is left too.
   if [[ $d == /srv/* || $d == /opt/* || $d == /var/www/* || $d == /var/www || $d == /home/* ]] && [[ ${WW_DIR_FIX,,} != no ]] && ! ww_keep "$d"; then
     fix "chmod o-w $d (was $(stat -c %a "$d"), world-writable data folder without the sticky bit; WW_DIR_FIX, WW_DIR_KEEP)" chmod o-w "$d"
+  elif [[ ${SYSDIR_PERM_FIX,,} != no ]] && sysdir "$d" && ! ww_keep "$d"; then
+    if [[ $d == /etc || $d == /etc/* || $d == /root* ]]; then fix "chmod go-w $d (was $(stat -c %a "$d"), world-writable system folder)" chmod go-w "$d"
+    else fix "chmod o-w $d (was $(stat -c %a "$d"), world-writable system folder)" chmod o-w "$d"; fi
   else report "world-writable directory without the sticky bit: $d ($(stat -c %a "$d"))"; fi
 done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
+
+# A system file that belongs to a person's account can be changed by that person at any time, whatever its mode says.
+# Packaged files and the folders root runs things from go back to root; anything else is reported.
+section "System files owned by a user account"
+nown=0
+own_root() { local g; g=$(stat -c %g "$1"); if (( g >= UID_MIN && g < 60000 )); then chown -h root:root "$1"; else chown -h root "$1"; fi; }
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  nown=$((nown+1)); o=$(stat -c '%U %a' "$f")
+  case $f in
+    /etc/cron*|/etc/systemd*|/etc/init.d*|/etc/sudoers*|/etc/pam.d*|/etc/profile*|/etc/apt*|/etc/ssh*|/etc/security*|/etc/ld.so*|/etc/sysctl*|/etc/udev*|/etc/rc.local|/usr/lib/systemd/*|/etc|/usr|/usr/bin|/usr/sbin|/usr/local/bin|/usr/local/sbin|/boot) hit=1 ;;
+    *) is_pkg_file "$f" && hit=1 || hit=0 ;;
+  esac
+  if (( hit )) && [[ ${SYSDIR_PERM_FIX,,} != no ]]; then fix "chown root $f (was owned by ${o% *}, who could change it)" own_root "$f"
+  else report "$f is owned by ${o% *} (mode ${o#* }) - chown root it unless a program of the README needs that"; fi
+done < <(find /etc /usr /boot -xdev \( -type f -o -type d \) -uid +$((UID_MIN-1)) -uid -60000 -print0 2>/dev/null)
+(( nown )) || ok "no file under /etc, /usr or /boot belongs to a user account"
+
+# Private keys of certificates: whoever reads one can pose as this server. Servers read them as root before they drop
+# their rights, so no other account needs access; group access (Debian's ssl-cert) is kept. Option KEY_PERM_FIX.
+section "Private keys"
+nkey=0
+key_mode() { # file-or-folder, bits (octal) nobody but owner/group may have
+  local m; m=$(stat -c %a "$1"); (( 8#$m & 8#$2 )) || return 0
+  nkey=$((nkey+1))
+  if [[ -f $1 && $1 != */.ssh/* ]] && (( 8#$m & 8#004 )) && kc=$(key_other_config "$1" /etc) && [[ -n $kc ]]; then
+    report "private key $1 is mode $m (every user can read it), but $kc uses it and that service may run as its own account: chgrp the key to that account's group, then chmod 640"; return 0
+  fi
+  if [[ ${KEY_PERM_FIX,,} == no ]]; then report "$1 is mode $m - a private key only root (and group ssl-cert) should read"
+  else fix "chmod $3 $1 (was $m: $([[ -d $1 ]] && echo 'folder of private keys' || echo 'private key'))" chmod "$3" "$1"; fi
+}
+# The folder closes too (710, as Debian ships it), unless a service reads an open key in it as its own account.
+kc=""; while IFS= read -r -d '' f; do kc=$(key_other_config "$f" /etc); [[ -n $kc ]] && break; done < <(find /etc/ssl/private -xdev -type f -perm -0004 -print0 2>/dev/null)
+if [[ -d /etc/ssl/private && -z $kc ]]; then key_mode /etc/ssl/private 067 g-rw,o-rwx; fi
+while IFS= read -r -d '' f; do is_protected_path "$f" || key_mode "$f" 037 g-wx,o-rwx; done < <(find /etc/ssl/private -xdev -type f -print0 2>/dev/null)
+while IFS= read -r f; do
+  [[ $f == /etc/ssl/private/* ]] && continue
+  is_protected_path "$f" && continue
+  if [[ $(stat -c %u "$f") == 0 ]]; then key_mode "$f" 037 g-wx,o-rwx
+  elif (( 8#$(stat -c %a "$f") & 8#007 )); then nkey=$((nkey+1)); report "$f holds a private key other users can use ($(stat -c '%a %U:%G' "$f"))"; fi
+done < <(grep -rlsI --include='*.key' --include='*.pem' -- '-----BEGIN .*PRIVATE KEY-----' /etc/ssl /etc/apache2 /etc/nginx /etc/lighttpd /etc/letsencrypt /etc/postfix /etc/dovecot /etc/exim4 /etc/ldap 2>/dev/null | sort -u)
+for h in /root /home/*; do   # a user's own SSH keys: sshd ignores a .ssh others can write, ssh refuses a key others can read
+  [[ -d $h/.ssh && ! -L $h/.ssh ]] || continue
+  key_mode "$h/.ssh" 022 go-w
+  for f in "$h"/.ssh/*; do [[ -f $f && ! -L $f ]] && head -c 200 "$f" 2>/dev/null | grep -q 'BEGIN .*PRIVATE KEY' && key_mode "$f" 077 go-rwx; done
+done
+(( nkey )) || ok "no private key is open to other users"
 
 section "SUID / SGID programs outside the usual set"
 # Usual set for Ubuntu 22.04/24.04 and Mint 21 desktops. NOT verified against a clean image: expect a few false alarms.
@@ -136,6 +220,12 @@ done < <(find /etc /home /opt /srv /var /usr/local -xdev \( -nouser -o -nogroup 
 # A home directory others can read, enter or write: CIS and the practice images want 750 or stricter. Only the
 # group-write and "other" bits are removed, so a stricter mode (700) stays. Option HOME_PERM_FIX.
 section "Home directories"
+if [[ -d /root && ! -L /root ]]; then
+  m=$(stat -c %a /root)
+  if (( (8#$m & 8#077) == 0 )); then ok "/root mode $m"
+  elif [[ ${HOME_PERM_FIX,,} == no ]]; then report "/root is mode $m (only root should get in)"
+  else fix "chmod go-rwx /root (was $m)" chmod go-rwx /root; fi
+fi
 for h in /home/*; do
   [[ -d $h && ! -L $h ]] || continue
   u=$(basename "$h"); own=$(stat -c %U "$h"); m=$(stat -c %a "$h")

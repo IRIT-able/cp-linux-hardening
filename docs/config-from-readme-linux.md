@@ -103,7 +103,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SCREEN_LOCK_FIX`, `FIREFOX_POLICY`, `NGINX_HARDEN` | `"yes"` | README says the desktop lock settings, Firefox policy or nginx config must stay as they are |
 | `FIREFOX_HTTPS_ONLY` | `"yes"` | Firefox policy HttpsOnlyMode "enabled"; README's own web pages are plain HTTP: `"no"` |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
-| `ADMIN_ONLY_GROUPS` | `(adm lpadmin)` | README gives a non-admin one of these groups |
+| `ADMIN_ONLY_GROUPS` | `(adm lpadmin root shadow disk kmem)` | README gives a non-admin one of these groups |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE` | `"yes"` | - |
 | `APACHE_HARDEN` | `"yes"` | - |
 | `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
@@ -119,6 +119,21 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `DESKTOP_RECENT_MAX_AGE` | `""` | README says recently used files are forgotten after N days, e.g. `"30"` |
 | `MEDIA_AUTOMOUNT` | `""` | README says USB drives must not be mounted by themselves (`"no"`) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
+| `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / another account must read a private key |
+| `IMMUTABLE_FIX` / `IMMUTABLE_KEEP` | `"yes"` / `()` | README says a file must stay unchangeable (chattr +i): list it |
+| `SUDO_GROUPS_KEEP` | `()` | README gives a group of non-admins full sudo |
+| `LOGIN_FIX`, `UMASK_FIX` | `"yes"` | README sets another umask, or accounts must not expire when idle |
+| `SHELL_TMOUT` | `900` | README names an idle time for shells (seconds), or `0` to leave it |
+| `APT_SAFE_FIX`, `APT_HOLD_FIX` / `APT_HOLDS_KEEP` | `"yes"` / `()` | README pins or holds a package version: list the package in `APT_HOLDS_KEEP` |
+| `AUTO_UPDATES_INSTALL`, `AUDITD_INSTALL` | `"yes"` | README forbids installing packages |
+| `UFW_HARDEN` | `"yes"` | README keeps its own rules in ufw's before/after files |
+| `LOG_FIX` | `"yes"` | README turns a logging service off |
+| `CTRL_ALT_DEL_OFF` | `"yes"` | README wants Ctrl-Alt-Del to restart the machine |
+| `GRUB_FIX` | `"yes"` | README asks for a kernel option such as `mitigations=off` |
+| `MODULES_OFF` | nine unused modules | README needs one of them (SCTP, HFS disks): take it out |
+| `RTRUST_FIX` | `"yes"` | README uses `.rhosts` or `hosts.equiv` |
+| `WEB_USER_FIX`, `NFS_FIX` | `"yes"` | README says the web server runs as root / an NFS client needs `no_root_squash` |
+| `WEBSHELL_FIX` | `"yes"` | README keeps a deliberately unsafe practice site |
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |
 | `VSFTPD_ANON_UPLOAD` | `"no"` | README keeps an anonymous upload drop box: `"yes"` |
@@ -138,6 +153,11 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ADMIN_GROUP_FIX` | `"yes"` | - |
 | `ADMIN_ONLY_GROUPS` | `(operator)` | README gives a non-admin the operator group |
 | `DOAS_FIX`, `SUDOERS_FIX` | `"yes"` | README authorizes a no-password rule |
+| `LOG_FIX` | `"yes"` | README says no time service runs |
+| `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / everyone read a private key |
+| `RTRUST_FIX` | `"yes"` | README uses `.rhosts` or `hosts.equiv` |
+| `APT_SAFE_FIX` | `"yes"` | README says pkg takes unsigned packages |
+| `WEBSHELL_FIX` | `"yes"` | README keeps a deliberately unsafe practice site |
 | `ROOT_EMPTY_LOCK` | `"yes"` | - |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` | `12` / `90` | README states a number (`PASS_MIN_DAYS`, `PASS_REMEMBER`, `ENABLE_LOCKOUT` have no FreeBSD equivalent) |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |

@@ -8,7 +8,8 @@ CP_BSD_PERSIST_LOADED=1
 
 _W='(^|[^[:alnum:]_.-])'   # word start
 # Lines that start a listener or a reverse shell: removed by the fixes (only from non-comment text).
-BACKDOOR_RE="${_W}(nc|ncat|netcat|nc\.openbsd|nc\.traditional)[[:space:]][^#|;&]*-[a-zA-Z]*[lec]|${_W}socat[[:space:]][^#]*(LISTEN|EXEC:|SYSTEM:)|/dev/(tcp|udp)/|${_W}(ba|z|k|c|tc)?sh[[:space:]]+-i[[:space:]]*[>&<]|${_W}(python[0-9.]*|perl|ruby|php[0-9.]*)[[:space:]][^#]*(socket|pty\.spawn|fsockopen|TCPSocket)|mkfifo[^#]*(nc|sh)[[:space:]]"
+# LISTEN_RE is the rule shared with Linux (lib/common.sh); here also inline Python, Perl, Ruby or PHP that opens a socket.
+BACKDOOR_RE="$LISTEN_RE|${_W}(python[0-9.]*|perl|ruby|php[0-9.]*)[[:space:]]+-[a-zA-Z]*[cer][[:space:]][^#]*(socket|pty\.spawn|fsockopen|TCPSocket)|mkfifo[^#]*$_NCL"
 # Suspicious but not certain: reported only.
 SUS_RE="${_W}(nc|ncat|netcat|socat)([[:space:]]|$)|${_W}(curl|wget|fetch)[[:space:]][^|#]*\|[[:space:]]*(ba)?sh|base64[[:space:]]+(-d|--decode)|${_W}b64decode|chmod[[:space:]]+[0-7]*[4-7][0-7]{3}[[:space:]]|chmod[[:space:]]+u?\+s|LD_PRELOAD|msfvenom|meterpreter|backdoor|keylog|${_W}(python[0-9.]*|perl)[[:space:]]+-[ce][[:space:]]"
 # Programs whose listening socket means a shell or interpreter is waiting for connections.
@@ -19,7 +20,7 @@ backdoor_lines() { # file -> "lineno:text" of active lines matching BACKDOOR_RE
 }
 strip_backdoor_stream() { # file -> stdout without the active backdoor lines
   grep -vE "^[^#]*(${BACKDOOR_RE})" "$1"
-  return 0
+  (( $? < 2 ))                 # 1: no line is left, which is fine; 2: grep failed
 }
 has_active_lines() { # file: 0 if any line is not blank, a comment or a shebang
   grep -Eqv '^[[:space:]]*(#|$)' "$1" 2>/dev/null
@@ -124,5 +125,55 @@ rc_comment_exec() { # file: comment out active lines that rc_unowned_exec matche
   unflag "$f"; backup_file "$f"
   while IFS= read -r l || [[ -n $l ]]; do
     if [[ ! $l =~ ^[[:space:]]*# && -n ${l//[[:space:]]/} ]] && rc_unowned_exec "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
-  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
+}
+
+# bad_script PATH: script_kind (lib/common.sh) of a text file from no package. bad_progs LINE [KIND]: the programs a line
+# names that are of that kind ("backdoor" when not given).
+bad_script() {
+  [[ -f $1 ]] && (( $(wc -c <"$1") < 262144 )) && ! is_pkg_file "$1" && ! is_protected_path "$1" && LC_ALL=C grep -Iq . "$1" && script_kind "$1"
+}
+bad_progs() { local p; while read -r p; do [[ -n $p && $(bad_script "$p") == "${2:-backdoor}" ]] && echo "$p"; done < <(progs_in "$1"); }
+naming_off_stream() { # file program... : active lines that name one of the programs become comments
+  local f=$1; shift
+  # through the environment: FreeBSD's awk refuses a newline in a -v value
+  CP_LINES=$(printf '%s\n' "$@") awk '
+    BEGIN { n = split(ENVIRON["CP_LINES"], p, "\n") }
+    /^[ \t]*#/ { print; next }
+    { for (i = 1; i <= n; i++) if (p[i] != "" && index($0, p[i])) { print "# disabled by cp scripts: " $0; next } print }' "$f"
+}
+# An alias that puts something else in the place of sudo, su, doas or passwd ("alias sudo=doas" and "sudo=sudo -E" stay).
+alias_hijack_stream() {
+  awk '
+    /^[ \t]*alias[ \t]+(sudo|su|doas|passwd)([ \t]*=|[ \t])/ {
+      l = $0; sub(/^[ \t]*alias[ \t]+/, "", l); name = l; sub(/[ \t=].*/, "", name)
+      v = substr(l, length(name) + 1); sub(/^[ \t=]*["\047]?[ \t]*/, "", v); gsub(/^\\/, "", v)
+      w = v; sub(/[ \t"\047;|&].*/, "", w); sub(/^\/(usr\/(local\/)?)?s?bin\//, "", w)
+      if ((w != name && w != "doas" && w != "sudo") || v ~ /[;|&><`]|\$\(/) { print "# disabled by cp scripts: " $0; next }
+    }
+    { print }' "$1"
+}
+
+# ---------- text consoles: getty classes with al= log a user in without a password ----------
+getty_al() { # gettytab -> "class user" for every class name whose entry (or the one its tc= names) has al=
+  awk '
+    /^[ \t]*#/ || /^[ \t]*$/ { next }
+    { l = $0; sub(/^[ \t]+/, "", l); more = sub(/\\$/, "", l); buf = buf l; if (more) next
+      n = split(buf, f, ":"); m = split(f[1], nm, "|"); al = ""; tc = ""
+      for (i = 2; i <= n; i++) { if (f[i] ~ /^al=/) al = substr(f[i], 4); if (f[i] ~ /^tc=/) tc = substr(f[i], 4) }
+      for (j = 1; j <= m; j++) { A[nm[j]] = al; T[nm[j]] = tc; O[++c] = nm[j] }
+      buf = "" }
+    END { for (i = 1; i <= c; i++) { k = O[i]; for (d = 0; d < 8 && A[k] == "" && T[k] != ""; d++) k = T[k]; if (A[k] != "") print O[i], A[k] } }' "$1"
+}
+ttys_al() { # ttys gettytab -> "tty user" for every active getty line whose class logs a user in
+  awk '
+    NR == FNR { u[$1] = $2; next }
+    /^[ \t]*#/ { next }
+    match($0, /getty[ \t]+[^" \t]+/) && $0 ~ /[ \t](on|onifconsole|onifexists)([ \t]|$)/ { c = substr($0, RSTART, RLENGTH); sub(/^getty[ \t]+/, "", c); if (c in u) print $1, u[c] }' <(getty_al "$2") "$1"
+}
+ttys_al_stream() { # ttys tty... : those lines get the plain class (Pc on a screen console, 3wire on a serial line)
+  local f=$1; shift
+  awk -v list=" $* " '
+    !/^[ \t]*#/ && index(list, " " $1 " ") && match($0, /getty[ \t]+[^" \t]+/) { $0 = substr($0, 1, RSTART - 1) "getty " ($1 ~ /^ttyv/ ? "Pc" : "3wire") substr($0, RSTART + RLENGTH) }
+    { print }' "$f"
 }

@@ -45,7 +45,7 @@ if [[ $FW == pf ]]; then
     printf '%s\n' "$NEW" >"$t"
     kldstat -q -m pf || kldload -n pf    # pfctl -n still opens /dev/pf, which exists only with pf.ko loaded
     if ! pfctl -nf "$t"; then echo "pfctl -nf rejects the new ruleset; $PFC left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$PFC"; cat "$t" >"$PFC"; chmod 600 "$PFC"; rm -f "$t"
+    backup_file "$PFC"; put_back "$t" "$PFC"; chmod 600 "$PFC"; rm -f "$t"
   }
   need=0; why=()
   if [[ ! -f $PFC ]]; then need=1; why+=("no ruleset")

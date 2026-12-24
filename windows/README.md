@@ -107,6 +107,13 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
 | `PrintProcessors` | A print processor whose driver is not winprint.dll (the key is removed). The main review removes it too |
 | `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
+| `TermServiceDll` | The Remote Desktop service loads another DLL than termsrv.dll, as RDP Wrapper does (set back) |
+| `BootExecute` | A program started before Windows loads: BootExecute, SetupExecute, Execute, S0InitialCommand (set back) |
+| `Shims` | Application compatibility databases installed by hand (removed, .sdb file quarantined) |
+| `OpenCommand` | A replaced open command for programs, scripts or consoles, for the machine or one user (set back or removed) |
+| `StartupFolder` | A Startup folder that points somewhere else (set back) |
+| `OfficeTest` | The "Office test" key with a DLL for every Office program (removed) |
+| `AmsiOff` | AmsiEnable = 0 for a user (removed); a foreign AMSI provider is only shown |
 
 ## Run order
 
@@ -155,6 +162,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Forensics answers worked out from the report | `ForensicsAnswers = @{ 1 = '...'; 3 = @('a', 'b') }` |
 | Findings from the report's "Extra findings" lines | `Fix = @('Winlogon', ...)` (names are in the table above), `RemoveRootCerts`, `LegalNoticeText` |
 | A step the README forbids | `SkipSteps = @('Network adapters')` (wildcards on the step names the run prints) |
+| A CIS baseline value the README does not want | `BaselineSkip = @('registry name')`, all of them `Baseline = $false`; Defender's attack surface rules `DefenderExtras = $false` |
 | "Do not install feature updates" | leave `InstallWindowsUpdates = $false`, or `$true` for security updates only |
 
 More of the mapping, and what to leave out of `ForensicsAnswers`, is in `CONFIG-FROM-README.md`.
@@ -275,3 +283,10 @@ A real question file starts with an instructions block that shows an example que
 | `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
 | `PrintProcessors` | A print processor whose driver is not winprint.dll (the key is removed). The main review removes it too |
 | `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
+| `TermServiceDll` | The Remote Desktop service loads another DLL than termsrv.dll, as RDP Wrapper does (set back) |
+| `BootExecute` | A program started before Windows loads: BootExecute, SetupExecute, Execute, S0InitialCommand (set back) |
+| `Shims` | Application compatibility databases installed by hand (removed, .sdb file quarantined) |
+| `OpenCommand` | A replaced open command for programs, scripts or consoles, for the machine or one user (set back or removed) |
+| `StartupFolder` | A Startup folder that points somewhere else (set back) |
+| `OfficeTest` | The "Office test" key with a DLL for every Office program (removed) |
+| `AmsiOff` | AmsiEnable = 0 for a user (removed); a foreign AMSI provider is only shown |

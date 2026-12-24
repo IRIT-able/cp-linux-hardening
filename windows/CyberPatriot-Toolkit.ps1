@@ -210,6 +210,9 @@ function Set-SecPolicy([hashtable]$Settings, $Section = 'System Access') {
             if (& $safe[1] $matches[3]) { $lines[$j] = "$($matches[1])=$($matches[2]),$($safe[0])" }
         }
     }
+    # Lockout also for the built-in Administrator: Windows Server 2022 / 11 and patched older ones know this key. Not while
+    # that account runs the script (it could lock its own user out). Config AdministratorLockout = $false leaves it.
+    if ($Cfg.AdministratorLockout -ne $false -and "$($me.Identity.User.Value)" -notmatch '-500$' -and $Section -eq 'System Access' -and $Settings.ContainsKey('LockoutBadCount') -and ($lines -match '^AllowAdministratorLockout\s*=')) { $Settings = $Settings + @{ AllowAdministratorLockout = 1 } }
     $at = $lines.IndexOf("[$Section]")
     if ($at -lt 0) { $lines.Add("[$Section]"); $at = $lines.Count - 1 }
     foreach ($k in $Settings.Keys) {
@@ -612,18 +615,178 @@ function Set-SecurityOptions {
     if (Ask 'Disable SMB compression (ONLY if the README mentions it)?') {
         Set-Reg $srv DisableCompression 1 'SMB compression disabled'
     }
+    Head 'CIS baseline: remaining values'
+    Set-BaselineOptions
     # Local Group Policy files (computer and user) re-apply what they hold at every refresh and would undo the settings above.
     foreach ($pol in @((Get-PolFiles).Values)) { [void](Remove-BadPolEntries 'Security' $pol) }
     Info 'Some options apply after reboot / re-login.'
     if ($IsDC -and (Get-Command Set-DcSecurity -ErrorAction SilentlyContinue)) { Head 'Domain controller security options'; Set-DcSecurity }
 }
 
+# Settings from the CIS benchmarks for Windows 11 and Windows Server 2022 that the table in Set-SecurityOptions does not
+# hold. Path, name, value, label, type. Left out on purpose: values that cut off something a README may need (IPv6 off,
+# camera off, Store off), hold updates back, need a TPM or a virtual-machine host, or stop winget.
+# WinRM, printing and domain controllers get fewer: see the conditions. Config BaselineSkip = @('Name', ...) leaves single
+# values out, Baseline = $false all of them.
+function Get-BaselineOptions([bool]$Dc, [bool]$WinRmNeeded, [bool]$PrintNeeded, [bool]$Client) {
+    $pw = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows'; $pn = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT'
+    $sys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; $exp = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+    $ccs = 'HKLM:\SYSTEM\CurrentControlSet'
+    # --- sign-in screen
+    , @("$pw\Personalization", 'NoLockScreenCamera', 1, 'Lock screen: no camera')
+    , @("$pw\Personalization", 'NoLockScreenSlideshow', 1, 'Lock screen: no slide show')
+    , @("$pw\System", 'DontDisplayNetworkSelectionUI', 1, 'Sign-in screen: network choice hidden')
+    , @("$pw\System", 'DontEnumerateConnectedUsers', 1, 'Sign-in screen: connected users not listed')
+    , @("$pw\System", 'EnumerateLocalUsers', 0, 'Sign-in screen: local users not listed on domain computers')
+    , @("$pw\System", 'BlockUserFromShowingAccountDetailsOnSignin', 1, 'Sign-in screen: no account details')
+    , @("$pw\System", 'DisableLockScreenAppNotifications', 1, 'Lock screen: no app notifications')
+    , @("$pw\System", 'BlockDomainPicturePassword', 1, 'Picture passwords off')
+    , @("$pw\System", 'AllowDomainPINLogon', 0, 'Convenience PIN sign-in off')
+    , @("$pw\CredUI", 'DisablePasswordReveal', 1, 'Password boxes have no reveal button')
+    , @($sys, 'DisableAutomaticRestartSignOn', 1, 'No automatic sign-in after a restart by Windows')
+    , @($sys, 'EnableMPR', 0, 'Passwords are not handed to network providers (MPR notifications off)')
+    , @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon', 'ScreenSaverGracePeriod', '5', 'Screen saver asks for the password after at most 5 seconds', 'String')
+    # --- credentials and remote calls
+    , @("$sys\CredSSP\Parameters", 'AllowEncryptionOracle', 0, 'CredSSP: only patched clients and servers (Encryption Oracle Remediation)')
+    , @("$pw\CredentialsDelegation", 'AllowProtectedCreds', 1, 'Remote host can take non-exportable credentials (Restricted Admin / Remote Credential Guard)')
+    , @("$pw\System", 'AllowCustomSSPsAPs', 0, 'LSASS loads no custom security packages')
+    , @("$ccs\Control\Lsa", 'CrashOnAuditFail', 0, 'Audit: do not shut down when the log is full')
+    , @("$ccs\Control\SAM", 'RelaxMinimumPasswordLengthLimits', 1, 'Minimum password lengths above 14 allowed')
+    , @("$ccs\Control\Lsa\MSV1_0", 'AuditReceivingNTLMTraffic', 2, 'NTLM: incoming sign-ins are audited')
+    , @("$ccs\Control\Lsa\MSV1_0", 'RestrictSendingNTLMTraffic', 1, 'NTLM: outgoing sign-ins are audited')
+    if ($Dc) { , @("$ccs\Services\Netlogon\Parameters", 'AuditNTLMInDomain', 7, 'NTLM: domain sign-ins are audited') }
+    else {   # a domain controller must answer unauthenticated RPC callers
+        , @("$pn\Rpc", 'RestrictRemoteClients', 1, 'RPC: unauthenticated remote callers refused')
+        , @("$pn\Rpc", 'EnableAuthEpResolution', 1, 'RPC: clients authenticate to the endpoint mapper')
+    }
+    , @("$pw\NetworkProvider\HardenedPaths", '\\*\NETLOGON', 'RequireMutualAuthentication=1, RequireIntegrity=1', 'Hardened path: NETLOGON shares', 'String')
+    , @("$pw\NetworkProvider\HardenedPaths", '\\*\SYSVOL', 'RequireMutualAuthentication=1, RequireIntegrity=1', 'Hardened path: SYSVOL shares', 'String')
+    # --- installing, AutoPlay, start of drivers
+    , @("$pw\Installer", 'EnableUserControl', 0, 'Windows Installer: users cannot change install options')
+    , @("$pw\Installer", 'SafeForScripting', 0, 'Windows Installer: scripts from the web always ask')
+    , @("$pw\Explorer", 'NoAutoplayfornonVolume', 1, 'AutoPlay off for phones and cameras')
+    , @("$exp", 'PreXPSP2ShellProtocolBehavior', 0, 'Shell protocol runs in protected mode')
+    , @("$ccs\Policies\EarlyLaunch", 'DriverLoadPolicy', 3, 'Early launch: known bad boot drivers are not loaded')
+    # --- network
+    , @("$ccs\Services\Tcpip\Parameters", 'PerformRouterDiscovery', 0, 'IRDP router discovery off')
+    , @("$ccs\Services\Tcpip\Parameters", 'KeepAliveTime', 300000, 'TCP keep-alive after 5 minutes')
+    , @("$ccs\Services\Tcpip\Parameters", 'TcpMaxDataRetransmissions', 3, 'IPv4: unanswered data sent again at most 3 times')
+    , @("$ccs\Services\Tcpip6\Parameters", 'TcpMaxDataRetransmissions', 3, 'IPv6: unanswered data sent again at most 3 times')
+    , @("$pn\DNSClient", 'EnableNetbios', 2, 'NetBIOS name resolution off on public networks')
+    , @("$pw\LLTD", 'EnableLLTDIO', 0, 'Link-layer topology mapper off')
+    , @("$pw\LLTD", 'EnableRspndr', 0, 'Link-layer topology responder off')
+    , @("$pw\Network Connections", 'NC_AllowNetBridge_NLA', 0, 'No network bridge')
+    , @("$pw\Network Connections", 'NC_ShowSharedAccessUI', 0, 'No Internet Connection Sharing')
+    , @("$pw\Network Connections", 'NC_StdDomainUserSetLocation', 1, 'Changing the network location needs an administrator')
+    , @("$pw\WcmSvc\GroupPolicy", 'fMinimizeConnections', 3, 'No second connection beside the wired one')
+    , @("$pw\WCN\Registrars", 'EnableRegistrars', 0, 'Windows Connect Now off')
+    , @("$pw\WCN\UI", 'DisableWcnUi', 1, 'Windows Connect Now wizards off')
+    if (-not $WinRmNeeded) {
+        , @("$pw\WinRM\Service", 'AllowAutoConfig', 0, 'WinRM: no remote management (README does not need it)')
+        , @("$pw\WinRM\Service\WinRS", 'AllowRemoteShellAccess', 0, 'WinRM: no remote shell')
+    }
+    # --- printing (PrintNightmare)
+    , @("$pn\Printers", 'RedirectionGuardPolicy', 1, 'Print spooler: redirection guard on')
+    , @("$pn\Printers", 'CopyFilesPolicy', 1, 'Print spooler: queues copy only color profiles')
+    if (-not $PrintNeeded) {
+        , @("$pn\Printers", 'RegisterSpoolerRemoteRpcEndPoint', 2, 'Print spooler takes no remote connections')
+        , @("$pn\Printers", 'DisableWebPnPDownload', 1, 'No printer drivers over HTTP')
+        , @("$pn\Printers", 'DisableHTTPPrinting', 1, 'No printing over HTTP')
+    }
+    # --- what leaves the computer
+    , @("$pw\DataCollection", 'AllowTelemetry', 1, 'Diagnostic data: required only')
+    , @("$pw\DataCollection", 'DisableOneSettingsDownloads', 1, 'No OneSettings downloads')
+    , @("$pw\DataCollection", 'DoNotShowFeedbackNotifications', 1, 'No feedback questions')
+    , @("$pw\DataCollection", 'LimitDiagnosticLogCollection', 1, 'Diagnostic logs limited')
+    , @("$pw\DataCollection", 'LimitDumpCollection', 1, 'Dump collection limited')
+    , @("$pw\PreviewBuilds", 'AllowBuildPreview', 0, 'No preview builds')
+    , @("$pw\AdvertisingInfo", 'DisabledByGroupPolicy', 1, 'Advertising ID off')
+    , @("$pw\CloudContent", 'DisableConsumerAccountStateContent', 1, 'No consumer account content')
+    , @("$pw\CloudContent", 'DisableCloudOptimizedContent', 1, 'No cloud optimized content')
+    , @("$pw\CloudContent", 'DisableWindowsConsumerFeatures', 1, 'Windows installs no suggested apps')
+    , @("$pw\System", 'UploadUserActivities', 0, 'Activity history is not uploaded')
+    , @("$pw\System", 'AllowCrossDeviceClipboard', 0, 'Clipboard is not synced')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\SQMClient\Windows', 'CEIPEnable', 0, 'Customer Experience Improvement Program off')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\InputPersonalization', 'AllowInputPersonalization', 0, 'Online speech recognition off')
+    , @("$exp", 'AllowOnlineTips', 0, 'No online tips')
+    , @("$exp", 'NoWebServices', 1, 'No web publishing wizards')
+    , @("$exp", 'NoOnlinePrintsWizard', 1, 'No order-prints wizard')
+    , @("$exp", 'NoPublishingWizard', 1, 'No publish-to-web wizard')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\Internet Explorer\Feeds', 'DisableEnclosureDownload', 1, 'RSS feeds download no attachments')
+    , @("$pw\Windows Search", 'AllowIndexingEncryptedStoresOrItems', 0, 'Search does not index encrypted files')
+    , @("$pw\Windows Search", 'AllowCloudSearch', 0, 'Search: no cloud content')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace', 'AllowWindowsInkWorkspace', 1, 'Ink Workspace not above the lock screen')
+    , @("$ccs\Services\Eventlog\Security", 'WarningLevel', 90, 'Warning when the Security log is 90% full')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet', 'LocalSettingOverrideSpynetReporting', 0, 'Defender: cloud reporting set by policy')
+    , @('HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\MpEngine', 'EnableFileHashComputation', 1, 'Defender computes file hashes')
+    if ($Client) {
+        , @("$pw\System", 'NoLocalPasswordResetQuestions', 1, 'No security questions for local accounts')
+        , @("$ccs\Services\RasMan\Parameters", 'DisableSavePassword', 1, 'VPN and dial-up passwords are not saved')
+        , @("$pw\Windows Search", 'AllowCortanaAboveLock', 0, 'No Cortana above the lock screen')
+        , @("$pw\Windows Search", 'AllowSearchToUseLocation', 0, 'Search does not use the location')
+        , @("$pw\AppPrivacy", 'LetAppsActivateWithVoiceAboveLock', 2, 'Apps do not listen while the screen is locked')
+        , @('HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore', 'AutoDownload', 4, 'Store apps update by themselves')
+        , @("$pw\GameDVR", 'AllowGameDVR', 0, 'Game recording off')
+        , @('HKLM:\SOFTWARE\Policies\Microsoft\Dsh', 'AllowNewsAndInterests', 0, 'Widgets off')
+        foreach ($n in 'ServiceEnabled', 'NotifyMalicious', 'NotifyPasswordReuse', 'NotifyUnsafeApp') { , @("$pw\WTDS\Components", $n, 1, "Enhanced phishing protection: $n") }
+    }
+}
+# The same for each signed-in user (CIS section 19).
+$BaselineUser = @(
+    @('Software\Policies\Microsoft\Windows\CurrentVersion\PushNotifications', 'NoToastApplicationNotificationOnLockScreen', 1),
+    @('Software\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'SaveZoneInformation', 2),
+    @('Software\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'ScanWithAntiVirus', 3),
+    @('Software\Policies\Microsoft\Windows\CloudContent', 'DisableThirdPartySuggestions', 1),
+    @('Software\Microsoft\Windows\CurrentVersion\Policies\Explorer', 'NoInplaceSharing', 1),
+    @('Software\Policies\Microsoft\WindowsMediaPlayer', 'PreventCodecDownload', 1))
+function Set-BaselineOptions {
+    if ($Cfg.Baseline -eq $false) { Info 'CIS baseline values not set (config: Baseline = $false)'; return }
+    $skip = @($Cfg.BaselineSkip | Where-Object { $_ })
+    $print = 'Spooler' -in $GoodServices -or @($Cfg.CriticalServices) -match '(?i)print|spool'
+    foreach ($o in Get-BaselineOptions -Dc ([bool]$IsDC) -WinRmNeeded ('WinRM' -in $GoodServices) -PrintNeeded ([bool]$print) -Client ($OS.ProductType -eq 1)) {
+        if ($o[1] -in $skip) { Info "Left as it is (config BaselineSkip): $($o[1])"; continue }
+        # 0 (security data only) is stricter than 1 on Enterprise and Server
+        if ($o[1] -eq 'AllowTelemetry' -and "$((Get-ItemProperty $o[0] -ErrorAction SilentlyContinue).AllowTelemetry)" -eq '0') { continue }
+        Set-Reg @o
+    }
+    # The SMB 1.0 client driver, only where it is installed
+    if (Test-Path 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10') { Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\mrxsmb10' Start 4 'SMBv1 client driver disabled' }
+    Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object {
+        foreach ($o in $BaselineUser) { if ($o[1] -notin $skip) { Set-Reg "Registry::$($_.Name)\$($o[0])" $o[1] $o[2] "$($o[1]) = $($o[2]) for $($_.PSChildName)" } }
+    }
+}
+
 # ==============================================================================
 # 5. Firewall, Defender, auditing
 # ==============================================================================
+# Attack surface reduction rules the CIS benchmark sets to Block. Two rules stay out: "obfuscated scripts" (5beb7efe) can
+# stop administration scripts such as this one, and "PSExec and WMI" (d1e49aac) stops remote management.
+$AsrRules = [ordered]@{
+    '26190899-1602-49e8-8b27-eb1d0a1ce869' = 'Office communication app creates child processes'; '3b576869-a4ec-4529-8536-b80a7769e899' = 'Office creates executables'
+    '56a863a9-875e-4185-98a7-b882c64b5ce5' = 'vulnerable signed drivers'; '75668c1f-73b5-4cf0-bb93-3ecf5cb7cc84' = 'Office injects into processes'
+    '7674ba52-37eb-4a4f-a9a1-f0f9a1619a2c' = 'Adobe Reader creates child processes'; '92e97fa1-2edf-4476-bdd6-9dd0b4dddc7b' = 'Win32 API calls from Office macros'
+    '9e6c4e1f-7d60-472f-ba1a-a39ef669e4b2' = 'credential theft from LSASS'; 'b2b3f03d-6a65-4f7b-a9c7-1c7ef74a9ba4' = 'untrusted programs from USB'
+    'be9ba2d9-53ea-4cdc-84e5-9b1eeee46550' = 'executables from mail'; 'd3e037e1-3eb8-44c8-a917-57927947596d' = 'scripts start downloaded programs'
+    'd4f940ab-401b-4efc-aadc-ad5f3c50688a' = 'Office creates child processes'; 'e6db77e5-3df2-4cf1-b95a-636979351e5b' = 'persistence through WMI events'
+}
+# Defender beyond the main switches: known bad addresses blocked, mail and USB drives scanned, attack surface rules on.
+# Config DefenderExtras = $false leaves them.
+function Set-DefenderExtras {
+    if ($Cfg.DefenderExtras -eq $false) { Info 'Network protection and attack surface rules not set (config: DefenderExtras = $false)'; return }
+    try { Set-MpPreference -EnableNetworkProtection Enabled -DisableRemovableDriveScanning $false -DisableEmailScanning $false -ErrorAction Stop; Ok 'Defender: network protection on; USB drives and mail are scanned' }
+    catch { Warn "Defender network protection / scan options: $($_.Exception.Message.Trim())" }
+    $have = @{}; $p = Get-MpPreference -ErrorAction SilentlyContinue
+    $ids = @($p.AttackSurfaceReductionRules_Ids); $act = @($p.AttackSurfaceReductionRules_Actions)
+    for ($i = 0; $i -lt $ids.Count; $i++) { if ($ids[$i]) { $have["$($ids[$i])".ToLower()] = "$($act[$i])" } }
+    $new = @($AsrRules.Keys | Where-Object { $have[$_] -notin '1', 'Enabled' })
+    if (-not $new.Count) { Ok "Attack surface reduction: all $($AsrRules.Count) rules block"; return }
+    try { Add-MpPreference -AttackSurfaceReductionRules_Ids $new -AttackSurfaceReductionRules_Actions @($new | ForEach-Object { 'Enabled' }) -ErrorAction Stop
+        Ok "Attack surface reduction: $($new.Count) rule(s) set to block ($(($new | ForEach-Object { $AsrRules[$_] }) -join '; '))" }
+    catch { Warn "Attack surface reduction rules: $($_.Exception.Message.Trim())" }
+}
 function Set-Protection {
     sc.exe config MpsSvc start= auto | Out-Null; Start-Service MpsSvc -ErrorAction SilentlyContinue
-    Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Allow -NotifyOnListen True -LogBlocked True
+    Set-NetFirewallProfile -All -Enabled True -DefaultInboundAction Block -DefaultOutboundAction Allow -NotifyOnListen True -LogBlocked True -LogAllowed True -LogMaxSizeKilobytes 16384
     Ok 'Firewall protection has been enabled (all profiles)'
 
     Head 'Inbound firewall rules for consumer apps (Edge, Search, MSN, Photos, Xbox)'
@@ -659,6 +822,7 @@ function Set-Protection {
         $st = $null; for ($t = 0; $t -lt 6; $t++) { $st = Get-MpComputerStatus -ErrorAction SilentlyContinue; if ($st.RealTimeProtectionEnabled) { break }
             Start-Sleep 10; Set-MpPreference -DisableRealtimeMonitoring $false -MAPSReporting Advanced -ErrorAction SilentlyContinue }
         if ($st.RealTimeProtectionEnabled) { Ok 'Defender real-time / behavior / PUA protection on' } else { Warn 'Defender real-time protection still off after switching it on (Tamper Protection, a policy, or the service stopped?)' }
+        Set-DefenderExtras
         $p = Invoke-WithRetry { Get-MpPreference -ErrorAction Stop } 'Reading Defender settings'   # busy (0x800106ba) while the Defender update window runs
         $ex = foreach ($t in 'Path', 'Process', 'Extension') { foreach ($v in $p."Exclusion$t") { if ($v) { [pscustomobject]@{ Type = $t; Value = $v } } } }
         # The scoring engine lives in C:\CyberPatriot - removing its exclusion can break the image.
@@ -908,6 +1072,12 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $tsp fAllowToGetHelp 0 'Policy: Remote Assistance off'
     Set-Reg $tsp fDisableCdm 1 'RDP policy: no drive redirection'
     Set-Reg $tsp MaxIdleTime 1800000 'RDP policy: idle sessions end after 30 minutes'
+    Set-Reg $tsp fPromptForPassword 1 'RDP policy: always ask for the password'
+    Set-Reg $tsp DisablePasswordSaving 1 'RDP client: passwords are not saved'
+    Set-Reg $tsp DeleteTempDirsOnExit 1 'RDP policy: temporary folders deleted at sign-out'
+    Set-Reg $tsp PerSessionTempDir 1 'RDP policy: a temporary folder for each session'
+    Set-Reg $tsp fSingleSessionPerUser 1 'RDP policy: one session for each user'
+    foreach ($r in @('fDisableCcm', 'COM port'), @('fDisableLPT', 'LPT port'), @('fDisablePNPRedir', 'plug and play device'), @('fDisableLocationRedir', 'location')) { Set-Reg $tsp $r[0] 1 "RDP policy: no $($r[1]) redirection" }
     # Shadow 2/4 = an admin can watch or control any session without the user agreeing; 1 = full control only with consent.
     if ("$((Get-ItemProperty $tsp -ErrorAction SilentlyContinue).Shadow)" -in '2', '4') { Set-Reg $tsp Shadow 1 'RDP policy: shadowing a session needs the user''s consent' }
     $rdp = "$ts\WinStations\RDP-Tcp"
@@ -944,6 +1114,10 @@ $BadServices = [ordered]@{
     icssvc = 'Mobile Hotspot'; lfsvc = 'Geolocation'; MapsBroker = 'Maps Manager'; NetTcpPortSharing = 'Net.Tcp Port Sharing'
     XblAuthManager = 'Xbox Auth'; XblGameSave = 'Xbox Game Save'; XboxNetApiSvc = 'Xbox Networking'; XboxGipSvc = 'Xbox Accessories'
     DNS = 'DNS Server (keep on a domain controller!)'; mnmsrvc = 'NetMeeting Remote Desktop Sharing'; RDSessMgr = 'Remote Desktop Help Session Manager'
+    irmon = 'Infrared Monitor'; lltdsvc = 'Link-Layer Topology Discovery Mapper'; RpcLocator = 'Remote Procedure Call Locator'; sacsvr = 'Special Administration Console Helper'
+    p2psvc = 'Peer Networking Grouping'; p2pimsvc = 'Peer Networking Identity Manager'; PNRPsvc = 'Peer Name Resolution Protocol'; PNRPAutoReg = 'PNRP Machine Name Publication'
+    WMPNetworkSvc = 'Windows Media Player Network Sharing'; wercplsupport = 'Problem Reports Control Panel Support'; PushToInstall = 'Windows PushToInstall'
+    NfsService = 'Server for NFS'; LPDSVC = 'LPD Print Service'; TFTPD = 'TFTP Server'; PeerDistSvc = 'BranchCache'; DiagTrack = 'Connected User Experiences and Telemetry'; RetailDemo = 'Retail Demo'
 }
 $GoodServices = 'WinDefend', 'MpsSvc', 'BFE', 'EventLog', 'Wecsvc', 'wscsvc', 'Dnscache'
 
@@ -1330,7 +1504,7 @@ function Get-VerifierDlls {
 }
 # Real attack = a shell copied over the accessibility tool. (Magnify/Narrator are ScreenMagnifier/SR internally - fine.)
 function Get-AccessibilityFakes {
-    foreach ($exe in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch') {
+    foreach ($exe in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch', 'AtBroker') {
         $f = Get-Item "$env:windir\System32\$exe.exe" -ErrorAction SilentlyContinue
         if ($f -and $f.VersionInfo.OriginalFilename -match '^(cmd|powershell|pwsh|explorer|taskmgr|conhost|mmc)\.exe') { [pscustomobject]@{ Exe = $exe; File = $f.FullName; Orig = $f.VersionInfo.OriginalFilename } }
     }
@@ -2007,6 +2181,7 @@ function Protect-Service($s) {
         'smb' = @('LanmanServer'); 'file sharing' = @('LanmanServer'); 'file server' = @('LanmanServer')
         'ftp' = @('ftpsvc'); 'dns' = @('DNS'); 'ssh' = @('sshd'); 'openssh' = @('sshd'); 'print' = @('Spooler'); 'printing' = @('Spooler')
         'winrm' = @('WinRM'); 'snmp' = @('SNMP'); 'telnet' = @('TlntSvr'); 'smtp' = @('SMTPSVC')
+        'nfs' = @('NfsService'); 'server for nfs' = @('NfsService'); 'lpd' = @('LPDSVC'); 'tftp' = @('TFTPD'); 'branchcache' = @('PeerDistSvc')
     }
     $key = "$s".ToLower().Trim()
     $names = if ($map.ContainsKey($key)) { @($map[$key]) } else { @("$s".Trim()) }
@@ -2044,6 +2219,7 @@ function Use-CpConfig($Path) {
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
         SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @()
+        Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }

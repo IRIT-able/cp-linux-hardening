@@ -7,6 +7,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 eval "$(grep -E '^autologin_other\(\)' "$REPO/110-apps-desktop.sh")"
 eval "$(awk '/^safe_sed\(\)/ {on=1} on {print} on && /^}/ {exit}' "$REPO/lib/common.sh")"
+eval "$(sed -n '/^put_back() {/,/^}/p; /^nl_end() {/p' "$REPO/lib/common.sh")"
 backup_file() { :; }
 CURRENT_USER=perry
 autologin_other perry; eq "own account kept" 1 $?

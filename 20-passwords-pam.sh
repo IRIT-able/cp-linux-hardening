@@ -58,7 +58,7 @@ if [[ -f $FLC ]]; then
   flc_set() { backup_file "$FLC"  # every active line (the last one counts); else the first commented one; else appended
     if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "s/^[[:space:]]*$1[[:space:]]*=.*/$1 = $2/" "$FLC"
     elif grep -Eq "^[[:space:]]*#[[:space:]]*$1[[:space:]]*=" "$FLC"; then sed -E -i "0,/^[[:space:]]*#[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$FLC"
-    else printf '%s = %s\n' "$1" "$2" >>"$FLC"; fi; }
+    else nl_end "$FLC"; printf '%s = %s\n' "$1" "$2" >>"$FLC"; fi; }
   cur=$(flc_get deny)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= LOCKOUT_DENY )); then ok "$FLC: deny = $cur"
   else fix "$FLC: deny = $LOCKOUT_DENY (was ${cur:-unset})" flc_set deny "$LOCKOUT_DENY"; fi
@@ -168,13 +168,13 @@ if [[ -f $PWQ ]]; then
   # as key = value see a bare flag as empty, so the last line must be "enforce_for_root = 1" (a later "= 0" or a bare
   # flag is rewritten).
   pwq_root_on() { awk '{ sub(/#.*/,"") } /^[[:space:]]*enforce_for_root[[:space:]]*(=[[:space:]]*[0-9]*)?[[:space:]]*$/ { v = ($0 ~ /=[[:space:]]*0*1[[:space:]]*$/) ? 1 : 0 } END { exit !v }' "$PWQ"; }
-  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; echo "enforce_for_root = 1" >>"$PWQ"; }
+  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; nl_end "$PWQ"; echo "enforce_for_root = 1" >>"$PWQ"; }
   pwq_set() { # key value: replace an active or commented line, or append
     backup_file "$PWQ"
     if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$PWQ"; then
       sed -E -i "0,/^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=.*/s//$1 = $2/" "$PWQ"
       sed -E -i "1,/^$1 = $2\$/!{/^[[:space:]]*$1[[:space:]]*=/d}" "$PWQ"   # drop later active duplicates
-    else printf '%s = %s\n' "$1" "$2" >>"$PWQ"; fi
+    else nl_end "$PWQ"; printf '%s = %s\n' "$1" "$2" >>"$PWQ"; fi
   }
   cur=$(pwq_get minlen)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_MINLEN )); then ok "$PWQ: minlen = $cur"
@@ -217,6 +217,10 @@ if grep -Eq '^[^#]*pam_pwquality\.so' "$CPW" && [[ ${PASS_CLASSES,,} != no ]]; t
     else fix "set $k=$want on pam_pwquality.so in $CPW (was ${cur:-unset}): at least ${want#-} of that character class" safe_sed "$CPW" pam_sane "$(pam_opt_script 'pam_pwquality\.so' "$k" "$want")"; fi
   done
 fi
+# md5, des, bigcrypt and sha256 store new passwords in a form that is quick to crack.
+if grep -Eq '^[^#]*pam_unix\.so.*[[:space:]](md5|des|bigcrypt|sha256)([[:space:]]|$)' "$CPW"; then
+  fix "$CPW: pam_unix.so stores new passwords with yescrypt (was $(grep -oE '^[^#]*pam_unix\.so.*' "$CPW" | grep -owE 'md5|des|bigcrypt|sha256' | head -1))" safe_sed "$CPW" pam_sane '/^[^#]*pam_unix\.so/ { s/[[:space:]](md5|des|bigcrypt|sha256)([[:space:]]|$)/ yescrypt\2/; s/(yescrypt.*)[[:space:]](md5|des|bigcrypt|sha256|sha512|yescrypt)([[:space:]]|$)/\1\3/ }'
+fi
 # obscure: pam_unix's own check against palindromes, case-only and rotated changes of the old password.
 if grep -Eq '^[^#]*pam_unix\.so' "$CPW"; then
   if grep -Eq '^[^#]*pam_unix\.so.*[[:space:]]obscure\b' "$CPW"; then ok "pam_unix.so has obscure"
@@ -258,9 +262,23 @@ cur=$(kv_space_get $LD UMASK)
 if [[ $cur =~ ^0?[0-7]{3}$ ]] && (( (8#$cur & 8#027) == 8#027 )); then ok "UMASK $cur"
 elif [[ ${UMASK_FIX,,} == no ]]; then report "UMASK ${cur:-unset} in $LD lets group/others write new files (UMASK_FIX=no)"
 else fix "UMASK 027 in $LD (was ${cur:-unset}: new files writable by group/others)" kv_space_set $LD UMASK 027; fi
-for f in /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh /etc/login.conf; do
-  [[ -f $f ]] || continue
-  grep -nE '^[[:space:]]*umask[[:space:]]+0*[0-1]?[0-1]$' "$f" | while IFS= read -r l; do report "$f sets a weak umask: $l"; done
+# A umask line in a start-up file wins over login.defs. One that lets others write new files (or the group: 002, 000)
+# becomes 027.
+umask_stream() {
+  awk '
+    /^[ \t]*umask[ \t]+0*[0-7]*[ \t]*(#.*|;.*)?$/ {
+      v = $2; sub(/[^0-7].*/, "", v); while (length(v) < 3) v = "0" v
+      g = substr(v, length(v) - 1, 1); o = substr(v, length(v), 1)
+      if (o == 7) { print; next }                  # 007, 077: others get nothing already
+      if (!(int(g / 2) % 2) || !(int(o / 2) % 2)) sub(/umask[ \t]+[0-7]+/, "umask 027")
+    }
+    { print }' "$1"
+}
+for f in /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh /etc/skel/.[!.]* /root/.bashrc /root/.profile /root/.bash_profile /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.zshrc; do
+  [[ -f $f ]] && [[ -n $(umask_stream "$f" | diff - "$f") ]] || continue
+  l=$(umask_stream "$f" | diff - "$f" | sed -n 's/^> *//p' | tr '\n' ';')
+  if [[ ${UMASK_FIX,,} == no ]]; then report "$f sets a weak umask: $l (UMASK_FIX=no)"
+  else fix "$f: umask 027 (was $l new files could be changed by others)" edit_file_with "$f" umask_stream "$f"; fi
 done
 # LOGIN_RETRIES: wrong passwords login(1) allows before it gives up (Debian ships 5).
 cur=$(kv_space_get $LD LOGIN_RETRIES)
@@ -269,6 +287,25 @@ else fix "LOGIN_RETRIES $LOGIN_RETRIES_MAX in $LD (was ${cur:-unset})" kv_space_
 cur=$(kv_space_get $LD ENCRYPT_METHOD)
 case ${cur^^} in SHA512|YESCRYPT) ok "ENCRYPT_METHOD $cur" ;;
   *) fix "ENCRYPT_METHOD SHA512 (was ${cur:-unset}; new passwords are hashed with it)" kv_space_set $LD ENCRYPT_METHOD SHA512 ;; esac
+
+# INACTIVE: a new account whose password ran out is locked after 30 days (CIS: 45 or less). Only the default for new
+# accounts: on an existing one with an old password it would lock the account at once.
+cur=$(useradd -D 2>/dev/null | sed -n 's/^INACTIVE=//p')
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= 45 )); then ok "new accounts: locked $cur days after the password ran out"
+elif [[ ${LOGIN_FIX,,} == no ]]; then report "new accounts are never locked after their password ran out (INACTIVE=${cur:-unset}; LOGIN_FIX=no)"
+else backup_file /etc/default/useradd; fix "useradd -D -f 30: new accounts are locked 30 days after their password ran out (was ${cur:-unset}) [CIS]" useradd -D -f 30; fi
+# TMOUT: a log-in shell left alone closes after SHELL_TMOUT seconds (CIS, STIG: 900). 0 leaves it off.
+if [[ ! ${SHELL_TMOUT:-0} =~ ^[1-9][0-9]*$ ]]; then info "no time limit for idle shells (SHELL_TMOUT=${SHELL_TMOUT:-})"
+else
+  TF=/etc/profile.d/cp-idle-shell.sh
+  tm_other=$(grep -lE '^[^#]*\bTMOUT=' /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh 2>/dev/null | grep -vx "$TF" | head -1)
+  tmout_write() { printf '# cp-linux-hardening: an idle log-in shell closes after this many seconds (SHELL_TMOUT)\n[ -n "$%s" ] || { TMOUT=%s; readonly TMOUT; }\n' TMOUT "$SHELL_TMOUT" >"$TF" && chmod 644 "$TF"; }
+  if [[ -n $tm_other ]]; then
+    v=$(sed -nE 's/^[^#]*\bTMOUT=([0-9]+).*/\1/p' "$tm_other" | tail -1)
+    if [[ $v =~ ^[0-9]+$ ]] && (( v >= 1 && v <= 900 )); then ok "idle shells close after $v seconds ($tm_other)"; else report "$tm_other sets TMOUT=${v:-?}: idle shells stay open for long (CIS: 900 or less)"; fi
+  elif [[ -f $TF ]] && grep -q "TMOUT=$SHELL_TMOUT;" "$TF"; then ok "idle shells close after $SHELL_TMOUT seconds"
+  else fix "idle log-in shells close after $SHELL_TMOUT seconds ($TF) [CIS, STIG; SHELL_TMOUT]" tmout_write; fi
+fi
 
 # ---------- passwords from the config ----------
 section "Passwords listed in SET_PASSWORDS"
@@ -306,6 +343,23 @@ for u in "${FORCE_PW_CHANGE[@]}"; do
   if [[ $(getent shadow "$u" | cut -d: -f3) == 0 ]]; then ok "$u must change password at next login"
   else backup_file /etc/shadow; fix "expire the password of $u so it must be changed at next login" passwd -e "$u"; fi
 done
+
+# ---------- passwords outside /etc/shadow ----------
+section "Passwords in /etc/passwd and /etc/group"
+# Everyone can read /etc/passwd and /etc/group. A hash there can be cracked, and an empty second field means no password
+# at all, whatever /etc/shadow says. pwconv/grpconv move them to the shadow files (the password itself stays the same).
+pwx=$(awk -F: '$1 !~ /^[+-]/ && $2 != "x" && $2 != "*" && $2 !~ /^!/ {print $1}' /etc/passwd | tr '\n' ' ')
+if [[ -z $pwx ]]; then ok "every password is in /etc/shadow"
+else backup_file /etc/passwd; backup_file /etc/shadow; fix "pwconv: move the password of ${pwx}from /etc/passwd to /etc/shadow" pwconv; fi
+grx=$(awk -F: '$1 !~ /^[+-]/ && $2 != "x" && $2 != "*" && $2 !~ /^!/ && $2 != "" {print $1}' /etc/group | tr '\n' ' ')
+if [[ -z $grx ]]; then ok "no group password in /etc/group"
+else backup_file /etc/group; backup_file /etc/gshadow; fix "grpconv: move the group password of ${grx}from /etc/group to /etc/gshadow" grpconv; fi
+# A group password lets anyone who knows it join with newgrp.
+while IFS=: read -r g h _; do
+  [[ $h == \$* ]] || continue
+  if [[ ${LOGIN_FIX,,} == no ]]; then report "group $g has a password: anyone who knows it can join with newgrp"
+  else backup_file /etc/gshadow; fix "remove the password of group $g (anyone who knows it could join with newgrp)" gpasswd -r "$g"; fi
+done < <(cat /etc/gshadow 2>/dev/null)
 
 # ---------- root and empty passwords ----------
 section "Root account and empty passwords"
@@ -384,9 +438,13 @@ set_strong_pw() { # user reason
   backup_file /etc/shadow
   fix "set a strong password for $u ($why)" chpasswd_user "$u" "$np"
 }
+generated_password() { sed -nE "s/^[^ ]+ $1://p" "$CP_STATE_DIR/cp-state/generated-passwords.txt" 2>/dev/null | tail -1; }
 section "Weak passwords"
 while read -r u; do
   listed_password "$u" && continue
+  # A second run keeps the password the first one made: the team may have handed it out already.
+  gp=$(generated_password "$u")
+  if [[ -n $gp ]] && pw_matches "$u" "$gp"; then ok "$u still has the strong password an earlier run set"; continue; fi
   weak=""
   for guess in "$u" "${u}123" "${u}1" password Password1 password1 123456 12345678 123456789 changeme letmein qwerty abc123 admin welcome; do
     if pw_matches "$u" "$guess"; then weak="has an obvious password"; break; fi
@@ -419,7 +477,7 @@ if [[ -f /etc/nsswitch.conf ]]; then
       local t tok; t=$(mktemp) || return 1; backup_file /etc/nsswitch.conf
       cp /etc/nsswitch.conf "$t"
       for tok in "$@"; do sed -E -i "s/[[:space:]]+$tok\\b//g" "$t"; done
-      cat "$t" >/etc/nsswitch.conf; rm -f "$t"
+      put_back "$t" /etc/nsswitch.conf
     }
     if ! is_apply; then would "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}"
     else fix "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}" nss_fix "${nss_bad[@]}"; fi

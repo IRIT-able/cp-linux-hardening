@@ -14,7 +14,7 @@ LE=${CP_LOCALETC:-/usr/local/etc}   # override only to test the script against s
 edit_with() { # file function args... : function prints the new content of file on stdout; written in place
   local f=$1 t; shift; t=$(mktemp) || return 1
   "$@" >"$t" || { rm -f "$t"; return 1; }
-  backup_file "$f"; cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+  backup_file "$f"; put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 restore() { local f; for f in "$@"; do [[ -e "$CP_BACKUP$f" ]] && cp -p "$CP_BACKUP$f" "$f"; done; return 0; }
 svc_restart_ok() { # name [reload|restart|graceful] : only if it was running; it must still run afterwards
@@ -65,6 +65,20 @@ if [[ -d $LD ]]; then
 else
   info "LightDM is not installed ($LD missing)"
 fi
+
+# A getty class with al= in /etc/gettytab logs its user in on a text console without a password (stock has al.Pc for root).
+section "Auto-login on text consoles (/etc/ttys, /etc/gettytab)"
+tal=()
+if [[ -f /etc/ttys && -f /etc/gettytab ]]; then
+  while read -r t u; do
+    [[ -n $t ]] || continue
+    if [[ $u == "${CURRENT_USER:-}" ]]; then info "/etc/ttys: $t logs in $u by itself - your own account, left as it is"
+    elif [[ ${AUTOLOGIN_OTHERS_FIX,,} == no ]]; then report "/etc/ttys: $t logs in $u without a password (AUTOLOGIN_OTHERS_FIX=no)"
+    else tal+=("$t"); report "/etc/ttys: $t logs in $u without a password"; fi
+  done < <(ttys_al /etc/ttys /etc/gettytab)
+fi
+if (( ${#tal[@]} )); then fix "/etc/ttys: ${tal[*]} ask for a user name and password again (from the next restart)" edit_with /etc/ttys ttys_al_stream /etc/ttys "${tal[@]}"
+else ok "no text console logs another account in by itself"; fi
 
 # ---------- browsers ----------
 CP_CAT="BROWSER"
@@ -143,7 +157,7 @@ section "Firefox / Thunderbird autoconfig prefs that turn security off"
 MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.version\.min"[[:space:]]*,[[:space:]]*[0-2][[:space:]]*\)|browser\.safebrowsing\.[a-z.]*enabled"[[:space:]]*,[[:space:]]*false|dom\.disable_open_during_load"[[:space:]]*,[[:space:]]*false|xpinstall\.signatures\.required"[[:space:]]*,[[:space:]]*false|security\.ssl\.require_safe_negotiation"[[:space:]]*,[[:space:]]*false|security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*0|security\.mixed_content\.block_active_content"[[:space:]]*,[[:space:]]*false|privacy\.trackingprotection\.enabled"[[:space:]]*,[[:space:]]*false|network\.cookie\.cookieBehavior"[[:space:]]*,[[:space:]]*0)'
 moz_fix() { # file
   local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
-  CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
 }
 nmw=0
 for f in /usr/local/lib/firefox*/*.cfg /usr/local/lib/firefox*/defaults/pref/*.js /usr/local/lib/firefox*/browser/defaults/preferences/*.js \
@@ -357,7 +371,7 @@ if [[ -f $SC ]] && reviewed samba_server samba; then
     local e t; t=$(mktemp) || return 1; cp -p "$SC" "$t"
     for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_kv_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$SC"; cat "$t" >"$SC"; rm -f "$t"
+    backup_file "$SC"; put_back "$t" "$SC"
     svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "$SC"; svc_restart_ok samba_server restart; return 1; }
   }
   if (( ${#todo[@]} == 0 )); then ok "samba: no guest shares, anonymous restricted, SMB1 off"
@@ -431,7 +445,7 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
   [[ -n $ru && $ru != redis ]] && { report "redis runs as $ru (redis_user in ${RUF:-rc.conf})"; rtodo+=($'user\tredis\truns as '"$ru"); }
   (( 8#$(stat -f %Lp "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -f %Lp "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
   redis_apply() {
-    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$( [[ -n $RUF ]] && sysrc -f "$RUF" -n redis_user 2>/dev/null || sysrc -n redis_user 2>/dev/null )
+    local t nt pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=$( [[ -n $RUF ]] && sysrc -f "$RUF" -n redis_user 2>/dev/null || sysrc -n redis_user 2>/dev/null )
     for l in "$@"; do
       IFS=$'\t' read -r k v _ <<<"$l"
       case $k in
@@ -439,8 +453,8 @@ if [[ -f $RC ]] && [[ -x /usr/local/etc/rc.d/redis ]]; then
               for x in /var/db/redis /var/log/redis /var/run/redis; do [[ -d $x ]] && chown -R redis:redis "$x"; done ;;
         perm) : ;;
         requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
-                     redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; record_password "redis(requirepass)" "$pw" ;;
-        *) redis_conf_set_stream "$RC" "$k" "$v" >"$t" && cat "$t" >"$RC" ;;
+                     nt=$(mktemp) && redis_conf_set_stream "$RC" requirepass "$pw" >"$nt" && put_back "$nt" "$RC"; record_password "redis(requirepass)" "$pw" ;;
+        *) nt=$(mktemp) && redis_conf_set_stream "$RC" "$k" "$v" >"$nt" && put_back "$nt" "$RC" ;;
       esac
     done
     chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"

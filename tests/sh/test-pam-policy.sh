@@ -6,6 +6,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+eval "$(sed -n '/^put_back() {/,/^}/p; /^nl_end() {/p' "$REPO/lib/common.sh")"
 backup_file() { :; }
 eval "$(sed -n '/^  flc_get() {/p; /^  flc_set() {/,/fi; }$/p' "$REPO/20-passwords-pam.sh")"
 eval "$(sed -n '/^  pwq_get() {/p; /^  pwq_set() {/,/^  }$/p' "$REPO/20-passwords-pam.sh")"

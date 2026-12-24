@@ -54,6 +54,14 @@ for p in "${INSTALL_PACKAGES[@]}"; do
 done
 
 # ---------- syslogd ----------
+# Log times are only worth something when the clock is right: ntpd (base system) unless another time service runs.
+section "Clock (LOG_FIX)"
+tdm=""; for s in chronyd openntpd ntpd; do svc_enabled "$s" && tdm=$s; done
+if [[ -n $tdm ]]; then ok "$tdm keeps the clock"
+elif ! svc_exists ntpd; then info "ntpd is not on this system"
+elif on LOG_FIX; then fix "enable and start ntpd (no time service was on)" start_required ntpd "$(svc_rcvar ntpd)"
+else report "no time service is on (LOG_FIX=no)"; fi
+
 section "syslogd (switched on, no network socket: -ss)"
 # syslogd_enable=NO keeps every log from being written (rc.conf(5) default YES).
 if [[ $(rc_get syslogd_enable 2>/dev/null) =~ ^[Nn][Oo]$ ]]; then
@@ -79,7 +87,7 @@ for f in /etc/syslog.conf /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; d
     bad+=("$n"); report "$f:$n pipes every matching message to $prog, which no package installed"
   done < <(syslog_pipes "$f")
   (( ${#bad[@]} )) || continue
-  syslog_pipe_set() { local t; t=$(mktemp) || return 1; backup_file "$f"; syslog_pipe_comment "$f" "${bad[@]}" >"$t" && cat "$t" >"$f"; rm -f "$t"; service syslogd restart >/dev/null 2>&1; return 0; }
+  syslog_pipe_set() { local t; t=$(mktemp) || return 1; backup_file "$f"; syslog_pipe_comment "$f" "${bad[@]}" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }; service syslogd restart >/dev/null 2>&1; return 0; }
   if [[ ${SYSLOG_PIPE_FIX:-yes} == [Nn][Oo] ]]; then report "$f: ${#bad[@]} pipe line(s) left (SYSLOG_PIPE_FIX=no)"
   else fix "$f: comment out ${#bad[@]} pipe line(s) to unknown programs and restart syslogd" syslog_pipe_set; fi
 done
@@ -118,7 +126,7 @@ if (( inetd_needed )); then
   inetd_fix() {
     local t; t=$(mktemp) || return 1
     inetd_stream >"$t" || { rm -f "$t"; return 1; }
-    backup_file /etc/inetd.conf; cat "$t" >/etc/inetd.conf; rm -f "$t"
+    backup_file /etc/inetd.conf; put_back "$t" /etc/inetd.conf
     if svc_running inetd; then
       service inetd restart >/dev/null 2>&1; sleep 1
       if ! svc_running inetd; then echo "inetd did not come back; restoring /etc/inetd.conf"; cp -p "$CP_BACKUP/etc/inetd.conf" /etc/inetd.conf; service inetd restart; return 1; fi
@@ -144,6 +152,13 @@ elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
 else ok "inetd is off"; fi
 
 # ---------- other network daemons ----------
+section "Accounts that may not use FTP (/etc/ftpusers)"
+# ftpd refuses the accounts named here. The stock file starts with root and the system accounts.
+if svc_enabled ftpd || svc_running ftpd || grep -Eqs '^[^#]*ftpd' /etc/inetd.conf || [[ -f /etc/ftpusers ]]; then
+  fu=(); for u in root toor daemon operator bin; do user_exists "$u" && ! grep -Eqs "^$u([[:space:]]|\$)" /etc/ftpusers && fu+=("$u"); done
+  ftpusers_add() { backup_file /etc/ftpusers; nl_end /etc/ftpusers; printf '%s\n' "${fu[@]}" >>/etc/ftpusers && chmod 644 /etc/ftpusers; }
+  if (( ${#fu[@]} )); then fix "/etc/ftpusers: ${fu[*]} may not log in over FTP" ftpusers_add; else ok "/etc/ftpusers refuses root and the system accounts"; fi
+else ok "no FTP server of the base system in use"; fi
 section "NFS server (/etc/exports, mountd and nfsd options; NFS_FIX)"
 # exports(5), mountd(8), nfsd(8): mountd answers mount requests only from reserved ports (weak_mountd_authentication
 # off, no -n in mountd_flags) and nfsd only serves requests from reserved ports (nfs_reserved_port_only), so an
@@ -188,7 +203,7 @@ else
   else
     diff <(grep -Ev '^[[:space:]]*(#|$)' "$PF_CONF") <(grep -Ev '^[[:space:]]*(#|$)' <<<"$pf_new") | grep -E '^[<>]' | while IFS= read -r l; do report "Pure-FTPd: $l"; done
     pf_fix() {
-      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}" >"$PF_CONF.cp-new" && cat "$PF_CONF.cp-new" >"$PF_CONF"; rm -f "$PF_CONF.cp-new"
+      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}" >"$PF_CONF.cp-new" && put_back "$PF_CONF.cp-new" "$PF_CONF" || { rm -f "$PF_CONF.cp-new"; return 1; }
       chown root "$PF_CONF"; chmod go-w,a-x "$PF_CONF"
       service pure-ftpd status >/dev/null 2>&1 && service pure-ftpd restart >/dev/null 2>&1; return 0
     }
@@ -214,7 +229,9 @@ KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsus
        ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
        postgresql named dnsmasq dovecot postfix exim redis memcached mongod slapd rsyncd cupsd xrdp xrdp-sesman tor
        minidlna transmission qbittorrent znc inspircd ircd_hybrid squid hostapd ftp-proxy ppp sdpd hcsecd bthidd
-       iscsictl ctld hastd jail bhyve vboxwebsrv x11vnc vncserver)
+       iscsictl ctld hastd jail bhyve vboxwebsrv x11vnc vncserver
+       avahi-daemon tinyproxy privoxy haproxy varnishd ngircd webmin cockpit distccd syncthing deluged qbittorrent-nox
+       isc-dhcpd kea lpd rfcomm_pppd_server bthost uftpd bftpd mosquitto influxd grafana couchdb3 rabbitmq elasticsearch)
 seen=" "
 for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
   s=$(svc_key "$s")
@@ -243,7 +260,7 @@ CUPSD=/usr/local/etc/cups/cupsd.conf
 cups_browsing_set() { # yes|no
   local v t; v=$([[ $1 == yes ]] && echo Yes || echo No)
   t=$(mktemp) || return 1; backup_file "$CUPSD"
-  cups_browsing_stream "$CUPSD" "$v" >"$t" && cat "$t" >"$CUPSD"; rm -f "$t"
+  cups_browsing_stream "$CUPSD" "$v" >"$t" && put_back "$t" "$CUPSD" || { rm -f "$t"; false; }
   [[ $1 == no ]] && command -v cupsctl >/dev/null && cupsctl --no-share-printers >/dev/null 2>&1
   service cupsd status >/dev/null 2>&1 && service cupsd restart >/dev/null 2>&1
   return 0

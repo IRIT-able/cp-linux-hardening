@@ -267,13 +267,13 @@ sh_set() {
   local f=$1 t; t=$(mktemp) || return 1
   [[ -f $f ]] || : >"$f"
   backup_file "$f"
-  sh_set_stream "$f" "$2" "$3" >"$t" && cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+  sh_set_stream "$f" "$2" "$3" >"$t" && put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 sh_unset() { # file key: comment out active assignments
   local f=$1 t; [[ -f $f ]] || return 0; t=$(mktemp) || return 1
   backup_file "$f"
   awk -v k="$2" '{ t = $0; sub(/^[ \t]+/, "", t) } t !~ /^#/ && index(t, k "=") == 1 { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
-    cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+    put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 # rc_set key value: written with sysrc to /etc/rc.conf, and to rc.conf.local as well when that file sets the key
 # (rc.conf.local is read last and would otherwise win).
@@ -317,7 +317,7 @@ kv_eq_set_stream() { # file key value -> stdout (every active line for key repla
 kv_eq_set() { # file key value
   local f=$1 t; [[ -f $f ]] || : >"$f"; t=$(mktemp) || return 1
   backup_file "$f"
-  kv_eq_set_stream "$f" "$2" "$3" >"$t" && cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+  kv_eq_set_stream "$f" "$2" "$3" >"$t" && put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 
 # ---------- login.conf capability database ----------
@@ -384,7 +384,7 @@ logincap_set() { # file class cap value, then cap_mkdb
   backup_file "$f"
   logincap_set_stream "$f" "$2" "$3" "$4" >"$t" || { rm -f "$t"; return 1; }
   [[ $(logincap_get "$t" "$2" "$3") == "$4" ]] || { echo "login.conf edit did not take; $f left unchanged"; rm -f "$t"; return 1; }
-  cat "$t" >"$f"; rm -f "$t"
+  put_back "$t" "$f"
   cap_mkdb "$f"
 }
 
@@ -422,8 +422,8 @@ master_passwd_drop() { # user
   local u=$1 t; t=$(mktemp /root/.cp-mp.XXXXXX) || return 1
   backup_accounts
   awk -F: -v u="$u" '$1 != u' "$MASTER_PASSWD" >"$t"
-  pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
-  cat "$t" >"$MASTER_PASSWD"; rm -f "$t"
+  [[ -s $t ]] && pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
+  put_back "$t" "$MASTER_PASSWD"
   pwd_mkdb -p "$MASTER_PASSWD"
 }
 # Replace a user's hash field in master.passwd directly (used for UID 0 accounts pw will not modify).
@@ -431,8 +431,8 @@ master_passwd_sethash() { # user hash
   local u=$1 h=$2 t; t=$(mktemp /root/.cp-mp.XXXXXX) || return 1
   backup_accounts
   awk -F: -v OFS=: -v u="$u" -v h="$h" '$1 == u { $2 = h } { print }' "$MASTER_PASSWD" >"$t"
-  pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
-  cat "$t" >"$MASTER_PASSWD"; rm -f "$t"
+  [[ -s $t ]] && pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
+  put_back "$t" "$MASTER_PASSWD"
   pwd_mkdb -p "$MASTER_PASSWD"
 }
 
@@ -441,6 +441,7 @@ gen_password() { printf 'Cp%s-7q!' "$(openssl rand -base64 24 | tr -dc 'A-Za-z0-
 # Generated passwords are written here (mode 600) so a teammate can hand them out.
 GEN_PW_FILE="$CP_STATE_DIR/cp-state/generated-passwords.txt"
 record_password() { mkdir -p "$(dirname "$GEN_PW_FILE")"; ( umask 077; printf '%s  %s:%s\n' "$(date '+%F %T')" "$1" "$2" >>"$GEN_PW_FILE" ); }
+generated_password() { awk -v u="$1" '{ l = $0; sub(/^[^ ]+ [^ ]+  /, "", l) } index(l, u ":") == 1 { p = substr(l, length(u) + 2) } END { if (p != "") print p }' "$GEN_PW_FILE" 2>/dev/null; }
 
 # pw_matches user password : 0 = matches the stored hash, 1 = does not, 2 = cannot tell
 pw_matches() {
@@ -560,12 +561,50 @@ pkg_origin() { pkg query '%o' "$1" 2>/dev/null; }      # e.g. games/xmahjongg
 pkg_comment() { pkg query '%c' "$1" 2>/dev/null; }
 
 # Root's Linux helpers that call apt/dpkg are replaced with no-ops or pkg equivalents.
+# pkg_sig_stream FILE [tags]: in every repository block with signature_type none it becomes fingerprints, with the key folder
+# of that repository (base system packages have their own keys) unless the block names one. "tags": those blocks' names,
+# without the ones that are switched off.
+pkg_sig_stream() {
+  awk -v mode="${2:-}" '
+    function head(l) { if (l !~ /^[ \t]*#/ && match(l, /^[ \t]*"?[A-Za-z0-9_-]+"?[ \t]*[:=]?[ \t]*[{]/)) { t = substr(l, RSTART, RLENGTH); gsub(/["{:= \t]/, "", t); tag = t } }
+    /^[ \t]*#/ { if (NR != FNR && mode == "") print; next }
+    { head($0) }
+    NR == FNR {
+      l = $0; if (tolower(l) ~ /base/) base[tag] = 1
+      if (l ~ /(^|[^"a-z_\/])fingerprints[ \t]*[:=]/) fp[tag] = 1
+      if (l ~ /enabled[ \t]*[:=][ \t]*"?(no|false)/) off[tag] = 1
+      if (l ~ /signature_type[ \t]*[:=][ \t]*"?none/) weak[tag] = 1
+      next }
+    mode == "tags" { next }
+    {
+      if (match($0, /signature_type[ \t]*[:=][ \t]*"?none"?/)) {
+        k = (tag in fp) ? "" : ", fingerprints: \"/usr/share/keys/" ((tag in base) ? "pkgbase-${VERSION_MAJOR}" : "pkg") "\""
+        $0 = substr($0, 1, RSTART - 1) "signature_type: \"fingerprints\"" k substr($0, RSTART + RLENGTH)
+      }
+      print }
+    END { if (mode == "tags") for (t in weak) if (!(t in off)) print t }' "$1" "$1"
+}
+# The catalogue of each changed repository must load with the check on (it is fetched again), or the file goes back.
+pkg_sig_fix() {
+  local tags t; tags=$(pkg_sig_stream "$1" tags)
+  undo_save "$1" && edit_file_with "$1" pkg_sig_stream "$1" || return 1
+  pkg -vv >/dev/null 2>&1 || { echo "pkg cannot read its configuration with the edited $1; restored"; undo_back "$1"; return 1; }
+  for t in $tags; do
+    env ASSUME_ALWAYS_YES=yes pkg update -f -r "$t" >/dev/null 2>&1 || { echo "pkg update of $t fails with signature checks on (no network, or the wrong keys); $1 restored - check it by hand"; undo_back "$1"; return 1; }
+  done
+  undo_drop
+}
 fix_os_sources() {
   local f
   for f in /etc/pkg/FreeBSD.conf /usr/local/etc/pkg/repos/*.conf; do
     [[ -f $f ]] || continue
     grep -Eq 'enabled:[[:space:]]*(no|false)' "$f" && report "$f disables a package repository: $(grep -E 'enabled:' "$f" | tr -s ' \t' ' ' | tr '\n' ' ') - pkg install/upgrade may fail"
-    grep -Eq 'signature_type:[[:space:]]*"?none' "$f" && report "$f turns package signature checking off"
+    grep -Eq '^[^#]*signature_type[[:space:]]*[:=][[:space:]]*"?none' "$f" || continue
+    # Unsigned packages are only acceptable from a repository the README names. For the FreeBSD project's own servers
+    # the check goes back on; pkg must still be able to read its configuration afterwards. Option APT_SAFE_FIX.
+    if [[ ${APT_SAFE_FIX,,} == no ]] || ! grep -Eqi '^[^#]*pkg\.freebsd\.org|^[[:space:]]*FreeBSD[A-Za-z0-9_-]*[[:space:]]*:' "$f" || grep -Eo 'url[[:space:]]*[:=][[:space:]]*"[^"]*"' "$f" | grep -qvi 'pkg\.freebsd\.org'; then
+      report "$f turns package signature checking off"
+    else fix "$f: package signatures are checked again (signature_type was none)" pkg_sig_fix "$f"; fi
   done
   return 0
 }
@@ -588,7 +627,7 @@ kv_space_set() { # file key value
     $1 == k && !done { print k "\t" v; done = 1; next }
     $1 == k { next }
     { print }
-    END { if (!done) print k "\t" v }' "$f" >"$t" && cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+    END { if (!done) print k "\t" v }' "$f" >"$t" && put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 
 # BSD sed needs ";" before "}".
@@ -600,6 +639,7 @@ pam_opt_script() { # module-regex key value -> sed script that sets key=value on
 CRON_TABS=/var/cron/tabs
 cron_install() { # cron-file new-content-file
   local f=$1 new=$2
+  [[ -s $new || ! -s $f ]] || { echo "the edit of $f came out empty - left unchanged"; return 1; }
   backup_file "$f"
   case $f in
     $CRON_TABS/*) grep -vE '^# (DO NOT EDIT THIS FILE|\(.* installed on|\(Cron version)' "$new" | crontab -u "$(basename "$f")" - ;;

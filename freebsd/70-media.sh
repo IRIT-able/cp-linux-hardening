@@ -77,6 +77,9 @@ for d in "${!BYDIR[@]}"; do
   fi
 done
 
+section "Web shells (WEBSHELL_FIX)"
+webshell_scan /usr/local/www /var/www /srv/www
+
 section "Database dumps and backups in the web roots"
 # Anyone can download them through the web server (a planted SQL dump was scored). WEB_BACKUP_FIX.
 nwb=0

@@ -11,6 +11,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi; }
 for t in rsa ecdsa ed25519; do ssh-keygen -q -t $t -N '' -f "$T/host_$t" </dev/null; done
+eval "$(sed -n '/^put_back() {/,/^}/p; /^nl_end() {/p' "$HERE/../../lib/common.sh")"
 SECTION=$(sed -n '/^section "AuthorizedKeysCommand"/,/^section "Other values/p' "$HERE/../30-ssh.sh" | sed '$d')
 run() { # $1 sshd_config contents; $2 is_pkg_file answer (0 packaged, 1 not)
   CFG=$T/etc/sshd_config; CP_BACKUP=$T/backup; rm -rf "$T/etc" "$T/backup"; mkdir -p "$T/etc" "$T/backup"
