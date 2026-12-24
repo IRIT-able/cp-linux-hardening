@@ -330,6 +330,9 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   # DisablePasswordReveal: the "show password" button in saved logins is gone, so a passer-by at an unlocked
   # session cannot read stored passwords off the screen.
   WANT_POL=${WANT_POL%\}}', "DisablePasswordReveal": true}'
+  # AutofillCreditCardEnabled false: Firefox neither offers to save card numbers nor fills them in (PCI DSS: card data is
+  # not kept where any program running as the user can read it). FIREFOX_CARD_AUTOFILL="yes" leaves it on.
+  [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "AutofillCreditCardEnabled": false}'
   ff_policy() {
     mkdir -p "$(dirname "$P")"
     if [[ -f $P ]]; then
@@ -356,6 +359,7 @@ PY
      { [[ ${FIREFOX_BLOCK_ABOUT_CONFIG:-no} != [Yy][Ee][Ss] ]] || grep -Eq '"BlockAboutConfig"[[:space:]]*:[[:space:]]*true' "$P"; } &&
      { [[ ${FIREFOX_HTTPS_ONLY:-yes} == [Nn][Oo] ]] || grep -Eq '"HttpsOnlyMode"[[:space:]]*:[[:space:]]*"(enabled|force_enabled)"' "$P"; } &&
      grep -Eq '"DisablePasswordReveal"[[:space:]]*:[[:space:]]*true' "$P" &&
+     { [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || grep -Eq '"AutofillCreditCardEnabled"[[:space:]]*:[[:space:]]*false' "$P"; } &&
      grep -Eq '"EnableTrackingProtection"[^}]*"Value"[[:space:]]*:[[:space:]]*true' "$P"; then
     ok "$P blocks pop-ups and telemetry"
   elif [[ ${FIREFOX_POLICY,,} == no ]]; then report "no hardened Firefox policy in $P (FIREFOX_POLICY=no)"

@@ -42,6 +42,7 @@ for k in extensions.blocklist.enabled security.enterprise_roots.enabled security
 done
 eq "cross-site password prompts (2) commented out, same-site only (1) kept" "1 1" "$(grep -c '^// disabled by cp scripts: .*subresource-http-auth-allow", 2' $P/qa-site.js) $(grep -c '^pref("network.auth.subresource-http-auth-allow", 1)' $P/qa-site.js)"
 eq "Firefox policy turns tracking protection on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
+eq "Firefox policy: no saving or filling in of card numbers" False "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["AutofillCreditCardEnabled"])' /etc/firefox/policies/policies.json)"
 mkdir -p /etc/firefox/policies; printf '{"policies": {"DisableTelemetry": true, "EnableTrackingProtection": {"Value": false, "Locked": true}}}\n' >/etc/firefox/policies/policies.json
 (cd "$W" && CP_TS=qa2 yes | bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)
 eq "a planted policy turning it off ends with it on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"

@@ -129,6 +129,7 @@ FIREFOX_POLICY="yes"
 # Firefox saves no site passwords (policy PasswordManagerEnabled false). "yes" when the README lets users keep them.
 FIREFOX_PASSWORD_MANAGER="no"
 FIREFOX_HTTPS_ONLY="yes"         # Firefox policy HttpsOnlyMode "enabled"; "no" when the README's own sites are plain HTTP
+FIREFOX_CARD_AUTOFILL="no"       # "yes" when the README lets Firefox save and fill in card numbers (policy AutofillCreditCardEnabled)
 # nginx: server_tokens off and autoindex off in every loaded config file (nginx -t checked, restored on failure).
 NGINX_HARDEN="yes"
 # Screen lock on, lock delay 0, idle 5 min for every user, locked in a system dconf db (GNOME and Cinnamon).
