@@ -33,6 +33,7 @@ printf '#!/bin/sh\necho "$@" >>%s/aug.log\n' "$W" >"$W/fake/augenrules"; chmod 7
 mkdir -p /etc/systemd/journald.conf.d /etc/audit/rules.d; [[ -f /etc/systemd/journald.conf ]] || echo '[Journal]' >/etc/systemd/journald.conf
 printf '[Journal]\nStorage=none\nMaxLevelStore=crit\nSystemMaxUse=50M\n' >/etc/systemd/journald.conf.d/qa.conf
 printf -- '-D\n-a never,task\n-w /srv/keep -p wa -k keep\n-e 0\n' >/etc/audit/rules.d/10-qa.rules
+AUDITD_BEFORE=0; dpkg-query -W -f='${Status}' auditd 2>/dev/null | grep -q "ok installed" && AUDITD_BEFORE=1
 run() { (cd "$W" && PATH="$W/fake:$PATH" bash ./50-services.sh "$1" >"$W/$2" 2>&1); }
 state() { cat "$W"/units/*; find /etc/audit /etc/systemd/journald.conf* -type f -exec md5sum {} + | sort; }
 state >"$W/s"; run --audit audit; eq "audit changes nothing" "" "$(state | diff "$W/s" -)"; eq "audit installs nothing" 0 "$(grep -c 'install -y' "$W/apt.log")"
@@ -41,7 +42,9 @@ eq "rsyslog on" enabled "$(cat "$W/units/rsyslog")"; eq "apparmor on" enabled "$
 eq "debug shell masked" masked "$(cat "$W/units/debug-shell")"; eq "Ctrl-Alt-Del masked" masked "$(cat "$W/units/ctrl-alt-del.target")"
 J=/etc/systemd/journald.conf.d/qa.conf
 eq "journal kept on disk" 1 "$(grep -cx 'Storage=persistent' $J)"; eq "no level filter" 0 "$(grep -c '^MaxLevelStore' $J)"; eq "other journald settings kept" 1 "$(grep -cx 'SystemMaxUse=50M' $J)"
-eq "auditd installed" 1 "$(grep -c 'install -y auditd' "$W/apt.log")"
+# the test image may already have auditd (other tests need it): then nothing is installed for it
+if (( AUDITD_BEFORE )); then eq "auditd already there: not installed again" 0 "$(grep -c 'install -y auditd' "$W/apt.log")"
+else eq "auditd installed" 1 "$(grep -c 'install -y auditd' "$W/apt.log")"; fi
 A=/etc/audit/rules.d/60-cp.rules
 eq "rules for the account files" 1 "$(grep -cx -- '-w /etc/shadow -p wa -k identity' $A)"; eq "rules for sudo" 1 "$(grep -c -- '-w /etc/sudoers -p wa' $A)"
 eq "rules loaded" 1 "$(grep -c load "$W/aug.log")"
