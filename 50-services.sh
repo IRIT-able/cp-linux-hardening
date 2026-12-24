@@ -1165,6 +1165,18 @@ if [[ -f $MC && ${MPD_FIX,,} != no ]]; then
   fi
 fi
 
+section "tinc VPN settings (TINC_FIX, TINC_NODES)"
+# tinc_harden in lib/common.sh, for each network folder in /etc/tinc. tinc@<net> (or tinc) is restarted when it ran,
+# and the files put back if it does not come back.
+tinc_restart_l() { # net
+  local u=tinc@$1; systemctl is-active --quiet "$u" 2>/dev/null || u=tinc
+  systemctl is-active --quiet "$u" 2>/dev/null || return 0
+  systemctl restart "$u" 2>/dev/null; sleep 3; systemctl is-active --quiet "$u"
+}
+if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
+  for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
+fi
+
 section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
 # collectd_conf_stream in lib/common.sh over collectd.conf and every collectd.conf.d drop-in: no forwarding of the
 # readings it receives, no Server outside (COLLECTD_SERVERS lists the README's), SecurityLevel None raised in a Listen

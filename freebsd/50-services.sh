@@ -224,6 +224,14 @@ if [[ -x /usr/local/bin/memcached ]]; then
   else ok "memcached_flags: loopback only, no UDP, no shutdown command"; fi
 fi
 
+section "tinc VPN settings (TINC_FIX, TINC_NODES)"
+# As on Linux (tinc_harden in lib/common.sh), for /usr/local/etc/tinc and each network folder in it. tincd is
+# restarted when it runs, and the files put back if it does not come back.
+tinc_restart_b() { service tincd status >/dev/null 2>&1 || return 0; service tincd restart >/dev/null 2>&1; sleep 2; service tincd status >/dev/null 2>&1; }
+if [[ -d /usr/local/etc/tinc && ${TINC_FIX:-yes} != [Nn][Oo] ]]; then
+  for td in /usr/local/etc/tinc /usr/local/etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" tinc_restart_b; done
+fi
+
 section "Network services that are not in REQUIRED_SERVICES"
 KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
        ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
