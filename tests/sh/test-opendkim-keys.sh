@@ -15,8 +15,11 @@ openssl genrsa -out $K/grp.private 1024 2>/dev/null; chown root:opendkim $K/grp.
 cp $K/grp.private $K/wide.private; chown root:root $K/wide.private; chmod 644 $K/wide.private
 cp $K/grp.private $K/rootonly.private; chown root:root $K/rootonly.private; chmod 600 $K/rootonly.private
 chown root:opendkim $K; chmod 755 $K
+# a folder and a key the daemon owns itself: no group access is needed
+cp $K/grp.private /etc/opendkim/keys/own.private; chown opendkim:opendkim /etc/opendkim/keys /etc/opendkim/keys/own.private
+chmod 755 /etc/opendkim/keys; chmod 640 /etc/opendkim/keys/own.private
 printf '%s\n' 'UserID root' 'KeyFile /etc/dkimkeys/grp.private' 'Domain qa.test' 'Selector a' 'Socket local:/run/opendkim/opendkim.sock' >$O
-printf '%s\n' 'a._domainkey.qa.test qa.test:a:/etc/dkimkeys/wide.private' 'b._domainkey.qa.test qa.test:b:/etc/dkimkeys/rootonly.private' >/etc/opendkim/qa-keytable
+printf '%s\n' 'a._domainkey.qa.test qa.test:a:/etc/dkimkeys/wide.private' 'b._domainkey.qa.test qa.test:b:/etc/dkimkeys/rootonly.private' 'c._domainkey.qa.test qa.test:c:/etc/opendkim/keys/own.private' >/etc/opendkim/qa-keytable
 printf '%s\n' '*@qa.test a._domainkey.qa.test' >/etc/opendkim/qa-signingtable
 printf '%s\n' 'KeyTable file:/etc/opendkim/qa-keytable' 'SigningTable refile:/etc/opendkim/qa-signingtable' >>$O
 eq "before: the daemon reads the root:opendkim 640 key" yes "$(reads $K/grp.private)"
@@ -37,5 +40,8 @@ eq "root-only key after UserID root -> opendkim: the daemon reads it" yes "$(rea
 eq "no key readable by others" 0 "$(find $K -type f -perm /007 | wc -l)"
 eq "root:opendkim key folder: 750" 750 "$(stat -c %a $K)"
 eq "the daemon still enters the key folder" yes "$(runuser -u opendkim -- test -x $K && echo yes || echo no)"
+eq "folder the daemon owns: 700 (owner only)" 700 "$(stat -c %a /etc/opendkim/keys)"
+eq "key the daemon owns: 600 (owner only)" 600 "$(stat -c %a /etc/opendkim/keys/own.private)"
+eq "the daemon still reads its own key" yes "$(reads /etc/opendkim/keys/own.private)"
 mv /root/qa-opendkim.conf $O; rm -f /etc/opendkim/qa-keytable /etc/opendkim/qa-signingtable
 echo "opendkim-keys: $pass passed, $fail failed"; (( fail == 0 ))

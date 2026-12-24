@@ -808,14 +808,15 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
     od_reads "$f" && before=1
     # The daemon reads it neither as owner nor through its group (only through "others", or not at all): make it the owner.
     if [[ -n $od_u && $od_u != root && $o != "$od_u" && $g != "$od_g" ]]; then chown "$od_u" "$f"; before=1; fi
-    gmask=0; [[ -n $od_g && $g == "$od_g" ]] && { [[ $kind == DIR ]] && gmask=5 || gmask=4; }
+    # Group read stays only when the daemon reads through its group: a file the daemon owns needs no group access.
+    o=$(stat -c %U "$f"); gmask=0; [[ -n $od_g && $g == "$od_g" && $o != "$od_u" ]] && { [[ $kind == DIR ]] && gmask=5 || gmask=4; }
     want=$(printf '%o' $(( (8#$m & 8#700) | (8#$m & (gmask << 3)) )))
     [[ $want == "$m" ]] || chmod "$want" "$f"
     if (( before )) && ! od_reads "$f"; then chmod "$m" "$f"; chown "$o:$g" "$f"; echo "$od_u could no longer read $f - mode and owner put back"; return 1; fi
   }
   od_need() { # PATH DIR|KEY: is there anything for od_perm to do?
-    local m g gmask; m=$(stat -c %a "$1"); g=$(stat -c %G "$1"); od_reads "$1" || return 0
-    gmask=0; [[ -n $od_g && $g == "$od_g" ]] && { [[ $2 == DIR ]] && gmask=5 || gmask=4; }
+    local m g o gmask; m=$(stat -c %a "$1"); g=$(stat -c %G "$1"); o=$(stat -c %U "$1"); od_reads "$1" || return 0
+    gmask=0; [[ -n $od_g && $g == "$od_g" && $o != "$od_u" ]] && { [[ $2 == DIR ]] && gmask=5 || gmask=4; }
     (( 8#$m & 8#077 & ~(gmask << 3) ))
   }
   for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] || continue
