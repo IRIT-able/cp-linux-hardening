@@ -48,6 +48,11 @@ elif [[ ${ACCOUNTING,,} == no ]]; then report "process accounting is off (accoun
 else fix "accounting_enable=YES and start process accounting (was ${cur:-unset})" acct_on; fi
 for k in daily_output daily_status_security_output weekly_output monthly_output; do
   v=$(periodic_get "$k" 2>/dev/null); info "$k = ${v:-(empty)}"
+  # An address with a domain sends the security reports (failed logins, setuid changes) off this machine; stock is
+  # root. PERIODIC_MAIL_KEEP="yes" keeps an outside address the README asks for.
+  if [[ $v == *@* && ${PERIODIC_MAIL_KEEP:-no} != [Yy][Ee][Ss] ]]; then
+    fix "periodic.conf: $k=root (was $v: the reports were mailed off this machine)" periodic_set "$k" root
+  fi
   for f in /etc/periodic.conf /etc/periodic.conf.local; do
     if sh_get "$f" "$k" >/dev/null 2>&1 && [[ -z $(sh_get "$f" "$k") ]]; then report "$f sets $k empty - those reports go nowhere (stock is root)"; fi
   done

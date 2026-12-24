@@ -160,6 +160,8 @@ DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
 BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+INFLUXDB_FIX="yes"               # InfluxDB 1.x influxd.conf: auth-enabled, no pprof, no Flux, log-enabled, subscriber insecure-skip-verify false; file not group/other-writable
+INFLUXDB_AUTH="yes"              # "no" when the README says InfluxDB clients do not log in
 GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
 GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create their own Gitea accounts
 GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
@@ -197,6 +199,7 @@ FTP_ROOT="/var/ftp"              # where the README says the FTP files live
 # =====================================================================================================================
 PERIODIC_FIX="yes"               # periodic.conf: daily/security status reports on (chksetuid, loginfail, pkg audit ...)
 ACCOUNTING="yes"                 # process accounting on (accounting_enable=YES, lastcomm); "no" leaves it
+PERIODIC_MAIL_KEEP="no"          # "yes" keeps a periodic daily/weekly/monthly output address outside this machine (the README asks for it)
 FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
 PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
 PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities

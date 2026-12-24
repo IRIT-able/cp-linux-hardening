@@ -86,6 +86,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want MaxAuthTries 3 "CIS allows at most 4; 3 leaves fewer guesses per connection"
   want HostbasedAuthentication no "CIS"
   want IgnoreRhosts yes "CIS"
+  want HostbasedUsesNameFromPacketOnly no "OpenSSH default: the client's own claim of its host name is never trusted"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want X11Forwarding no "CIS (a README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"

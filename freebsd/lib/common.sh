@@ -26,7 +26,7 @@ ROOT_EMPTY_LOCK="yes"
 # 20 passwords
 LOGIN_CONF_FIX="yes"; PASSWDQC_ENABLE="yes"; NULLOK_FIX="yes"; PASSWORD_EXPIRY_FIX="yes"; WEAK_PW_FIX="yes"
 # 30 ssh
-SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
+PERIODIC_MAIL_KEEP="no"; SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 # 40 firewall
 FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
 # 50 services

@@ -33,6 +33,12 @@ else
   if [[ -n $d ]] && (( d >= wa )); then ok "warnpassword=$cur"
   elif on LOGIN_CONF_FIX; then fix "login.conf: warnpassword=${wa}d (was ${cur:-unset}) and cap_mkdb" logincap_set "$LC" default warnpassword "${wa}d"
   else report "login.conf warnpassword is ${cur:-unset}"; fi
+  # nologin: the file whose presence stops ordinary logins (login.conf(5), the stock default class is /var/run/nologin,
+  # which shutdown(8) and admins create for maintenance). Pointed anywhere else, that switch no longer works.
+  cur=$(logincap_get "$LC" default nologin)
+  if [[ -z $cur || $cur == /var/run/nologin ]]; then ok "nologin=${cur:-unset (/var/run/nologin)}"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: nologin=/var/run/nologin (was $cur) and cap_mkdb" logincap_set "$LC" default nologin /var/run/nologin
+  else report "login.conf nologin is $cur, not /var/run/nologin"; fi
   # login-retries: failed tries before login(1) disconnects (login.conf(5); unset means 10). A raised value is lowered.
   cur=$(logincap_get "$LC" default login-retries); lr=${LOGIN_RETRIES:-10}
   if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lr )); }; then ok "login-retries=${cur:-unset (10)}"

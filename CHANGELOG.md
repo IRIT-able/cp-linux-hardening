@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: periodic daily/weekly/monthly reports mailed to an address off this machine go back to root (PERIODIC_MAIL_KEEP keeps one); login.conf nologin goes back to /var/run/nologin; net.inet.ip.portrange.randomized 1; a weak kern.elf32.aslr.pie_enable in loader.conf is fixed. SSH (Linux and FreeBSD): HostbasedUsesNameFromPacketOnly no.
+- InfluxDB 1.x (Linux and FreeBSD; INFLUXDB_FIX, INFLUXDB_AUTH): influxd.conf gets auth-enabled true, pprof-enabled false, flux-enabled false, log-enabled true and [subscriber] insecure-skip-verify false, and loses write access for group and others; on FreeBSD influxd_user=root goes back to influxd. The service is restarted and the file put back if it does not come back.
 - Forensics: doas.conf rules with options before the account (permit nopass keepenv NAME ...) are read with the right account and command (the option word was taken as the account); a question asking which program an account may run through doas gets that rule's command.
 - FreeBSD SSH: an AuthorizedKeysCommand that runs a program no package installed is commented out with its AuthorizedKeysCommandUser, as on Linux (SSH_EXTRA=no only reports it).
 - FreeBSD kernel: net.inet.ip.check_interface 1 (packets only on the interface they are addressed to); the boot loader gets hw.mds_disable=3 when it is 0 or unset (MDS mitigation, security(7)).

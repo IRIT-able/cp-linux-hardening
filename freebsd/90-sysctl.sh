@@ -54,6 +54,7 @@ else
   want net.inet.tcp.syncookies 1 "FreeBSD default"
   want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
   want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
+  want net.inet.ip.portrange.randomized 1 "random source ports for outgoing connections (the FreeBSD default; 0 makes them guessable)"
   want net.inet.ip.check_interface 1 "packets are accepted only on the interface they are addressed to (no spoofing of a local address from another network, security(7))"
   want net.inet.icmp.tstamprepl 0 "no answers to ICMP timestamp requests (they give away the clock, a fingerprint)"
   # A connection attempt to a port where nothing listens is logged: scans and probes show up in the messages log.
@@ -113,7 +114,7 @@ lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
 ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
 bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
 # A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
-for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
+for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 kern.elf32.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
           security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 \
           kern.elf64.nxstack=1 kern.elf32.nxstack=1 kern.elf64.aslr.stack=1 kern.elf32.aslr.stack=1; do
   k=${kv%%=*}; v=${kv#*=}

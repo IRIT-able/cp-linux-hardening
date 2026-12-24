@@ -819,6 +819,28 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   fi
 fi
 
+section "InfluxDB settings (INFLUXDB_FIX)"
+# influx_conf_stream in lib/common.sh (see there); the file loses write access for group and others. influxdb is
+# restarted and the file put back if it does not come back.
+IX=/etc/influxdb/influxdb.conf
+if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
+  if cmp -s <(influx_conf_stream "$IX") "$IX" && ! (( 8#$(stat -c %a "$IX") & 8#022 )); then ok "influxdb: authentication on, no profiler, no Flux, requests logged, certificates checked"
+  else
+    diff <(influx_conf_stream "$IX") "$IX" | grep '^>' | while IFS= read -r l; do report "influxdb: $IX: ${l#> }"; done
+    ix_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$IX" "$b"
+      edit_file_with "$IX" influx_conf_stream "$IX" || { rm -f "$b"; return 1; }
+      chmod go-w "$IX"
+      systemctl try-restart influxdb 2>/dev/null || true; sleep 3
+      if systemctl is-enabled influxdb >/dev/null 2>&1 && ! systemctl is-active --quiet influxdb; then
+        cp -a "$b" "$IX"; rm -f "$b"; systemctl restart influxdb 2>/dev/null; echo "influxdb did not start with the new settings - file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if forensics_gate "edit InfluxDB's settings"; then fix "InfluxDB settings in $IX (restarted; put back if it does not start)" ix_fix; fi
+  fi
+fi
+
 section "Gitea settings (GITEA_FIX)"
 # gitea_ini_stream and gitea_template_stream in lib/common.sh (see there). gitea is restarted and every file put back
 # if it does not come back.

@@ -474,6 +474,33 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "InfluxDB (INFLUXDB_FIX)"
+# influx_conf_stream (lib/common.sh): authentication on (INFLUXDB_AUTH="no" leaves it), no profiler, no Flux, every
+# request logged, subscriptions check certificates. influxd.conf loses write access for group and others, and
+# influxd_user=root in rc.conf goes back to the package's own influxd account. influxd is restarted and everything put
+# back if it does not come back.
+IX=$LE/influxd.conf
+if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
+  ix_user=$(rc_get influxd_user 2>/dev/null)
+  ix_apply() {
+    edit_with "$IX" influx_conf_stream "$IX" || return 1
+    chmod go-w "$IX"
+    [[ $ix_user == root ]] && id influxd >/dev/null 2>&1 && { rc_set influxd_user influxd || return 1; }
+    if svc_restart_ok influxd restart; then return 0; fi
+    echo "influxd did not come back with the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root
+    svc_restart_ok influxd restart; return 1
+  }
+  ch=$(diff <(influx_conf_stream "$IX") "$IX" | grep -c '^>')
+  (( 8#$(file_mode "$IX") & 8#022 )) && ch=$((ch + 1))
+  [[ $ix_user == root ]] && id influxd >/dev/null 2>&1 && ch=$((ch + 1))
+  if (( ch == 0 )); then ok "influxd: authentication on, no profiler, no Flux, requests logged, certificates checked; runs as influxd"
+  else
+    diff <(influx_conf_stream "$IX") "$IX" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    [[ $ix_user == root ]] && info "rc.conf: influxd_user=root"
+    fix "influxd: $ch setting(s) in $IX, its mode and rc.conf (restarted; restored if it does not come back)" ix_apply
+  fi
+fi
+
 section "Gitea (GITEA_FIX)"
 # The same rules as on Linux (gitea_ini_stream, gitea_template_stream in lib/common.sh): installation locked, no
 # sign-up and nothing shown before sign-in (GITEA_REGISTRATION / GITEA_PUBLIC_VIEW "yes" keep them), no git hooks

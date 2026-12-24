@@ -73,6 +73,7 @@ if on SSH_EXTRA; then
   want PermitUserEnvironment no "OpenSSH default"
   want HostbasedAuthentication no "OpenSSH default"
   want IgnoreRhosts yes "OpenSSH default"
+  want HostbasedUsesNameFromPacketOnly no "the client's own claim of its host name is never trusted for host-based logins (OpenSSH default)"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
