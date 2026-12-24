@@ -1368,6 +1368,54 @@ if [[ -d /etc/uwsgi/apps-enabled ]]; then
   fi
 fi
 
+section "SpamAssassin and spamd settings (SPAMASSASSIN_FIX, SPAMD_ALLOWED_IPS)"
+# Mail::SpamAssassin::Conf and spamd(1), lib/common.sh sa_cf_stream / spamd_default_stream: required_score at most 6
+# (else the default 5.0), no trusted_networks of every address, no user rules, no whitelist_from/welcomelist_from (a
+# forged From passes them), no loadplugin of a .pm file no package installed; spamd without --allow-tell, and with
+# --allowed-ips of every address replaced by 127.0.0.1 plus SPAMD_ALLOWED_IPS (the README's mail gateway). Every
+# edit must pass "spamassassin --lint" and spamd must start again, or the files come back. /etc/spamassassin loses
+# group and other write.
+if [[ -d /etc/spamassassin ]]; then
+  sa_files=(); for f in /etc/spamassassin/*.cf /etc/spamassassin/*.pre; do [[ -f $f ]] && sa_files+=("$f"); done
+  sa_bp=""
+  while read -r pm; do [[ -n $pm ]] || continue; [[ -e $pm ]] && is_pkg_file "$pm" && continue; sa_bp+="$pm "
+    report "SpamAssassin loads the plugin $pm - from no package"; done < <(awk '!/^[ \t]*#/ && tolower($1) == "loadplugin" && NF >= 3 { print $3 }' "${sa_files[@]}" /dev/null 2>/dev/null </dev/null)
+  sa_def=""; for f in /etc/default/spamd /etc/default/spamassassin; do [[ -f $f ]] && grep -q '^[[:space:]]*OPTIONS' "$f" && { sa_def=$f; break; }; done
+  sa_svc=spamd; systemctl cat spamd >/dev/null 2>&1 || sa_svc=spamassassin
+  sa_al=""; if (( ${#SPAMD_ALLOWED_IPS[@]} )); then sa_al=127.0.0.1; for a in "${SPAMD_ALLOWED_IPS[@]}"; do [[ $a == 127.0.0.1 ]] || sa_al+=",$a"; done; fi
+  sa_chg=(); for f in "${sa_files[@]}"; do diff -q <(sa_cf_stream "$f" "$sa_bp") "$f" >/dev/null || sa_chg+=("$f"); done
+  [[ -n $sa_def ]] && ! diff -q <(spamd_default_stream "$sa_def" "$sa_al") "$sa_def" >/dev/null && sa_chg+=("$sa_def")
+  if [[ -n $sa_def ]] && grep -Eq '^[[:space:]]*OPTIONS.*(--allowed-ips|-A)[= ]*([^ "]*,)?0(\.0\.0\.0)?/0' "$sa_def" && [[ -z $sa_al ]]; then
+    report "$sa_def: spamd answers every address (--allowed-ips 0.0.0.0/0) - set SPAMD_ALLOWED_IPS to the mail gateway(s) from the README"
+  fi
+  sa_fix() {
+    local bak f was=0; bak=$(mktemp -d) || return 1
+    systemctl is-active --quiet "$sa_svc" 2>/dev/null && was=1
+    for f in "${sa_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    for f in "${sa_chg[@]}"; do
+      if [[ $f == "$sa_def" ]]; then edit_file_with "$f" spamd_default_stream "$f" "$sa_al" || return 1
+      else edit_file_with "$f" sa_cf_stream "$f" "$sa_bp" || return 1; fi
+    done
+    if command -v spamassassin >/dev/null && ! spamassassin --lint >/dev/null 2>&1; then
+      for f in "${sa_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"; echo "spamassassin --lint rejects the edited settings - files restored"; return 1
+    fi
+    systemctl restart "$sa_svc" 2>/dev/null; sleep 2
+    if (( was )) && ! systemctl is-active --quiet "$sa_svc"; then
+      for f in "${sa_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
+      systemctl restart "$sa_svc" 2>/dev/null; rm -rf "$bak"; echo "spamd did not start with the new settings - files restored"; return 1
+    fi
+    rm -rf "$bak"
+  }
+  if (( ${#sa_chg[@]} )); then
+    if [[ ${SPAMASSASSIN_FIX:-yes} == [Nn][Oo] ]]; then report "SpamAssassin settings left (SPAMASSASSIN_FIX=no): ${sa_chg[*]}"
+    else fix "SpamAssassin/spamd: spam score, trusted networks, user rules, welcome lists, unknown plugins, --allow-tell, open --allowed-ips in ${sa_chg[*]} ($sa_svc restarted)" sa_fix; fi
+  else ok "SpamAssassin/spamd: score, trusted networks, user rules, welcome lists, plugins and spamd options are safe"; fi
+  if [[ ${SPAMASSASSIN_FIX:-yes} != [Nn][Oo] ]]; then
+    for p in /etc/spamassassin "${sa_files[@]}"; do [[ -e $p && ! -L $p ]] || continue
+      m=$(stat -c %a "$p"); (( 8#$m & 8#022 )) && fix "chmod go-w $p (SpamAssassin settings, was $m)" chmod go-w "$p"; done
+  fi
+fi
+
 section "CUPS printer sharing"
 CUPSD=/etc/cups/cupsd.conf
 cups_browsing_set() { # yes|no

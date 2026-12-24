@@ -3,6 +3,7 @@ ARG BASE=docker.io/library/debian:12
 FROM $BASE
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sudo adduser passwd python3 git ca-certificates procps psmisc iproute2 file findutils cron acl e2fsprogs libcap2-bin kmod bzip2 xz-utils zstd vsftpd rsync dconf-cli chrony xrdp lighttpd nbd-server opendkim bitlbee php-fpm memcached prosody rsyslog logrotate tinyproxy apt-cacher-ng minidlna mumble-server motion netdata exim4-daemon-light munin-node nsd freeradius radicale dovecot-imapd dovecot-pop3d openssh-server sane-utils snapserver tor pdns-recursor >/dev/null
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq uwsgi uwsgi-plugin-python3 >/dev/null
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq spamassassin >/dev/null && (apt-get install -y -qq spamd >/dev/null 2>&1 || true)
 # Real Debian 12 and Ubuntu 22.04 (Mint 21) run mawk 1.3.4 20200120 as awk; some packages above pull in gawk and
 # make it awk. Point awk back at mawk, so the tests see the awk the scripts meet on a real system.
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mawk >/dev/null && update-alternatives --set awk /usr/bin/mawk >/dev/null && [ "$(readlink -f "$(command -v awk)")" = /usr/bin/mawk ]

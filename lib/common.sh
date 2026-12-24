@@ -718,6 +718,40 @@ uwsgi_ini_stream() {
           p = prog(V); if (p != "" && index(badp, " " p " ")) { print "# disabled by cp scripts: " l; continue } }
         print l } }' "$1"
 }
+# SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS: required_score above 6 goes back to the
+# default 5.0; trusted_networks or internal_networks of every address (0/0) is commented out (then every relay is
+# trusted and forged Received lines pass); allow_user_rules 1 goes back to 0; whitelist_from / welcomelist_from
+# (no check that the sender is real: anyone can forge the From) are commented out; a loadplugin that names a .pm
+# file in BADPLUGINS (no package installed it) is commented out.
+sa_cf_stream() {
+  awk -v badp=" $2 " '
+    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t].*/, "", k); k = tolower(k); v = t; sub(/^[^ \t]+[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    t ~ /^#/ { print; next }
+    k == "required_score" || k == "required_hits" { if (v ~ /^[0-9.]+$/ && v + 0 > 6) { print "# cp scripts: was " $0; print k " 5.0"; next } }
+    k == "trusted_networks" || k == "internal_networks" { if (v ~ /(^|[ \t])!?0(\.0\.0\.0)?\/0([ \t]|$)/ || v ~ /(^|[ \t])::\/0([ \t]|$)/) { print "# disabled by cp scripts: " $0; next } }
+    k == "allow_user_rules" { if (v !~ /^0/) { print "# cp scripts: was " $0; print "allow_user_rules 0"; next } }
+    k == "whitelist_from" || k == "welcomelist_from" { print "# disabled by cp scripts: " $0; next }
+    k == "loadplugin" { n = split(v, a, /[ \t]+/); if (n >= 2 && index(badp, " " a[2] " ")) { print "# disabled by cp scripts: " $0; next } }
+    { print }' "$1"
+}
+# spamd_default_stream FILE ALLOWED: the OPTIONS line of /etc/default/spamd (or spamassassin) without --allow-tell
+# / -l (anyone allowed to connect could teach spamd what is spam); --allowed-ips / -A of every address becomes
+# ALLOWED (a comma list); with ALLOWED empty that is left (only reported by the caller).
+spamd_default_stream() {
+  awk -v al="$2" '
+    /^[ \t]*OPTIONS[ \t]*=/ {
+      q = $0; sub(/^[^=]*=[ \t]*/, "", q); qc = substr(q, 1, 1); if (qc == "\"" || qc == "\x27") { q = substr(q, 2); sub(/["\x27][ \t]*$/, "", q) } else qc = "\""
+      n = split(q, a, /[ \t]+/); out = ""; ch = 0
+      for (i = 1; i <= n; i++) { x = a[i]; if (x == "") continue
+        if (x == "--allow-tell" || x == "-l") { ch = 1; continue }
+        if (al != "" && (x ~ /^(--allowed-ips|-A)=/ || x == "-A" || x == "--allowed-ips")) {
+          val = x; if (x ~ /=/) sub(/^[^=]*=/, "", val); else { i++; val = a[i] }
+          if (val ~ /(^|,)0(\.0\.0\.0)?\/0(,|$)|(^|,)::\/0(,|$)/) { x = "--allowed-ips=" al; ch = 1 } else x = (a[i] == val && i > 1 && a[i-1] !~ /=/) ? a[i-1] " " val : x
+        }
+        out = out (out == "" ? "" : " ") x }
+      if (ch) { print "# cp scripts: was " $0; print "OPTIONS=" qc out qc; next } }
+    { print }' "$1"
+}
 memcached_conf_stream() {
   local l opts="" new r w=()
   while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
