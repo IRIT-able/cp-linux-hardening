@@ -674,6 +674,35 @@ memcached_args_fix() {
 # /etc/memcached.conf (Debian: one option per line, # comments), to stdout, through memcached_args_fix. $1 the file,
 # $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
 # added at the end.
+# uwsgi_ini_stream FILE RUNAS BADPROGS BADPATHS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened, uWSGI's
+# own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
+# otherwise); "socket" on a TCP port (uWSGI's raw protocol, which runs any app or file it is handed) is commented out
+# when an http-socket, http or a unix socket still serves the app, else only reported; a stats server is commented
+# out; disable-logging true goes back to false; a pythonpath in BADPATHS (a folder anyone can write to) and an
+# attach-daemon / exec-* / hook-* / cron line whose program is in BADPROGS (no package installed it) are commented out.
+uwsgi_ini_stream() {
+  awk -v runas="$2" -v badp=" $3 " -v badd=" $4 " '
+    function kv(l,  t) { t = l; sub(/^[ \t]+/, "", t); if (t ~ /^[#;]/ || t !~ /=/) return 0
+      K = t; sub(/[ \t]*=.*/, "", K); K = tolower(K); V = t; sub(/^[^=]*=[ \t]*/, "", V); sub(/[ \t]+$/, "", V); return 1 }
+    function prog(v,  p) { p = v; sub(/^[ \t]+/, "", p); sub(/[ \t].*/, "", p); return p }
+    { L[NR] = $0 }
+    END {
+      serve = 0
+      for (i = 1; i <= NR; i++) if (kv(L[i])) {
+        if (K ~ /^(http-socket|https-socket|http|https|http11-socket|fastcgi-socket)$/) serve = 1
+        if (K ~ /^(socket|uwsgi-socket)$/ && V !~ /:[0-9]+$/) serve = 1 }
+      for (i = 1; i <= NR; i++) {
+        l = L[i]
+        if (!kv(l)) { print l; continue }
+        if (K ~ /^(uid|gid)$/ && V ~ /^(root|0)$/ && runas != "") { print "# cp scripts: was " l; print K " = " runas; continue }
+        if (K ~ /^(socket|uwsgi-socket|shared-socket)$/ && V ~ /:[0-9]+$/ && serve) { print "# disabled by cp scripts: " l; continue }
+        if (K ~ /^(stats|stats-server|stats-http)$/) { print "# disabled by cp scripts: " l; continue }
+        if (K == "disable-logging" && tolower(V) ~ /^(true|1|yes|on)$/) { print "# cp scripts: was " l; print "disable-logging = false"; continue }
+        if (K ~ /^(pythonpath|python-path|pp)$/ && index(badd, " " V " ")) { print "# disabled by cp scripts: " l; continue }
+        if (K ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|exec-|hook-|cron2?$|unique-cron|legion-cron|mule$)/ || K ~ /^(exec|hook)-/) {
+          p = prog(V); if (p != "" && index(badp, " " p " ")) { print "# disabled by cp scripts: " l; continue } }
+        print l } }' "$1"
+}
 memcached_conf_stream() {
   local l opts="" new r w=()
   while IFS= read -r l || [[ -n $l ]]; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"

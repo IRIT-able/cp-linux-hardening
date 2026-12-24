@@ -231,6 +231,7 @@ BITLBEE_PROXY="no"               # "yes" when the README says the gateway must u
 PHP_HARDEN="yes"                 # php.ini: expose_php/display_errors/allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies; PHP-FPM pools: only .php, no security overrides
 PHPFPM_ALLOWED_CLIENTS=""        # PHP-FPM listen.allowed_clients from the README (the web server's address), e.g. "10.0.0.20"
 MEMCACHED_FIX="yes"              # memcached: only on 127.0.0.1, no UDP, no shutdown command
+UWSGI_FIX="yes"                  # uWSGI apps: not root, no raw TCP socket beside HTTP, no stats server, logging on, no writable pythonpath or unknown daemons
 MEMCACHED_REMOTE="no"            # "yes" when the README says other machines use this memcached
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
 CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
