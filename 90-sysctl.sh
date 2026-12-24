@@ -79,6 +79,10 @@ if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
 else
   want net.ipv4.ip_forward 0 "answer key" explicit
+  # ip_forward sets every interface's forwarding now; the default.* value is what a new interface (a VPN or USB
+  # network device) starts with, so it is held at 0 too.
+  want net.ipv4.conf.all.forwarding 0 "no IPv4 forwarding on any interface" explicit
+  want net.ipv4.conf.default.forwarding 0 "no IPv4 forwarding on new interfaces" explicit
   command -v docker >/dev/null && report "docker is installed; it needs IP forwarding - if the README requires docker set ALLOW_IP_FORWARD=\"yes\""
 fi
 

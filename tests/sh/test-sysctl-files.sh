@@ -48,6 +48,7 @@ eq "... and the planted 1 is gone" 0 "$(grep -Ech '^[[:space:]]*kernel\.sysrq[[:
 for k in arp_ignore=1 arp_announce=2 drop_gratuitous_arp=1 bootp_relay=0; do
   eq "${k%=*} written for all and default" 2 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.(all|default)\.${k%=*}[[:space:]]*=[[:space:]]*${k#*=}" /etc/sysctl.conf)"
 done
+eq "IPv4 forwarding 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv4\.conf\.(all|default)\.forwarding[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 if sysctl -n net.ipv6.conf.default.forwarding >/dev/null 2>&1; then
   eq "IPv6 forwarding 0 on new interfaces" 1 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.default\.forwarding[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 fi
