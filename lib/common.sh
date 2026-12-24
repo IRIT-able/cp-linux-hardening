@@ -520,6 +520,27 @@ opendkim_stream() {
     { print }' "$1"
 }
 
+# RabbitMQ settings (rabbitmq.conf, the new key = value format), to stdout. $1 the file, $2 "yes" to keep the
+# management page reachable from other machines, $3 newline-separated definitions files from no package.
+# loopback_users.guest false -> true (the default guest/guest account from anywhere), loopback_users = none
+# commented out, management.tcp.ip / management.ssl.ip on every address -> 127.0.0.1 (unless $2), a
+# management.cors.allow_origins entry commented out (other web sites could drive the management API with the
+# browser's session), load_definitions of a file in $3 commented out (users, permissions and policies loaded at
+# every start), and log.connection.level none -> info (connections are logged again).
+rabbitmq_stream() {
+  awk -v remote="$2" -v bad="$3" '
+    BEGIN { n = split(bad, B, "\n"); for (i = 1; i <= n; i++) if (B[i] != "") BAD[B[i]] = 1 }
+    /^[ \t]*#/ || !/=/ { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    k == "loopback_users.guest" && tolower(v) ~ /^(false|no)$/ { print "loopback_users.guest = true"; next }
+    k == "loopback_users" && tolower(v) == "none" { print "# " $0; next }
+    (k == "management.tcp.ip" || k == "management.ssl.ip") && remote != "yes" && v ~ /^(0\.0\.0\.0|::|\[::\])$/ { print k " = 127.0.0.1"; next }
+    k ~ /^management\.cors\.allow_origins(\.|$)/ { print "# " $0; next }
+    k == "load_definitions" && (v in BAD) { print "# " $0; next }
+    k == "log.connection.level" && tolower(v) == "none" { print "log.connection.level = info"; next }
+    { print }' "$1"
+}
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol

@@ -782,6 +782,32 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
     m=$(stat -c %a "$k"); (( 8#$m & 8#077 )) && fix "chmod 600 $k (DKIM private key, was $m)" chmod 600 "$k"; done
 fi
 
+section "RabbitMQ settings (RABBITMQ_FIX)"
+# rabbitmq.conf: the guest account only from this machine, the management page only on the loopback address unless
+# RABBITMQ_MGMT_REMOTE=yes, no cross-site (CORS) origins for the management API, no definitions file from no package
+# loaded at start, connections logged. rabbitmq-server is restarted, and the file comes back if it does not start.
+rq=/etc/rabbitmq/rabbitmq.conf
+if [[ -f $rq ]]; then
+  rq_bad=""
+  while read -r p; do [[ -n $p ]] || continue; [[ -e $p ]] && is_pkg_file "$p" && continue; rq_bad+="$p"$'\n'
+    report "RabbitMQ loads definitions (users, permissions) from $p at start - from no package; check it"; done < <(
+    awk -F= '!/^[ \t]*#/ { k=$1; gsub(/[ \t]/, "", k); if (k == "load_definitions") { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v } }' "$rq")
+  rq_fix() {
+    local bak; bak=$(mktemp) || return 1; cp -a "$rq" "$bak"
+    edit_file_with "$rq" rabbitmq_stream "$rq" "${RABBITMQ_MGMT_REMOTE:-no}" "$rq_bad" || { rm -f "$bak"; return 1; }
+    systemctl restart rabbitmq-server 2>/dev/null; sleep 3
+    if systemctl is-enabled --quiet rabbitmq-server 2>/dev/null && ! systemctl is-active --quiet rabbitmq-server; then
+      cp -a "$bak" "$rq"; systemctl restart rabbitmq-server 2>/dev/null; rm -f "$bak"; echo "rabbitmq-server did not start with the new settings - file restored"; return 1
+    fi
+    rm -f "$bak"
+  }
+  if ! diff -q <(rabbitmq_stream "$rq" "${RABBITMQ_MGMT_REMOTE:-no}" "$rq_bad") "$rq" >/dev/null; then
+    if [[ ${RABBITMQ_FIX:-yes} == [Nn][Oo] ]]; then report "RabbitMQ settings left (RABBITMQ_FIX=no)"
+    else fix "RabbitMQ: guest only from this machine, management on loopback, no CORS, unknown definitions, connection log in $rq (restarted)" rq_fix; fi
+  else ok "RabbitMQ: guest only local, management not on every address, no CORS, connections logged"; fi
+  m=$(stat -c %a "$rq"); (( 8#$m & 8#022 )) && fix "chmod go-w $rq (was $m)" chmod go-w "$rq"
+fi
+
 section "nbd-server settings (NBD_FIX)"
 # nbd-server(5): the server runs as its own account, does not hand every client the list of exports, runs no
 # prerun/postrun program that no package installed, offers no system folder or file, and the README's read-only
