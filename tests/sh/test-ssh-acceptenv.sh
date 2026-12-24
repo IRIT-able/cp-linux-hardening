@@ -15,11 +15,19 @@ eq "names kept on the line" 1 "$(grep -cx 'AcceptEnv LANG LC_\*' <<<"$out")"
 eq "an emptied line is commented out" 1 "$(grep -cx '# disabled by cp scripts: AcceptEnv BASH_ENV' <<<"$out")"
 eq "other lines untouched" 1 "$(grep -cx 'Port 22' <<<"$out")"
 eq "no active line with a bad name" 0 "$(grep -v '^#' <<<"$out" | grep -cE 'LD_|PYTHON|BASH_ENV')"
+printf '%s\n' 'AcceptEnv LANG LD_PRELOAD # legacy' 'AcceptEnv LD_AUDIT # old' 'acceptenv=PYTHONPATH' >"$T"
+eq "names: a trailing comment is no name, = and lower case are read" "LANG LD_PRELOAD LD_AUDIT PYTHONPATH " "$(ssh_acceptenv_names "$T")"
+out=$(ssh_acceptenv_stream "$T" "LD_PRELOAD LD_AUDIT PYTHONPATH")
+eq "trailing comment kept after the names left" 1 "$(grep -cx 'AcceptEnv LANG # legacy' <<<"$out")"
+eq "a line left with only a comment is commented out" 1 "$(grep -cx '# disabled by cp scripts: AcceptEnv LD_AUDIT # old' <<<"$out")"
+eq "AcceptEnv=NAME is handled" 1 "$(grep -cx '# disabled by cp scripts: acceptenv=PYTHONPATH' <<<"$out")"
 rm -f "$T"
 if (( EUID == 0 )) && [[ -x /usr/sbin/sshd ]]; then
   C=/etc/ssh/sshd_config; cp -a $C /root/qa-ae; mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
   mkdir -p /etc/ssh/sshd_config.d; printf 'AcceptEnv LANG LC_* LD_PRELOAD PYTHONPATH\n' >/etc/ssh/sshd_config.d/50-env.conf
   printf 'AcceptEnv *\n' >>$C
+  printf 'AcceptEnv LANG LD_PRELOAD # legacy\n' >/etc/ssh/sshd_config.d/60-old.conf
+  printf 'X11Forwarding yes\n' >/etc/ssh/sshd_config.d/05-x11.conf
   W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
   printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
   export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -29,6 +37,8 @@ if (( EUID == 0 )) && [[ -x /usr/sbin/sshd ]]; then
   eq "sshd accepts the result" 0 "$(/usr/sbin/sshd -t >/dev/null 2>&1; echo $?)"
   eq "AcceptEnv in effect" "LANG LC_* " "$ae"
   eq "the wildcard line is commented out" 1 "$(grep -c '^# disabled by cp scripts: AcceptEnv \*' $C)"
-  cp -a /root/qa-ae $C; rm -f /etc/ssh/sshd_config.d/50-env.conf
+  eq "trailing comment: line still valid and kept" 1 "$(grep -cx 'AcceptEnv LANG # legacy' /etc/ssh/sshd_config.d/60-old.conf)"
+  eq "other SSH hardening of the run kept (X11Forwarding off)" "no" "$(/usr/sbin/sshd -T 2>/dev/null | awk '$1=="x11forwarding" {print $2}')"
+  cp -a /root/qa-ae $C; rm -f /etc/ssh/sshd_config.d/50-env.conf /etc/ssh/sshd_config.d/60-old.conf /etc/ssh/sshd_config.d/05-x11.conf
 fi
 echo "ssh-acceptenv: $pass passed, $fail failed"; (( fail == 0 ))

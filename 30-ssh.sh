@@ -170,17 +170,19 @@ section "AcceptEnv"
 ae_bad=""; ae_files=()
 for f in "$CFG" /etc/ssh/sshd_config.d/*.conf; do
   [[ -f $f ]] || continue
-  b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+  b=$(ssh_acceptenv_bad "$(ssh_acceptenv_names "$f")")
   [[ -n $b ]] && { ae_bad+="$f: $b; "; ae_files+=("$f"); }
 done
 ae_fix() {
   local f t b
+  undo_save "${ae_files[@]}" || return 1
   for f in "${ae_files[@]}"; do
-    b=$(ssh_acceptenv_bad "$(awk 'tolower($1)=="acceptenv" {sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, ""); print}' "$f" | tr '\n' ' ')")
+    b=$(ssh_acceptenv_bad "$(ssh_acceptenv_names "$f")")
     backup_file "$f"; t=$(mktemp) || return 1
-    if ssh_acceptenv_stream "$f" "$b" >"$t"; then put_back "$t" "$f" || return 1; else rm -f "$t"; return 1; fi
+    if ssh_acceptenv_stream "$f" "$b" >"$t"; then put_back "$t" "$f" || { undo_back "${ae_files[@]}"; return 1; }; else rm -f "$t"; undo_back "${ae_files[@]}"; return 1; fi
   done
-  if ! sshd -t; then echo "sshd -t failed after the AcceptEnv edit; restoring"; cp -a "$CP_BACKUP/etc/ssh/." /etc/ssh/; return 1; fi
+  if ! sshd -t; then echo "sshd -t failed after the AcceptEnv edit; only those files put back"; undo_back "${ae_files[@]}"; return 1; fi
+  undo_drop
 }
 if [[ -z $ae_bad ]]; then ok "AcceptEnv passes no library or interpreter variables"
 elif [[ ${SSH_EXTRA,,} == no ]]; then report "AcceptEnv lets clients set: $ae_bad"

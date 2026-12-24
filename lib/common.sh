@@ -2850,17 +2850,25 @@ ssh_acceptenv_bad() { # names... -> the dangerous ones, space separated
         if (bad) out = out (out == "" ? "" : " ") t }
       print out }'
 }
+# ssh_acceptenv_names FILE: every name on the file's AcceptEnv lines ("AcceptEnv A B", "AcceptEnv=A", any case),
+# up to a trailing # comment, space separated.
+ssh_acceptenv_names() {
+  awk '{ t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t=].*/, "", k) }
+    tolower(k) == "acceptenv" { rest = substr(t, length(k) + 1); sub(/^[ \t]*=?[ \t]*/, "", rest); sub(/[ \t]*#.*/, "", rest); print rest }' "$1" | tr '\n' ' '
+}
 ssh_acceptenv_stream() { # sshd_config file -> stdout without the dangerous AcceptEnv names
   awk -v bad=" $2 " '
     { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t=].*/, "", k) }
     tolower(k) != "acceptenv" { print; next }
-    { rest = substr(t, length(k) + 1); sub(/^[ \t]*=?[ \t]*/, "", rest); n = split(rest, a, /[ \t]+/); keep = ""; drop = ""
+    { rest = substr(t, length(k) + 1); sub(/^[ \t]*=?[ \t]*/, "", rest)
+      cmt = ""; c = index(rest, "#"); if (c) { cmt = substr(rest, c); rest = substr(rest, 1, c - 1) }
+      n = split(rest, a, /[ \t]+/); keep = ""; drop = ""
       for (i = 1; i <= n; i++) { x = a[i]; gsub(/"/, "", x); if (x == "") continue
         if (index(bad, " " x " ")) drop = drop " " x; else keep = keep " " x }
       if (drop == "") { print; next }
       if (keep == "") { print "# disabled by cp scripts: " $0; next }
       print "# cp scripts took" drop " out of: " $0
-      print "AcceptEnv" keep }' "$1"
+      print "AcceptEnv" keep (cmt != "" ? " " cmt : "") }' "$1"
 }
 
 # cron_install <cron file> <new content file>
