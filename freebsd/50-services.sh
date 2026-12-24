@@ -227,14 +227,17 @@ fi
 section "tinc VPN settings (TINC_FIX, TINC_NODES)"
 # As on Linux (tinc_harden in lib/common.sh), for /usr/local/etc/tinc and each network folder in it. tincd is
 # restarted when it runs, and the files put back if it does not come back.
-tinc_restart_b() { service tincd status >/dev/null 2>&1 || return 0; service tincd restart >/dev/null 2>&1; sleep 2; service tincd status >/dev/null 2>&1; }
+# Whether it runs is asked before the edit: after a failed start it does not, and must still be started again.
+tinc_restart_b() { (( tinc_on )) || return 0; service tincd restart >/dev/null 2>&1; sleep 2; service tincd status >/dev/null 2>&1; }
+tinc_on=0; service tincd status >/dev/null 2>&1 && tinc_on=1
 if [[ -d /usr/local/etc/tinc && ${TINC_FIX:-yes} != [Nn][Oo] ]]; then
   for td in /usr/local/etc/tinc /usr/local/etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" tinc_restart_b; done
 fi
 
 # tac_plus (net/tac_plus4): as on Linux (tacplus_harden in lib/common.sh) for /usr/local/etc/tac_plus.conf, and
 # tac_plus_flags without debug output (-d writes passwords to its log).
-tacplus_restart_b() { service tac_plus status >/dev/null 2>&1 || return 0; service tac_plus restart >/dev/null 2>&1; sleep 2; service tac_plus status >/dev/null 2>&1; }
+tacplus_restart_b() { (( tac_on )) || return 0; service tac_plus restart >/dev/null 2>&1; sleep 2; service tac_plus status >/dev/null 2>&1; }
+tac_on=0; service tac_plus status >/dev/null 2>&1 && tac_on=1
 if [[ -f /usr/local/etc/tac_plus.conf && ${TACPLUS_FIX:-yes} != [Nn][Oo] ]]; then
   tacplus_harden /usr/local/etc/tac_plus.conf tacplus_restart_b
   tpf=$(rc_get tac_plus_flags)

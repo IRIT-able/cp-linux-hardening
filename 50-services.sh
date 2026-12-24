@@ -1173,13 +1173,17 @@ fi
 section "tinc VPN settings (TINC_FIX, TINC_NODES)"
 # tinc_harden in lib/common.sh, for each network folder in /etc/tinc. tinc@<net> (or tinc) is restarted when it ran,
 # and the files put back if it does not come back.
-tinc_restart_l() { # net
-  local u=tinc@$1; systemctl is-active --quiet "$u" 2>/dev/null || u=tinc
-  systemctl is-active --quiet "$u" 2>/dev/null || return 0
-  systemctl restart "$u" 2>/dev/null; sleep 3; systemctl is-active --quiet "$u"
+tinc_restart_l() { # unit (empty: it did not run)
+  [[ -n ${1:-} ]] || return 0
+  systemctl restart "$1" 2>/dev/null; sleep 3; systemctl is-active --quiet "$1"
 }
 if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
-  for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
+  for td in /etc/tinc /etc/tinc/*/; do
+    td=${td%/}; [[ -f $td/tinc.conf ]] || continue
+    # Asked before the edit: after a failed start the unit is not active, and must still be started again.
+    tu=""; for u in "tinc@${td##*/}" tinc; do systemctl is-active --quiet "$u" 2>/dev/null && { tu=$u; break; }; done
+    tinc_harden "$td" "tinc_restart_l $tu"
+  done
 fi
 
 section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
@@ -1187,14 +1191,15 @@ section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
 [[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf
 
 section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
-# tacplus_harden in lib/common.sh: no "default authentication" (every account of this machine could log in to the
-# devices), no unknown authorization program, no user that was not set up, tac_plus.conf 600. tacacs_plus is
+# tacplus_harden in lib/common.sh: no "default authentication" for every account of this machine (unless a device user
+# has no other login), no unknown authorization program, no user but TACPLUS_USERS (empty: reported), tac_plus.conf 600. tacacs_plus is
 # restarted when it ran, and the file put back if it does not come back.
 tacplus_restart_l() {
-  local u; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && break; u=""; done
-  [[ -n $u ]] || return 0
-  systemctl restart "$u" 2>/dev/null; sleep 2; systemctl is-active --quiet "$u"
+  [[ -n $tac_unit ]] || return 0
+  systemctl restart "$tac_unit" 2>/dev/null; sleep 2; systemctl is-active --quiet "$tac_unit"
 }
+# Which unit runs is asked before the edit: after a failed start it is not active, and must still be started again.
+tac_unit=""; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && { tac_unit=$u; break; }; done
 if [[ ${TACPLUS_FIX,,} != no ]]; then
   for tc in /etc/tacacs+/tac_plus.conf /etc/tac_plus.conf; do [[ -f $tc ]] && tacplus_harden "$tc" tacplus_restart_l; done
 fi

@@ -1419,77 +1419,87 @@ dnsdist_harden() {
   if forensics_gate "edit dnsdist's settings in $c"; then fix "dnsdist $c: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix; else rm -f "$new"; fi
 }
 
-# tacplus_conf_stream FILE BADPROGS KEEP ALLOWED: tac_plus.conf with
-# - "default authentication" lines commented out (they let every Unix account of the server log in to the devices);
+# tacplus_conf_stream FILE BADPROGS KEEP: tac_plus.conf with
+# - "default authentication = file /etc/passwd" commented out (it lets every Unix account of the server log in to the
+#   devices), but only when every user block that stays has a login of its own, or its group has: a user without one
+#   logs in through that line. Another file than /etc/passwd holds device users only and stays;
 # - "before/after authorization" lines whose program is in BADPROGS (newline list; no package installed it) commented
 #   out;
-# - user blocks commented out: with KEEP (space list, TACPLUS_USERS) every user not in it; without KEEP a user whose
-#   login is a cleartext password and who is not in ALLOWED (the README's accounts).
+# - with KEEP (space list, TACPLUS_USERS) every other user block commented out. "DEFAULT" (the settings of users
+#   without a block) and "$enab15$" and the like (the enable passwords) are not accounts and stay.
+# With WHAT=report nothing of the file is printed, only a line for each thing that stays and should be looked at.
 tacplus_conf_stream() {
-  awk -v bad="$2" -v keep=" $3 " -v allowed=" $4 " '
-    function opens(l,  t) { t = l; return gsub(/\{/, "", t) }
-    function closes(l,  t) { t = l; return gsub(/\}/, "", t) }
-    function tr(l,  p) {
-      if (l ~ /^[ \t]*#/) return l
-      if (l ~ /^[ \t]*default[ \t]+authentication[ \t]*=/) return "# disabled by cp scripts (lets every account of this server log in): " l
-      if (match(l, /(before|after)[ \t]+authorization[ \t]+"?\/[^ \t"]+/)) {
-        p = substr(l, RSTART, RLENGTH); sub(/^.*authorization[ \t]+"?/, "", p)
-        if (index("\n" bad "\n", "\n" p "\n")) return "# disabled by cp scripts (runs a program from no package): " l
+  TP_BAD="$2" awk -v keep=" $3 " -v what="${4:-}" '
+    function bare(l) { gsub(/"[^"]*"/, "", l); sub(/#.*/, "", l); return l }            # without strings and comments
+    function count(l, c) { l = bare(l); return gsub(c, "", l) }
+    function val(l, w,   t) { t = l; if (!match(t, "(^|[ \t{;])" w "[ \t]*=[ \t]*")) return ""; t = substr(t, RSTART + RLENGTH)
+      if (t ~ /^"/) { t = substr(t, 2); sub(/".*/, "", t) } else sub(/[ \t{}#].*/, "", t); return t }
+    function on(l) { return l !~ /^[ \t]*#/ }
+    { L[NR] = $0; B[NR] = 0 }
+    END {
+      # blocks: B[line] = block number; kind, name, own login, member
+      nb = 0; cur = 0
+      for (i = 1; i <= NR; i++) {
+        l = L[i]
+        if (!cur && on(l) && l ~ /^[ \t]*(user|group)[ \t]*=/) { cur = ++nb; kind[cur] = (l ~ /^[ \t]*user/) ? "user" : "group"; name[cur] = val(l, kind[cur]); depth = 0; seen = 0 }
+        if (cur) { B[i] = cur
+          if (on(l)) { if (l ~ /(^|[ \t{;])login[ \t]*=/) { login[cur] = 1; if (l ~ /login[ \t]*=[ \t]*cleartext/) clear[cur] = 1 }
+            if (l ~ /(^|[ \t{;])member[ \t]*=/) member[cur] = val(l, "member")
+            if (count(l, "[{]")) seen = 1; depth += count(l, "[{]") - count(l, "[}]"); if (seen && depth <= 0) cur = 0 } } }
+      for (b = 1; b <= nb; b++) if (kind[b] == "group" && login[b]) glogin[name[b]] = 1
+      nolog = ""; users = 0
+      for (b = 1; b <= nb; b++) if (kind[b] == "user") {
+        if (name[b] ~ /^\$enab.*\$$/) continue
+        if (name[b] != "DEFAULT" && keep != "  " && !index(keep, " " name[b] " ")) { drop[b] = 1; continue }
+        users++; if (!login[b] && !(member[b] in glogin)) nolog = nolog " " name[b]
+        if (what == "report" && clear[b]) print "user " name[b] " has its password in clear text - give it a \"login = des\" one (tac_pwd)"
       }
-      return l
-    }
-    function flush(  i, drop) {
-      drop = (keep != "  ") ? !index(keep, " " uname " ") : (clear && !index(allowed, " " uname " "))
-      for (i = 1; i <= nb; i++) print (drop && buf[i] !~ /^[ \t]*#/) ? "# disabled by cp scripts (tac_plus user not set up): " buf[i] : tr(buf[i])
-      nb = 0; inuser = 0
-    }
-    {
-      if (!inuser && $0 ~ /^[ \t]*user[ \t]*=[ \t]*[^ \t{]+/ && $0 !~ /^[ \t]*#/) {
-        u = $0; sub(/^[ \t]*user[ \t]*=[ \t]*/, "", u); sub(/[ \t{].*/, "", u); uname = u
-        inuser = 1; depth = 0; clear = 0; nb = 0; seen = 0
-      }
-      if (inuser) {
-        buf[++nb] = $0
-        if ($0 !~ /^[ \t]*#/) {
-          if ($0 ~ /login[ \t]*=[ \t]*cleartext/) clear = 1
-          if (opens($0)) seen = 1
-          depth += opens($0) - closes($0)
-          if (seen && depth <= 0) flush()
+      bad = "\n" ENVIRON["TP_BAD"] "\n"
+      for (i = 1; i <= NR; i++) {
+        l = L[i]; why = ""
+        if (on(l)) {
+          if (l ~ /^[ \t]*default[ \t]+authentication[ \t]*=/) {
+            if (l !~ /=[ \t]*file[ \t]+"?\/etc\/passwd"?[ \t]*(#.*)?$/) why2 = "logs in every user of another file"
+            else if (users == 0 || nolog != "") why2 = "lets every account of this server log in, and is the only login of:" (nolog == "" ? " everybody (no user blocks)" : nolog)
+            else { why = "lets every account of this server log in"; why2 = "" }
+            if (what == "report" && why2 != "") { t = l; sub(/^[ \t]+/, "", t); print "\"" t "\" stays: it " why2 }
+          }
+          if (match(l, /(before|after)[ \t]+authorization[ \t]+"?\/[^ \t"]+/)) {
+            p = substr(l, RSTART, RLENGTH); sub(/^.*authorization[ \t]+"?/, "", p); if (index(bad, "\n" p "\n")) why = "runs a program from no package" }
+          if (B[i] && drop[B[i]]) why = "tac_plus user not set up"
         }
-        next
+        if (what != "report") print (why != "") ? "# disabled by cp scripts (" why "): " l : l
       }
-      print tr($0)
-    }
-    END { if (inuser) flush() }' "$1" </dev/null
+    }' "$1" </dev/null
 }
 
 # tacplus_harden CONF RESTARTCMD: tacplus_conf_stream on CONF, then mode 600; RESTARTCMD (eval) restarts tac_plus
-# when it was running. Files are put back when it does not come back.
+# when it was running. The file is put back when it does not come back.
 tacplus_harden() {
-  local c=$1 rs=$2 bad="" p allowed keep m new
+  local c=$1 rs=$2 bad="" p keep m new left=0
   [[ -f $c ]] || return 0
   while IFS= read -r p; do
     [[ -n $p && -f $p ]] || continue
-    is_pkg_file "$p" || bad+="$p"$'\n'
+    is_pkg_file "$p" || is_protected_path "$p" || bad+="$p"$'\n'
   done < <(grep -vE '^[[:space:]]*#' "$c" | grep -oE '(before|after)[[:space:]]+authorization[[:space:]]+"?/[^[:space:]"]+' | sed -E 's/.*authorization[[:space:]]+"?//')
   keep="${TACPLUS_USERS[*]}"
-  allowed="${AUTHORIZED_ADMINS[*]} ${AUTHORIZED_USERS[*]} $CURRENT_USER"
   new=$(mktemp) || return 1
-  tacplus_conf_stream "$c" "$bad" "$keep" "$allowed" >"$new"
-  m=$(stat -c %a "$c" 2>/dev/null || stat -f %Lp "$c")
-  if cmp -s "$new" "$c" && (( (8#$m & 8#077) == 0 )); then rm -f "$new"; ok "tac_plus $c: no default authentication, no unknown authorization program, no user that was not set up, mode $m"; return 0; fi
+  tacplus_conf_stream "$c" "$bad" "$keep" >"$new"
+  m=$(stat -Lc %a "$c" 2>/dev/null || stat -Lf %Lp "$c")
+  while IFS= read -r p; do left=1; report "tac_plus: $c: $p"; done < <(tacplus_conf_stream "$c" "$bad" "$keep" report)
+  if cmp -s "$new" "$c" && (( (8#$m & 8#077) == 0 )); then rm -f "$new"; (( left )) || ok "tac_plus $c: no default authentication, no unknown authorization program, no clear-text password, mode $m"; return 0; fi
   diff "$new" "$c" | grep '^<' | while IFS= read -r p; do report "tac_plus: $c: ${p#< }"; done
   (( (8#$m & 8#077) )) && report "tac_plus: $c is mode $m (others can read its keys and passwords)"
   [[ -z $keep ]] && report "tac_plus $c: set TACPLUS_USERS to the README's device users, and any other user block is turned off"
   tacplus_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    backup_file "$c"
-    put_back "$new" "$c" || { rm -f "$b"; return 1; }
+    local b; b=$(mktemp -d) || return 1; files_save "$b" "$c" || { rm -rf "$b"; return 1; }
+    put_back "$new" "$c" || { rm -rf "$b"; return 1; }
     chmod 600 "$c"
-    if ! eval "$rs"; then cp -p "$b" "$c"; rm -f "$b"; eval "$rs" >/dev/null 2>&1; echo "tac_plus did not come back with the new settings - file put back"; return 1; fi
-    rm -f "$b"
+    if ! eval "$rs"; then files_back "$b" "$c"; chmod "$m" "$c"; rm -rf "$b"; eval "$rs" >/dev/null 2>&1; echo "tac_plus did not come back with the new settings - file put back"; return 1; fi
+    rm -rf "$b"
   }
-  if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication off, unknown authorization programs off, users not set up off, mode 600" tacplus_fix; else rm -f "$new"; fi
+  if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication, unknown authorization programs and users not in TACPLUS_USERS off, mode 600" tacplus_fix; fi
+  rm -f "$new"
 }
 
 # tinc_harden DIR RESTART: one tinc network folder (tinc.conf, conf.d/, hosts/, *-up/*-down scripts). tinc.conf and
