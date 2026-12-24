@@ -402,7 +402,7 @@ def example_shape_spaced(q):
         return None
     rx = ""
     for run in re.findall(r"[A-Z]+|[a-z]+|\d+|\s+", ex):
-        rx += r"\s+" if run.isspace() else r"\d{%d}" % len(run) if run.isdigit() else ("[A-Z]{%d}" if run.isupper() else "[a-z]{%d}") % len(run)
+        rx += r"\s+" if run.isspace() else r"\d+" if run.isdigit() else ("[A-Z]{%d}" if run.isupper() else "[a-z]{%d}") % len(run)
     return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
 
 
@@ -2457,11 +2457,17 @@ def s_syslog_tag(q):
         # "For which lorry ...? ( EXAMPLE: AB12 CDE )" -> the whole plate, spaces included
         stop = {"the", "for", "which", "what", "was", "that", "this", "with", "from", "into", "than", "instead", "did", "its", "and", "logs", "under", "tag"}
         qw = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", q) if w.lower() not in stop}
-        scored = [(len(qw & {w.lower() for w in re.findall(r"[A-Za-z]{3,}", t)}), t) for t in msgs if spaced.search(t)]
-        best = max((n for n, _ in scored), default=0)
-        hits = sorted({re.sub(r"\s+", " ", mm.group(0)) for n, t in scored if n == best for mm in spaced.finditer(t)})
-        if hits:
-            return hits, f"tagged {tag}: shaped like the EXAMPLE in {msgs[:2]}"
+        # the line that shares the most words with the question, only when it beats every other line; then the one
+        # value shaped like the EXAMPLE in it (two in one line, or a tie between lines, is left for a human)
+        stop = {"the", "for", "which", "what", "was", "that", "this", "with", "from", "into", "than", "instead", "did", "its", "and", "logs", "under", "tag"}
+        qw = {w.lower() for w in re.findall(r"[A-Za-z]{3,}", q) if w.lower() not in stop}
+        scored = sorted(((len(qw & {w.lower() for w in re.findall(r"[A-Za-z]{3,}", t)}), t) for t in msgs if spaced.search(t)), reverse=True)
+        if len(scored) == 1 or (len(scored) > 1 and scored[0][0] > scored[1][0]):
+            hits = sorted({re.sub(r"\s+", " ", mm.group(0)) for mm in spaced.finditer(scored[0][1])})
+            if len(hits) == 1:
+                return hits, f"tagged {tag}: shaped like the EXAMPLE in {scored[0][1][:80]}"
+        if scored:
+            return [], f"tagged {tag}: {len(scored)} line(s) with values shaped like the EXAMPLE and no single best - left for a human"
     vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
     if not vals and re.search(r"\b(which|what)\s+\w+\s*\??\s*(\(|$)", q.strip(), re.I):
         # "Which boat?" when the line names it without the noun ("single scull Kestrel signed out"): the one
@@ -6370,7 +6376,11 @@ def cisco7_decode(h):
 
 
 def s_cisco_type7(q):
-    """The password kept in Cisco 'type 7' form in a saved device configuration, decoded."""
+    """The password kept in Cisco 'type 7' form in a saved device configuration, decoded. Only when the question
+    asks for that password; one distinct value, else blank."""
+    if not re.search(r"\b(decod\w*|(which|what|give|name|state)\b.{0,30}\b(password|secret)|(password|secret)\b.{0,60}\b(is|was) it\b)", q, re.I) \
+            or re.search(r"\b(which|what)\b\s+(user ?name|account|user|file|line|string|device|router|switch|host)\b|\bwhose\b|\bencoded (string|form|value)\b", q, re.I):
+        return [], "type 7: the question does not ask for the decoded password"
     dirs = named_homes(q) or home_dirs()
     found = []
     for f in files_under(dirs):
@@ -6380,7 +6390,7 @@ def s_cisco_type7(q):
             t = cisco7_decode(m.group(1))
             if t and t not in found:
                 found.append(t)
-    return found, f"type 7 strings decoded in {len(dirs)} home(s): {len(found)}"
+    return (found if len(found) == 1 else []), f"type 7 strings decoded in {len(dirs)} home(s): {len(found)}"
 
 
 TACPLUS_CONFS = ["/usr/local/etc/tac_plus.conf", "/etc/tacacs+/tac_plus.conf", "/etc/tac_plus.conf"]
@@ -6388,38 +6398,52 @@ TACPLUS_ACCT = ["/var/log/tac_plus.acct*", "/var/log/tac_plus/*acct*", "/var/log
 
 
 def s_tacplus(q):
-    """tac_plus: an address in its accounting records, a password written in plain text, or the program run before
-    or after authorization."""
+    """tac_plus: the address in the accounting records of the user the question names, the user or password written
+    in plain text, or the program run before or after authorization - each only when the question asks for exactly
+    that, and only one distinct value."""
     text = "".join(read_maybe_gz(f) for f in TACPLUS_CONFS if os.path.isfile(f))
-    if re.search(r"\b(rem_addr|remote address|connected from|from which\b.{0,40}\baddress)", q, re.I):
-        words = [w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)]
-        stems = {w[:5] for w in words if w not in ("which", "where", "older", "compressed", "accounting", "address",
-                                                    "field", "connected", "engineer", "outside", "night", "shows")}
+    one = lambda v, why: ((v if len(v) == 1 else []), why + ("" if len(v) <= 1 else f" - {len(v)} candidates, left for a human"))
+    if re.search(r"\b(which|what)\b.{0,20}\b(IP |remote )?address\b|\brem_addr\b|\bconnected from\b", q, re.I) \
+            and re.search(r"\baccounting\b|\.acct\b|\brem_addr\b", q, re.I):
         rows = []
+        old = re.search(r"\b(older|compressed|rotated|previous)\b", q, re.I)
         for pat in TACPLUS_ACCT:
             for f in sorted(glob.glob(pat)):
-                if q.lower().find("older") >= 0 or q.lower().find("compressed") >= 0:
-                    if not re.search(r"\.(gz|bz2|xz|\d+)$", f):
-                        continue
+                if old and not re.search(r"\.(gz|bz2|xz|\d+)$", f):
+                    continue
                 for l in read_maybe_gz(f).splitlines():
                     c = l.split("\t")
                     if len(c) >= 5:
                         rows.append(c)
+        users = {c[2].strip() for c in rows}
+        named = [u for u in users if u and re.search(r"(?<![\w.-])" + re.escape(u) + r"(?:'s)?(?![\w.-])", q)]
+        if named:   # the named user's rows only, never another user's
+            rows = [c for c in rows if c[2].strip() in named]
+        # then the rows whose command or record names a word of the question ("a reload" -> cmd=reload), when any do
+        stop = {"which", "where", "older", "compressed", "accounting", "address", "remote", "records", "record", "field",
+                "connected", "outside", "night", "shows", "tac_plus", "rotated", "previous", "from"}
+        stems = {w.lower()[:5] for w in re.findall(r"[A-Za-z]{4,}", q) if w.lower() not in stop}
         hits = [c for c in rows if any(st in " ".join(c[5:]).lower() for st in stems)]
-        addrs = []
-        for c in hits or rows:
-            a = c[4].strip()
-            if a and a not in addrs:
-                addrs.append(a)
+        rows = hits or rows
+        addrs = list(dict.fromkeys(c[4].strip() for c in rows if c[4].strip()))
         outside = [a for a in addrs if not is_private_addr(a)]
-        return (outside or addrs), f"tac_plus accounting: {len(rows)} row(s), {len(hits)} matching the question"
+        if re.search(r"\boutside\b", q, re.I):
+            addrs = outside
+        return one(addrs, f"tac_plus accounting: {len(rows)} row(s) for {named or 'all users'}")
     if re.search(r"\b(plain ?text|cleartext|clear text)\b", q, re.I):
-        pw = re.findall(r"\blogin\s*=\s*cleartext\s+\"([^\"]+)\"", text) + \
-            re.findall(r"\blogin\s*=\s*cleartext\s+([^\s\"}]+)", text)
-        return list(dict.fromkeys(pw)), f"cleartext logins in tac_plus.conf: {len(pw)}"
-    progs = re.findall(r"\b(?:before|after)\s+authorization\s+\"?(/[^\s\"]+)", text)
-    return list(dict.fromkeys(progs)), f"before/after authorization programs in tac_plus.conf: {len(progs)}"
-
+        blocks = re.findall(r"\buser\s*=\s*\"?([\w.@-]+)\"?\s*\{([^}]*)\}", text)
+        clear = [(u, m.group(1) or m.group(2)) for u, b in blocks
+                 for m in [re.search(r"\blogin\s*=\s*cleartext\s+(?:\"([^\"]+)\"|([^\s\"}]+))", b)] if m]
+        if re.search(r"\b(which|what)\b\s+(user|account|login|name)\b|\bwhose\b", q, re.I):
+            return one(list(dict.fromkeys(u for u, _ in clear)), f"tac_plus users with a cleartext login: {len(clear)}")
+        if re.search(r"\b(which|what|give|name)\b.{0,20}\bpassword\b|\bpassword\b.{0,60}\b(is|was) it\b", q, re.I):
+            return one(list(dict.fromkeys(p for _, p in clear)), f"cleartext logins in tac_plus.conf: {len(clear)}")
+        return [], "tac_plus: the question does not ask for a user or a password"
+    if re.search(r"\b(before|after)\b.{0,30}\bauthori[sz]ation\b|\bauthori[sz]ation\b.{0,60}\b(runs?|starts?|program|script)\b", q, re.I) \
+            and re.search(r"\b(which|what)\b.{0,20}\b(program|script|command|path)\b|\bfull path\b", q, re.I):
+        progs = list(dict.fromkeys(re.findall(r"\b(?:before|after)\s+authorization\s+\"?(/[^\s\"]+)", text)))
+        return one(progs, f"before/after authorization programs in tac_plus.conf: {len(progs)}")
+    return [], "tac_plus: no branch answers exactly what the question asks"
 
 def is_private_addr(a):
     try:
@@ -6430,7 +6454,11 @@ def is_private_addr(a):
 
 
 def s_forward_outside(q):
-    """The outside address a user's ~/.forward sends their mail on to."""
+    """The outside address a user's ~/.forward sends their mail on to; only when the question asks for that address."""
+    if re.search(r"\b(when|what time|which date|what date|which day|subject|which file|what file|which message|how many)\b", q, re.I) \
+            or not re.search(r"\b(which|what|give|name)\b.{0,30}\b(address|mailbox|account)\b|\bto whom\b|\bwhere\b.{0,40}\b(sent|forwarded|passed)\b"
+                             r"|\baddress\b[^?]{0,60}\bwhich one\b", q, re.I):
+        return [], ".forward: the question does not ask for the address mail is sent on to"
     out = []
     for h in named_homes(q):
         f = os.path.join(h, ".forward")
@@ -6438,24 +6466,30 @@ def s_forward_outside(q):
             for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", read_maybe_gz(f)):
                 if a not in out:
                     out.append(a)
-    return out, f".forward addresses in the named home(s): {out}"
-
+    return (out if len(out) == 1 else []), f".forward addresses in the named home(s): {out}"
 
 def s_dot_unplanned(q):
-    """The host at the far end of a link a Graphviz map marks as new or unplanned (a tunnel, a dashed edge)."""
+    """The host at the far end of a link a Graphviz map marks as new or unplanned (a tunnel, a dashed edge): only for
+    a question about a host or address, only when exactly one end of the marked link is not an inside name (a node
+    the map also joins with unmarked links, or a bare name with no domain), and only one distinct answer."""
+    if not re.search(r"\b(which|what|give|name)\b.{0,30}\b(host|address|machine|server|router|site|end|device|name)\b", q, re.I):
+        return [], "Graphviz: the question does not ask for a host"
     dirs = named_homes(q) or home_dirs()
     out = []
+    edge = re.compile(r"\"?([\w.-]+)\"?\s*-[->]\s*\"?([\w.-]+)\"?\s*(?:\[([^\]]*)\])?")
+    mark = re.compile(r"\b(new|tunnel|gre\d*|ipip|vpn|unplanned|temp)\b|style\s*=\s*\"?dash", re.I)
     for f in files_under(dirs):
         if not f.endswith((".dot", ".gv")):
             continue
-        for m in re.finditer(r"\"?([\w.-]+)\"?\s*-[->]\s*\"?([\w.-]+)\"?\s*\[([^\]]*)\]", read_maybe_gz(f)):
-            a, b, attrs = m.groups()
-            if re.search(r"\b(new|tunnel|gre\d*|ipip|vpn|unplanned|temp)\b|style\s*=\s*\"?dash", attrs, re.I):
-                for h in (b, a):
-                    if "." in h and h not in out:
-                        out.append(h)
-                        break
-    return out, f"marked links in Graphviz maps: {out}"
+        es = [m.groups() for m in edge.finditer(read_maybe_gz(f))]
+        inside = {n for a, b, at in es if not (at and mark.search(at)) for n in (a, b)}
+        for a, b, at in es:
+            if at and mark.search(at):
+                # an inside name: joined by an unmarked link too, or a bare name with no domain ("edge-b")
+                ends = [h for h in (a, b) if h not in inside and "." in h]
+                if len(ends) == 1 and ends[0] not in out:
+                    out.append(ends[0])
+    return (out if len(out) == 1 else []), f"marked links in Graphviz maps: {out}"
 
 
 KINDS = [

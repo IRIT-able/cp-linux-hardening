@@ -214,6 +214,13 @@ redirect("/var/log/", d + "/varlog2/")
 eq("tag message, an EXAMPLE with a space keeps the whole value", ("s_syslog_tag", ["PL70 RHZ"]), solve(
     "Messages tagged gatectl come from the depot barrier. Name the van whose fuel entry was keyed manually. ( EXAMPLE: AB12 CDE )"))
 restore()
+os.makedirs(d + "/varlog3")
+open(d + "/varlog3/messages", "w").write(
+    "Mar  4 06:40:12 depot scalectl[77]: lorry load weighed from 45 kg to 120 kg\n")
+redirect("/var/log/", d + "/varlog3/")
+eq("tag message: two values shaped like the EXAMPLE in one line -> blank", (None, []) , solve(
+    "Messages tagged scalectl come from the weighbridge. What did the lorry load weigh in the end? ( EXAMPLE: 20 kg )") or (None, []))
+restore()
 
 # --- base64 command in a user's history
 real_h = fa.history_lines
@@ -2200,6 +2207,23 @@ eq(".forward outside address", ("s_forward_outside", ["garth.copy@mailhost.test"
 eq("graphviz map: the new link's host", ("s_dot_unplanned", ["relay.elsewhere.test"]),
    solve("A Graphviz map in garth's Documents shows an unplanned tunnel to a host elsewhere. Name the host."))
 eq("cisco7_decode rejects junk", "", fa.cisco7_decode("ZZ12"))
+# questions on the same topics that ask for something else get a blank, never the decoded or found value
+def ans(qq):
+    r = solve(qq)
+    return r[1] if r else []
+eq("type 7: asked for the user name -> blank", [], ans("The router backup in ffion's Documents keeps a type 7 password. For which username?"))
+eq("type 7: asked for the file -> blank", [], ans("A type 7 password is stored in ffion's Documents. Which file holds it?"))
+eq("tac_plus: shared key question -> blank", [], ans("tac_plus is set up with a shared key for the switches. Which key is it?"))
+eq("tac_plus: which user has a clear text password -> the user, not the password", ["probe"],
+   ans("One tac_plus user has a password stored in clear text. Which user?"))
+eq("tac_plus: accounting for a named user with no rows -> blank", [],
+   ans("tac_plus's older, compressed accounting log: from which remote address (rem_addr) did garth log in?"))
+eq(".forward: a date question -> blank", [], ans("garth's mail is also forwarded to an outside address. When was that set up?"))
+open(f"{_n}/home/garth/Documents/links2.dot", "w").write(
+    'graph net2 {\n  "core" -- "hub.inside.test" [label="fibre"];\n  "hub.inside.test" -- "far.away.test" [label="tunnel" style=dashed];\n'
+    '  "spare.one.test" -- "spare.two.test" [label="new"];\n}\n')
+eq("graphviz: two marked links with outside ends -> blank", [], ans("A Graphviz map in garth's Documents shows an unplanned tunnel to a host elsewhere. Name the host."))
+os.remove(f"{_n}/home/garth/Documents/links2.dot")
 fa.named_homes, fa.home_dirs, fa.TACPLUS_CONFS, fa.TACPLUS_ACCT = _old_nh, _old_hd, _old_tc, _old_ta
 shutil.rmtree(_n)
 
