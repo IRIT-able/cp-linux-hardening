@@ -19,7 +19,9 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'pref("browser.safebrowsing.downloads.remote.block_potentially_unwanted", false);' 'pref("network.http.referer.defaultPolicy", 3);' \
   'pref("network.http.referer.defaultPolicy", 2);' 'pref("security.mixed_content.upgrade_display_content", false);' \
   'lockPref("security.tls.hello_downgrade_check", false);' 'pref("security.dialog_enable_delay", 0);' 'pref("security.dialog_enable_delay", 700);' \
-  'pref("security.warn_submit_secure_to_insecure", false);' 'pref("security.insecure_field_warning.contextual.enabled", false);' >$P/qa-site.js
+  'pref("security.warn_submit_secure_to_insecure", false);' 'pref("security.insecure_field_warning.contextual.enabled", false);' \
+  'pref("extensions.update.enabled", false);' 'pref("network.stricttransportsecurity.preloadlist", false);' \
+  'pref("security.sandbox.content.level", 1);' 'pref("security.sandbox.content.level", 4);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -56,6 +58,8 @@ eq "a planted policy turning it off ends with it on" True "$(python3 -I -c 'impo
 eq "full-address referrer (3) commented out, the default (2) kept" "1 1" "$(grep -c '^// disabled.*referer.defaultPolicy", 3' $P/qa-site.js) $(grep -c '^pref("network.http.referer.defaultPolicy", 2)' $P/qa-site.js)"
 eq "dialog delay 0 commented, 700 kept" "1 1" "$(grep -c '^// disabled.*dialog_enable_delay", 0' $P/qa-site.js) $(grep -c '^pref("security.dialog_enable_delay", 700)' $P/qa-site.js)"
 eq "form-to-HTTP and insecure password box warnings no longer turned off" 2 "$(grep -cE '^// disabled.*(warn_submit_secure_to_insecure|insecure_field_warning\.contextual\.enabled)' $P/qa-site.js)"
+eq "add-on updates, HSTS preload list and a weakened sandbox no longer turned off" 3 "$(grep -cE '^// disabled.*(extensions\.update\.enabled|stricttransportsecurity\.preloadlist|sandbox\.content\.level", 1)' $P/qa-site.js)"
+eq "sandbox level 4 kept" 1 "$(grep -c '^pref("security.sandbox.content.level", 4);' $P/qa-site.js)"
 eq "homepage pref kept" 1 "$(grep -c '^pref("browser.startup.homepage"' $P/qa-site.js)"
 eq "sideloaded add-ons enabled (0): commented; 15 kept" "1 1" "$(grep -c '^// disabled.*autoDisableScopes", 0' $P/qa-site.js) $(grep -c '^pref("extensions.autoDisableScopes", 15)' $P/qa-site.js)"
 eq "camera allowed (1): commented; blocked (2) kept" "1 1" "$(grep -c '^// disabled.*default.camera", 1' $P/qa-site.js) $(grep -c '^pref("permissions.default.camera", 2)' $P/qa-site.js)"
