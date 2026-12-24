@@ -474,7 +474,16 @@ W '  --- Recently changed files (14 days) outside Windows/Program Files/AppData'
 $files | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) -and $_.FullName -notmatch '\\AppData\\|cp-linux-hardening|Full-Audit|cp-quarantine' } | Sort-Object LastWriteTime -Descending | Select-Object -First 120 | ForEach-Object { W ("  {0:yyyy-MM-dd HH:mm}  {1}" -f $_.LastWriteTime, $_.FullName) }
 W '  --- Tool / unknown program folders in Program Files'
 Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)' -Directory -Force | ForEach-Object { W "  $($_.FullName)"; if ($_.Name -match $badRe -and $_.Name -notmatch 'Common Files|Windows|Microsoft|Internet Explorer|Reference|MSBuild|ModifiableWindowsApps|VMware|Google|Mozilla|Notepad\+\+|7-Zip|WinMerge|Wireshark|Npcap|CyberPatriot') { F "Program folder $($_.FullName)" } }
-Get-ChildItem 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData' -Recurse -File -Force -Include *.exe -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $tools -and $_.FullName -notmatch 'Wireshark|Npcap|nmap' } | ForEach-Object { F "Tool exe $($_.FullName)" }
+# One top folder at a time: a folder that cannot be read (a protected folder or junction under -Force throws a terminating
+# 'Access is denied' in Windows PowerShell 5.1, which -ErrorAction does not hold back) is skipped instead of ending the sweep.
+$exeTop = foreach ($r in 'C:\Program Files', 'C:\Program Files (x86)', 'C:\ProgramData') { if (Test-Path -LiteralPath $r) { try { Get-ChildItem -LiteralPath $r -Force -ErrorAction Stop } catch { } } }
+$exeFound = foreach ($t in $exeTop) {
+    try {
+        if ($t.PSIsContainer) { Get-ChildItem -LiteralPath $t.FullName -Recurse -File -Force -Filter *.exe -ErrorAction SilentlyContinue }
+        elseif ($t.Extension -eq '.exe') { $t }
+    } catch { }
+}
+$exeFound | Where-Object { $_.Name -match $tools -and $_.FullName -notmatch 'Wireshark|Npcap|nmap' } | ForEach-Object { F "Tool exe $($_.FullName)" }
 W '  --- Executables in System32 / Windows root not signed'
 Get-ChildItem "$env:windir\*.exe", "$env:windir\System32\*.exe", "$env:windir\SysWOW64\*.exe", "$env:windir\ADWS\*.exe", "$env:windir\System32\*.dll" -File -Force | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-120) } | ForEach-Object { $s = try { Get-AuthenticodeSignature -LiteralPath $_.FullName -ErrorAction Stop } catch { $null }; if ($s -and $s.Status -ne 'Valid') { F "Unsigned recent binary $($_.FullName) ($($_.LastWriteTime))" } }
 

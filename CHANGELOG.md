@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows audit: the tool-executable sweep of Program Files and ProgramData goes one top folder at a time, so a folder it cannot read is skipped instead of failing the FILES section (a practice domain controller showed 'Access is denied (line 477)').
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
 - tests/run-tests.sh, part deep-audit: each tests/sh/*.sh runs in its own container on both systems, 3 at a time (test-deep-audit.sh is its own job per system); a job that hits the 2400 s limit is named as TIME LIMIT in the result, not counted as a test failure.
 - Package lookups: pkg_owner answers from the dpkg file list loaded once (package names now stored with each path, diversions handled) instead of running dpkg -S for every file (about 1.5 s each); recon.sh and 80-permissions.sh load the list before their loops. Debian and Mint audits get much faster.
@@ -160,6 +161,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 - vsftpd (any FTP_MODE, VSFTPD_HARDEN="yes"): anonymous visitors read only world-readable files and cannot upload, make, rename or delete (VSFTPD_ANON_UPLOAD="yes" keeps a drop box); xferlog on; max_login_fails 3 and delay_failed_login kept; no ls -R; no pasv/port promiscuous (FXP, FTP bounce); a umask that leaves uploads writable by others becomes 022. Per-account files in user_config_dir: VSFTPD_USER_ROOTS sets the README's local_root; a local_root of / or a system folder goes in the end summary; the files lose go-w. The test image now has vsftpd and rsync, so their container tests run in tests/run-tests.sh.
 - Forensics: new solvers for vsftpd's log (the file an anonymous or named session uploaded, downloaded, made or deleted), lftp's transfer log (the host a file was sent to or fetched from), X.509 subject names in KDM/XML files and PEM certificates (O=, CN=, OU=; the recipient's first), a /etc/hosts entry for a host the question names, and pam_exec programs in a service's PAM file (the one given the password first).
 - Windows: Full-Audit's FILES section skips a file it cannot read (in use, access denied) instead of counting the section as failed; office and moorland audits showed 'FILES FAILED 1x: Access is denied'.
+- Windows: Full-Audit's FILES section skips a file it cannot read (in use, access denied) instead of counting the section as failed; practice audits showed 'FILES FAILED 1x: Access is denied'.
 
 - Windows: AccessibilityAT and Full-Audit treat a tool whose program lies anywhere under the Windows folder as Windows' own (Speech Recognition starts C:\Windows\speech\common\sapisvr.exe, which was reported).
 
