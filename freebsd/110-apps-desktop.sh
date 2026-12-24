@@ -474,6 +474,35 @@ if command -v doveconf >/dev/null && [[ -d $LE/dovecot ]] && reviewed dovecot do
   dovecot_harden "$LE/dovecot" "service dovecot restart" "service dovecot status"
 fi
 
+section "thttpd (THTTPD_FIX)"
+# thttpd_stream in lib/common.sh: its own web folder only, chroot, CGI only from /cgi-bin/, a real log, not root.
+# thttpd is restarted and the file restored if it does not come back. A hidden file (a name starting with a dot) from
+# no package in its cgi-bin folder is a program anyone can run through the web: it is removed (copy in the backup).
+THF=$LE/thttpd.conf
+if [[ -f $THF && ${THTTPD_FIX,,} != no ]]; then
+  thdir=$(awk -F= '/^[ \t]*dir[ \t]*=/ {v=$2} END {gsub(/[ \t]/,"",v); print v}' "$THF")
+  thweb=""; for d in /usr/local/www/thttpd /usr/local/www/data /usr/local/www; do [[ -d $d ]] && { thweb=$d; break; }; done
+  th_apply() {
+    edit_with "$THF" thttpd_stream "$THF" "$thweb" || return 1
+    if svc_restart_ok thttpd restart; then return 0; fi
+    echo "thttpd did not come back with the new settings; restoring $THF"; restore "$THF"; svc_restart_ok thttpd restart; return 1
+  }
+  ch=$(diff <(thttpd_stream "$THF" "$thweb") "$THF" | grep -c '^<')
+  if (( ch == 0 )); then ok "thttpd: own folder, chroot, CGI only from /cgi-bin/, logging, not root"
+  else
+    diff <(thttpd_stream "$THF" "$thweb") "$THF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    fix "thttpd: $ch line(s) in $THF (restarted; restored if it does not come back)" th_apply
+  fi
+  [[ $(stat -f %Lp "$THF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $THF" chmod go-w "$THF"
+  for cg in "${thweb:-/nonexistent}/cgi-bin" "${thdir:-/nonexistent}/cgi-bin"; do
+    [[ -d $cg ]] || continue
+    for f in "$cg"/.[!.]*; do
+      [[ -f $f ]] && ! is_pkg_file "$f" || continue
+      if forensics_gate "remove $f"; then backup_file "$f"; fix "hidden program in thttpd's cgi-bin from no package: $f (copy in the backup folder)" rm -f -- "$f"; fi
+    done
+  done
+fi
+
 section "Tor (TOR_FIX)"
 # The same rules as on Linux (torrc_stream in lib/common.sh). tor --verify-config must accept the result; tor is
 # restarted and the file restored if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets in.

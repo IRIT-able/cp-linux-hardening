@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- FreeBSD: thttpd hardening (THTTPD_FIX, THTTPD_LOG): dir= / becomes its web folder, nochroot becomes chroot, cgipat keeps only /cgi-bin/ patterns, logfile=/dev/null becomes a real log, user=root becomes www; restarted and restored if it does not come back; a hidden program from no package in its cgi-bin folder is removed (copy in the backup). net.inet.icmp.tstamprepl 0 and tcp/udp log_in_vain on. ng_netflow, ng_ipfw and ng_ksocket join the default kernel modules to unload.
 - Forensics: a hidden program in a web server's cgi-bin folder that no package installed (its file name); a host-trust question asked as a machine that logs in without a password; a doas question about reading any file picks the rule whose command reads files.
 - Netatalk (NETATALK_FIX, NETATALK_HOSTS_ALLOW, NETATALK_ADMIN_GROUP): in afp.conf the guest and plain-text logins leave the uam list, save password and follow symlinks become no, admin group is commented out, hosts allow for every address becomes the README's network (or is commented out), and a volume that shares / is commented out; netatalk is restarted and the file put back if it does not come back.
 - Firefox: network.http.referer.defaultPolicy 3 (the full address of every page sent to other sites) and security.mixed_content.upgrade_display_content false (images on secure pages over plain HTTP) in a defaults file are treated as weakening prefs.

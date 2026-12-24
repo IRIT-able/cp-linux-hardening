@@ -54,6 +54,10 @@ else
   want net.inet.tcp.syncookies 1 "FreeBSD default"
   want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
   want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
+  want net.inet.icmp.tstamprepl 0 "no answers to ICMP timestamp requests (they give away the clock, a fingerprint)"
+  # A connection attempt to a port where nothing listens is logged: scans and probes show up in the messages log.
+  want net.inet.tcp.log_in_vain 1 "log TCP connection attempts to closed ports" "!0"
+  want net.inet.udp.log_in_vain 1 "log UDP packets to closed ports" "!0"
   # Strong end system model (RFC 1122): a packet is accepted only on the interface that owns its address, so a host
   # on one network cannot reach services bound to this machine's address on another.
   want net.inet.ip.rfc1122_strong_es 1 "RFC 1122 strong end system (packets only for the receiving interface's address)"

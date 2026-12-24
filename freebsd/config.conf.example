@@ -142,7 +142,7 @@ SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .pro
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
 PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
 PUREFTPD_ANONYMOUS="no"          # "yes" when the README keeps anonymous FTP
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket)
 LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
 
 # =====================================================================================================================
@@ -160,6 +160,8 @@ DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
 BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+THTTPD_FIX="yes"                 # thttpd.conf: dir= not /, chroot, cgipat only /cgi-bin/*, logfile not /dev/null, not root; hidden cgi-bin programs from no package moved aside
+THTTPD_LOG=""                    # thttpd's log when the README names one ("" = /var/log/thttpd.log)
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
 TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
 TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
