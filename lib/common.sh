@@ -1678,8 +1678,9 @@ sudo_rule_escape() {
 # sudo_weak_default LINE: the weakened option in a Defaults line (a negative timestamp_timeout keeps the password
 # for ever; visiblepw shows it; !syslog stops sudo logging what it runs; !use_pty lets a command keep running on the
 # caller's terminal after sudo ends, CIS 5.3.2; timestamp_type=global lets a password typed in one terminal unlock
-# sudo in every other session of that user, sudoers(5)), or nothing.
-SUDO_WEAK_ERE='timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|visiblepw|!syslog|!use_pty|timestamp_type[[:space:]]*=[[:space:]]*global'
+# sudo in every other session of that user, sudoers(5); a umask that leaves the write bit for others, e.g. umask=0000,
+# makes every file a command run through sudo creates writable by everyone), or nothing.
+SUDO_WEAK_ERE='timestamp_timeout[[:space:]]*=[[:space:]]*-[0-9]+|visiblepw|!syslog|!use_pty|timestamp_type[[:space:]]*=[[:space:]]*global|umask[[:space:]]*=[[:space:]]*0*[0-7]?[0-7]?[0145]'
 sudo_weak_default() {
   [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
   local t; t=$(sed -E 's/^[[:space:]]*Defaults[^[:space:]]*[[:space:]]*//' <<<"$1")

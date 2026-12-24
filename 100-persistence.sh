@@ -334,7 +334,8 @@ for f in /etc/profile.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "profile.
 for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
   [[ -f $f ]] && hook_case "LightDM login script" "$f" '^[[:space:]]*(session-setup|session-cleanup|greeter-setup|display-setup|display-stopped)-script[[:space:]]*='
 done
-for f in /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do
+for f in /etc/gdm3/Init/* /etc/gdm3/PreSession/* /etc/gdm3/PostLogin/* /etc/gdm3/PostSession/* \
+         /etc/gdm/Init/* /etc/gdm/PreSession/* /etc/gdm/PostLogin/* /etc/gdm/PostSession/*; do  # Init runs as root when the login screen starts
   [[ -f $f ]] && hook_case "GDM login script" "$f" '.'
 done
 # run-parts folders run every script in them as root; bash completion files are sourced by every interactive shell.

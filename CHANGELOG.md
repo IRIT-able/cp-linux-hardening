@@ -4,6 +4,9 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- Screen lock (GNOME): usb-protection on with level lockscreen, locked in the system dconf database: new USB devices are refused while the desktop is locked.
+- GDM: the Init scripts (run as root when the login screen starts) are checked like PostLogin: lines starting a program from no package are commented out.
+- sudoers: a Defaults umask that leaves the write bit for others (umask=0000) is taken out like the other weakened defaults (files made through sudo would be writable by everyone).
 - Forensics: for a program in an account, the kind the question asks for ("Which host?") decides what is picked, even when the story mentions a command or script first; the path part of a URL is no longer taken as a program.
 - OpenSMTPD (SMTPD_HARDEN, Linux and FreeBSD): match rules that relay mail from any sender to any domain (an open relay) are commented out, and so are actions that hand mail to a program no package installed, with every match rule that uses them; smtpd.conf loses group and other write access. smtpd -n must accept the result and smtpd must restart, or the file is put back.
 - FreeBSD: the dummynet traffic shaper joins the default KLD_REMOVE modules, and security.bsd.unprivileged_idprio goes back to 0 (both audited too).

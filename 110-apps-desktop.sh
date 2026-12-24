@@ -153,7 +153,10 @@ SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensa
          /org/gnome/desktop/lockdown/disable-lock-screen /org/cinnamon/desktop/lockdown/disable-lock-screen
          /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend
          /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts
-         /org/gnome/desktop/screensaver/idle-activation-enabled /org/cinnamon/desktop/screensaver/idle-activation-enabled)
+         /org/gnome/desktop/screensaver/idle-activation-enabled /org/cinnamon/desktop/screensaver/idle-activation-enabled
+         /org/gnome/desktop/privacy/usb-protection /org/gnome/desktop/privacy/usb-protection-level)
+# usb-protection (GNOME's default, through usbguard where installed): new USB devices are refused while the screen is
+# locked, so a locked machine cannot be attacked through its USB ports.
 screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
@@ -164,6 +167,7 @@ screen_lock() {
     '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' 'idle-activation-enabled=true' '' \
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
+    '[org/gnome/desktop/privacy]' 'usb-protection=true' "usb-protection-level='lockscreen'" '' \
     '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/cinnamon/settings-daemon/plugins/power]' 'lock-on-suspend=true' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
