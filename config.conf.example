@@ -177,6 +177,9 @@ FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separate
 MPD_FIX="yes"                    # MPD: follow_outside_symlinks/zeroconf_enabled "no", user mpd not root, read-only guests when a password is set, mpd.conf not readable by others
 MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above MPD's default 100
 MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
+COLLECTD_FIX="yes"               # collectd: Forward false, no outside Server, SecurityLevel None raised, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
+COLLECTD_SERVERS=()              # hosts the README says collectd sends to; empty = only private, loopback and .lan/.local hosts
+COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign when an AuthFile is set)
 APCUPSD_FIX="yes"                # apcupsd: BATTERYLEVEL/MINUTES at least the values below, SCRIPTDIR /etc/apcupsd, NISIP below, apcupsd.conf not writable by others
 APCUPSD_BATTERYLEVEL="5"         # the README's "shut down at N per cent battery" (Debian's default 5)
 APCUPSD_MINUTES="3"              # the README's "shut down with N minutes left" (Debian's default 3)

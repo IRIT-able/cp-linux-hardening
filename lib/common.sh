@@ -47,7 +47,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -1270,6 +1270,52 @@ firebird_db_dirs() {
 # address (0.0.0.0/0, ::/0, 0.0.0.0, a bare *) dropped and, when NRPE_ALLOWED_HOSTS is set, every entry not in it or
 # loopback dropped. A command[...] that passes the caller's $ARGn$ on is commented out unless NRPE_ARGS=yes. MAIN=1 adds
 # ssl_version=TLSv1.2+ when the file does not set it.
+# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, every
+# Server (line or block) whose host is not in SERVERS (space-separated; empty = only private, loopback and .lan/.local
+# hosts) commented out, and SecurityLevel None in a <Listen> block raised to LEVEL (default Sign when the block has an
+# AuthFile, else left); in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and
+# NotificationExec lines that run a program in BAD (newline-separated paths) commented out.
+collectd_conf_stream() {
+  awk -v bad="$2" -v srv="$3" -v lvl="$4" '
+    function unq(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); gsub(/"/, "", x); return x }
+    function lc(x) { return tolower(x) }
+    function private(h) {
+      h = lc(h)
+      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ || h == "localhost" || h == "::1") return 1
+      if (h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./) return 1
+      return 0
+    }
+    function allowed(h,   i) { if (srv == "") return private(h); for (i in S) if (S[i] == lc(h)) return 1; return 0 }
+    function host(l,   a) { sub(/^[ \t]*<?[Ss]erver[ \t]+/, "", l); sub(/>.*$/, "", l); split(l, a, /[ \t]+/); return unq(a[1]) }
+    BEGIN { n = split(srv, t, /[ \t]+/); for (i = 1; i <= n; i++) if (t[i] != "") S[i] = lc(t[i]); m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
+    { lines[++N] = $0 }
+    END {
+      for (i = 1; i <= N; i++) {
+        l = lines[i]
+        if (l ~ /^[ \t]*#/) { print l; continue }
+        if (l ~ /^[ \t]*<Plugin[ \t]/) { p = l; sub(/^[ \t]*<Plugin[ \t]+"?/, "", p); sub(/"?[ \t]*>.*$/, "", p); plug = lc(p); print l; continue }
+        if (l ~ /^[ \t]*<\/Plugin>/) { plug = ""; print l; continue }
+        if (plug == "network") {
+          if (inserver) { print "# disabled by cp scripts: " l; if (l ~ /^[ \t]*<\/Server>/) inserver = 0; continue }
+          if (l ~ /^[ \t]*<Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = 1; continue }
+          if (l ~ /^[ \t]*Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; continue }
+          if (l ~ /^[ \t]*Forward[ \t]+"?[Tt]rue"?/) { sub(/Forward[ \t]+"?[Tt]rue"?/, "Forward false", l); print l; continue }
+          if (l ~ /^[ \t]*<Listen[ \t]/) { inlisten = 1; lstart = i; hasauth = 0
+            for (j = i + 1; j <= N && lines[j] !~ /^[ \t]*<\/Listen>/; j++) if (lines[j] ~ /^[ \t]*AuthFile[ \t]/) hasauth = 1
+            print l; continue }
+          if (l ~ /^[ \t]*<\/Listen>/) { inlisten = 0; print l; continue }
+          if (inlisten && l ~ /^[ \t]*SecurityLevel[ \t]+"?[Nn]one"?/) { want = lvl; if (want == "" && hasauth) want = "Sign"
+            if (want != "") sub(/SecurityLevel[ \t]+"?[Nn]one"?/, "SecurityLevel " want, l); print l; continue }
+        }
+        if (plug == "unixsock" && l ~ /^[ \t]*SocketPerms[ \t]/) { v = l; sub(/^[ \t]*SocketPerms[ \t]+/, "", v); v = unq(v)
+          if (v !~ /^0?[0-7][0-7]0$/) { sub(/SocketPerms[ \t]+.*/, "SocketPerms \"0660\"", l) } print l; continue }
+        if (plug == "exec" && l ~ /^[ \t]*(Notification)?Exec[ \t]/) { split(l, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); if (unq(a[k]) in B) { print "# disabled by cp scripts (runs a program from no package): " l; continue } }
+        print l
+      }
+    }' "$1" </dev/null
+}
+# collectd_exec_programs FILE...: the program of every active Exec/NotificationExec line, one per line.
+collectd_exec_programs() { awk '!/^[ \t]*#/ && /^[ \t]*(Notification)?Exec[ \t]/ { n = split($0, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); v = a[k]; gsub(/"/, "", v); if (v != "") print v }' "$@" </dev/null; }
 # auditd_conf_stream FILE: auditd.conf with the settings that let records be lost put back to Debian's own values:
 # write_logs yes, flush not NONE, num_logs at least 5, max_log_file_action ROTATE when it would stop or ignore,
 # space_left_action SYSLOG and admin_space_left_action/disk_full_action/disk_error_action SUSPEND when IGNORE, log_group

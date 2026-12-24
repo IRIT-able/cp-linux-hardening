@@ -1165,6 +1165,45 @@ if [[ -f $MC && ${MPD_FIX,,} != no ]]; then
   fi
 fi
 
+section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
+# collectd_conf_stream in lib/common.sh over collectd.conf and every collectd.conf.d drop-in: no forwarding of the
+# readings it receives, no Server outside (COLLECTD_SERVERS lists the README's), SecurityLevel None raised in a Listen
+# block, a control socket closed to others, and no Exec of a program from no package. AuthFile password files lose
+# read access for others, and the config files write access. collectd -t must accept the result; collectd is
+# restarted when it ran, and every file put back if it does not come back.
+CDD=/etc/collectd
+if [[ -f $CDD/collectd.conf && ${COLLECTD_FIX,,} != no ]]; then
+  cd_files=("$CDD/collectd.conf"); for f in "$CDD"/collectd.conf.d/*.conf; do [[ -f $f ]] && cd_files+=("$f"); done
+  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
+  cd_srv="${COLLECTD_SERVERS[*]}"
+  cd_stream() { collectd_conf_stream "$1" "$cd_bad" "$cd_srv" "$COLLECTD_SECURITY_LEVEL"; }
+  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -c %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk '!/^[ \t]*#/ && /^[ \t]*AuthFile[ \t]/ { v = $2; gsub(/"/, "", v); print v }' "${cd_files[@]}" </dev/null | sort -u)
+  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -c %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
+  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
+  else
+    for f in "${cd_chg[@]}"; do diff <(cd_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "collectd: $f: ${l#> }"; done; done
+    for p in "${cd_auth[@]}"; do report "collectd: password file $p is readable by other users"; done
+    cd_fix() {
+      local b f was; b=$(mktemp -d) || return 1; was=$(systemctl is-active collectd 2>/dev/null)
+      for f in "${cd_chg[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; done
+      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || return 1; chmod go-w "$f"; done
+      for f in "${cd_auth[@]}"; do backup_file "$f"; chmod o-rwx "$f"; done
+      if command -v collectd >/dev/null && ! collectd -t -C "$CDD/collectd.conf" >/dev/null 2>&1; then
+        for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
+      fi
+      if [[ $was == active ]]; then
+        systemctl restart collectd 2>/dev/null; sleep 3
+        if ! systemctl is-active --quiet collectd; then
+          for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"
+          systemctl restart collectd 2>/dev/null; echo "collectd did not start with the new settings - files put back"; return 1
+        fi
+      fi
+      rm -rf "$b"
+    }
+    if forensics_gate "edit collectd's settings"; then fix "collectd settings in ${cd_chg[*]:-(modes only)} (checked with collectd -t; restarted when it ran)" cd_fix; fi
+  fi
+fi
+
 section "apcupsd settings (APCUPSD_FIX, APCUPSD_BATTERYLEVEL, APCUPSD_MINUTES, APCUPSD_NISIP)"
 # apcupsd_conf_stream in lib/common.sh: shutdown thresholds back to at least the README's (or Debian's) values, event
 # scripts only from /etc/apcupsd, and the status server on this machine only. apcupsd.conf loses write access for group
