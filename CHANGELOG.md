@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Linux: a job, unit or shell line with `ssh -i KEY` or `wget -nc -l 2` is no longer taken for a shell server or netcat listener and disabled.
 - OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth and ! auth still are.
 - Evidence view: git log and reflog in a user's repo run with signature checks, pagers, fsmonitor, hooks, external diff and textconv off, so the repo's own config cannot start a program as root.  It never fetches a missing object (GIT_NO_LAZY_FETCH, GIT_ALLOW_PROTOCOL=none).
 - OpenDKIM: a weak UMask (000) is now replaced on Debian too (the rule used a regex count Debian 12's mawk does not support). Key files keep read for the daemon's own group (640, folders 750); a key the daemon reads only through others (or not at all after UserID root -> opendkim) becomes the daemon's; the daemon's access is checked before and after, and a change that takes a key from it is put back.
