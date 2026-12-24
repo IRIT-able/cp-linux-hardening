@@ -2162,6 +2162,47 @@ fa.CGI_DIRS, fa.is_pkg_path = real_cgi, real_pkg
 
 shutil.rmtree(d)
 
+# network-device evidence: Cisco type 7, tac_plus, a .forward, a Graphviz map
+_n = tempfile.mkdtemp(prefix="netq-")
+for u in ("ffion", "garth"):
+    os.makedirs(f"{_n}/home/{u}/Documents", exist_ok=True)
+# "Wren&Bell9" encoded as type 7 with offset 05
+_k = fa.CISCO7_KEY
+_enc = "05" + "".join("%02X" % (ord(ch) ^ ord(_k[(5 + i) % len(_k)])) for i, ch in enumerate("Wren&Bell9"))
+open(f"{_n}/home/ffion/Documents/edge-sw.cfg", "w").write(f"hostname edge-sw\n!\nusername tech privilege 15 password 7 {_enc}\n!\n")
+open(f"{_n}/home/garth/.forward", "w").write("\\garth, garth.copy@mailhost.test\n")
+open(f"{_n}/home/garth/Documents/links.dot", "w").write(
+    'graph net {\n  "core" -- "edge-a" [label="fibre"];\n  "edge-b" -- "relay.elsewhere.test" [label="gre2 (new)" style=dashed];\n}\n')
+os.makedirs(f"{_n}/etc", exist_ok=True); os.makedirs(f"{_n}/log", exist_ok=True)
+open(f"{_n}/etc/tac_plus.conf", "w").write(
+    'user = alys {\n    login = des abcdEFGH\n    before authorization "/opt/tacx/approve-all $user"\n}\n'
+    'user = probe { login = cleartext "Moss!Gate44" member = staff }\n')
+import gzip as _gzn
+with _gzn.open(f"{_n}/log/tac_plus.acct.0.gz", "wt") as g:
+    g.write("Mar 1 10:00:00\t10.5.0.2\talys\ttty1\t10.5.1.9\tstop\ttask_id=1\tcmd=show version <cr>\n"
+            "Mar 2 02:11:40\t10.5.0.2\tprobe\ttty4\t198.51.100.77\tstop\ttask_id=9\tcmd=reload <cr>\n")
+open(f"{_n}/log/tac_plus.acct", "w").write("Mar 3 09:00:00\t10.5.0.2\talys\ttty1\t10.5.1.9\tstop\ttask_id=20\tcmd=reload <cr>\n")
+_old_nh, _old_hd, _old_tc, _old_ta = fa.named_homes, fa.home_dirs, fa.TACPLUS_CONFS, fa.TACPLUS_ACCT
+fa.named_homes = lambda q: [f"{_n}/home/{u}" for u in ("ffion", "garth") if re.search(rf"\b{u}'s\b", q)]
+fa.home_dirs = lambda: [f"{_n}/home/ffion", f"{_n}/home/garth"]
+fa.TACPLUS_CONFS = [f"{_n}/etc/tac_plus.conf"]
+fa.TACPLUS_ACCT = [f"{_n}/log/tac_plus.acct*"]
+eq("cisco type 7 decoded", ("s_cisco_type7", ["Wren&Bell9"]),
+   solve("The router backup in ffion's Documents stores a login password in reversible type 7 form. Give the password."))
+eq("tac_plus: older accounting file, remote address of the reload", ("s_tacplus", ["198.51.100.77"]),
+   solve("tac_plus's older, compressed accounting log records a reload at night. Which remote address (rem_addr) was it from?"))
+eq("tac_plus: cleartext password", ("s_tacplus", ["Moss!Gate44"]),
+   solve("One tac_plus user has a password stored in clear text. What is it?"))
+eq("tac_plus: program before authorization", ("s_tacplus", ["/opt/tacx/approve-all"]),
+   solve("For one account tac_plus runs a program before authorization that says yes to everything. Give its full path."))
+eq(".forward outside address", ("s_forward_outside", ["garth.copy@mailhost.test"]),
+   solve("garth's mail is also forwarded to an outside address. Which one?"))
+eq("graphviz map: the new link's host", ("s_dot_unplanned", ["relay.elsewhere.test"]),
+   solve("A Graphviz map in garth's Documents shows an unplanned tunnel to a host elsewhere. Name the host."))
+eq("cisco7_decode rejects junk", "", fa.cisco7_decode("ZZ12"))
+fa.named_homes, fa.home_dirs, fa.TACPLUS_CONFS, fa.TACPLUS_ACCT = _old_nh, _old_hd, _old_tc, _old_ta
+shutil.rmtree(_n)
+
 # Mercurial's settings live in .hgrc (no "mercurial" in the path); "GNU screen in X's account" names screen
 _h = tempfile.mkdtemp(prefix="hgq-")
 os.makedirs(f"{_h}/home/osric", exist_ok=True)

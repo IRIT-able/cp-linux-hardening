@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Forensics solvers: Cisco "type 7" passwords in saved device configurations are decoded; tac_plus questions read its accounting records (remote address of a matching command, the older rotated file when asked), cleartext logins and before/after authorization programs; a user's .forward gives the address mail is sent on to; a Graphviz map gives the host at the end of a link marked new, tunnel or dashed.
 - FreeBSD SSH (30, 40, 100, full-audit): FreeBSD's sshd -T prints its keys as in sshd_config(5) ("Port 22"), not in lower case as Linux does, so every "in effect" value read back as unknown (LogLevel QUIET was kept, every setting was rewritten, the pf SSH port and the AuthorizedKeysFile check fell back to defaults). The readers now compare the key case-insensitively.
 - Forensics evidence view: a file compressed with gzip, bzip2 or xz but without that extension (a GnuCash book is gzip-compressed XML) is recognised by its first bytes and shown decompressed, with zcat/bzcat/xzcat in the hint.
 - Passwords (20): new option PASS_MIN_CLASS (default 3) for pwquality minclass; the README's "all four kinds of character" = 4. Raised only.

@@ -6353,7 +6353,116 @@ def s_sudo_secure_path(q):
     return list(dict.fromkeys(out)), f"secure_path lines {seen[:4]}"
 
 
+CISCO7_KEY = "dsfd;kfoA,.iyewrkldJKDHSUBsgvca69834ncxv9873254k;fg87"
+
+
+def cisco7_decode(h):
+    """A Cisco 'type 7' string: two decimal digits (the key offset), then hex bytes XORed with the fixed key."""
+    if not re.fullmatch(r"[0-9]{2}(?:[0-9A-Fa-f]{2})+", h or ""):
+        return ""
+    off = int(h[:2])
+    try:
+        b = bytes.fromhex(h[2:])
+    except ValueError:
+        return ""
+    t = "".join(chr(c ^ ord(CISCO7_KEY[(off + i) % len(CISCO7_KEY)])) for i, c in enumerate(b))
+    return t if t.isprintable() else ""
+
+
+def s_cisco_type7(q):
+    """The password kept in Cisco 'type 7' form in a saved device configuration, decoded."""
+    dirs = named_homes(q) or home_dirs()
+    found = []
+    for f in files_under(dirs):
+        if os.path.getsize(f) > 2_000_000:
+            continue
+        for m in re.finditer(r"\b(?:password|secret|key)\s+7\s+([0-9]{2}[0-9A-Fa-f]{4,})\b", read_maybe_gz(f)):
+            t = cisco7_decode(m.group(1))
+            if t and t not in found:
+                found.append(t)
+    return found, f"type 7 strings decoded in {len(dirs)} home(s): {len(found)}"
+
+
+TACPLUS_CONFS = ["/usr/local/etc/tac_plus.conf", "/etc/tacacs+/tac_plus.conf", "/etc/tac_plus.conf"]
+TACPLUS_ACCT = ["/var/log/tac_plus.acct*", "/var/log/tac_plus/*acct*", "/var/log/tacacs*/*acct*", "/var/log/tac_plus.log*"]
+
+
+def s_tacplus(q):
+    """tac_plus: an address in its accounting records, a password written in plain text, or the program run before
+    or after authorization."""
+    text = "".join(read_maybe_gz(f) for f in TACPLUS_CONFS if os.path.isfile(f))
+    if re.search(r"\b(rem_addr|remote address|connected from|from which\b.{0,40}\baddress)", q, re.I):
+        words = [w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)]
+        stems = {w[:5] for w in words if w not in ("which", "where", "older", "compressed", "accounting", "address",
+                                                    "field", "connected", "engineer", "outside", "night", "shows")}
+        rows = []
+        for pat in TACPLUS_ACCT:
+            for f in sorted(glob.glob(pat)):
+                if q.lower().find("older") >= 0 or q.lower().find("compressed") >= 0:
+                    if not re.search(r"\.(gz|bz2|xz|\d+)$", f):
+                        continue
+                for l in read_maybe_gz(f).splitlines():
+                    c = l.split("\t")
+                    if len(c) >= 5:
+                        rows.append(c)
+        hits = [c for c in rows if any(st in " ".join(c[5:]).lower() for st in stems)]
+        addrs = []
+        for c in hits or rows:
+            a = c[4].strip()
+            if a and a not in addrs:
+                addrs.append(a)
+        outside = [a for a in addrs if not is_private_addr(a)]
+        return (outside or addrs), f"tac_plus accounting: {len(rows)} row(s), {len(hits)} matching the question"
+    if re.search(r"\b(plain ?text|cleartext|clear text)\b", q, re.I):
+        pw = re.findall(r"\blogin\s*=\s*cleartext\s+\"([^\"]+)\"", text) + \
+            re.findall(r"\blogin\s*=\s*cleartext\s+([^\s\"}]+)", text)
+        return list(dict.fromkeys(pw)), f"cleartext logins in tac_plus.conf: {len(pw)}"
+    progs = re.findall(r"\b(?:before|after)\s+authorization\s+\"?(/[^\s\"]+)", text)
+    return list(dict.fromkeys(progs)), f"before/after authorization programs in tac_plus.conf: {len(progs)}"
+
+
+def is_private_addr(a):
+    try:
+        ip = ipaddress.ip_address(a)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def s_forward_outside(q):
+    """The outside address a user's ~/.forward sends their mail on to."""
+    out = []
+    for h in named_homes(q):
+        f = os.path.join(h, ".forward")
+        if os.path.isfile(f):
+            for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", read_maybe_gz(f)):
+                if a not in out:
+                    out.append(a)
+    return out, f".forward addresses in the named home(s): {out}"
+
+
+def s_dot_unplanned(q):
+    """The host at the far end of a link a Graphviz map marks as new or unplanned (a tunnel, a dashed edge)."""
+    dirs = named_homes(q) or home_dirs()
+    out = []
+    for f in files_under(dirs):
+        if not f.endswith((".dot", ".gv")):
+            continue
+        for m in re.finditer(r"\"?([\w.-]+)\"?\s*-[->]\s*\"?([\w.-]+)\"?\s*\[([^\]]*)\]", read_maybe_gz(f)):
+            a, b, attrs = m.groups()
+            if re.search(r"\b(new|tunnel|gre\d*|ipip|vpn|unplanned|temp)\b|style\s*=\s*\"?dash", attrs, re.I):
+                for h in (b, a):
+                    if "." in h and h not in out:
+                        out.append(h)
+                        break
+    return out, f"marked links in Graphviz maps: {out}"
+
+
 KINDS = [
+    (r"\btype ?7\b", s_cisco_type7),
+    (r"\btac_?plus\b|\btacacs\+?", s_tacplus),
+    (r"(?=.*\b(mail|e-?mail)\b)(?=.*\b(sent on|forwarded|passed on|also (sent|goes))\b)(?=.*\b(address|outside)\b)", s_forward_outside),
+    (r"\bgraphviz\b|\.dot\b.{0,40}\b(file|map)\b", s_dot_unplanned),
     (r"\bsnap(server|cast)\b.{0,120}\bstreams?\b|\bstreams?\b.{0,120}\bsnap(server|cast)\b", s_snap_stream),
     (r"\bSANE\b.{0,80}\bbackend\b", s_sane_backend),
     (r"\b(load|preload)s?\b.{0,40}\b(an? )?(extra|another|one more|additional)\b.{0,20}\blibrary\b", s_home_preload),
