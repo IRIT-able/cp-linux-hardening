@@ -1248,16 +1248,16 @@ if [[ -f $AC && ${APCUPSD_FIX,,} != no ]]; then
   else
     diff <(apcupsd_conf_stream "$AC") "$AC" | grep '^>' | while IFS= read -r l; do report "apcupsd: $AC: ${l#> }"; done
     ap_fix() {
-      local b was; b=$(mktemp) || return 1; cp -a "$AC" "$b"; was=$(systemctl is-active apcupsd 2>/dev/null)
-      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { rm -f "$b"; return 1; }
+      local b was; b=$(mktemp -d) || return 1; files_save "$b" "$AC" || return 1; was=$(systemctl is-active apcupsd 2>/dev/null)
+      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { files_back "$b" "$AC"; rm -rf "$b"; return 1; }
       chmod go-w "$AC"
       if [[ $was == active ]]; then
         systemctl restart apcupsd 2>/dev/null; sleep 3
         if ! systemctl is-active --quiet apcupsd; then
-          cp -a "$b" "$AC"; rm -f "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
+          files_back "$b" "$AC"; rm -rf "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
         fi
       fi
-      rm -f "$b"
+      rm -rf "$b"
     }
     if forensics_gate "edit apcupsd's settings"; then fix "apcupsd settings in $AC (restarted when it ran; put back if it does not start)" ap_fix; fi
   fi
