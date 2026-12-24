@@ -225,6 +225,9 @@ OPENDKIM_FIX="yes"               # OpenDKIM: own account, UMask 007, rsa-sha256,
 OPENDKIM_INTERNAL=""             # OpenDKIM InternalHosts from the README, e.g. "10.47.0.0/16" (replaces an every-address value)
 RABBITMQ_FIX="yes"               # RabbitMQ: guest only local, management on loopback, no CORS, unknown definitions, connection log
 RABBITMQ_MGMT_REMOTE="no"        # "yes" when the README needs the management page from other machines
+BITLBEE_FIX="yes"                # BitlBee: own account, no plain-text OperPassword, no Proxy, file and saved accounts private
+BITLBEE_AUTHMODE=""              # the README's AuthMode (Registered or Closed); replaces AuthMode = Open
+BITLBEE_PROXY="no"               # "yes" when the README says the gateway must use its Proxy
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
 CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
 CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): other server/pool/peer lines go

@@ -541,6 +541,22 @@ rabbitmq_stream() {
     { print }' "$1"
 }
 
+# BitlBee settings (bitlbee.conf(5)), to stdout. $1 the file, $2 the service account (bitlbee) or empty, $3 the
+# README's AuthMode (Registered/Closed) or empty, $4 "yes" to keep a Proxy line. In [settings]: User root -> $2;
+# AuthMode Open -> $3 when given; an OperPassword that is not an md5: hash commented out (plain text in the file);
+# Proxy commented out unless $4 (every chat the gateway carries would go through that host).
+bitlbee_stream() {
+  awk -v svc="$2" -v am="$3" -v keepproxy="$4" '
+    /^[ \t]*\[[^]]+\][ \t]*$/ { cur = tolower($0); gsub(/^[ \t]*\[|\][ \t]*$/, "", cur); print; next }
+    /^[ \t]*#/ || !/=/ || cur != "settings" { print; next }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); lk = tolower(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    lk == "user" && v == "root" && svc != "" { print k " = " svc; next }
+    lk == "authmode" && tolower(v) == "open" && am != "" { print k " = " am; next }
+    lk == "operpassword" && v !~ /^md5:/ { print "# " $0; next }
+    lk == "proxy" && keepproxy != "yes" { print "# " $0; next }
+    { print }' "$1"
+}
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol

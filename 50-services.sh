@@ -808,6 +808,36 @@ if [[ -f $rq ]]; then
   m=$(stat -c %a "$rq"); (( 8#$m & 8#022 )) && fix "chmod go-w $rq (was $m)" chmod go-w "$rq"
 fi
 
+section "BitlBee settings (BITLBEE_FIX)"
+# bitlbee.conf(5): the gateway runs as its own account, no plain-text OperPassword, no Proxy unless BITLBEE_PROXY=yes,
+# and AuthMode Open replaced by BITLBEE_AUTHMODE (the README's Registered or Closed; reported without it). The file
+# is readable only by root and the bitlbee group, the saved accounts in /var/lib/bitlbee only by bitlbee. bitlbee is
+# restarted, and the file comes back if it does not start.
+bb=/etc/bitlbee/bitlbee.conf
+if [[ -f $bb ]]; then
+  bb_svc=""; id bitlbee >/dev/null 2>&1 && bb_svc=bitlbee
+  awk '/^[ \t]*\[/ { c=tolower($0) } c ~ /settings/ && tolower($0) ~ /^[ \t]*authmode[ \t]*=[ \t]*open/' "$bb" | grep -q . && [[ -z ${BITLBEE_AUTHMODE:-} ]] &&
+    report "$bb: AuthMode = Open lets anyone use the gateway - set BITLBEE_AUTHMODE (Registered or Closed) from the README"
+  bb_fix() {
+    local bak; bak=$(mktemp) || return 1; cp -a "$bb" "$bak"
+    edit_file_with "$bb" bitlbee_stream "$bb" "$bb_svc" "${BITLBEE_AUTHMODE:-}" "${BITLBEE_PROXY:-no}" || { rm -f "$bak"; return 1; }
+    systemctl restart bitlbee 2>/dev/null; sleep 1
+    if systemctl is-enabled --quiet bitlbee 2>/dev/null && ! systemctl is-active --quiet bitlbee; then
+      cp -a "$bak" "$bb"; systemctl restart bitlbee 2>/dev/null; rm -f "$bak"; echo "bitlbee did not start with the new settings - file restored"; return 1
+    fi
+    rm -f "$bak"
+  }
+  if ! diff -q <(bitlbee_stream "$bb" "$bb_svc" "${BITLBEE_AUTHMODE:-}" "${BITLBEE_PROXY:-no}") "$bb" >/dev/null; then
+    if [[ ${BITLBEE_FIX:-yes} == [Nn][Oo] ]]; then report "BitlBee settings left (BITLBEE_FIX=no)"
+    else fix "BitlBee: own account, no plain OperPassword, no Proxy, AuthMode in $bb (restarted)" bb_fix; fi
+  else ok "BitlBee: own account, no plain OperPassword, no Proxy"; fi
+  m=$(stat -c %a "$bb"); (( 8#$m & 8#027 )) && fix "chmod 640 $bb (was $m; it holds passwords)" chmod 640 "$bb"
+  if [[ -d /var/lib/bitlbee ]]; then
+    m=$(stat -c %a /var/lib/bitlbee); (( 8#$m & 8#077 )) && fix "chmod 700 /var/lib/bitlbee (saved chat accounts, was $m)" chmod 700 /var/lib/bitlbee
+    for f in /var/lib/bitlbee/*; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#077 )) && fix "chmod 600 $f (was $m)" chmod 600 "$f"; done
+  fi
+fi
+
 section "nbd-server settings (NBD_FIX)"
 # nbd-server(5): the server runs as its own account, does not hand every client the list of exports, runs no
 # prerun/postrun program that no package installed, offers no system folder or file, and the README's read-only
