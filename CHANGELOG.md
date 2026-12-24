@@ -3,8 +3,8 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
-- OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth still is.
-- Evidence view: git log and reflog in a user's repo run with signature checks, pagers, fsmonitor, hooks, external diff and textconv off, so the repo's own config cannot start a program as root.
+- OpenSMTPD: a match rule with auth (authenticated submission) is no longer taken for an open relay; !auth and ! auth still are.
+- Evidence view: git log and reflog in a user's repo run with signature checks, pagers, fsmonitor, hooks, external diff and textconv off, so the repo's own config cannot start a program as root.  It never fetches a missing object (GIT_NO_LAZY_FETCH, GIT_ALLOW_PROTOCOL=none).
 - OpenDKIM: key files keep read for the daemon's own group (640, folders 750); a key the daemon reads only through others (or not at all after UserID root -> opendkim) becomes the daemon's; the daemon's access is checked before and after, and a change that takes a key from it is put back.
 - xrdp: security_layer becomes tls only when the xrdp account can read the certificate's key; otherwise negotiate, with a report.
 - FreeBSD: the persist.sh INI editor is now ini_kv_set_stream, so the shared ini_set_stream (Gitea, InfluxDB) works there; a test fails on any new function name both libraries define. influxd's edited config is checked with influxd config when the service is stopped (Linux and FreeBSD).

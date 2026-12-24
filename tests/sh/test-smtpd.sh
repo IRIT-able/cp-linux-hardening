@@ -24,6 +24,7 @@ match from src 0.0.0.0/0 for any action outbound
 match from any auth for any action "outbound"
 match auth from any for any action "outbound"
 match from any !auth for any action "outbound"
+match from any ! auth for any action "outbound"
 match from any for local action "local"
 CONF
 is_pkg_file() { [[ $1 == /usr/bin/procmail ]]; }
@@ -39,6 +40,7 @@ eq "mail for local users from anyone stays" 1 "$(grep -c '^match from any for lo
 eq "mail for one domain stays" 1 "$(grep -c '^match from any for domain "shop.test" action "proc"' <<<"$out")"
 eq "logged-in senders (auth) may relay" 2 "$(grep -cE '^match (from any auth|auth from any) for any action "outbound"' <<<"$out")"
 eq "!auth from anyone to anywhere is still an open relay" 1 "$(grep -c '^# disabled by cp scripts: match from any !auth for any' <<<"$out")"
+eq "! auth (with a space) is still an open relay" 1 "$(grep -c '^# disabled by cp scripts: match from any ! auth for any' <<<"$out")"
 eq "the rest is unchanged" 12 "$(grep -vc '^# disabled' <<<"$out")"
 unset -f is_pkg_file
 if [[ $(id -u) == 0 ]] && command -v smtpd >/dev/null; then
