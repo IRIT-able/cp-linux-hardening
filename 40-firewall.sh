@@ -19,7 +19,7 @@ ports_for() { # required service -> ufw rule(s)
     apache2|nginx|lighttpd) echo "80/tcp"; echo "443/tcp" ;;
     smbd) echo "139/tcp"; echo "445/tcp" ;;
     named) echo "53" ;;
-    postfix|exim4) echo "25/tcp" ;;
+    postfix|exim4|opensmtpd|smtpd) echo "25/tcp" ;;
     dovecot) echo "993/tcp" ;;   # IMAPS only: plain IMAP 143 and POP3 110 stay closed unless UFW_ALLOW lists them
     cups) echo "631/tcp" ;;
     chrony|chronyd|ntp|ntpd|ntpsec) echo "123/udp" ;;   # a required time server answers NTP clients

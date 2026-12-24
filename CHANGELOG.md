@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - Windows audit: a binary whose signature cannot be read is skipped in the unsigned-binaries check instead of failing the FILES section, and a failed section's note now names the script line it came from.
+- Firewall (Linux ufw and FreeBSD pf): a required OpenSMTPD (smtpd) gets port 25 like postfix and exim; on FreeBSD 587 too, and the opensmtpd package counts as the service's own.
 
 - Forensics: questions about Mercurial in an account read ~/.hgrc and .hg/hgrc, and "GNU screen in <user>'s account" reads ~/.screenrc.
 - Forensics evidence view: a question about the mail server shows the installed MTA's own files (OpenSMTPD's mail/smtpd.conf too), one about mail to an address handed to a program shows the alias tables, and one about an older, compressed log that no program word names shows the newest rotated logs, decompressed.

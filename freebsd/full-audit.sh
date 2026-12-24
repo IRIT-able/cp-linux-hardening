@@ -56,7 +56,7 @@ svc_ports() {
     apache24|nginx|lighttpd) echo "80 443" ;;
     samba_server) echo "137 138 139 445" ;;
     named|unbound|local_unbound) echo 53 ;;
-    postfix|sendmail) echo "25 587" ;;
+    postfix|sendmail|smtpd|opensmtpd) echo "25 587" ;;
     dovecot) echo "110 143 993 995" ;;
     cupsd) echo 631 ;;
     mysql-server) echo 3306 ;;

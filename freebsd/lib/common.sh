@@ -163,6 +163,7 @@ svc_packages() { # package globs that provide a required service (sshd and sendm
     mysql-server) echo "mysql*-server mysql*-client mariadb*-server mariadb*-client" ;;
     samba_server) echo "samba4*" ;;
     named) echo "bind9* bind-tools" ;;
+    smtpd|opensmtpd) echo "opensmtpd" ;;
     cupsd) echo "cups cups-*" ;;
     postgresql) echo "postgresql*-server postgresql*-client" ;;
     postfix) echo "postfix*" ;;

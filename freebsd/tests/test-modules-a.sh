@@ -84,6 +84,8 @@ eq "port_number name" 23 "$(port_number telnet)"; eq "port_number num" 4444 "$(p
 SSH_PORTS="22 2222"; eq "svc_ports ssh" $'22/tcp\n2222/tcp' "$(svc_ports ssh)"; unset SSH_PORTS
 eq "svc_ports samba" $'139/tcp\n445/tcp\n137/udp\n138/udp' "$(svc_ports samba)"
 eq "svc_ports dovecot: IMAPS only" "993/tcp" "$(svc_ports dovecot)"
+eq "svc_ports smtpd (OpenSMTPD): SMTP" $'25/tcp\n587/tcp' "$(svc_ports smtpd)"
+eq "svc_packages smtpd keeps the opensmtpd package" "opensmtpd" "$(svc_packages smtpd)"
 
 # ---------- doas editor (function body taken from 10-users.sh) ----------
 eval "$(sed -n '/^doas_edit_stream() {/,/^}/p' "$HERE/../10-users.sh")"
