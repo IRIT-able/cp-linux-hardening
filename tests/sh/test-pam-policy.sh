@@ -9,6 +9,7 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 backup_file() { :; }
 eval "$(sed -n '/^  flc_get() {/p; /^  flc_set() {/,/fi; }$/p' "$REPO/20-passwords-pam.sh")"
 eval "$(sed -n '/^  pwq_get() {/p; /^  pwq_set() {/,/^  }$/p' "$REPO/20-passwords-pam.sh")"
+eval "$(sed -n '/^  pwq_root_on() {/p; /^  pwq_root_set() {/p' "$REPO/20-passwords-pam.sh")"
 FLC=$T/faillock.conf
 printf '# Configuration for locking the user after multiple failed\n# deny = 3\n# unlock_time = 600\n' >"$FLC"
 eq "stock file: no deny" "" "$(flc_get deny)"
@@ -25,4 +26,10 @@ printf '# difok = 1\nminlen = 8\n' >"$PWQ"
 pwq_set difok 5
 eq "difok" "5" "$(pwq_get difok)"
 eq "minlen kept" "8" "$(pwq_get minlen)"
+for c in "# enforce_for_root:no" "enforce_for_root = 0:no" "enforce_for_root:yes" "enforce_for_root = 1:yes" "enforce_for_root\nenforce_for_root = 0:no"; do
+  printf "minlen = 8\n${c%:*}\n" >"$PWQ"
+  eq "enforce_for_root on? (${c%:*})" "${c##*:}" "$(pwq_root_on && echo yes || echo no)"
+done
+printf 'minlen = 8\nenforce_for_root = 0\n' >"$PWQ"; pwq_root_set
+eq "enforce_for_root = 0 replaced by the flag" "yes 1 0" "$(pwq_root_on && echo yes) $(grep -c '^enforce_for_root$' "$PWQ") $(grep -c '= *0' "$PWQ")"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

@@ -45,13 +45,14 @@ printf 'kernel.sysrq = 1\n' >/etc/sysctl.d/60-qa-sysrq.conf
 (cd "$W" && bash ./90-sysctl.sh --apply >"$W/out3" 2>&1)
 eq "SYSCTL_SYSRQ empty, a planted 1 (every function): back to 176" yes "$( (( $(cat /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | grep -Ec '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*176') >= 1 )) && echo yes)"
 eq "... and the planted 1 is gone" 0 "$(grep -Ech '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/60-qa-sysrq.conf | paste -sd+ | bc)"
-for k in arp_ignore=1 arp_announce=2 drop_gratuitous_arp=1; do
+for k in arp_ignore=1 arp_announce=2 drop_gratuitous_arp=1 bootp_relay=0; do
   eq "${k%=*} written for all and default" 2 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.(all|default)\.${k%=*}[[:space:]]*=[[:space:]]*${k#*=}" /etc/sysctl.conf)"
 done
 if sysctl -n net.ipv6.conf.default.forwarding >/dev/null 2>&1; then
   eq "IPv6 forwarding 0 on new interfaces" 1 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.default\.forwarding[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 fi
 if sysctl -n net.ipv6.conf.all.accept_ra >/dev/null 2>&1; then
+  eq "accept_ra_pinfo 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra_pinfo[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
   eq "accept_ra 0 for all and default" 2 "$(grep -Ec '^[[:space:]]*net\.ipv6\.conf\.(all|default)\.accept_ra[[:space:]]*=[[:space:]]*0' /etc/sysctl.conf)"
 fi
 rm -f /etc/sysctl.d/60-qa-sysrq.conf

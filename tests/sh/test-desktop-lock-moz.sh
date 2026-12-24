@@ -13,7 +13,9 @@ printf '%s\n' '// site prefs' 'pref("extensions.blocklist.enabled", false);' 'lo
   'lockPref("signon.management.page.breach-alerts.enabled", false);' 'pref("security.ssl.enable_ocsp_stapling", false);' \
   'pref("dom.block_download_insecure", false);' 'pref("extensions.autoDisableScopes", 0);' 'pref("extensions.autoDisableScopes", 15);' \
   'pref("media.navigator.permission.disabled", true);' 'pref("permissions.default.camera", 1);' 'pref("permissions.default.camera", 2);' \
-  'pref("security.data_uri.block_toplevel_data_uri_navigations", false);' 'pref("app.shield.optoutstudies.enabled", true);' >$P/qa-site.js
+  'pref("security.data_uri.block_toplevel_data_uri_navigations", false);' 'pref("app.shield.optoutstudies.enabled", true);' \
+  'pref("network.auth.subresource-http-auth-allow", 2);' 'pref("network.auth.subresource-http-auth-allow", 1);' \
+  'pref("browser.safebrowsing.blockedURIs.enabled", false);' >$P/qa-site.js
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -28,9 +30,11 @@ eq "lock-on-suspend is locked" 1 "$(grep -cx /org/cinnamon/settings-daemon/plugi
 eq "one [org/gnome/desktop/screensaver] group" 1 "$(grep -cx '\[org/gnome/desktop/screensaver\]' /etc/dconf/db/local.d/00-cp-screenlock)"
 for k in extensions.blocklist.enabled security.enterprise_roots.enabled security.cert_pinning.enforcement_level \
   signon.management.page.breach-alerts.enabled security.ssl.enable_ocsp_stapling dom.block_download_insecure \
-  media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled; do
+  media.navigator.permission.disabled security.data_uri.block_toplevel_data_uri_navigations app.shield.optoutstudies.enabled \
+  browser.safebrowsing.blockedURIs.enabled; do
   eq "$k commented out" 1 "$(grep -c "^// disabled by cp scripts: .*\"$k\"" $P/qa-site.js)"
 done
+eq "cross-site password prompts (2) commented out, same-site only (1) kept" "1 1" "$(grep -c '^// disabled by cp scripts: .*subresource-http-auth-allow", 2' $P/qa-site.js) $(grep -c '^pref("network.auth.subresource-http-auth-allow", 1)' $P/qa-site.js)"
 eq "Firefox policy turns tracking protection on" True "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["policies"]["EnableTrackingProtection"]["Value"])' /etc/firefox/policies/policies.json 2>&1)"
 mkdir -p /etc/firefox/policies; printf '{"policies": {"DisableTelemetry": true, "EnableTrackingProtection": {"Value": false, "Locked": true}}}\n' >/etc/firefox/policies/policies.json
 (cd "$W" && CP_TS=qa2 yes | bash ./110-apps-desktop.sh --apply >"$W/out2" 2>&1)

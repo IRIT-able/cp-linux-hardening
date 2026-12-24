@@ -144,6 +144,9 @@ fi
 PWQ=/etc/security/pwquality.conf
 if [[ -f $PWQ ]]; then
   pwq_get() { awk -F= -v k="$1" '{ sub(/#.*/,"") } { gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]]/,"",$2) } $1==k {v=$2} END{print v}' "$PWQ"; }
+  # enforce_for_root is a flag; "enforce_for_root = 0" in the file turns it off again, so only a bare flag (or = 1) counts.
+  pwq_root_on() { awk '{ sub(/#.*/,"") } /^[[:space:]]*enforce_for_root[[:space:]]*(=[[:space:]]*[0-9]+)?[[:space:]]*$/ { v = ($0 ~ /=[[:space:]]*0+[[:space:]]*$/) ? 0 : 1 } END { exit !v }' "$PWQ"; }
+  pwq_root_set() { backup_file "$PWQ"; sed -i -E '/^[[:space:]]*enforce_for_root([[:space:]]*=.*)?[[:space:]]*$/d' "$PWQ"; echo enforce_for_root >>"$PWQ"; }
   pwq_set() { # key value: replace an active or commented line, or append
     backup_file "$PWQ"
     if grep -Eq "^[[:space:]]*#?[[:space:]]*$1[[:space:]]*=" "$PWQ"; then
@@ -174,8 +177,8 @@ if [[ -f $PWQ ]]; then
   else fix "$PWQ: maxrepeat = $PASS_MAXREPEAT (was ${cur:-unset}): no character repeated more than that many times in a row" pwq_set maxrepeat "$PASS_MAXREPEAT"; fi
   for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
-    if [[ $1 == enforce_for_root ]]; then grep -Eq '^[[:space:]]*enforce_for_root' "$PWQ" && { ok "$PWQ: enforce_for_root"; continue; }
-      fix "$PWQ: enforce_for_root" eval "backup_file $PWQ; echo enforce_for_root >>$PWQ"; continue; fi
+    if [[ $1 == enforce_for_root ]]; then pwq_root_on && { ok "$PWQ: enforce_for_root"; continue; }
+      fix "$PWQ: enforce_for_root (the rules apply to root too)" pwq_root_set; continue; fi
     [[ $cur == 0 ]] && fix "$PWQ: $1 = 1 (was 0)" pwq_set "$1" 1
   done
 fi

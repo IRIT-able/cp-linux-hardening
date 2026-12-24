@@ -121,12 +121,17 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
     want net.ipv4.conf.$k.arp_announce 2 "ARP announces the best local address" explicit
     # Unsolicited (gratuitous) ARP replies can rewrite this machine's neighbour table (ARP spoofing).
     want net.ipv4.conf.$k.drop_gratuitous_arp 1 "drop gratuitous ARP" explicit
+    # bootp_relay 1 makes the host accept DHCP/BOOTP packets addressed to another network, as a relay would.
+    want net.ipv4.conf.$k.bootp_relay 0 "no DHCP/BOOTP relaying" explicit
   done
   # IPv6 router advertisements (CIS 3.3.9): a host that is not told to use them takes no route or address from any
   # router on the link. SYSCTL_ACCEPT_RA="yes" when the README says the machine gets its IPv6 set-up that way.
   if [[ ${SYSCTL_ACCEPT_RA:-no} != [Yy][Ee][Ss] ]]; then
     want net.ipv6.conf.all.accept_ra 0 "CIS: no router advertisements" explicit
     want net.ipv6.conf.default.accept_ra 0 "CIS: no router advertisements on new interfaces" explicit
+    # A prefix in a router advertisement makes the host configure an address from it (SLAAC): off with RA.
+    want net.ipv6.conf.all.accept_ra_pinfo 0 "no address prefixes from router advertisements" explicit
+    want net.ipv6.conf.default.accept_ra_pinfo 0 "no address prefixes from router advertisements on new interfaces" explicit
   fi
   # IPv6 privacy addresses (RFC 4941): 2 prefers a temporary address for outgoing connections, so the hardware
   # address in a stable IPv6 address does not follow the machine around (a practice image planted 0).
