@@ -838,6 +838,26 @@ if [[ -f $bb ]]; then
   fi
 fi
 
+section "memcached settings (MEMCACHED_FIX)"
+# memcached(1): only on 127.0.0.1 unless MEMCACHED_REMOTE=yes, no UDP port, no shutdown command. Restarted, and the
+# file comes back if it does not start.
+mcf=/etc/memcached.conf
+if [[ -f $mcf ]]; then
+  if ! diff -q <(memcached_conf_stream "$mcf" "${MEMCACHED_REMOTE:-no}") "$mcf" >/dev/null; then
+    mc_fix() {
+      local bak; bak=$(mktemp) || return 1; cp -a "$mcf" "$bak"
+      edit_file_with "$mcf" memcached_conf_stream "$mcf" "${MEMCACHED_REMOTE:-no}" || { rm -f "$bak"; return 1; }
+      systemctl restart memcached 2>/dev/null; sleep 1
+      if systemctl is-enabled --quiet memcached 2>/dev/null && ! systemctl is-active --quiet memcached; then
+        cp -a "$bak" "$mcf"; systemctl restart memcached 2>/dev/null; rm -f "$bak"; echo "memcached did not start with the new settings - file restored"; return 1
+      fi
+      rm -f "$bak"
+    }
+    if [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] ]]; then report "memcached settings left (MEMCACHED_FIX=no)"
+    else fix "memcached: loopback only, no UDP, no shutdown command in $mcf (restarted)" mc_fix; fi
+  else ok "memcached: loopback only, no UDP, no shutdown command"; fi
+fi
+
 section "nbd-server settings (NBD_FIX)"
 # nbd-server(5): the server runs as its own account, does not hand every client the list of exports, runs no
 # prerun/postrun program that no package installed, offers no system folder or file, and the README's read-only

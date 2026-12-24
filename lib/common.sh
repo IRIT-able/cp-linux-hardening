@@ -648,6 +648,51 @@ php_harden_run() {
   fix "PHP: expose_php Off, display_errors Off, allow_url_include Off, cgi.fix_pathinfo 0, httponly session cookies; PHP-FPM pools: only .php runs, no pool override of php.ini security settings${PHPFPM_ALLOWED_CLIENTS:+, allowed clients $PHPFPM_ALLOWED_CLIENTS} (${chg[*]})" _php_apply
 }
 
+# memcached options (memcached(1)), one string of arguments in, the hardened string out. $1 the arguments, $2 "yes" to
+# keep a listen address other machines can reach. -l/--listen on every address (0.0.0.0, ::, *) or missing ->
+# 127.0.0.1 (unless $2); -U/--udp-port other than 0 -> -U 0 (UDP answers can be used to flood others); -A /
+# --enable-shutdown dropped (anyone who can connect could stop it).
+memcached_args_fix() {
+  local remote=$2 out=() a v i seen_l="" args=()
+  read -r -a args <<<"$1"
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    a=${args[i]}
+    case $a in
+      -A|--enable-shutdown) continue ;;
+      -U|--udp-port) out+=("-U" "0"); i=$((i+1)); continue ;;
+      -U*|--udp-port=*) out+=("-U" "0"); continue ;;
+      -l|--listen) seen_l=1; v=${args[i+1]:-}; i=$((i+1))
+        if [[ $remote != yes && $v =~ (^|,)(0\.0\.0\.0|::|\*|\[::\])(,|$) ]]; then out+=("-l" "127.0.0.1"); else out+=("-l" "$v"); fi; continue ;;
+      -l*|--listen=*) seen_l=1; v=${a#-l}; v=${v#--listen=}
+        if [[ $remote != yes && $v =~ (^|,)(0\.0\.0\.0|::|\*|\[::\])(,|$) ]]; then out+=("-l" "127.0.0.1"); else out+=("$a"); fi; continue ;;
+    esac
+    out+=("$a")
+  done
+  [[ -z $seen_l && $remote != yes ]] && out=("-l" "127.0.0.1" "${out[@]}")
+  echo "${out[*]}"
+}
+# /etc/memcached.conf (Debian: one option per line, # comments), to stdout, through memcached_args_fix. $1 the file,
+# $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
+# added at the end.
+memcached_conf_stream() {
+  local l opts="" new r w=()
+  while IFS= read -r l; do [[ $l =~ ^[[:space:]]*(#|$) ]] || opts+=" $l"; done <"$1"
+  new=$(memcached_args_fix "$opts" "$2")
+  [[ $(echo $opts) == "$new" ]] && { cat "$1"; return; }
+  local seen=" " w
+  while IFS= read -r l; do
+    if [[ $l =~ ^[[:space:]]*(#|$) ]]; then echo "$l"; continue; fi
+    read -r -a w <<<"$l"
+    case ${w[0]} in
+      -A|--enable-shutdown) echo "# $l   # disabled by cp scripts: anyone could stop memcached"; continue ;;
+      -U|--udp-port|-U*|--udp-port=*) echo "-U 0"; seen+="U "; continue ;;
+      -l|--listen|-l*|--listen=*) r=$(memcached_args_fix "$l" "$2"); echo "$r"; seen+="l "; continue ;;
+    esac
+    echo "$l"
+  done <"$1"
+  [[ $seen == *" l "* || $2 == yes ]] || grep -qE '^[[:space:]]*(-l|--listen)' "$1" || echo "-l 127.0.0.1"
+}
+
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
 # folders not writable by group or others ($DirCreateMode / dirCreateMode 0755), control characters escaped on
 # receive, and with RSYSLOG_ALLOWED_SENDERS ("TCP, 127.0.0.1, 10.0.0.0/24") the $AllowedSender line for that protocol

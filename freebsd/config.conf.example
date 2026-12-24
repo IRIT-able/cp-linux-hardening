@@ -153,6 +153,8 @@ APACHE_HARDEN="yes"              # ServerTokens Prod, ServerSignature Off, Trace
 NGINX_HARDEN="yes"               # server_tokens off; (nginx -t checked)
 PHP_HARDEN="yes"                 # php.ini: expose_php/display_errors/allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies; PHP-FPM pools: only .php, no security overrides
 PHPFPM_ALLOWED_CLIENTS=""        # PHP-FPM listen.allowed_clients from the README (the web server's address), e.g. "10.0.0.20"
+MEMCACHED_FIX="yes"              # memcached: only on 127.0.0.1, no UDP, no shutdown command
+MEMCACHED_REMOTE="no"            # "yes" when the README says other machines use this memcached
 VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)

@@ -197,6 +197,18 @@ else
   fi
 fi
 
+section "memcached settings (MEMCACHED_FIX)"
+# As on Linux (memcached_args_fix in lib/common.sh): memcached_flags in rc.conf only on 127.0.0.1 unless
+# MEMCACHED_REMOTE=yes, no UDP port, no -A shutdown command. Restarted when it runs.
+if [[ -x /usr/local/bin/memcached ]]; then
+  mcf_cur=$(rc_get memcached_flags); mcf_new=$(memcached_args_fix "$mcf_cur" "${MEMCACHED_REMOTE:-no}")
+  if [[ $(echo $mcf_cur) != "$mcf_new" ]]; then
+    bsd_mc_fix() { rc_set memcached_flags "$mcf_new" || return 1; svc_running memcached && { service memcached restart >/dev/null 2>&1 || return 1; }; return 0; }
+    if [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] ]]; then report "memcached_flags left (MEMCACHED_FIX=no): $mcf_cur"
+    else fix "memcached_flags=\"$mcf_new\" (was \"$mcf_cur\": loopback only, no UDP, no shutdown command)" bsd_mc_fix; fi
+  else ok "memcached_flags: loopback only, no UDP, no shutdown command"; fi
+fi
+
 section "Network services that are not in REQUIRED_SERVICES"
 KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsuserd gssd ypserv ypbind yppasswdd
        ypxfrd ypupdated bootparamd rwho rtadvd rarpd snmpd bsnmpd apache24 nginx lighttpd samba_server mysql-server
