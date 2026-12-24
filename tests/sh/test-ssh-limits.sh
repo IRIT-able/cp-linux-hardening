@@ -9,7 +9,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 C=/etc/ssh/sshd_config; B=/root/qa-sshd_config; cp -a $C $B
 mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
-printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'RequiredRSASize 1024' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
+printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'RequiredRSASize 1024' 'X11UseLocalhost no' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -24,6 +24,7 @@ eq "LoginGraceTime" 60 "$(t logingracetime)"
 eq "MaxSessions" 4 "$(t maxsessions)"
 eq "MaxStartups back to 10:30:100" 10:30:100 "$(t maxstartups)"
 eq "RequiredRSASize raised to 2048" 2048 "$(t requiredrsasize)"
+eq "X11UseLocalhost back to yes" yes "$(t x11uselocalhost)"
 eq "PermitOpen none" none "$(t permitopen)"
 eq "PermitListen none" none "$(t permitlisten)"
 eq "Ciphers: CBC and 3DES gone, the rest in order" "aes256-ctr,chacha20-poly1305@openssh.com" "$(t ciphers)"

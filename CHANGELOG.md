@@ -4,6 +4,8 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- SSH: X11UseLocalhost yes (with SSH_EXTRA).
+- NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS): nrpe.cfg and every nrpe.d drop-in get dont_blame_nrpe, allow_bash_command_substitution and allow_weak_random_seed 0 and ssl_version TLSv1.2+; allowed_hosts loses any-address entries and, with NRPE_ALLOWED_HOSTS, every host not listed; a command that passes the caller's $ARGn$ on is commented out; NRPE_OPTS loses -n; the files lose group/other write. nagios-nrpe-server is restarted and the files put back if it does not come back.
 - SSH (Linux and FreeBSD): RequiredRSASize is raised to 2048 where sshd has it (OpenSSH 9.1+; the 9.x default is 1024).
 - Bacula (BACULA_FIX, BACULA_DIRECTORS, BACULA_MONITORS): bacula-fd.conf Director blocks the README does not list are commented out, its monitor gets Monitor = yes, and the file loses read access for others; bacula-fd -t must accept it and the daemon is restarted, or the file is put back. With no list the directors are only reported.
 - Forensics: new solvers for the program a package-manager hook runs on every install or removal (dpkg post-/pre-invoke, APT DPkg::Pre-/Post-Invoke) and for the one program a sudo rule lets an account run; a program's own settings now include GNOME Files bookmarks and VS Code settings; a data-file name (.fdb, .sqlite, .csv ...) or a JSON key is no longer taken as a host, and the program's name in the question no longer decides what kind of value is asked for.

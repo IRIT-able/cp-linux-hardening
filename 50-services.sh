@@ -846,6 +846,37 @@ if [[ -f $FBC && ${FIREBIRD_FIX,,} != no ]]; then
   fi
 fi
 
+section "NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS)"
+# nrpe_cfg_stream in lib/common.sh over nrpe.cfg and every nrpe.d drop-in: no arguments from the caller, no $(...) in
+# commands, no weak random seed, TLS 1.2 or newer, no allowed_hosts entry that lets any address in, and no command
+# that runs what the caller sends. NRPE_OPTS in /etc/default/nagios-nrpe-server loses -n (no TLS). The files lose
+# write access for group and others. nagios-nrpe-server is restarted and every file put back if it does not come back.
+NC=/etc/nagios/nrpe.cfg
+if [[ -f $NC && ${NRPE_FIX,,} != no ]]; then
+  nr_files=("$NC"); for f in /etc/nagios/nrpe.d/*.cfg /etc/nagios/nrpe_local.cfg; do [[ -f $f ]] && nr_files+=("$f"); done
+  nr_def=/etc/default/nagios-nrpe-server
+  nr_stream() { if [[ $1 == "$nr_def" ]]; then sed -E '/^[[:space:]]*NRPE_OPTS=/{s/(["[:space:]=])-n([[:space:]"]|$)/\1\2/g; s/=" /="/}' "$1"
+                elif [[ $1 == "$NC" ]]; then nrpe_cfg_stream "$1" 1; else nrpe_cfg_stream "$1"; fi; }
+  [[ -f $nr_def ]] && nr_files+=("$nr_def")
+  nr_bad=(); for f in "${nr_files[@]}"; do { ! cmp -s <(nr_stream "$f") "$f" || (( 8#$(stat -c %a "$f") & 8#022 )); } && nr_bad+=("$f"); done
+  (( ${#NRPE_ALLOWED_HOSTS[@]} )) || report "nrpe: set NRPE_ALLOWED_HOSTS to the README's monitoring server(s); now only any-address entries are dropped"
+  if (( ${#nr_bad[@]} == 0 )); then ok "nrpe: no caller arguments, no \$(...), TLS 1.2+, only listed hosts, files not writable by others"
+  else
+    for f in "${nr_bad[@]}"; do diff <(nr_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "nrpe: $f: ${l#> }"; done; done
+    nr_fix() {
+      local b f; b=$(mktemp -d) || return 1; for f in "${nr_bad[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; done
+      for f in "${nr_bad[@]}"; do edit_file_with "$f" nr_stream "$f" || return 1; chmod go-w "$f"; done
+      systemctl try-restart nagios-nrpe-server 2>/dev/null || true; sleep 3
+      if systemctl is-enabled nagios-nrpe-server >/dev/null 2>&1 && ! systemctl is-active --quiet nagios-nrpe-server; then
+        for f in "${nr_bad[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"
+        systemctl restart nagios-nrpe-server 2>/dev/null; echo "nagios-nrpe-server did not start with the new settings - files put back"; return 1
+      fi
+      rm -rf "$b"
+    }
+    if forensics_gate "edit NRPE's settings"; then fix "NRPE settings in ${nr_bad[*]} (restarted; put back if it does not start)" nr_fix; fi
+  fi
+fi
+
 section "Bacula file daemon (BACULA_FIX, BACULA_DIRECTORS, BACULA_MONITORS)"
 # bacula_fd_stream in lib/common.sh: Director blocks the README does not list are commented out and its monitor gets
 # Monitor = yes. bacula-fd.conf holds every director's password, so it loses read access for others (Debian ships it

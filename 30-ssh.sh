@@ -89,6 +89,7 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want HostbasedUsesNameFromPacketOnly no "OpenSSH default: the client's own claim of its host name is never trusted"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
   want X11Forwarding no "CIS (a README asks only rarely for X11 over SSH: then SSH_EXTRA=no)"
+  want X11UseLocalhost yes "OpenSSH default: a forwarded X11 display listens on the loopback address only"
   want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
   want_maxstartups "CIS: MaxStartups 10:30:60 or the stock 10:30:100"
   want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
