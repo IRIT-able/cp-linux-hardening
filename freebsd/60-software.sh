@@ -14,13 +14,18 @@ HACKING=(hydra 'hydra-*' xhydra john 'john-*' nmap zenmap wireshark 'wireshark-*
          hping hping3 dsniff p0f masscan 'py3*-impacket' responder 'py3*-scapy' fcrackzip pdfcrack rarcrack crunch
          cewl nbtscan arp-scan yersinia reaver pixiewps bettercap dirb gobuster 'py3*-wfuzz' wfuzz proxychains-ng
          proxychains tor chntpw sslstrip weevely 'thc-*' netsniff-ng ngrep driftnet cowpatty mdk3 mdk4 bully
-         wifite 'py3*-pwntools' beef sipcrack lcrack sucrack)
+         wifite 'py3*-pwntools' beef sipcrack lcrack sucrack
+         patator ffuf feroxbuster dirsearch 'py3*-recon-ng' theharvester enum4linux smbmap wpscan onesixtyone dnsenum dnsmap
+         dnsrecon fierce ike-scan sipvicious sslsplit whatweb wapiti skipfish iodine ptunnel dns2tcp udptunnel httptunnel
+         slowhttptest siege t50 zmap unicornscan pnscan knocker macchanger 'py3*-mitmproxy' mitmproxy hcxtools hcxdumptool
+         crack samdump2 crackmapexec 'xmrig*' cpuminer)
 GAMES=(xmahjongg gnome-games aisleriot xboard gnuchess 'freeciv*' wesnoth 'nethack*' angband 'supertux*' openarena
        0ad xonotic teeworlds frozen-bubble neverball hedgewars 'minetest*' 'luanti*' freebsd-games bsdgames nsnake
        ninvaders moon-buggy greed xpat2 kpat kmines gnome-mines gnome-sudoku gnome-chess quadrapassel iagno
-       lightsoff swell-foop tali four-in-a-row five-or-more hitori 'steam*' 'linux-steam*' pacman4console)
-SHARING=('transmission*' 'qbittorrent*' 'deluge*' 'amule*' 'rtorrent*' ktorrent nicotine-plus frostwire 'gtk-gnutella*')
-REMOTE=(x11vnc tightvnc tigervnc-server 'tigervnc-*server' xrdp 'xrdp-*' freebsd-telnetd netkit-telnet 'rsh*' vino)
+       lightsoff swell-foop tali four-in-a-row five-or-more hitori dosbox 'dosbox-*' mame retroarch warzone2100 armagetronad 'steam*' 'linux-steam*' pacman4console)
+SHARING=('transmission*' 'qbittorrent*' 'deluge*' 'amule*' 'rtorrent*' ktorrent nicotine-plus frostwire 'gtk-gnutella*'
+         mldonkey eiskaltdcpp gnunet)
+REMOTE=(x11vnc tightvnc tigervnc-server 'tigervnc-*server' xrdp 'xrdp-*' freebsd-telnetd netkit-telnet 'rsh*' vino anydesk rustdesk teamviewer)
 # Tools that can be legitimate admin aids: reported, never offered for removal.
 REPORT_ONLY=(socat ncat)
 

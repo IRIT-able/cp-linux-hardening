@@ -90,7 +90,7 @@ else
     local t; t=$(mktemp) || return 1; backup_file "$1"
     logincap_set_stream "$1" "$2" setenv "$3" >"$t" || { rm -f "$t"; return 1; }
     [[ $(logincap_get "$t" "$2" setenv) == "$3" ]] || { rm -f "$t"; echo "edit did not take; $1 left unchanged"; return 1; }
-    cat "$t" >"$1"; rm -f "$t"
+    put_back "$t" "$1"
   }
   for f in /home/*/.login_conf /usr/home/*/.login_conf /root/.login_conf; do
     [[ -f $f ]] || continue
@@ -114,7 +114,7 @@ install_passwdqc() {
   local t; t=$(mktemp) || return 1
   passwdqc_stream "$PP" "$want" >"$t"
   if ! pam_sane "$t"; then rm -f "$t"; echo "edited $PP failed the structure check; left unchanged"; return 1; fi
-  backup_file "$PP"; cat "$t" >"$PP"; rm -f "$t"
+  backup_file "$PP"; put_back "$t" "$PP"
 }
 if [[ ! -f $PP ]]; then err "$PP is missing"
 elif ! ls /usr/lib/pam_passwdqc.so* >/dev/null 2>&1; then
@@ -142,7 +142,7 @@ pam_permit_off() { # file: comment out "auth sufficient pam_permit.so" lines
   local f=$1 t; t=$(mktemp) || return 1
   awk '/^[ \t]*auth[ \t]+sufficient[ \t]+pam_permit\.so/ { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" || { rm -f "$t"; return 1; }
   grep -qE '^[[:space:]]*auth' "$t" || printf 'auth\t\trequired\tpam_unix.so\t\tno_warn try_first_pass\n' >>"$t"
-  backup_file "$f"; cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+  backup_file "$f"; put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue
@@ -213,6 +213,9 @@ for u in "${HUMANS[@]}"; do
   h=$(user_hash "$u")
   if [[ -z $h ]]; then weak_fix "$u" "has an EMPTY password"; continue; fi
   hash_usable "$h" || continue
+  # A second run keeps the password the first one made: the team may have handed it out already.
+  gp=$(generated_password "$u")
+  if [[ -n $gp ]] && pw_matches "$u" "$gp"; then ok "$u still has the strong password an earlier run set"; continue; fi
   case $h in \$6\$*) ;; \$2*) info "$u: bcrypt hash - the weak-password guesses cannot be checked" ;;
     *) report "$u: password stored with an old hash format (${h:0:3}) - it is rehashed with sha512 when next set" ;; esac
   weak=""

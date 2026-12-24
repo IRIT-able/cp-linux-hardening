@@ -30,7 +30,7 @@ late_fix() { # key value
     backup_file "$f"; t=$(mktemp) || return 1
     # The old line is kept as a comment and the right value follows it, so the file itself says the right thing to
     # anyone who reads it, not only the running kernel (and a reordered sysctl --system still gives the right value).
-    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     echo "set $k = $v in $f (old line commented; the file was applied after sysctl.conf or is from no package)"
   done < <(late_files "$k")
 }
@@ -254,6 +254,60 @@ if [[ ${SYSCTL_PER_INTERFACE,,} != no ]]; then
     done
   fi
 fi
+
+# Kernel command line: options that switch protections off at every boot, whatever sysctl says. Option GRUB_FIX.
+section "Kernel command line (GRUB_FIX)"
+GRUB_BAD='mitigations=off|nopti|k?pti=(off|0)|nokaslr|nospectre_v[12]|nospec_store_bypass_disable|spectre_v2(_user)?=off|spec_store_bypass_disable=off|l1tf=off|mds=off|tsx_async_abort=off|mmio_stale_data=off|retbleed=off|apparmor=0|selinux=0|audit=0|noexec(32)?=off|nosmep|nosmap|init=/(usr/)?bin/[a-z]*sh|systemd[.]debug[-_]shell(=(1|yes|on))?'
+grub_stream() {
+  awk -v bad="^($GRUB_BAD)\$" '
+    /^[ \t]*GRUB_CMDLINE_LINUX[A-Z_]*=/ {
+      i = index($0, "="); h = substr($0, 1, i); v = substr($0, i + 1); q = substr(v, 1, 1); tail = ""
+      if (q == "\"" || q == "\047") { v = substr(v, 2); e = index(v, q); if (!e) { print; next } tail = substr(v, e + 1); v = substr(v, 1, e - 1) } else q = ""
+      n = split(v, t, /[ \t]+/); out = ""; hit = 0
+      for (j = 1; j <= n; j++) { if (t[j] == "") continue; if (t[j] ~ bad) { hit = 1; continue } out = out (out == "" ? "" : " ") t[j] }
+      if (hit) { print h q out q tail; next }
+    }
+    { print }' "$1"
+}
+grub_files=(); for f in /etc/default/grub /etc/default/grub.d/*.cfg; do [[ -f $f && -n $(grub_stream "$f" | diff - "$f") ]] && grub_files+=("$f"); done
+grub_fix() {
+  local f; for f in "${grub_files[@]}"; do edit_file_with "$f" grub_stream "$f" || return 1; done
+  if command -v update-grub >/dev/null; then update-grub; else echo "update-grub is not installed; the files are changed"; fi
+}
+if (( ${#grub_files[@]} == 0 )); then ok "no kernel option in GRUB's settings switches a protection off"
+else
+  l=$(grep -hoE "(^|[[:space:]\"'])($GRUB_BAD)([[:space:]\"']|\$)" "${grub_files[@]}" | tr -d "\"' \t" | sort -u | tr '\n' ' ')
+  if [[ ${GRUB_FIX,,} == no ]]; then report "${grub_files[*]}: kernel options that switch protections off: $l(GRUB_FIX=no)"
+  else fix "${grub_files[*]}: kernel options that switch protections off taken out ($l), then update-grub; they stop at the next restart" grub_fix; fi
+fi
+l=$(tr ' ' '\n' <"${CP_CMDLINE:-/proc/cmdline}" 2>/dev/null | grep -xE "$GRUB_BAD" | tr '\n' ' ')
+[[ -n $l ]] && report "the running kernel was started with: $l- gone after a restart"
+
+# A core dump holds the memory of a crashed program, passwords included (CIS).
+section "Core dumps"
+CL=/etc/security/limits.d/60-cp-core.conf
+core_weak() { grep -E '^[[:space:]]*[^#[:space:]]+[[:space:]]+(soft|hard|-)[[:space:]]+core[[:space:]]+' "$1" 2>/dev/null | awk '$4 != "0"'; }
+core_files=(); for f in /etc/security/limits.conf /etc/security/limits.d/*.conf; do [[ -f $f && -n $(core_weak "$f") ]] && core_files+=("$f"); done
+core_stream() { awk '!/^[ \t]*#/ && NF >= 4 && $2 ~ /^(soft|hard|-)$/ && $3 == "core" && $4 != "0" { print "# disabled by cp scripts: " $0; next } { print }' "$1"; }
+core_fix() {
+  local f; for f in "${core_files[@]}"; do edit_file_with "$f" core_stream "$f" || return 1; done
+  mkdir -p "${CL%/*}"; printf '# cp-linux-hardening: no core dumps (they hold the memory of the crashed program)\n* hard core 0\n' >"$CL"
+}
+if [[ ${SYSCTL_EXTRA,,} != yes ]]; then skip "core dump limit not set (SYSCTL_EXTRA is not yes)"
+elif (( ${#core_files[@]} == 0 )) && grep -hqsE '^[[:space:]]*\*[[:space:]]+(hard|-)[[:space:]]+core[[:space:]]+0' /etc/security/limits.conf /etc/security/limits.d/*.conf; then ok "core dumps are limited to 0"
+else fix "no core dumps ($CL: * hard core 0${core_files[*]:+; lines that allowed them commented out in ${core_files[*]}}) [CIS]" core_fix; fi
+
+# File systems and network protocols no desktop or small server uses; each has had holes any user could reach (CIS).
+section "Kernel modules nobody needs (MODULES_OFF)"
+MB=/etc/modprobe.d/cp-modules-off.conf; mod_new=()
+for x in "${MODULES_OFF[@]}"; do
+  grep -rqsE "^[[:space:]]*install[[:space:]]+$x[[:space:]]+/(usr/)?bin/(true|false)" /etc/modprobe.d /usr/lib/modprobe.d && continue
+  if grep -qsE "^${x//-/_} " "${CP_MODULES:-/proc/modules}"; then report "kernel module $x is loaded, so something uses it - not switched off"; continue; fi
+  mod_new+=("$x")
+done
+mod_off() { local x; [[ -f $MB ]] || echo '# cp-linux-hardening: modules nobody needs (MODULES_OFF in config.conf)' >"$MB"; for x in "${mod_new[@]}"; do printf 'install %s /bin/false\nblacklist %s\n' "$x" "$x" >>"$MB"; done; }
+if (( ${#mod_new[@]} == 0 )); then ok "the modules in MODULES_OFF cannot be loaded"
+else fix "$MB: ${mod_new[*]} cannot be loaded any more [CIS]" mod_off; fi
 
 if (( NEED_LOAD )); then
   fix "load the settings (sysctl --system)" sysctl --system

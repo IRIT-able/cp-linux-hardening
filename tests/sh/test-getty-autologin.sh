@@ -9,6 +9,7 @@ for fn in getty_al_user getty_al_fix; do
   eval "$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {on=1} on {print} on && (/^}$/ || /; }$/) {exit}' "$REPO/110-apps-desktop.sh")"
   declare -F $fn >/dev/null || { echo "FAIL $fn not found"; exit 1; }
 done
+eval "$(sed -n '/^put_back() {/,/^}/p; /^nl_end() {/p' "$REPO/lib/common.sh")"
 backup_file() { :; }; systemctl() { :; }
 . <(sed -n '/^safe_sed() {/,/^}/p' "$REPO/lib/common.sh")
 printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin root --noclear %%I $TERM\n' >"$T/a.conf"

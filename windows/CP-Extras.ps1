@@ -680,6 +680,53 @@ $Extras = [ordered]@{
                     $d = (Get-ItemProperty $_.PSPath -Name Driver -ErrorAction SilentlyContinue).Driver
                     if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { Remove-Item $_.PSPath -Recurse -Force; Ok "Removed print processor $($_.PSChildName) ($d)" } } } }
     }
+    TermServiceDll = @{
+        Label  = 'The Remote Desktop service loads a DLL other than Windows'' own termsrv.dll (RDP Wrapper and similar: hidden or extra sessions)'
+        Detect = { Get-ExtraTermServiceDll }
+        Fix    = { foreach ($x in @(Get-ExtraTermServiceDll)) { Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\TermService\Parameters' -Name ServiceDll -Value '%SystemRoot%\System32\termsrv.dll' -Type ExpandString; Ok "Remote Desktop service loads termsrv.dll again (was: $x); takes effect after a restart" } }
+    }
+    BootExecute = @{
+        Label  = 'BootExecute / SetupExecute start something other than the disk check before Windows loads'
+        Detect = { Get-ExtraBootExecute | ForEach-Object { "$($_.Name) = $($_.Value)" } }
+        Fix    = { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+            foreach ($x in @(Get-ExtraBootExecute)) {
+                if ($x.Name -eq 'BootExecute') { Set-ItemProperty $k -Name BootExecute -Value ([string[]]@('autocheck autochk *')) -Type MultiString } else { Remove-ItemProperty $k -Name $x.Name -Force }
+                Ok "$($x.Name) back to the Windows default (was: $($x.Value))" } }
+    }
+    Shims = @{
+        Label  = 'Application compatibility databases installed by hand (a shim can load a DLL into a program or redirect it; Windows installs none here)'
+        Detect = { Get-ExtraShims | ForEach-Object { "$($_.Exe) -> $($_.File)" } }
+        Fix    = { foreach ($x in @(Get-ExtraShims)) {
+                # First, because the registry entry names the file. Only from Windows' own folders for such databases: the path
+                # in the registry could name anything.
+                if ($x.File -match '(?i)^[a-z]:\\Windows\\AppPatch\\(CustomSDB|Custom(\\Custom64)?)\\[^\\]+\.sdb$' -and (Test-Path -LiteralPath $x.File)) { Move-ToQuarantine $x.File }
+                elseif ($x.File) { Warn "Left in place, it is not in Windows' folder for shim databases: $($x.File)" }
+                Remove-ItemProperty -LiteralPath $x.Key -Name $x.Name -Force -ErrorAction SilentlyContinue   # only this one: the program may have a stock entry too
+                if ($x.Sdb) { Remove-Item -LiteralPath $x.Sdb -Recurse -Force -ErrorAction SilentlyContinue }
+                Ok "Removed the shim database for $($x.Exe) ($($x.File))" } }
+    }
+    OpenCommand = @{
+        Label  = 'The command that opens programs, scripts or consoles is replaced (exefile, batfile, mscfile, ms-settings ...: runs something else first, or skips UAC)'
+        Detect = { Get-ExtraOpenCommands | ForEach-Object { "$($_.Key) = $($_.Value)" } }
+        Fix    = { foreach ($x in @(Get-ExtraOpenCommands)) {
+                if ($x.Default) { Set-ItemProperty -LiteralPath $x.Key -Name '(default)' -Value $x.Default; Ok "$($x.Class) opens the Windows way again (was: $($x.Value))" }
+                else { Remove-Item -LiteralPath $x.Key -Recurse -Force; Ok "Removed the per-user open command for $($x.Class) ($($x.Value))" } } }
+    }
+    StartupFolder = @{
+        Label  = 'The Startup folder of a user or of all users points somewhere else (programs there start at every sign-in, unseen)'
+        Detect = { Get-ExtraStartupFolders | ForEach-Object { "$($_.Key)\$($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($x in @(Get-ExtraStartupFolders)) { Set-ItemProperty -LiteralPath $x.Key -Name $x.Name -Value $x.Default -Type ExpandString; Ok "$($x.Name) folder back to the Windows default (was: $($x.Value))" } }
+    }
+    OfficeTest = @{
+        Label  = 'The "Office test" registry key names a DLL that every Office program loads (Windows and Office never set it)'
+        Detect = { Get-ExtraOfficeTest | ForEach-Object { "$($_.Key) = $($_.Dll)" } }
+        Fix    = { foreach ($x in @(Get-ExtraOfficeTest)) { if ($x.Dll -and (Test-Path -LiteralPath $x.Dll)) { Move-ToQuarantine $x.Dll }; Remove-Item -LiteralPath $x.Key -Recurse -Force; Ok "Removed $($x.Key)" } }
+    }
+    AmsiOff = @{
+        Label  = 'Script scanning (AMSI) switched off for a user, or an AMSI provider that is not Defender'
+        Detect = { Get-ExtraAmsi | ForEach-Object { $_.Text } }
+        Fix    = { foreach ($x in @(Get-ExtraAmsi)) { if ($x.Name) { Remove-ItemProperty -LiteralPath $x.Key -Name $x.Name -Force; Ok "Scripts are scanned again ($($x.Key))" } else { Warn "AMSI provider kept (it may be another antivirus): $($x.Text)" } } }
+    }
     VerifierDlls = @{
         Label  = 'Image File Execution Options VerifierDlls (a DLL loaded into that program; Windows sets none)'
         Detect = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
@@ -1053,6 +1100,71 @@ function Get-ExtraLibreOfficeMacros {
         foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), $LoMacroItem)) {
             if ([int]$m.Groups[2].Value -lt 2) { [pscustomobject]@{ File = $f.FullName; Level = [int]$m.Groups[2].Value } }
         }
+    }
+}
+
+# ---- places a program or DLL hides in the registry ----
+function Get-ExtraUserHives { Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::HKEY_USERS\$($_.PSChildName)" } }
+function Get-ExtraTermServiceDll {
+    $d = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\TermService\Parameters' -ErrorAction SilentlyContinue).ServiceDll)"
+    if ($d -and [Environment]::ExpandEnvironmentVariables($d) -notmatch '(?i)^([a-z]:\\Windows|%SystemRoot%|\\SystemRoot)\\System32\\termsrv\.dll$') { $d }
+}
+function Get-ExtraBootExecute {
+    $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
+    $b = (@($p.BootExecute) | Where-Object { "$_".Trim() }) -join ' | '
+    # "autocheck autochk /p \??\C:" is a disk check somebody asked for; the plain line is Windows' own
+    $odd = @(@($p.BootExecute) | Where-Object { "$_".Trim() -and "$_" -notmatch '^\s*autocheck autochk(\s|$)' })
+    if ($odd.Count) { [pscustomobject]@{ Name = 'BootExecute'; Value = $b } }
+    # poqexec finishes a Windows update at the next restart
+    foreach ($n in 'SetupExecute', 'Execute', 'S0InitialCommand') { $v = (@($p.$n) | Where-Object { "$_".Trim() -and "$_" -notmatch '(?i)\\poqexec\.exe' }) -join ' | '; if ($v) { [pscustomobject]@{ Name = $n; Value = $v } } }
+}
+function Get-ExtraShims {
+    $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags'
+    foreach ($e in Get-ChildItem "$root\Custom" -ErrorAction SilentlyContinue) {
+        foreach ($v in (Get-ItemProperty -LiteralPath $e.PSPath -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object { $_.Name -match '^\{[0-9a-fA-F-]+\}' }) {
+            $id = $v.Name -replace '\.sdb$', ''; $sdb = "$root\InstalledSDB\$id"
+            $file = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty -LiteralPath $sdb -ErrorAction SilentlyContinue).DatabasePath)")
+            if ($id -eq '{22221111-1111-1111-1111-111111111111}') { continue }   # ships with Windows
+            $sig = if ($file) { Get-AuthenticodeSignature -LiteralPath $file -ErrorAction SilentlyContinue }
+            if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft') { continue }
+            [pscustomobject]@{ Exe = $e.PSChildName; Key = $e.PSPath; Name = $v.Name; Sdb = $sdb; File = $file }
+        }
+    }
+}
+function Get-ExtraOpenCommands {
+    $std = @{ exefile = '"%1" %*'; comfile = '"%1" %*'; batfile = '"%1" %*'; cmdfile = '"%1" %*'; piffile = '"%1" %*' }
+    foreach ($c in $std.Keys) {
+        $k = "HKLM:\SOFTWARE\Classes\$c\shell\open\command"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')"
+        if ($v -and $v.Trim() -ne $std[$c]) { [pscustomobject]@{ Class = $c; Key = $k; Value = $v; Default = $std[$c] } }
+    }
+    # Windows sets none of these for a single user; a value there wins over the machine's
+    foreach ($h in Get-ExtraUserHives) { foreach ($c in @($std.Keys) + 'mscfile', 'ms-settings', 'Folder', 'AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2') { foreach ($verb in 'open', 'runas') {
+        $k = "${h}\Software\Classes\$c\shell\$verb\command"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')"
+        if ($v) { [pscustomobject]@{ Class = $c; Key = $k; Value = $v; Default = $null } } } } }
+}
+function Get-ExtraStartupFolders {
+    $w = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer'
+    $list = @(, @("HKLM:\$w", 'Common Startup', '%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup')) + @(Get-ExtraUserHives | ForEach-Object { , @("$_\$w", 'Startup', '%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup') })
+    foreach ($x in $list) {
+        $v = "$((Get-ItemProperty -LiteralPath "$($x[0])\User Shell Folders" -ErrorAction SilentlyContinue).($x[1]))"
+        if ($v -and $v -notmatch '(?i)\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\?$') { [pscustomobject]@{ Key = "$($x[0])\User Shell Folders"; Name = $x[1]; Value = $v; Default = $x[2] } }
+    }
+}
+function Get-ExtraOfficeTest {
+    foreach ($h in @('HKLM:') + @(Get-ExtraUserHives)) {
+        $k = "$h\Software\Microsoft\Office test\Special\Perf"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')"
+        if ($v) { [pscustomobject]@{ Key = $k; Dll = $v } }
+    }
+}
+function Get-ExtraAmsi {
+    foreach ($h in @(Get-ExtraUserHives)) {
+        $k = "$h\Software\Microsoft\Windows Script\Settings"
+        if ("$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).AmsiEnable)" -eq '0') { [pscustomobject]@{ Key = $k; Name = 'AmsiEnable'; Text = "$k : AmsiEnable = 0" } }
+    }
+    foreach ($p in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\AMSI\Providers' -ErrorAction SilentlyContinue) {
+        if ($p.PSChildName -eq '{2781761E-28E0-4109-99FE-B9D127C57AFE}') { continue }   # Microsoft Defender
+        $dll = "$((Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Classes\CLSID\$($p.PSChildName)\InprocServer32" -ErrorAction SilentlyContinue).'(default)')"
+        [pscustomobject]@{ Key = $p.PSPath; Name = $null; Text = "AMSI provider $($p.PSChildName) -> $dll" }
     }
 }
 

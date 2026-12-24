@@ -9,12 +9,19 @@ SUS='(\bnc(\.traditional|\.openbsd)?[[:space:]]|\bncat\b|\bnetcat\b|\bsocat\b|/d
 # The word has to be nc itself ("wget -nc -l 2" is a mirror job) and the option its own, not a later command's.
 NC_CRON='^([^#]*[^[:alnum:]_.#-])?(nc|ncat|netcat|nc\.traditional|nc\.openbsd)([[:space:]][^#;&|]*)?[[:space:]]-[a-zA-Z]*[le]'
 owned() { is_pkg_file "$1"; }
+# drop_lines -E|-F PATTERN FILE: FILE without the matching lines. When nothing else was in it, a comment is printed: an empty
+# result is refused as a failed edit (cron_install, put_back), and the line would stay. Fails when grep itself fails.
+drop_lines() {
+  local o rc; o=$(grep -v "$1" -- "$2" "$3"; echo "x$?"); rc=${o##*x}; o=${o%x*}
+  (( rc < 2 )) || return 1
+  if [[ -n ${o//[[:space:]]/} ]]; then printf '%s' "$o"; else echo "# cp scripts removed the only line here (it started a backdoor; copy in the backup folder)"; fi
+}
 # remove_backdoor pid script cronfile... : the fix the Mint keys give (delete the script, kill it), plus its cron launcher.
 remove_backdoor() {
   local pid=$1 script=$2 f t; shift 2
   for f in "$@"; do
     t=$(mktemp) || return 1
-    grep -vF -- "$script" "$f" >"$t"; cron_install "$f" "$t"; rm -f "$t"
+    drop_lines -F "$script" "$f" >"$t" && cron_install "$f" "$t"; rm -f "$t"
   done
   backup_file "$script"; rm -f -- "$script"
   kill "$pid" 2>/dev/null; pkill -f -- "$script" 2>/dev/null
@@ -25,14 +32,10 @@ remove_backdoor() {
 comment_matching() {
   local f=$1 re=$2 t; t=$(mktemp) || return 1
   CP_RE=$re awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
-    { backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; }
+    { backup_file "$f"; put_back "$t" "$f"; }
 }
 # Listener / reverse-shell lines in start-up files (rc.local, shell rc files). PERSIST_FIX; scored on practice images.
-# A listener or shell server: -l/-e/-c must be an option word of nc/ncat/netcat itself (not letters inside a host name
-# such as db-live), socat with an EXEC/SYSTEM address or a LISTEN socket, or /dev/tcp|udp wired to a shell's input or
-# output (>& or <&). A wait loop (nc -z host port, until </dev/tcp/host/port) is a client and does not count.
-# "ssh -i KEY" is not "sh -i" and "wget -nc -l 2" is not nc: the word has to start there.
-LISTEN_RE='(^|[^[:alnum:]_-])(nc(\.traditional|\.openbsd)?|ncat|netcat)([[:space:]]+[^#[:space:]]+)*[[:space:]]+(-[[:alnum:]]*[lec][[:alnum:]]*|--(listen|exec|sh-exec|lua-exec))([[:space:]=]|$)|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):|(^|[^[:alnum:]_])socat[[:space:]][^#]*([Tt][Cc][Pp]|[Uu][Dd][Pp])[46]?-[Ll][Ii][Ss][Tt][Ee][Nn]|/dev/(tcp|udp)/[^#]*(>&|<&)|(>&|<&)[^#]*/dev/(tcp|udp)/|(^|[^[:alnum:]_.-])(ba|da|z|k)?sh[[:space:]]+-i([^[:alnum:]_-]|$)'
+# LISTEN_RE (lib/common.sh) says what counts as one.
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
@@ -102,7 +105,7 @@ done < <(ss -H -tulnp 2>/dev/null)
 section "Cron"
 CRONFILES=(/etc/crontab /etc/anacrontab)
 for f in /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /var/spool/cron/crontabs/*; do [[ -f $f ]] && CRONFILES+=("$f"); done
-strip_nc() { local t rc; t=$(mktemp) || return 1; grep -Ev "$NC_CRON" "$1" >"$t"; cron_install "$1" "$t"; rc=$?; rm -f "$t"; return $rc; }
+strip_nc() { local t rc; t=$(mktemp) || return 1; drop_lines -E "$NC_CRON" "$1" >"$t" && cron_install "$1" "$t"; rc=$?; rm -f "$t"; return $rc; }
 for f in "${CRONFILES[@]}"; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
@@ -148,7 +151,7 @@ while IFS= read -r -d '' f; do
     if ! is_apply; then would "remove $f ${tf:+and its timer $tf}: it starts a network listener or shell"
     elif forensics_gate "remove unit $u"; then fix "remove unit $u${tf:+ and its timer} (starts a network listener or shell)" remove_unit "$u" "$f" "$tf"; fi
   fi
-done < <(find /etc/systemd/system /usr/local/lib/systemd /home/*/.config/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
+done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
 
 # ---------- boot and login scripts ----------
 section "rc.local, init scripts, autostart (report only)"
@@ -204,6 +207,23 @@ for f in "${RC[@]}"; do
   fi
 done
 
+# A shell function named sudo, su, passwd or ssh runs instead of the program and can keep the password typed into it.
+func_off() {
+  local t; t=$(mktemp) || return 1; func_stream "$1" >"$t" || { rm -f "$t"; return 1; }
+  if ! bash -n "$t" 2>/dev/null && bash -n "$1" 2>/dev/null; then rm -f "$t"; echo "the edited $1 does not parse; left unchanged"; return 1; fi
+  backup_file "$1"; put_back "$t" "$1"
+}
+for f in "${RC[@]}"; do
+  [[ -f $f && $f != /etc/environment ]] && ! is_protected_path "$f" || continue
+  o=$(func_stream "$f" open | head -2 | tr '\n' ' '); [[ -n $o ]] && report "$f has a function named like sudo, su, passwd or ssh whose end cannot be found - read it: line $o"
+  [[ -n $(func_stream "$f" | diff - "$f") ]] || continue
+  l=$(func_stream "$f" | diff - "$f" | sed -n 's/^> //p' | head -2 | tr '\n' ' ')
+  report "$f replaces sudo, su, passwd or ssh with a shell function: $l"
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out that function"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the function that stands in for sudo, su, passwd or ssh" func_off "$f"; fi
+done
+
 section "Netcat listeners still running after the cron clean-up"
 left=0
 while read -r line; do
@@ -256,9 +276,9 @@ hook_comment() { # file ERE-for-lines
   local f=$1 re=$2 t; t=$(mktemp) || return 1; backup_file "$f"
   while IFS= read -r l; do
     if [[ $l =~ $re ]] && [[ ! $l =~ ^[[:space:]]*# ]] && unowned_prog "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
-  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
 }
-hook_remove() { backup_file "$1"; rm -f -- "$1"; }
+hook_remove() { remove_kept "$1"; }
 tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
 ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
 HOOKS_CHANGED=0
@@ -549,6 +569,80 @@ for f in /usr/share/dbus-1/system-services/*.service /usr/share/dbus-1/services/
   elif forensics_gate "remove $f"; then fix "remove D-Bus file $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
 done
 if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
+
+# Scripts from no package whose text opens a listener, starts a reverse shell, or runs a decoded or downloaded script: the
+# cron line, unit or run-parts job that starts one goes. A job whose script does none of that is only reported (it may be
+# the README's backup job). Options PERSIST_FIX, PERSIST_UNIT_FIX.
+section "Jobs and units that start a backdoor script"
+DLSH_RE='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
+bad_script() { # PATH -> script_kind of a text file from no package
+  [[ -f $1 ]] && (( $(stat -c %s "$1") < 262144 )) && ! is_pkg_file "$1" && ! is_protected_path "$1" && grep -Iq . "$1" && script_kind "$1"
+}
+bad_progs() { local p; while read -r p; do [[ -n $p && $(bad_script "$p") == "${2:-backdoor}" ]] && echo "$p"; done < <(progs_in "$1"); }   # LINE [KIND]
+nbad=0
+for f in /etc/crontab /etc/anacrontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  mapfile -t bp < <(while IFS= read -r l; do bad_progs "$l"; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
+  while IFS= read -r p; do nbad=$((nbad+1)); report "$f starts $p, which listens on the network, or runs a downloaded or decoded script - read it"; done < <(
+    while IFS= read -r l; do bad_progs "$l" maybe; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
+  (( ${#bp[@]} )) || continue
+  nbad=$((nbad+1)); report "$f starts a backdoor script: ${bp[*]}"
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out the lines that start ${bp[*]}"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${bp[*]}" comment_matching "$f" "$(startup_progs_re "${bp[@]}")"; fi
+done
+for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
+  [[ -f $f ]] || continue
+  bk=$(bad_script "$f"); [[ -n $bk ]] || continue
+  nbad=$((nbad+1))
+  if [[ $bk == maybe ]]; then report "$f listens on the network, or runs a downloaded or decoded script - read it"; continue; fi
+  report "$f is a backdoor script"
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f"; elif forensics_gate "remove $f"; then fix "remove $f (copy in the backup folder)" hook_remove "$f"; fi
+done
+while IFS= read -r -d '' f; do
+  is_pkg_file "$f" || is_protected_path "$f" && continue
+  ex=$(grep -E '^[[:space:]]*Exec(Start|StartPre|StartPost|Stop|Reload)[[:space:]]*=' "$f"); [[ -n $ex ]] || continue
+  is_protected_path "$ex" && continue
+  mapfile -t bp < <(bad_progs "$ex" | sort -u)
+  if (( ${#bp[@]} )); then why="starts the backdoor script ${bp[*]}"; elif [[ $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE"; then continue   # handled above
+  elif grep -Eq "$LISTEN_RE" <<<"$ex"; then why="opens a listener or a shell itself: ${ex%%$'\n'*}"
+  else
+    mp=$(bad_progs "$ex" maybe | tr '\n' ' '); grep -Eq "$DLSH_RE" <<<"$ex" && mp+="a downloaded or decoded script"
+    [[ -n $mp ]] && { nbad=$((nbad+1)); report "unit from no package $f runs $mp - read it"; }
+    continue
+  fi
+  u=$(basename "$f"); nbad=$((nbad+1)); report "unit from no package $f $why"
+  if [[ ${PERSIST_UNIT_FIX,,} == no ]]; then continue; fi
+  if is_protected_service "${u%.service}"; then report "$u is a required service of the README - read $f by hand"; continue; fi
+  if ! is_apply; then would "stop, disable and remove unit $f"
+  elif forensics_gate "remove unit $u"; then
+    case $f in
+      /home/*|/root/*|*/user/*) fix "remove user unit $f ($why; copy in the backup folder)" hook_remove "$f" ;;
+      *) tf=${f%.service}.timer; fix "remove unit $u ($why; copy in the backup folder)" remove_unit "$u" "$f" "$([[ -f $tf ]] && ! is_pkg_file "$tf" && echo "$tf")" ;;
+    esac
+  fi
+done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd -xdev -type f -name '*.service' -print0 2>/dev/null)
+(( nbad )) || ok "no cron job or unit starts a script that opens a listener or a shell"
+
+# hosts.equiv and .rhosts let the machines and users they name log in without a password; .netrc keeps passwords in the
+# clear; .forward can start a program for every mail. Option RTRUST_FIX.
+section "Trust files: hosts.equiv, .rhosts, .shosts, .netrc, .forward (RTRUST_FIX)"
+ntr=0
+for f in /etc/hosts.equiv /etc/ssh/shosts.equiv /root/.rhosts /root/.shosts /home/*/.rhosts /home/*/.shosts; do
+  [[ -f $f ]] && grep -qE '^[[:space:]]*[^#[:space:]]' "$f" || continue
+  ntr=$((ntr+1)); report "$f lets these log in without a password: $(grep -E '^[[:space:]]*[^#[:space:]]' "$f" | head -3 | tr '\n' ';')"
+  [[ ${RTRUST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f"; elif forensics_gate "remove $f"; then fix "remove $f (log-in without a password; copy in the backup folder)" hook_remove "$f"; fi
+done
+for f in /root/.netrc /home/*/.netrc; do
+  [[ -f $f && ! -L $f ]] || continue          # chmod as root would follow a link
+  ntr=$((ntr+1)); m=$(stat -c %a "$f")
+  if (( 8#$m & 8#077 )) && [[ ${RTRUST_FIX,,} != no ]]; then fix "chmod go-rwx $f (was $m: it holds passwords in the clear)" chmod go-rwx "$f"; fi
+  report "$f holds log-ins in the clear for: $(grep -oE 'machine[[:space:]]+[^[:space:]]+' "$f" | awk '{print $2}' | tr '\n' ' ')- remove it unless its owner needs it"
+done
+for f in /root/.forward /home/*/.forward; do [[ -f $f ]] && hook_case "mail forward" "$f" '\|'; done
+(( ntr )) || ok "no trust file or stored log-in found"
 
 section "System programs that differ from their package (trojans)"
 # A replaced ss/last/ps/netstat hides the attacker's port or login. dpkg's md5sums are checked for every packaged file

@@ -51,6 +51,34 @@ for f in /etc/pam.d/*; do [[ -f $f ]] && check_file "$f" 644 root wheel "$STD"; 
 if [[ -f /etc/ssh/sshd_config ]]; then check_file /etc/ssh/sshd_config 644 root wheel "$STD"; fi
 for k in /etc/ssh/ssh_host_*_key /usr/local/etc/ssh/ssh_host_*_key; do [[ -f $k ]] && check_file "$k" 600 root wheel "$STD"; done
 
+for f in /var/log/auth.log /var/log/security /var/log/cron /var/log/userlog; do check_file "$f" 600 root wheel "$STD (newsyslog.conf)"; done
+
+# ---------- shared temporary folders ----------
+# Without the sticky bit any user can delete or replace another user's files there.
+section "Shared temporary folders (1777)"
+for d in /tmp /var/tmp; do
+  [[ -d $d && ! -L $d ]] || continue
+  m=$(file_mode "$d")
+  if [[ -k $d ]]; then ok "$d has the sticky bit"            # stat -f %Lp prints no sticky bit
+  elif [[ ${WORLD_WRITABLE_FIX,,} == no ]]; then report "$d has no sticky bit ($m)"
+  else fix "chmod 1777 $d (was $m)" chmod 1777 "$d"; fi
+done
+
+# ---------- private keys ----------
+section "Private keys others can read (KEY_PERM_FIX)"
+nk=0
+while IFS= read -r -d '' f; do
+  is_protected_path "$f" && continue
+  grep -Eqs -m1 -- '-----BEGIN ([A-Z]+ )*PRIVATE KEY-----' "$f" || continue
+  is_pkg_file "$f" && continue                         # an example key a package ships
+  nk=$((nk+1)); m=$(file_mode "$f")
+  kc=$(key_other_config "$f" /etc /usr/local/etc)
+  if [[ -n $kc ]]; then report "private key $f is mode $m, but $kc uses it and that service may run as its own account: chgrp the key to that account's group, then chmod 640"
+  elif [[ ${KEY_PERM_FIX,,} == no ]]; then report "private key $f is mode $m"
+  else fix "chmod o-rwx,g-w $f (private key, was $m)" chmod o-rwx,g-w "$f"; fi
+done < <(find /etc/ssl /usr/local/etc /usr/local/www /root -xdev -type f \( -name '*.key' -o -name '*.pem' -o -name '*_rsa' -o -name '*_ed25519' -o -name '*_ecdsa' \) -perm -0004 -print0 2>/dev/null)
+(( nk )) || ok "no private key is readable by everyone"
+
 # ---------- world-writable ----------
 section "World-writable files in system directories"
 n=0
@@ -67,6 +95,12 @@ while IFS= read -r -d '' f; do
 done < <(find -H /opt /srv /var /home -xdev \( -path /var/tmp -o -path /var/cron -o -path '*/.cache' \) -prune -o -type f -perm -0002 -print0 2>/dev/null)
 while IFS= read -r -d '' d; do
   is_protected_path "$d" && continue
+  case $d in
+    /tmp|/var/tmp) continue ;;
+    # Whoever can write to these folders can add a job, a service or a program root runs.
+    /etc|/etc/*|/boot|/boot/*|/bin|/sbin|/lib|/libexec|/usr/bin|/usr/sbin|/usr/lib|/usr/libexec|/usr/local/bin|/usr/local/sbin|/usr/local/lib|/usr/local/libexec|/usr/local/etc|/usr/local/etc/*|/root|/root/*|/var/cron|/var/cron/*|/var/log|/var/at|/var/at/*|/var/db|/var/audit|/usr/share/skel)
+      if [[ ${SYSDIR_PERM_FIX,,} != no ]]; then fix "chmod o-w $d (system folder, was $(file_mode "$d"))" chmod o-w "$d"; continue; fi ;;
+  esac
   report "world-writable directory without the sticky bit: $d ($(file_mode "$d"))"
 done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
 
@@ -149,7 +183,7 @@ for f in /etc/devfs.conf /etc/devfs.rules; do
   if [[ ${DEVFS_FIX:-yes} == [Nn][Oo] ]]; then continue; fi
   devfs_off() { local t; t=$(mktemp) || return 1
     CP_RE=$DEVFS_RE awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$1" >"$t" &&
-      { backup_file "$1"; cat "$t" >"$1"; }; local rc=$?; rm -f "$t"; return $rc; }
+      { backup_file "$1"; put_back "$t" "$1"; }; local rc=$?; rm -f "$t"; return $rc; }
   fix "$f: comment out the lines that open bpf/mem/kmem/pf to other users" devfs_off "$f"
 done
 for d in /dev/bpf /dev/bpf[0-9]* /dev/mem /dev/kmem /dev/io /dev/pf; do

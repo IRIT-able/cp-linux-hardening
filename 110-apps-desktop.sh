@@ -137,7 +137,7 @@ if [[ -d /etc/lightdm ]]; then
       done
       cur=$(val "$LDC" "$k")
       if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
-      lset() { local f; for f in "$@"; do if grep -Eq "^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=" "$f"; then backup_file "$f"; sed -E -i "s|^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=.*|$k=$want|" "$f"; else backup_file "$f"; awk -v l="$k=$want" '{print} /^\[Seat:\*\]/ && !d {print l; d=1}' "$f" >"$f.cp" && cat "$f.cp" >"$f" && rm -f "$f.cp"; grep -q "^$k=" "$f" || printf '[Seat:*]\n%s\n' "$k=$want" >>"$f"; fi; done; }
+      lset() { local f; for f in "$@"; do if grep -Eq "^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=" "$f"; then backup_file "$f"; sed -E -i "s|^[[:space:]]*#?[[:space:]]*$k[[:space:]]*=.*|$k=$want|" "$f"; else backup_file "$f"; awk -v l="$k=$want" '{print} /^\[Seat:\*\]/ && !d {print l; d=1}' "$f" >"$f.cp" && put_back "$f.cp" "$f" || { rm -f "$f.cp"; return 1; }; grep -q "^$k=" "$f" || { nl_end "$f"; printf '[Seat:*]\n%s\n' "$k=$want" >>"$f"; }; fi; done; }
       fix "LightDM: $k=$want in $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset})" lset "$LDC" "${bad[@]}"
     done
   elif (( ! guest_off )); then report "LightDM guest session is not switched off (DM_HARDEN=no)"; fi
@@ -161,7 +161,7 @@ screen_lock() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
-  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'ubuntu-lock-on-suspend=true' 'idle-activation-enabled=true' '' \
     '[org/gnome/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/cinnamon/desktop/screensaver]' 'lock-enabled=true' 'lock-delay=uint32 0' 'allow-keyboard-shortcuts=false' 'idle-activation-enabled=true' '' \
@@ -194,7 +194,7 @@ location_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
-  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/system/location]' 'enabled=false' >/etc/dconf/db/local.d/00-cp-location
   printf '%s\n' "${LOC_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-location
   dconf update
@@ -216,7 +216,7 @@ recent_age_set() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
-  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" '' \
     '[org/cinnamon/desktop/privacy]' "recent-files-max-age=$DESKTOP_RECENT_MAX_AGE" >/etc/dconf/db/local.d/00-cp-recent-age
   printf '%s\n' "${RA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-age
@@ -226,7 +226,7 @@ recent_files_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
-  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/privacy]' 'remember-recent-files=false' '' \
     '[org/cinnamon/desktop/privacy]' 'remember-recent-files=false' >/etc/dconf/db/local.d/00-cp-recent-files
   printf '%s\n' "${RF_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-recent-files
@@ -261,7 +261,7 @@ media_autorun_off() {
   mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
   local pf=/etc/dconf/profile/user
   if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
-  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; echo 'system-db:local' >>"$pf"; fi
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
   printf '%s\n' '[org/gnome/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} '' \
     '[org/cinnamon/desktop/media-handling]' 'autorun-never=true' 'automount-open=false' ${MA_EXTRA:+"$MA_EXTRA"} >/etc/dconf/db/local.d/00-cp-media
   printf '%s\n' "${MA_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-media
@@ -293,7 +293,7 @@ MOZ_WEAK='(lockPref|defaultPref|pref|user_pref)\([[:space:]]*"(security\.tls\.ve
 [[ ${FIREFOX_PROXY_REQUIRED:-no} == [Yy][Ee][Ss] ]] && MOZ_WEAK=${MOZ_WEAK%)}'|network\.proxy\.type"[[:space:]]*,[[:space:]]*0[[:space:]]*\))'
 moz_fix() { # file
   local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"
-  CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  CP_RE=$MOZ_WEAK awk 'NR>1 && $0 !~ /^[[:space:]]*\/\// && $0 ~ ENVIRON["CP_RE"] { print "// disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
 }
 nmw=0
 for f in /usr/lib/firefox*/mozilla.cfg /usr/lib/firefox*/*.cfg /usr/lib/firefox*/defaults/pref/*.js /usr/lib/firefox*/browser/defaults/preferences/*.js \
@@ -580,7 +580,7 @@ if [[ -d /etc/apache2 ]] && command -v apache2ctl >/dev/null && is_protected_ser
         backup_file "$f"; touched+=("$f")
         if grep -Eiq "^[[:space:]]*$k[[:space:]]" "$f"; then
           sed -E -i "s|^([[:space:]]*)$k[[:space:]].*|\\1$k ${AP_WANT[$k]}|I" "$f"
-        else printf '%s %s\n' "$k" "${AP_WANT[$k]}" >>"$f"; fi
+        else nl_end "$f"; printf '%s %s\n' "$k" "${AP_WANT[$k]}" >>"$f"; fi
       done
     done
     [[ -e /etc/apache2/conf-enabled/security.conf ]] || a2enconf -q security
@@ -691,7 +691,7 @@ if command -v postconf >/dev/null && [[ -f /etc/postfix/main.cf ]]; then
       [[ -e $p ]] && is_pkg_file "$p" && continue
       report "/etc/aliases pipes mail to $p (from no package): $l"
       [[ ${HOOK_FIX,,} == no ]] && continue
-      al_fix() { backup_file /etc/aliases; local t; t=$(mktemp); awk -v l="$1" '$0 == l { print "# disabled by cp scripts: " $0; next } { print }' /etc/aliases >"$t" && cat "$t" >/etc/aliases; rm -f "$t"; newaliases; }
+      al_fix() { backup_file /etc/aliases; local t; t=$(mktemp); awk -v l="$1" '$0 == l { print "# disabled by cp scripts: " $0; next } { print }' /etc/aliases >"$t" && put_back "$t" /etc/aliases || { rm -f "$t"; false; }; newaliases; }
       fix "/etc/aliases: comment out the alias that pipes mail to $p, newaliases" al_fix "$l"
     done < <(grep -E '^[^#]*:[^#]*\|' /etc/aliases)
   fi
@@ -735,6 +735,51 @@ if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   elif ! command -v nginx >/dev/null; then report "nginx config exists but the nginx binary is missing - not edited"
   else fix "nginx: server_tokens off; autoindex off (nginx -t checked, reloaded)" ngx_harden; fi
 fi
+# Web servers run their workers as an account without rights (www-data): as root, one hole in a site is the whole machine.
+# Option WEB_USER_FIX; nginx -t / apache2ctl configtest checks the edit, and it is undone when the server does not start.
+# web_codes: "port:status" of / on every web port that listens; it has to be the same after the edit.
+web_codes() {
+  local p; for p in $(ss -Hltn 2>/dev/null | awk '{sub(/.*:/, "", $4); print $4}' | grep -xE '80|8000|8008|8080|8081|8888' | sort -un); do
+    printf '%s:%s ' "$p" "$( { exec 3<>"/dev/tcp/127.0.0.1/$p" && printf 'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 && timeout 5 head -n 1 <&3; } 2>/dev/null | awk '{print $2}')"
+  done; }
+web_user_fix() { # unit file sed-script check-command...
+  local u=$1 f=$2 s=$3 run was now i; shift 3; run=$(systemctl is-active "$u" 2>/dev/null); was=$(web_codes)
+  undo_save "$f" || return 1; backup_file "$f"; sed -E -i "$s" "$f"
+  if "$@" >/dev/null 2>&1; then
+    [[ $run == active ]] || { undo_drop; return 0; }
+    systemctl restart "$u"
+    for i in 1 2 3 4 5; do sleep 1; now=$(web_codes); [[ $now == "$was" ]] && systemctl is-active --quiet "$u" && { undo_drop; return 0; }; done
+    echo "the site answered ${was:-nothing} before and ${now:-nothing} after"
+  fi
+  echo "$u does not work with the edited $f; restored"; undo_back "$f"; [[ $run == active ]] && systemctl restart "$u"; return 1
+}
+if [[ -f /etc/nginx/nginx.conf ]] && grep -Eq '^[[:space:]]*user[[:space:]]+root\b' /etc/nginx/nginx.conf; then
+  if [[ ${WEB_USER_FIX,,} == no ]]; then report "nginx runs its workers as root (user root in nginx.conf; WEB_USER_FIX=no)"
+  else fix "nginx: user www-data (was root)" web_user_fix nginx /etc/nginx/nginx.conf 's/^([[:space:]]*)user[[:space:]]+root[^;]*;/\1user www-data;/' nginx -t; fi
+fi
+if [[ -f /etc/apache2/envvars ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?APACHE_RUN_(USER|GROUP)=["'\'']?(root|0|#0)\b' /etc/apache2/envvars; then
+  if [[ ${WEB_USER_FIX,,} == no ]]; then report "apache2 runs as root (/etc/apache2/envvars; WEB_USER_FIX=no)"
+  else fix "apache2: runs as www-data (was root)" web_user_fix apache2 /etc/apache2/envvars 's/^([[:space:]]*(export[[:space:]]+)?APACHE_RUN_(USER|GROUP)=).*/\1www-data/' apache2ctl configtest; fi
+fi
+# NFS: no_root_squash lets root on any client act as root on the share; insecure lets any user of a client connect.
+# Option NFS_FIX. An export open to every address is only reported: the README decides who may use it.
+nfs_stream() { # FILE; when the README requires NFS, "insecure" stays (a client behind NAT or on a Mac uses high ports)
+  awk -v keepins="$nfs_req" '
+    /^[ \t]*#/ || !/\(/ { print; next }
+    { l = $0; gsub(/no_root_squash/, "root_squash", l); gsub(/no_all_squash/, "\001", l)
+      while (!keepins && match(l, /[(,]insecure[,)]/)) { m = substr(l, RSTART, RLENGTH); r = (m ~ /^\(/ ? "(" : (m ~ /\)$/ ? "" : ",")) (m ~ /\)$/ ? ")" : ""); l = substr(l, 1, RSTART - 1) r substr(l, RSTART + RLENGTH) }
+      gsub(/\001/, "no_all_squash", l); print l }' "$1"
+}
+nfs_req=0; { is_protected_service nfs-kernel-server || is_protected_service nfs-server || is_protected_service nfs; } && nfs_req=1
+for f in /etc/exports /etc/exports.d/*.exports; do
+  [[ -f $f ]] || continue
+  (( nfs_req )) && while IFS= read -r l; do report "$f: \"insecure\" stays because the README requires NFS (clients on high ports would be cut off); take it out if every client uses low ports: $l"; done < <(grep -E '^[^#]*[(,]insecure[,)]' "$f")
+  while IFS= read -r l; do report "$f shares this with every address (limit it to the README's network): $l"; done < <(grep -E '^[^#]*[[:space:]](\*|0\.0\.0\.0/0)?\(' "$f")
+  [[ -n $(nfs_stream "$f" | diff - "$f") ]] || continue
+  if [[ ${NFS_FIX,,} == no ]]; then report "$f: no_root_squash or insecure is set (NFS_FIX=no)"; continue; fi
+  nfs_fix() { edit_file_with "$1" nfs_stream "$1" || return 1; systemctl is-active --quiet nfs-server 2>/dev/null && exportfs -ra; return 0; }
+  fix "$f: root on a client is not root on the share (root_squash)$( (( nfs_req )) || echo ", no insecure ports")" nfs_fix "$f"
+done
 if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
   F=/etc/samba/smb.conf
   grep -nEi '^[[:space:]]*(guest ok|map to guest|public|writable|writeable|read only|server min protocol|restrict anonymous|create mask|create mode|directory mask|directory mode)[[:space:]]*=' $F | while IFS= read -r l; do info "samba: $l"; done
@@ -813,7 +858,7 @@ if [[ -f /etc/samba/smb.conf ]] && reviewed smbd samba; then
     local t; t=$(mktemp) || return 1
     smb_fix_stream "$F" >"$t" || { rm -f "$t"; return 1; }
     if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb.conf; left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$F"; cat "$t" >"$F"; rm -f "$t"; chmod go-w "$F"
+    backup_file "$F"; put_back "$t" "$F"; chmod go-w "$F"
     systemctl reload smbd 2>/dev/null || systemctl restart smbd
   }
   ch=$(diff <(smb_fix_stream "$F") "$F" | grep -c '^<')
@@ -843,7 +888,7 @@ if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
   rsync_fix() {
     local t; t=$(mktemp) || return 1
     rsyncd_stream "$RSYNCD" >"$t" || { rm -f "$t"; return 1; }
-    backup_file "$RSYNCD"; cat "$t" >"$RSYNCD"; rm -f "$t"
+    backup_file "$RSYNCD"; put_back "$t" "$RSYNCD"
     if systemctl is-active --quiet rsync 2>/dev/null; then
       systemctl restart rsync 2>/dev/null; sleep 1
       if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD"; cp -a "$CP_BACKUP$RSYNCD" "$RSYNCD"; systemctl restart rsync; return 1; fi
@@ -892,7 +937,7 @@ if [[ -f $TF && ${TFTP_HARDEN,,} != no ]] && reviewed tftpd-hpa tftpd-hpa; then
   }
   tf_set() { # key value
     if grep -Eq "^[[:space:]]*$1[[:space:]]*=" "$TF"; then safe_sed "$TF" true "s|^[[:space:]]*$1[[:space:]]*=.*|$1=\"$2\"|"
-    else backup_file "$TF"; echo "$1=\"$2\"" >>"$TF"; fi
+    else backup_file "$TF"; nl_end "$TF"; echo "$1=\"$2\"" >>"$TF"; fi
   }
   tf_fix() { # options user
     tf_set TFTP_OPTIONS "$1" && tf_set TFTP_USERNAME "$2" || return 1
@@ -1050,7 +1095,7 @@ if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
       case $x in
         opts) backup_file "$DEFN"; t=$(mktemp); while IFS= read -r l; do
                 if [[ $l =~ ^[[:space:]]*OPTIONS[[:space:]]*= ]]; then bind_opts_user_fix "$l"; else printf '%s\n' "$l"; fi
-              done <"$DEFN" >"$t" && cat "$t" >"$DEFN"; rm -f "$t" ;;
+              done <"$DEFN" >"$t" && put_back "$t" "$DEFN" || { rm -f "$t"; false; } ;;
         key:*) f=${x#key:}; chgrp bind "$f" 2>/dev/null; chmod o-rwx,g-w "$f" ;;
         xfer:*) f=${x#xfer:}; backup_file "$f"; sed -Ei 's/^([[:space:]]*allow-transfer[[:space:]]*\{)[[:space:]]*any[[:space:]]*;/\1 none;/' "$f" ;;
       esac
@@ -1058,7 +1103,7 @@ if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
     # zones last, bottom-up per file, so earlier line numbers stay right
     for x in $(printf '%s\n' "$@" | grep '^zone:' | sort -t: -k3,3nr); do
       IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
-      bind_comment_range "$f" "$a" "$b" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      bind_comment_range "$f" "$a" "$b" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     done
     if command -v named-checkconf >/dev/null && ! named-checkconf >/dev/null 2>&1; then
       echo "named-checkconf rejects the edits; restoring"; tar -C / -xf "$bak/etc.tar"; rm -rf "$bak"; return 1
@@ -1106,14 +1151,14 @@ if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; t
     tar -C / -cf "$bak/mq.tar" etc/mosquitto 2>/dev/null
     for x in $(printf '%s\n' "$@" | grep '^bridge:' | sort -t: -k3,3nr); do
       IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
-      awk -v a="$a" -v b="$b" 'NR >= a && NR <= b && $0 !~ /^[ \t]*#/ && NF { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      awk -v a="$a" -v b="$b" 'NR >= a && NR <= b && $0 !~ /^[ \t]*#/ && NF { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     done
     for x in "$@"; do
       case $x in
         set:*) IFS=: read -r _ k v <<<"$x"; hit=0
                for f in "${mq_files[@]}"; do grep -Eq "^[[:space:]]*$k[[:space:]]" "$f" || continue
-                 backup_file "$f"; t=$(mktemp); mqtt_set_stream "$f" "$k" "$v" >"$t" && cat "$t" >"$f"; rm -f "$t"; hit=1; done
-               (( hit )) || { backup_file "$MQ"; printf '%s %s\n' "$k" "$v" >>"$MQ"; } ;;
+                 backup_file "$f"; t=$(mktemp); mqtt_set_stream "$f" "$k" "$v" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }; hit=1; done
+               (( hit )) || { backup_file "$MQ"; nl_end "$MQ"; printf '%s %s\n' "$k" "$v" >>"$MQ"; } ;;
         perm:*) chmod go-w "${x#perm:}" ;;
         pwperm:*) chmod o-rwx "${x#pwperm:}"; chgrp mosquitto "${x#pwperm:}" 2>/dev/null; chmod g+r "${x#pwperm:}" ;;
       esac
@@ -1140,15 +1185,15 @@ if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
   [[ -n $ru && $ru != redis ]] && report "redis-server runs as $ru (a systemd drop-in sets User=) - put it back to redis"
   (( 8#$(stat -c %a "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -c %a "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
   redis_apply() {
-    local t pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=""
+    local t nt pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=""
     for l in "$@"; do
       IFS=$'\t' read -r k v _ <<<"$l"
       case $k in
         user) : ;;
         perm) : ;;
         requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
-                     redis_conf_set_stream "$RC" requirepass "$pw" >"$t" && cat "$t" >"$RC"; ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$pw" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" ) ;;
-        *) redis_conf_set_stream "$RC" "$k" "$v" >"$t" && cat "$t" >"$RC" ;;
+                     nt=$(mktemp) && redis_conf_set_stream "$RC" requirepass "$pw" >"$nt" && put_back "$nt" "$RC"; ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$pw" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" ) ;;
+        *) nt=$(mktemp) && redis_conf_set_stream "$RC" "$k" "$v" >"$nt" && put_back "$nt" "$RC" ;;
       esac
     done
     chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"
@@ -1180,7 +1225,7 @@ if [[ -f /etc/squid/squid.conf ]]; then
     if [[ ${SQUID_HARDEN:-yes} == [Nn][Oo] ]]; then continue; fi
     squid_apply() {
       local f=$1 t; t=$(mktemp) || return 1; backup_file "$f"; cp -a "$f" "$t.bak"
-      squid_fix_stream "$f" "${*:2}" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      squid_fix_stream "$f" "${*:2}" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
       if command -v squid >/dev/null && ! squid -k parse -f /etc/squid/squid.conf >/dev/null 2>&1; then
         echo "squid -k parse failed; restoring $f"; cat "$t.bak" >"$f"; rm -f "$t.bak"; return 1
       fi

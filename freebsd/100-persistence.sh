@@ -24,13 +24,21 @@ etc_status() {
   local m; m=$(file_mtime "$p"); (( ${m:-0} > REF + 86400 )) && ES=newer || ES=old
 }
 unflag() { [[ ${CHFLAGS_FIX,,} != no ]] && has_immutable_flag "$1" && clear_flags "$1"; return 0; }
+# strip_kept FILE: the file without its backdoor lines; one comment stands in when nothing else was in it.
+strip_kept() { local o; o=$(strip_backdoor_stream "$1" && echo x) || return 1; o=${o%x}; if [[ -n ${o//[[:space:]]/} ]]; then printf '%s' "$o"; else echo '# cp scripts removed the only line (it started a listener; copy in the backup folder)'; fi; }
 rewrite_stripped() { # file: drop the active backdoor lines (keeps owner, mode and inode)
   local f=$1 t; t=$(mktemp) || return 1
-  strip_backdoor_stream "$f" >"$t"
+  strip_kept "$f" >"$t" || { rm -f "$t"; return 1; }
   unflag "$f"; backup_file "$f"
-  cat "$t" >"$f"; local rc=$?; rm -f "$t"; return $rc
+  put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
-cron_strip() { local t rc; t=$(mktemp) || return 1; strip_backdoor_stream "$1" >"$t"; unflag "$1"; cron_install "$1" "$t"; rc=$?; rm -f "$t"; return $rc; }
+cron_strip() { local t rc; t=$(mktemp) || return 1; strip_kept "$1" >"$t" || { rm -f "$t"; return 1; }; unflag "$1"; cron_install "$1" "$t"; rc=$?; rm -f "$t"; return $rc; }
+cron_naming_off() { local t rc f=$1; t=$(mktemp) || return 1; naming_off_stream "$@" >"$t" || { rm -f "$t"; return 1; }; unflag "$f"; cron_install "$f" "$t"; rc=$?; rm -f "$t"; return $rc; }
+rewrite_with() { # stream file: the file becomes what the stream prints for it (owner, mode and inode kept)
+  local t rc; t=$(mktemp) || return 1; "$1" "$2" >"$t" || { rm -f "$t"; return 1; }
+  if [[ $1 == func_stream ]] && ! bash -n "$t" 2>/dev/null && bash -n "$2" 2>/dev/null; then rm -f "$t"; echo "the edited $2 does not parse; left unchanged"; return 1; fi
+  unflag "$2"; backup_file "$2"; put_back "$t" "$2"; rc=$?; rm -f "$t"; return $rc
+}
 show_lines() { sed 's/^/      /' | tee -a "$CP_LOG"; }
 
 SHELL_RC=()
@@ -61,7 +69,9 @@ remove_backdoor() { # pid script cronfile...
   local pid=$1 script=$2 f t; shift 2
   for f in "$@"; do
     t=$(mktemp) || return 1
-    grep -vF -- "$script" "$f" >"$t"; unflag "$f"; cron_install "$f" "$t"; rm -f "$t"
+    grep -vF -- "$script" "$f" >"$t"; (( $? < 2 )) || { rm -f "$t"; continue; }
+    grep -q "[^[:space:]]" "$t" || echo "# cp scripts removed the only line here (it started a backdoor; copy in the backup folder)" >"$t"   # an empty result is refused as a failed edit
+    unflag "$f"; cron_install "$f" "$t"; rm -f "$t"
   done
   unflag "$script"; backup_file "$script"; rm -f -- "$script"
   kill "$pid" 2>/dev/null; pkill -f -- "$script" 2>/dev/null
@@ -111,6 +121,16 @@ while IFS= read -r f; do
     elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f" cron_strip "$f"; fi
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -Ev '^[[:space:]]*#' "$f" | grep -Ev "$BACKDOOR_RE" | grep -E "$SUS_RE")
+  while IFS= read -r p; do report "$f starts $p, which listens on the network, or runs a downloaded or decoded script - read it"; done < <(
+    while IFS= read -r l; do bad_progs "$l" maybe; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
+  # A line whose script (from no package) opens the listener or the shell itself.
+  mapfile -t bp < <(while IFS= read -r l; do bad_progs "$l"; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
+  if (( ${#bp[@]} )); then
+    report "$f starts a backdoor script: ${bp[*]}"
+    if [[ ${CRON_FIX,,} == no ]]; then :
+    elif ! is_apply; then would "comment out the lines of $f that start ${bp[*]}"
+    elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${bp[*]}" cron_naming_off "$f" "${bp[@]}"; fi
+  fi
   case $f in
     $CRON_TABS/*)
       while IFS= read -r l; do report "crontab of $(basename "$f"): $l"; done < <(grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=)' "$f" | grep -Ev "$BACKDOOR_RE") ;;
@@ -138,7 +158,7 @@ unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_f
 section "periodic(8) scripts"
 lp=$(periodic_get local_periodic 2>/dev/null)
 [[ -n $lp && $lp != "/usr/local/etc/periodic" ]] && report "periodic.conf local_periodic=\"$lp\" (stock: /usr/local/etc/periodic) - scripts there run as root"
-remove_file() { unflag "$1"; backup_file "$1"; rm -f -- "$1"; }
+remove_file() { unflag "$1"; remove_kept "$1"; }
 xp=""; [[ -n $lp && $lp != /usr/local/etc/periodic && -d $lp ]] && xp=$lp
 for f in /etc/periodic/*/* /usr/local/etc/periodic/*/* ${xp:+$xp/*/*}; do
   [[ -f $f ]] || continue
@@ -193,6 +213,8 @@ for f in /usr/local/etc/rc.d/* /etc/rc.d/*; do
   en=$(rc_get "$rv" 2>/dev/null)
   cmdl=$(grep -E '^[[:space:]]*(command|command_args|procname)=' "$f" | tr '\n' ' ')
   starts=0; { backdoor_lines "$f" >/dev/null || grep -Eq "$SUS_RE" <<<"$cmdl"; } && starts=1
+  # The script it starts may hold the listener (command="/usr/local/libexec/x"). Its own rc.subr lines name no such file.
+  bp=$(bad_progs "$(grep -Ev '^[[:space:]]*#' "$f")" | tr '\n' ' '); [[ -n $bp ]] && { starts=1; why+="; runs the backdoor script $bp"; }
   if (( starts )) && [[ ${RCD_FIX,,} != no ]]; then
     { backdoor_lines "$f"; grep -nE "$SUS_RE" "$f"; } | sort -u | show_lines
     if ! is_apply; then would "stop and remove rc.d script $f ($why; $rv=${en:-unset}; starts a listener)"
@@ -238,8 +260,8 @@ for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/*; do
   if (( ${#rc_bad[@]} )) && [[ ${RCLOCAL_FIX,,} != no ]]; then
     rc_comment() { # $1 file, then the exact lines to comment out
       local f=$1 t; shift; backup_file "$f"; t=$(mktemp) || return 1
-      awk -v lines="$(printf '%s\n' "$@")" 'BEGIN { n = split(lines, L, "\n"); for (i = 1; i <= n; i++) if (L[i] != "") B[L[i]] = 1 }
-        ($0 in B) { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+      CP_LINES=$(printf '%s\n' "$@") awk 'BEGIN { n = split(ENVIRON["CP_LINES"], L, "\n"); for (i = 1; i <= n; i++) if (L[i] != "") B[L[i]] = 1 }
+        ($0 in B) { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     }
     if ! is_apply; then would "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package"
     elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" rc_comment "$f" "${rc_bad[@]}"; fi
@@ -270,6 +292,15 @@ for f in "${SHELL_RC[@]}"; do
     done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -nE "$SUS_RE" "$f" | grep -Ev '^[0-9]+:[[:space:]]*#' | grep -Ev "$BACKDOOR_RE")
+  # A function or alias in the place of sudo, su, doas or passwd can keep the password typed into it.
+  for st in func_stream alias_hijack_stream; do
+    [[ $st == func_stream && $f == *csh* ]] && continue
+    [[ $st == func_stream ]] && o=$(func_stream "$f" open | head -2 | tr '\n' ' ') && [[ -n $o ]] && report "$f has a function named like sudo, su, doas or passwd whose end cannot be found - read it: line $o"
+    l=$("$st" "$f" | diff - "$f" | sed -n 's/^> //p' | head -2 | tr '\n' ' '); [[ -n $l ]] || continue
+    if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f replaces sudo, su, doas or passwd: $l"
+    elif ! is_apply; then would "comment out in $f: $l"
+    elif forensics_gate "edit $f"; then fix "$f: comment out what stands in for sudo, su, doas or passwd ($l)" rewrite_with "$st" "$f"; fi
+  done
   while IFS= read -r l; do report "$f: alias replaces a core command: $l"; done < <(
     grep -nE '^[[:space:]]*alias[[:space:]]+(sudo|doas|su|ssh|passwd|cd|cat|ps|sockstat|netstat|who|w|id|pkg|service|sysrc|pw|vi|ee|rm|find|ls|kill|top)([[:space:]]*=|[[:space:]])' "$f")
   while IFS= read -r l; do report "$f: PATH starts somewhere unusual: $l"; done < <(
@@ -290,7 +321,7 @@ hook_comment() { # file prefix: comment out active lines that run a program from
   backup_file "$f"
   while IFS= read -r l || [[ -n $l ]]; do
     if [[ ! $l =~ ^[[:space:]]*# && -n ${l//[[:space:]]/} ]] && unowned_prog "$l" >/dev/null; then echo "$pre disabled by cp scripts: $l"; else echo "$l"; fi
-  done <"$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+  done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
 }
 nhk=0
 # dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
@@ -339,7 +370,7 @@ if grep -qE '^console[[:space:]].*[[:space:]]secure[[:space:]]*$' /etc/ttys 2>/d
   if [[ ${CONSOLE_FIX:-yes} == no ]]; then report "/etc/ttys: console is secure (single-user mode without a password)"
   else
     ttys_insecure() { local t; t=$(mktemp) || return 1; backup_file /etc/ttys
-      awk '/^console[ \t]/ && $NF == "secure" { sub(/secure[ \t]*$/, "insecure") } { print }' /etc/ttys >"$t" && cat "$t" >/etc/ttys; rm -f "$t"; }
+      awk '/^console[ \t]/ && $NF == "secure" { sub(/secure[ \t]*$/, "insecure") } { print }' /etc/ttys >"$t" && put_back "$t" /etc/ttys || { rm -f "$t"; false; }; }
     fix "/etc/ttys: console insecure (single-user mode asks for the root password)" ttys_insecure
   fi
 else ok "/etc/ttys: console is insecure (or not listed)"; fi
@@ -370,6 +401,33 @@ if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 
 else
   info "not a pkgbase system: run freebsd-update IDS to compare base programs with their release checksums"
 fi
+
+# hosts.equiv and .rhosts let the machines and users they name log in without a password; .netrc keeps passwords in the
+# clear; .forward can start a program for every mail. Options RTRUST_FIX, HOOK_FIX.
+section "Trust files: hosts.equiv, .rhosts, .shosts, .netrc, .forward"
+ntr=0
+for f in /etc/hosts.equiv /etc/ssh/shosts.equiv /root/.rhosts /root/.shosts /home/*/.rhosts /home/*/.shosts; do
+  [[ -f $f ]] && has_active_lines "$f" || continue
+  ntr=$((ntr+1)); report "$f lets these log in without a password: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | head -3 | tr '\n' ';')"
+  [[ ${RTRUST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "remove $f"; elif forensics_gate "remove $f"; then fix "remove $f (log-in without a password; copy in the backup folder)" remove_file "$f"; fi
+done
+for f in /root/.netrc /home/*/.netrc; do
+  [[ -f $f && ! -L $f ]] || continue          # chmod as root would follow a link
+  ntr=$((ntr+1)); m=$(file_mode "$f")
+  if (( 8#$m & 8#077 )) && [[ ${RTRUST_FIX,,} != no ]]; then fix "chmod go-rwx $f (was $m: it holds passwords in the clear)" chmod go-rwx "$f"; fi
+  report "$f holds log-ins in the clear for: $(grep -oE 'machine[[:space:]]+[^[:space:]]+' "$f" | awk '{print $2}' | tr '\n' ' ')- remove it unless its owner needs it"
+done
+for f in /root/.forward /home/*/.forward; do
+  [[ -f $f ]] || continue
+  while IFS= read -r l; do
+    ntr=$((ntr+1)); p=$(unowned_prog "$l") || { report "$f pipes mail into a program: $l"; continue; }
+    report "$f starts $p (from no package) for every mail: $l"
+    [[ ${HOOK_FIX,,} == no ]] && continue
+    if ! is_apply; then would "remove $f"; elif forensics_gate "remove $f"; then fix "remove $f (it starts $p; copy in the backup folder)" remove_file "$f"; break; fi
+  done < <(grep -E '^[^#]*\|' "$f")
+done
+(( ntr )) || ok "no trust file, stored log-in or mail program found"
 
 section "Other persistence spots (report only)"
 for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2 /usr/home/*/.ssh/authorized_keys; do

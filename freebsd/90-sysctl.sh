@@ -51,6 +51,8 @@ else
   want net.inet6.ip6.redirect 0 "$S"
   want net.inet.ip.sourceroute 0 "$S"
   want net.inet.ip.accept_sourceroute 0 "$S"
+  want net.inet.ip.process_options 0 "ip(4): IP options are ignored (source routes, record route)"
+  want net.inet6.icmp6.rediraccept 0 "$S"
   want net.inet.tcp.drop_synfin 1 "$S"
   want net.inet.tcp.syncookies 1 "FreeBSD default"
   want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
@@ -88,6 +90,8 @@ if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   want kern.elf64.aslr.enable 1 "$S"
   want kern.elf64.aslr.pie_enable 1 "$S"
   want kern.elf32.aslr.enable 1 "$S"
+  want kern.elf64.aslr.stack 1 "$S (random stack address)"
+  want kern.coredump 0 "FreeBSD benchmark: a core dump holds the memory of the crashed program, passwords included"
   # kern.randompid: writing 1 makes the kernel pick a random modulus, so the running value reads back as that number.
   want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
   want net.inet.ip.random_id 1 "random IP ids"

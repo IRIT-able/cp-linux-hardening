@@ -31,6 +31,24 @@ elif ! in_list "$SELF_USER" "${AUTHORIZED_ADMINS[@]}"; then
   report "your account '$SELF_USER' is not in AUTHORIZED_ADMINS - the config looks wrong, so no user changes will be made"
 fi
 
+# ---------- unchangeable files ----------
+# chattr +i (or +a) on /etc/passwd, a crontab or a start-up file makes every later fix fail, for root too. Cleared before
+# anything else runs. /etc/resolv.conf is only reported: administrators lock it to keep their name servers.
+section "Files made unchangeable (chattr +i / +a)"
+if ! command -v lsattr >/dev/null; then report "lsattr is not installed - unchangeable files not checked"
+else
+  nimm=0
+  while read -r a f; do
+    [[ $f == /* && $a =~ ^[-a-zA-Z]+$ && $a == *[ia]* ]] || continue
+    is_protected_path "$f" && continue
+    in_list "$f" "${IMMUTABLE_KEEP[@]}" && { info "$f stays unchangeable (IMMUTABLE_KEEP)"; continue; }
+    nimm=$((nimm+1))
+    if [[ $f == /etc/resolv.conf || ${IMMUTABLE_FIX,,} == no ]]; then report "$f is unchangeable ($a); clear it with: chattr -i -a $f"; continue; fi
+    fix "chattr -i -a $f (it was locked against changes: $a)" chattr -i -a "$f"
+  done < <({ lsattr -Ra /etc /var/spool/cron /usr/local/bin /usr/local/sbin; lsattr -d /etc /root /home/* /root/.[!.]* /home/*/.[!.]* /home/*/.ssh/* /root/.ssh/*; } 2>/dev/null | sort -u)
+  (( nimm )) || ok "no locked file under /etc, in the crontabs or among the homes' start-up files"
+fi
+
 # ---------- requested groups and new accounts (from the README) ----------
 section "README requests: groups and new accounts"
 if (( USER_CHANGES_OK )); then
@@ -166,7 +184,9 @@ if (( USER_CHANGES_OK )); then
       [[ -z $u || $u == root || $u == syslog ]] && continue
       in_list "$u" "${AUTHORIZED_ADMINS[@]}" && continue
       is_self "$u" && continue
+      in_list "$u:$g" "${GROUP_ADD[@]}" && continue
       id "$u" >/dev/null 2>&1 || continue
+      case $g in adm|lpadmin) ;; *) (( $(id -u "$u") >= UID_MIN )) || continue ;; esac   # a service's own account: reported below
       [[ $(id -g "$u") == "$gid" ]] && { report "$u has $g as primary group - change by hand"; continue; }
       backup_accounts
       fix "remove $u from group $g (admin-only group; not an authorized administrator)" gpasswd -d "$u" "$g"
@@ -183,6 +203,14 @@ for g in root adm shadow disk lxd docker; do
   done < <(group_members "$g")
   (( ${#extra[@]} )) && report "non-administrators in privileged group $g: ${extra[*]} (remove each with: gpasswd -d NAME $g, unless the README explains it)"
 done
+
+# Members of nopasswdlogin sign in at the login screen without a password (LightDM and GDM ask nothing).
+if getent group nopasswdlogin >/dev/null; then
+  while read -r u; do
+    if is_self "$u" || [[ ${AUTOLOGIN_OTHERS_FIX,,} == no ]]; then report "$u signs in at the login screen without a password (group nopasswdlogin; gpasswd -d $u nopasswdlogin)"; continue; fi
+    backup_accounts; fix "remove $u from group nopasswdlogin (signed in at the login screen without a password)" gpasswd -d "$u" nopasswdlogin
+  done < <(group_members nopasswdlogin)
+fi
 
 # ---------- root ----------
 section "root account"
@@ -236,24 +264,32 @@ section "Sudoers"
 sudoers_comment() { # file line: comment out that exact active line
   local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
-  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_strip() { # file: drop NOPASSWD: and !authenticate from active lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sed -E '/^[[:space:]]*#/! { s/NOPASSWD:[[:space:]]*//g; s/(,[[:space:]]*)?!authenticate//g; s/Defaults[[:space:]]*$//; }' "$f" >"$t"
-  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_secure_path() { # file line: the stock secure_path in place of that line
   local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   awk -v l="$l" -v n='Defaults\tsecure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
     '$0 == l && !d { print "# disabled by cp scripts: " $0; print n; d=1; next } {print}' "$f" >"$t"
-  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sudo_drop_default_stream "$f" >"$t"
-  if visudo -cqf "$t"; then backup_file "$f"; cat "$t" >"$f"; rm -f "$t"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ -s $t ]] && visudo -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
+# sudo skips a file in sudoers.d that others can write or that root does not own, and whoever can write it is root.
+for f in /etc/sudoers /etc/sudoers.d /etc/sudoers.d/*; do
+  [[ -e $f && ! -L $f ]] || continue
+  is_protected_path "$f" && continue
+  m=$(stat -c %a "$f"); lim=337; [[ -d $f ]] && lim=022
+  (( 8#$m & 8#$lim )) && { if [[ -d $f ]]; then fix "chmod go-w $f (was $m)" chmod go-w "$f"; else fix "chmod 440 $f (was $m)" chmod 440 "$f"; fi; }
+  [[ $(stat -c %u:%g "$f") == 0:0 ]] || fix "chown root:root $f (was $(stat -c %U:%G "$f"))" chown root:root "$f"
+done
 if visudo -c >>"$CP_LOG" 2>&1; then ok "visudo -c: syntax is valid"; else err "visudo -c reports a syntax error - fix with visudo before anything else"; fi
 for f in /etc/sudoers /etc/sudoers.d/*; do
   [[ -f $f ]] || continue
@@ -272,6 +308,16 @@ for f in /etc/sudoers /etc/sudoers.d/*; do
       if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that gives $esc (it has a shell escape) to ${line%%[[:space:]]*}: $line" sudoers_comment "$f" "$line"
       else report "$f: $esc (shell escape) for ${line%%[[:space:]]*}: $line"; fi
       continue
+    fi
+    # Every command for everyone, or for a group that has members who are not administrators. SUDO_GROUPS_KEEP names
+    # groups the README gives sudo rights to.
+    if [[ ( $who == ALL || $who == %* ) && $who != %\#* && $who != %sudo && $who != %admin && $who != %wheel ]] && (( USER_CHANGES_OK )) && sudo_rule_all "$line" &&
+       ! in_list "${who#%}" "${SUDO_GROUPS_KEEP[@]}" && ! is_pkg_file "$f"; then
+      others=""; [[ $who == ALL ]] && others="everyone "
+      [[ $who == %* ]] && while read -r u; do [[ -n $u ]] && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && others+="$u "; done < <(group_members "${who#%}")
+      if [[ -n $others && ${SUDOERS_FIX,,} != no ]]; then
+        fix "$f: comment out the rule that makes ${who/#ALL/every user} administrator (not authorized: $others; SUDO_GROUPS_KEEP keeps it): $line" sudoers_comment "$f" "$line"; continue
+      fi
     fi
     if ev=$(sudo_env_keep_risky "$line"); then
       if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out the rule that passes $ev to commands run as root: $line" sudoers_comment "$f" "$line"
