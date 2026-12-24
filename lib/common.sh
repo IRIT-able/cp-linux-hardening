@@ -687,10 +687,10 @@ memcached_args_fix() {
   echo "${out[*]}"
 }
 # files_save DIR FILE...: a copy of each file's content for files_back, read through a symlink (sites and apps are
-# often linked in from an "available" folder; cp -a would save only the link). The real file goes to the backup folder.
+# often linked in from an "available" folder; cp -a would save only the link, cp -p follows it). The real file goes to the backup folder.
 files_save() {
   local b=$1 f; shift
-  for f in "$@"; do [[ -f $f ]] || continue; backup_file "$(readlink -f "$f")"; cp -pL "$f" "$b/$(tr / _ <<<"$f")" || return 1; done
+  for f in "$@"; do [[ -f $f ]] || continue; backup_file "$(readlink -f "$f")"; cp -p "$f" "$b/$(tr / _ <<<"$f")" || return 1; done
 }
 # files_back DIR FILE...: the saved content written back through the link; a file that is gone comes back as it was.
 files_back() {
@@ -1334,22 +1334,25 @@ firebird_db_dirs() {
 # address (0.0.0.0/0, ::/0, 0.0.0.0, a bare *) dropped and, when NRPE_ALLOWED_HOSTS is set, every entry not in it or
 # loopback dropped. A command[...] that passes the caller's $ARGn$ on is commented out unless NRPE_ARGS=yes. MAIN=1 adds
 # ssl_version=TLSv1.2+ when the file does not set it.
-# tinc_conf_stream FILE: tinc.conf with StrictSubnets yes (a node may only claim the subnets in its host file here)
-# and KeyExpire at most 3600 (tinc's default: keys renewed every hour).
+# tinc reads "Key = value", "Key=value" and "Key value" alike.
+TINC_AWK='
+       function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t=].*/, "", l); return tolower(l) }
+       function v(l) { sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }'
+# tinc_conf_stream FILE STRICT: tinc.conf with KeyExpire at most 3600 (tinc's default: keys renewed every hour) and,
+# when STRICT is yes, an explicit "StrictSubnets = no" set to yes (a node may only claim the subnets in its host file
+# here). tinc_harden gives yes only when every node of the VPN has its host file here: with StrictSubnets, networks
+# behind a node that is only known through another node are no longer reached.
 tinc_conf_stream() {
-  awk 'function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t]*=.*/, "", l); sub(/[ \t].*/, "", l); return tolower(l) }
-       function v(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+  awk -v strict="${2:-no}" "$TINC_AWK"'
     /^[ \t]*#/ { print; next }
-    k($0) == "strictsubnets" { seen = 1; if (tolower(v($0)) != "yes") { print "StrictSubnets = yes"; next } }
+    k($0) == "strictsubnets" && tolower(v($0)) != "yes" && strict == "yes" { print "StrictSubnets = yes"; next }
     k($0) == "keyexpire" && (v($0) !~ /^[0-9]+$/ || v($0) + 0 > 3600) { print "KeyExpire = 3600"; next }
-    { print }
-    END { if (!seen) print "StrictSubnets = yes" }' "$1" </dev/null
+    { print }' "$1" </dev/null
 }
 # tinc_host_stream FILE: this node's own host file with Cipher and Digest "none" replaced (aes-256-cbc, sha256) and
 # MACLength at least 4 (tinc's default), so traffic to it is encrypted and every packet checked.
 tinc_host_stream() {
-  awk 'function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t]*=.*/, "", l); sub(/[ \t].*/, "", l); return tolower(l) }
-       function v(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+  awk "$TINC_AWK"'
     /^-----BEGIN/ { key = 1 } key { print; if (/^-----END/) key = 0; next }
     /^[ \t]*#/ { print; next }
     k($0) == "cipher" && tolower(v($0)) == "none" { print "Cipher = aes-256-cbc"; next }
@@ -1357,11 +1360,15 @@ tinc_host_stream() {
     k($0) == "maclength" && (v($0) !~ /^[0-9]+$/ || v($0) + 0 < 4) { print "MACLength = 4"; next }
     { print }' "$1" </dev/null
 }
-# tinc_harden DIR RESTART: one tinc network folder (tinc.conf, hosts/, *-up/*-down scripts). tinc.conf and this node's
-# host file get the streams above, private keys mode 600, script lines that run a program from no package are
-# commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
-# without it the host files are only listed. RESTART is a command that restarts tincd when it runs and fails when it
-# does not come back; then every file is put back. Shared by Linux and FreeBSD 50-services.sh.
+# tinc_get KEY FILE...: the value of KEY's first active line.
+tinc_get() { local key=$1; shift; awk -v key="${key,,}" "$TINC_AWK"' !/^[ \t]*#/ && k($0) == key { print v($0); exit }' "$@" </dev/null; }
+# tinc_name FILE...: this node's name as tincd works it out: "$HOST" is the host name, every other sign than a letter
+# or digit as "_". Nothing for another $VARIABLE (only tincd's own environment has it).
+tinc_name() {
+  local n; n=$(tinc_get Name "$@")
+  if [[ $n == '$HOST' ]]; then n=$(hostname); n=${n:0:31}; n=${n//[^A-Za-z0-9]/_}; elif [[ $n == '$'* ]]; then n=""; fi
+  printf '%s' "$n"
+}
 # dnsdist_conf_stream FILE KEEPSPOOF: dnsdist.conf (Lua, "--" comments) with these lines commented out:
 # - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
 # - setACL/addACL that let in every address (0.0.0.0/0, ::/0);
@@ -1485,11 +1492,26 @@ tacplus_harden() {
   if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication off, unknown authorization programs off, users not set up off, mode 600" tacplus_fix; else rm -f "$new"; fi
 }
 
+# tinc_harden DIR RESTART: one tinc network folder (tinc.conf, conf.d/, hosts/, *-up/*-down scripts). tinc.conf and
+# this node's host file get the streams above, private keys mode 600, script lines that run a program from no package
+# are commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
+# without it, or when this node's own host file is not found, the host files are only listed. RESTART is a command
+# that restarts tincd when it runs and fails when it does not come back; then every file is put back. Shared by Linux
+# and FreeBSD 50-services.sh.
 tinc_harden() {
-  local d=$1 rs=$2 tc=$1/tinc.conf name f l p n keep chg=() scr=() keys=() extra=() hosts=()
+  local d=$1 rs=$2 tc=$1/tinc.conf name f l p n keep strict=no lack="" left=0 chg=() scr=() keys=() extra=() hosts=() conf=()
   [[ -f $tc ]] || return 0
-  name=$(awk -F= 'tolower($1) ~ /^[ \t]*name[ \t]*$/ { v = $2; gsub(/[ \t]/, "", v); print v; exit }' "$tc" </dev/null)
-  ! cmp -s <(tinc_conf_stream "$tc") "$tc" && chg+=("$tc")
+  conf=("$tc"); for f in "$d"/conf.d/*.conf; do [[ -f $f ]] && conf+=("$f"); done
+  name=$(tinc_name "${conf[@]}")
+  if [[ -z $name || ! -f $d/hosts/$name ]]; then left=1; report "tinc $d: this node's own host file is not found (Name = $(tinc_get Name "${conf[@]}")) - its Cipher, Digest and MACLength are not checked, and no host file is moved aside"; fi
+  for n in "${TINC_NODES[@]}"; do [[ $n == "$name" ]] || [[ -f $d/hosts/$n && -n $(tinc_get Subnet "$d/hosts/$n") ]] || lack+=" $n"; done
+  (( ${#TINC_NODES[@]} )) && [[ -z $lack ]] && strict=yes
+  l=$(tinc_get StrictSubnets "${conf[@]}")
+  if [[ -n $l && ${l,,} != yes && $strict == no ]]; then left=1
+    report "tinc $d: StrictSubnets is $l, so a node may claim any network - set it to yes by hand when every node's host file with its Subnet lines is here (${lack:+missing:$lack}${lack:-TINC_NODES is not set})"
+  fi
+  tinc_new() { if [[ $1 == "$d"/hosts/* ]]; then tinc_host_stream "$1"; else tinc_conf_stream "$1" "$strict"; fi; }
+  for f in "${conf[@]}"; do cmp -s <(tinc_new "$f") "$f" || chg+=("$f"); done
   [[ -n $name && -f $d/hosts/$name ]] && ! cmp -s <(tinc_host_stream "$d/hosts/$name") "$d/hosts/$name" && chg+=("$d/hosts/$name")
   for f in "$d"/rsa_key.priv "$d"/ed25519_key.priv; do [[ -f $f ]] && (( 8#$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f") & 8#077 )) && keys+=("$f"); done
   for f in "$d"/tinc-up "$d"/tinc-down "$d"/host-up "$d"/host-down "$d"/subnet-up "$d"/subnet-down "$d"/hosts/*-up "$d"/hosts/*-down; do
@@ -1498,7 +1520,7 @@ tinc_harden() {
       n=$((n+1)); [[ $l =~ ^[[:space:]]*# ]] && continue
       for p in $(grep -oE '(^|[[:space:];&|(`])/[^[:space:];&|)`"'"'"']+' <<<"$l" | sed -E 's/^[[:space:];&|(`]//'); do
         [[ -f $p && -x $p ]] || continue
-        is_pkg_file "$p" && continue
+        is_pkg_file "$p" || is_protected_path "$p" && continue
         scr+=("$f:$n:$p"); break
       done
     done <"$f"
@@ -1507,30 +1529,28 @@ tinc_harden() {
     [[ -f $f ]] || continue
     [[ ${f##*/} == *-up || ${f##*/} == *-down || ${f##*/} == "$name" ]] && continue
     hosts+=("${f##*/}")
-    if (( ${#TINC_NODES[@]} )); then keep=0; for n in "${TINC_NODES[@]}"; do [[ $n == "${f##*/}" ]] && keep=1; done; (( keep )) || extra+=("$f"); fi
+    if (( ${#TINC_NODES[@]} )) && [[ -n $name && -f $d/hosts/$name ]]; then keep=0; for n in "${TINC_NODES[@]}"; do [[ $n == "${f##*/}" ]] && keep=1; done; (( keep )) || extra+=("$f"); fi
   done
   (( ${#TINC_NODES[@]} )) || { (( ${#hosts[@]} )) && report "tinc $d: these nodes may join: ${hosts[*]} - set TINC_NODES to the README's, and any other host file is moved aside"; }
-  if (( ${#chg[@]} + ${#keys[@]} + ${#scr[@]} + ${#extra[@]} == 0 )); then ok "tinc $d: StrictSubnets, KeyExpire, cipher and digest, private keys 600, no unknown program in its scripts"; return 0; fi
-  for f in "${chg[@]}"; do if [[ $f == "$tc" ]]; then diff <(tinc_conf_stream "$f") "$f"; else diff <(tinc_host_stream "$f") "$f"; fi | grep '^>' | while IFS= read -r l; do report "tinc: $f: ${l#> }"; done; done
+  if (( ${#chg[@]} + ${#keys[@]} + ${#scr[@]} + ${#extra[@]} == 0 )); then (( left )) || ok "tinc $d: KeyExpire, cipher and digest, private keys 600, no unknown program in its scripts"; return 0; fi
+  for f in "${chg[@]}"; do diff <(tinc_new "$f") "$f" | grep '^>' | while IFS= read -r l; do report "tinc: $f: ${l#> }"; done; done
   for f in "${keys[@]}"; do report "tinc: private key $f is readable by others"; done
   for f in "${scr[@]}"; do report "tinc: ${f%%:*} line ${f#*:} runs a program from no package"; done
   for f in "${extra[@]}"; do report "tinc: host file of a node not in TINC_NODES: $f"; done
   tinc_fix() {
     local b f x; b=$(mktemp -d) || return 1
-    for f in "${chg[@]}" "${extra[@]}"; do cp -p "$f" "$b/$(echo "$f" | tr / _)"; done
-    for f in "${scr[@]}"; do x=${f%%:*}; [[ -e $b/$(echo "$x" | tr / _) ]] || cp -p "$x" "$b/$(echo "$x" | tr / _)"; done
-    for f in "${chg[@]}"; do backup_file "$f"; if [[ $f == "$tc" ]]; then tinc_conf_stream "$f"; else tinc_host_stream "$f"; fi >"$f.cp-new" && put_back "$f.cp-new" "$f" || return 1; done
+    files_save "$b" "${chg[@]}" "${extra[@]}" "${scr[@]%%:*}" || { rm -rf "$b"; return 1; }
+    for f in "${chg[@]}"; do edit_file_with "$f" tinc_new "$f" || { files_back "$b" "${chg[@]}"; rm -rf "$b"; return 1; }; done
     for f in "${keys[@]}"; do backup_file "$f"; chmod 600 "$f"; done
     for f in "${scr[@]}"; do x=${f%%:*}; n=${f#*:}; n=${n%%:*}; backup_file "$x"; sed -i.cp-bak "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$x" && rm -f "$x.cp-bak"; done
     for f in "${extra[@]}"; do backup_file "$f"; rm -f "$f"; done
     if ! eval "$rs"; then
-      for f in "${chg[@]}" "${extra[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done
-      for f in "${scr[@]}"; do x=${f%%:*}; cp -p "$b/$(echo "$x" | tr / _)" "$x"; done
+      files_back "$b" "${chg[@]}" "${extra[@]}" "${scr[@]%%:*}"
       rm -rf "$b"; eval "$rs" >/dev/null 2>&1; echo "tincd did not come back with the new settings - files put back"; return 1
     fi
     rm -rf "$b"
   }
-  if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
+  if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
 }
 # collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, a
 # Server (line or block) outside this network commented out when SERVERS (space-separated, the README's) is set and

@@ -178,8 +178,8 @@ FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separate
 MPD_FIX="yes"                    # MPD: follow_outside_symlinks/zeroconf_enabled "no", user mpd not root, read-only guests when a password is set, mpd.conf not readable by others
 MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above MPD's default 100
 MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
-TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
-TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
+TINC_FIX="yes"                   # tinc: KeyExpire <= 3600, StrictSubnets no to yes when TINC_NODES all have their host file here, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
+TINC_NODES=()                    # ALL tinc node names of the README; any other host file in hosts/ is moved aside (empty: only listed)
 TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
 TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
 DNSDIST_FIX="yes"                # dnsdist: console and web server only on this machine, no ACL for every address, no TeeAction or outside loggers, no spoofed answers
