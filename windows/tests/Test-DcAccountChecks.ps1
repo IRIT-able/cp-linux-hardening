@@ -38,6 +38,12 @@ try {
     if (@($r | Where-Object { $_.Remove -and $_.Script -eq 'hr.cmd' })) { throw 'logon scripts: a script two people share was set for removal' }
     if (@($r | Where-Object { -not $_.Remove -and $_.Script -eq 'hr.cmd' }).Count -ne 2) { throw 'logon scripts: the two-person script was not reported' }
     if (-not @($r | Where-Object { $_.Remove -and $_.Script -eq 'pull.cmd' })) { throw 'logon scripts: the downloading script was not set for removal' }
+    # a script another fix already quarantined: the account's pointer goes too; a missing UNC path is only reported
+    Remove-Item (Join-Path $scripts 'pull.cmd')
+    $script:users = @([pscustomobject]@{ SamAccountName = 'v'; scriptPath = 'pull.cmd' }, [pscustomobject]@{ SamAccountName = 'u'; scriptPath = '\\fs1\logon\map.cmd' })
+    $r = @(Get-ExtraOwnLogonScripts)
+    if (-not @($r | Where-Object { $_.Remove -and $_.Script -eq 'pull.cmd' })) { throw 'logon scripts: a script gone from NETLOGON was not set for removal' }
+    if (@($r | Where-Object { $_.Remove -and $_.Script -like '\\*' })) { throw 'logon scripts: a UNC logon script was set for removal' }
     if (-not @(Get-ExtraCertMappedUsers)) { throw 'certificate mappings: not found' }
     foreach ($t in 'New starter, pwd Abc#2041', 'reset to Winter9876', 'login: Qx!77z') { if ($t -notmatch $AdPwRx) { throw "AD text password not matched: $t" } }
     foreach ($t in 'Sales team', 'Second floor, desk 4', '') { if ($t -match $AdPwRx) { throw "AD text without a password matched: '$t'" } }

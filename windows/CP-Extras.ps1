@@ -16,12 +16,17 @@ function Get-ExtraOwnLogonScripts {
     foreach ($u in $all) {
         $sp = "$($u.scriptPath)"
         if ($sp -in @($Cfg.KeepLogonScripts)) { continue }
-        $f = Join-Path $net $sp; $body = if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        $f = Join-Path $net $sp; $here = Test-Path -LiteralPath $f
+        $body = if ($here) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
+        # A NETLOGON script that is no longer there (another fix quarantined it, or it was deleted) runs nothing useful, and a
+        # file with that name put back later would run at sign-in: the account's pointer goes too.
+        $gone = -not $here -and $sp -notmatch '^(\\\\|[A-Za-z]:)'
         $bad = "$body" -match '(?i)DownloadString|DownloadFile|Invoke-WebRequest|iwr |curl |bitsadmin|certutil.*-urlcache|-enc(odedcommand)? |FromBase64String|IEX'
         $users = @($all | Where-Object { "$($_.scriptPath)".ToLower() -eq $sp.ToLower() }).Count
         # Removed only when it is clear: the script downloads or runs encoded code, or most accounts share one script and
         # this one belongs to a single account. Anything else (no common script, or one shared by two people) is reported.
         if ($bad) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'downloads or runs encoded code' } }
+        elseif ($gone -and $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'its script is no longer in NETLOGON (removed or quarantined)' } }
         elseif ($commonName -and $sp.ToLower() -ne $commonName -and $users -eq 1) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'not the logon script the other accounts share' } }
         elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
     }
@@ -139,6 +144,12 @@ function Get-ExtraAccessibilityATs {
         $outside = $full -and ($full -match '[\\/]') -and -not $full.StartsWith($sys, [StringComparison]::OrdinalIgnoreCase)
         if ($k.PSChildName -notin $ExtraStockATs -or $outside) { [pscustomobject]@{ Name = $k.PSChildName; Path = $k.PSPath; Exe = $exe } }
     }
+}
+function Test-ExtraKeepAtProgram([string]$File, [string]$Trust) {   # a validly signed, non-Microsoft program under Program Files (a real assistive tool) keeps its file
+    if ($Trust -ne 'Signed' -or -not $File) { return $false }
+    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) | Where-Object { $_ } | Select-Object -Unique) {
+        if ($File.StartsWith($root.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -and $File -notmatch '\.\.') { return $true } }
+    $false
 }
 function Get-ExtraAtConfiguration {   # names in the Configuration values (which tools start at sign-in and on the sign-in screen)
     foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Accessibility', 'Registry::HKEY_USERS\.DEFAULT\Software\Microsoft\Windows NT\CurrentVersion\Accessibility') {
@@ -519,7 +530,9 @@ $Extras = [ordered]@{
             # Windows PowerShell 5.1 can report "subkey does not exist" while removing a key tree it does remove: check the result instead.
             foreach ($a in $bad) { Remove-Item -LiteralPath $a.Path -Recurse -Force -ErrorAction SilentlyContinue
                 if (Test-Path -LiteralPath $a.Path) { Warn "Could not remove accessibility tool registration $($a.Name)" } else { Ok "Removed accessibility tool registration $($a.Name) ($($a.Exe))" }
-                $f = [Environment]::ExpandEnvironmentVariables(("$($a.Exe)" -replace '^"([^"]+)".*$', '$1')); if ($f -and (Test-Path -LiteralPath $f) -and $f -notmatch '(?i)\\Windows\\') { Move-ToQuarantine $f } } }
+                $f = [Environment]::ExpandEnvironmentVariables(("$($a.Exe)" -replace '^"([^"]+)".*$', '$1'))
+                if ($f -and (Test-Path -LiteralPath $f) -and $f -notmatch '(?i)\\Windows\\') {
+                    if (Test-ExtraKeepAtProgram $f (Get-FileTrust $f)) { Ok "Kept $f (signed program under Program Files, such as a real screen reader): only its registration was removed" } else { Move-ToQuarantine $f } } } }
     }
     ComTasks = @{
         Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'

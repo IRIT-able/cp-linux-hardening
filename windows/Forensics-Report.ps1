@@ -354,6 +354,12 @@ W 'Shares:'
 Get-SmbShare | ForEach-Object { W ("  {0,-14} {1,-30} {2}" -f $_.Name, $_.Path, ((Get-SmbShareAccess -Name $_.Name | ForEach-Object { "$($_.AccountName)=$($_.AccessRight)" }) -join '; ')) }
 # A script that a task, Run key or service starts from outside Windows is printed (up to 40 lines of a file up to 16 KB):
 # questions ask what it does ("on which port does it listen", "which host does it contact"). -EncodedCommand is decoded.
+# Browser history databases store each page's URL with its title right after it (SQLite record), often in the -wal file.
+# The URL alone can leave out what a question needs (the page title "Uploaded: recipes.zip"), so the printable text that
+# follows the URL is kept with it, spaces included, up to a sensible length.
+function Get-HistoryEntries([string]$Text) {
+    [regex]::Matches($Text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}[ -~]{0,160}') | ForEach-Object { $_.Value.TrimEnd() }
+}
 function Get-StartedScripts([string]$CommandLine) {
     foreach ($m in [regex]::Matches($CommandLine, '(?i)(?:"([^"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py))"|([A-Za-z]:\\[^\s"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py)))')) {
         $f = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
@@ -494,7 +500,7 @@ Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\
         try {
             $fs = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete'); $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $fs.Close()
             $text = [Text.Encoding]::ASCII.GetString($ms.ToArray())
-            [regex]::Matches($text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}') | ForEach-Object { $_.Value }
+            Get-HistoryEntries $text
         } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
     }
     @($urls) | Sort-Object -Unique | ForEach-Object { W "    $_" }
