@@ -198,6 +198,29 @@ if [[ -f $mdf ]]; then
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
 
+section "Snapcast server settings (SNAPSERVER_FIX)"
+# snapserver_conf_stream in lib/common.sh. The service is restarted; if it does not come back, the old file is put back.
+snf=/etc/snapserver.conf
+if [[ -f $snf ]]; then
+  if cmp -s <(snapserver_conf_stream "$snf") "$snf"; then ok "snapserver: control port local, own web files, no program or open tcp:// stream"
+  else
+    diff <(snapserver_conf_stream "$snf") "$snf" | grep -E '^>' | while IFS= read -r l; do report "snapserver: ${l#> }"; done
+    sn_fix() {
+      local b; b=$(mktemp) || return 1; cp -a "$snf" "$b"
+      edit_file_with "$snf" snapserver_conf_stream "$snf" || { rm -f "$b"; return 1; }
+      systemctl try-restart snapserver 2>/dev/null || true; sleep 2
+      if systemctl is-enabled snapserver >/dev/null 2>&1 && ! systemctl is-active --quiet snapserver; then
+        cp -a "$b" "$snf"; rm -f "$b"; systemctl restart snapserver 2>/dev/null
+        echo "snapserver did not start with the new settings - old file put back"; return 1
+      fi
+      rm -f "$b"
+    }
+    if [[ ${SNAPSERVER_FIX,,} == no ]]; then report "snapserver settings left (SNAPSERVER_FIX=no)"
+    elif forensics_gate "edit $snf"; then fix "snapserver settings in $snf (restarted; put back if it does not start)" sn_fix; fi
+  fi
+  m=$(stat -c %a "$snf"); (( 8#$m & 8#022 )) && fix "chmod go-w $snf (was $m)" chmod go-w "$snf"
+fi
+
 section "SANE scanner sharing settings (SANE_FIX)"
 # saned shares this machine's scanners with the hosts in saned.conf; net.conf makes every scan program look for
 # scanners on other hosts; dll.conf and dll.d list the backends (driver libraries) SANE loads. Streams in lib/common.sh.

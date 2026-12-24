@@ -158,6 +158,8 @@ MINIDLNA_FIX="yes"               # minidlna.conf: wide_links=no, user=minidlna (
 MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media); () keeps every media_dir
 SANE_FIX="yes"                   # saned.conf: "+" / every-address lines off; net.conf: scanner hosts not in SANE_NET_KEEP off; SANE backends from no package (dll.d) moved to the backup folder
 SANE_NET_KEEP=()                 # scanner hosts the README lets this machine use over the network, e.g. (scanpc.lan)
+SNAPSERVER_FIX="yes"             # snapserver.conf: control port on 127.0.0.1, doc_root the package's web player, process:// and server-mode tcp:// streams off; restarted, put back if it fails
+SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use snapserver's control port (1705)
 JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
 RADIUS_FIX="yes"                 # FreeRADIUS: no passwords in the log, attempts logged, reject_delay, max_attributes, EAP TLS 1.2, no DEFAULT Accept, clients.conf 640
 COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no extra Origins or trusted proxy headers, LoginTo false, idle limit, port 9090 only
