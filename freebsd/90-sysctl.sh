@@ -54,6 +54,7 @@ else
   want net.inet.tcp.syncookies 1 "FreeBSD default"
   want net.inet.ip.portrange.reservedhigh 1023 "FreeBSD default (ports below 1024 stay root's; 0 lets any user bind them)"
   want net.inet.icmp.maskrepl 0 "FreeBSD default (no answers to ICMP address mask requests)"
+  want net.inet.ip.check_interface 1 "packets are accepted only on the interface they are addressed to (no spoofing of a local address from another network, security(7))"
   want net.inet.icmp.tstamprepl 0 "no answers to ICMP timestamp requests (they give away the clock, a fingerprint)"
   # A connection attempt to a port where nothing listens is logged: scans and probes show up in the messages log.
   want net.inet.tcp.log_in_vain 1 "log TCP connection attempts to closed ports" "!0"
@@ -103,6 +104,9 @@ lwant() { # key value source
   else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" loader_set "$k" "$v"; fi
 }
 lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
+# hw.mds_disable: 0 leaves the CPU's Microarchitectural Data Sampling flaws open; 3 lets the kernel pick the
+# mitigation the CPU needs (security(7)). A value already 1-3 is kept.
+[[ $(loader_get hw.mds_disable) =~ ^[1-3]$ ]] || lwant hw.mds_disable 3 "MDS protection on (security(7))"
 # hw.ibrs_disable=1 switches off the CPU's IBRS protection against Spectre v2 (the kernel default is 0, on).
 [[ $(loader_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"

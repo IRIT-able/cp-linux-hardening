@@ -228,9 +228,22 @@ for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/*; do
     elif ! is_apply; then would "remove the listener line(s) above from $f"
     elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f" rewrite_stripped "$f"; fi
   fi
-  # Anything other than var=value lines is a command that runs every time rc.conf is read.
-  while IFS= read -r l; do report "$f has a line that is not an assignment: $l"; done < <(
-    grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|`$()]*)[[:space:]]*(#.*)?$' "$f" | grep -Ev "$BACKDOOR_RE")
+  # Anything other than var=value lines is a command that runs every time rc.conf is read (every rc script at boot
+  # sources it). One that starts a program no package installed is commented out (RCLOCAL_FIX=no only reports).
+  rc_bad=()
+  while IFS= read -r l; do
+    report "$f has a line that is not an assignment: $l"
+    while IFS= read -r p; do [[ -f $p && -x $p ]] && ! is_pkg_file "$p" && { rc_bad+=("$l"); break; }; done < <(grep -oE '/[A-Za-z0-9._/+-]+' <<<"$l")
+  done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|`$()]*)[[:space:]]*(#.*)?$' "$f" | grep -Ev "$BACKDOOR_RE")
+  if (( ${#rc_bad[@]} )) && [[ ${RCLOCAL_FIX,,} != no ]]; then
+    rc_comment() { # $1 file, then the exact lines to comment out
+      local f=$1 t; shift; backup_file "$f"; t=$(mktemp) || return 1
+      awk -v lines="$(printf '%s\n' "$@")" 'BEGIN { n = split(lines, L, "\n"); for (i = 1; i <= n; i++) if (L[i] != "") B[L[i]] = 1 }
+        ($0 in B) { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    }
+    if ! is_apply; then would "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package"
+    elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" rc_comment "$f" "${rc_bad[@]}"; fi
+  fi
 done
 if [[ -f /etc/inetd.conf ]]; then
   while IFS= read -r l; do report "/etc/inetd.conf service: $l (50-services.sh turns inetd off unless required)"; done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf)

@@ -116,6 +116,27 @@ if [[ $sf =~ (^|[[:space:]])-[of] ]]; then
   fi
 else ok "sshd_flags has no -o/-f override (\"$sf\")"; fi
 
+section "AuthorizedKeysCommand"
+# AuthorizedKeysCommand asks a program for each user's login keys (sshd_config(5)). One from no package can hand out
+# a key to anyone; it and its AuthorizedKeysCommandUser are commented out (SSH_EXTRA=no only reports it).
+akc=$(effective authorizedkeyscommand); akc_prog=${akc%% *}
+if [[ -z $akc || $akc == none ]]; then ok "AuthorizedKeysCommand is none"
+elif [[ -e $akc_prog ]] && is_pkg_file "$akc_prog"; then ok "AuthorizedKeysCommand runs $akc_prog (package $(pkg_owner "$akc_prog"))"
+else
+  report "AuthorizedKeysCommand runs $akc_prog, which no package installed"
+  akc_fix() {
+    local f t
+    for f in "$CFG" "$(dirname "$CFG")"/sshd_config.d/*.conf; do
+      [[ -f $f ]] && grep -Eiq '^[[:space:]]*AuthorizedKeysCommand' "$f" || continue
+      backup_file "$f"; t=$(mktemp) || return 1
+      awk 'tolower($1)=="authorizedkeyscommand" || tolower($1)=="authorizedkeyscommanduser" {print "# disabled by cp scripts: " $0; next} {print}' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"
+    done
+    "$SSHD" -t -f "$CFG" && return 0
+    echo "sshd -t failed after the AuthorizedKeysCommand edit; restoring"; cp -Rp "$CP_BACKUP$(dirname "$CFG")/." "$(dirname "$CFG")/"; return 1
+  }
+  [[ ${SSH_EXTRA:-yes} == [Nn][Oo] ]] || { fix "comment out AuthorizedKeysCommand $akc_prog (from no package)" akc_fix && is_apply && RELOAD=1; }
+fi
+
 section "Other values in effect (report only)"
 for k in passwordauthentication kbdinteractiveauthentication pubkeyauthentication usepam port listenaddress allowusers denyusers allowgroups authorizedkeysfile; do
   v=$(effective "$k"); [[ -n $v ]] && info "$k $v"
