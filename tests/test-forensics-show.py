@@ -318,6 +318,13 @@ out = show("The Recursor forwards one zone to a server the office does not run. 
 check("PowerDNS Recursor configuration is printed", "| forward-zones=qa-bank.test=192.0.2.53" in out, out)
 fa.EV_CACHE.pop("known", None)
 
+# ---------------- "journal" is no program; "the name server" names the installed DNS servers
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"systemd-journal-flush", "unbound", "pdns-recursor"}
+names = fa.ev_named_programs("According to the journal, which remote host kept asking the office name server to resolve names?")
+check("journal does not pick systemd-journal-flush", "systemd-journal-flush" not in names, str(names))
+check("the name server names the DNS servers installed", "unbound" in names and "pdns-recursor" in names, str(names))
+fa.EV_CACHE.pop("known", None)
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

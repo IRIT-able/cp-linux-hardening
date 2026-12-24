@@ -7101,6 +7101,14 @@ def ev_known_names():
     return names
 
 
+# Words that are one part of many system names (systemd-journal-flush, network-manager): never a program by themselves.
+EV_PART_STOP = {"journal", "system", "systemd", "server", "service", "daemon", "config", "update", "login", "session",
+                "network", "manager", "remote", "common", "client", "utils", "tools", "files", "agent", "local", "users"}
+# A phrase that names a kind of program rather than one: the installed programs of that kind.
+EV_KIND_PHRASES = [(r"\bname ?servers?\b|\bdns (server|resolver)\b|\bresolver\b|\brecursor\b",
+                    ["pdns-recursor", "pdns-server", "bind9", "named", "unbound", "dnsmasq", "knot-resolver", "nsd"])]
+
+
 def ev_named_programs(q, limit=6):
     known = ev_known_names()
     out = []
@@ -7110,7 +7118,7 @@ def ev_named_programs(q, limit=6):
         # The name in the question, a known alias, a version digit (exim -> exim4, php -> php8), a daemon "d".
         digit = next((n for n in sorted(known) if re.fullmatch(re.escape(w) + r"\d", n)), None)
         # A word that is one part of exactly one known name ("recursor" -> pdns-recursor, "radicale" stays itself).
-        parts = [n for n in sorted(known) if len(w) >= 5 and w in n.split("-") and n != w] if w not in known else []
+        parts = [n for n in sorted(known) if len(w) >= 5 and w in n.split("-") and n != w] if w not in known and w not in EV_PART_STOP else []
         part = parts[0] if len(parts) == 1 else None
         for c in (w, EV_ALIASES.get(w), digit, w + "d", w[:-1] if w.endswith("d") else None, part):
             if c and c in known and c not in EV_STOP and not EV_SKIP_RE.search(c):
@@ -7119,6 +7127,9 @@ def ev_named_programs(q, limit=6):
                 break
         if len(out) >= limit:
             break
+    for rx, names in EV_KIND_PHRASES:
+        if re.search(rx, q, re.I):
+            out += [n for n in names if n in known and n not in out]
     return out
 
 
