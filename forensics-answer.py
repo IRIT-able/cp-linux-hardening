@@ -7117,14 +7117,21 @@ def ev_git_repos(home, seconds=5):
 def ev_git(repo):
     gd = os.path.join(repo, ".git")
     out = ev_file("git config", os.path.join(gd, "config"), strip=True)
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0")
+    # A repo's own config is read when git runs in it, as root here: none of its settings may start a program
+    # (signature checks, fsmonitor, hooks, external diff and textconv drivers), and no other config is read.
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL="/dev/null", GIT_EXTERNAL_DIFF="", GIT_ASKPASS="/bin/false", SSH_ASKPASS="/bin/false")
+    safe = ["-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "gpg.program=/bin/false",
+            "-c", "gpg.ssh.program=/bin/false", "-c", "gpg.x509.program=/bin/false", "-c", "core.fsmonitor=false",
+            "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "core.pager=cat"]
     git = which("git")
-    for what, args in (("git reflog", ["reflog", "--date=iso", "-n", "60"]),
-                       ("git log, all branches", ["log", "--all", "--date=iso", "--stat", "-n", "10"])):
+    for what, args in (("git reflog", ["reflog", "--no-show-signature", "--date=iso", "-n", "60"]),
+                       ("git log, all branches", ["log", "--no-show-signature", "--no-ext-diff", "--no-textconv", "--all", "--date=iso",
+                                                    "--stat", "-n", "10"])):
         text = ""
         if git:
             try:
-                r = subprocess.run([git, "-c", "safe.directory=*", "-C", repo] + args, capture_output=True, text=True,
+                r = subprocess.run([git] + safe + ["-C", repo] + args, capture_output=True, text=True,
                                    timeout=20, env=env)
                 text = r.stdout
             except Exception:

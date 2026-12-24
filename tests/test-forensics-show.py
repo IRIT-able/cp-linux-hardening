@@ -356,6 +356,34 @@ if have_x:
 else:
     print("SKIP extended attributes (the test folder's file system has none)")
 
+# ---------------- a repo's own config cannot make the evidence view run a program (signature check, pager)
+if shutil.which("git"):
+    gr = f"{d}/gitrepo"
+    os.makedirs(gr)
+    genv = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@b.test",
+                GIT_COMMITTER_NAME="a", GIT_COMMITTER_EMAIL="a@b.test")
+    subprocess.run(["git", "init", "-q", gr], env=genv, check=True)
+    w(f"{gr}/notes.txt", "x\n")
+    subprocess.run(["git", "-C", gr, "add", "notes.txt"], env=genv, check=True)
+    subprocess.run(["git", "-C", gr, "commit", "-q", "-m", "first"], env=genv, check=True)
+    # a commit object carrying a gpgsig header, so a signature check would start gpg.program
+    tree = subprocess.run(["git", "-C", gr, "rev-parse", "HEAD^{tree}"], env=genv, capture_output=True, text=True).stdout.strip()
+    obj = (f"tree {tree}\nauthor a <a@b.test> 1700000000 +0000\ncommitter a <a@b.test> 1700000000 +0000\n"
+           "gpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\nsigned\n")
+    sha = subprocess.run(["git", "-C", gr, "hash-object", "-t", "commit", "-w", "--stdin"], input=obj, env=genv,
+                         capture_output=True, text=True).stdout.strip()
+    subprocess.run(["git", "-C", gr, "update-ref", "refs/heads/signed", sha], env=genv, check=True)
+    mark = f"{d}/git-ran-a-program"
+    w(f"{d}/bin/fake-gpg", f"#!/bin/sh\ntouch {mark}\nexit 1\n", mode=0o755)
+    with open(f"{gr}/.git/config", "a") as f:
+        f.write(f"[log]\n\tshowSignature = true\n[gpg]\n\tprogram = {d}/bin/fake-gpg\n[core]\n\tpager = {d}/bin/fake-gpg\n"
+                f"\tfsmonitor = {d}/bin/fake-gpg\n")
+    gout = "\n".join("\n".join(map(str, fa.ev_render(b))) if isinstance(b, dict) else str(b) for b in fa.ev_git(gr))
+    check("git: the repo's log is still shown", "first" in gout, gout)
+    check("git: no program from the repo's config ran (gpg.program, pager, fsmonitor)", not os.path.exists(mark), gout)
+else:
+    print("SKIP git evidence (no git)")
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
