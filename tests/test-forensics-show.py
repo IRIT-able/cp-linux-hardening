@@ -309,6 +309,15 @@ for flags, want in (([], True), (["--show"], True), (["--apply"], False)):
     check(f"main {flags or 'look-only'} evidence printed={want}", ("| keeper: ostrava" in o) == want, o)
     check(f"main {flags} --show has no tries", ("tried:" in o) != ("--show" in flags) or "--apply" in flags, o)
 
+# ---------------- a word that is one part of a package name ("vaultd" in qa-vaultd), its config folder alias
+fa.EV_CACHE["known"] = fa.EV_CACHE.get("known", set()) | {"qa-vaultd", "pdns-recursor"}
+eq_names = fa.ev_named_programs("Which zone does the vaultd daemon send elsewhere, and what does the Recursor forward?")
+check("a name part maps to its one package", "qa-vaultd" in eq_names and "pdns-recursor" in eq_names, str(eq_names))
+w(f"{d}/etc/powerdns/recursor.d/70-qa.conf", "forward-zones=qa-bank.test=192.0.2.53\n")
+out = show("The Recursor forwards one zone to a server the office does not run. Which address?")
+check("PowerDNS Recursor configuration is printed", "| forward-zones=qa-bank.test=192.0.2.53" in out, out)
+fa.EV_CACHE.pop("known", None)
+
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

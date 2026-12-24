@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 
+- Forensics evidence view: a question word that is one part of exactly one package name (Recursor, pdns-recursor) shows that program's blocks; PowerDNS's settings are read from /etc/powerdns.
 - Forensics evidence view: a sound server's settings in a home (~/.config/pulse/*.pa and *.conf) are printed; its runtime files there are still left out.
 - Forensics evidence view: a settings file that is one long JSON line (browser and app settings) is shown indented, so late keys are not cut off; sudo's question shows sudoers and sudoers.d, cron's crontab and cron.d.
 - Forensics evidence view: a program named without its version digit (Exim for exim4) is found, and a named program's spool folder (/var/spool/NAME: queued messages and their logs) is printed, newest first.

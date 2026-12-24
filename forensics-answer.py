@@ -4057,7 +4057,8 @@ EV_CONF_GLOB_DIRS = ["/usr/local/etc"]
 EV_LOG_DIR = "/var/log"
 EV_SPOOL_DIR = "/var/spool"
 # Settings files a program reads under another name: sudo's rules are in sudoers, cron's in crontab and cron.d.
-EV_CONF_EXTRA = {"sudo": ["sudoers", "sudoers.d"], "cron": ["crontab", "cron.d"], "logrotate": ["logrotate.d"]}
+EV_CONF_EXTRA = {"sudo": ["sudoers", "sudoers.d"], "cron": ["crontab", "cron.d"], "logrotate": ["logrotate.d"],
+                 "pdns-recursor": ["powerdns"], "pdns-server": ["powerdns"], "pdns": ["powerdns"]}
 EV_CRON_DIRS = ["/var/spool/cron/crontabs", "/var/spool/cron", "/var/cron/tabs"]
 EV_MAIL_DIRS = ["/var/mail", "/var/spool/mail"]
 EV_RC_FILES = ["/etc/rc.conf", "/etc/rc.conf.local", "/etc/defaults/vendor.conf"]
@@ -4809,7 +4810,10 @@ def ev_named_programs(q, limit=6):
             continue
         # The name in the question, a known alias, a version digit (exim -> exim4, php -> php8), a daemon "d".
         digit = next((n for n in sorted(known) if re.fullmatch(re.escape(w) + r"\d", n)), None)
-        for c in (w, EV_ALIASES.get(w), digit, w + "d", w[:-1] if w.endswith("d") else None):
+        # A word that is one part of exactly one known name ("recursor" -> pdns-recursor, "radicale" stays itself).
+        parts = [n for n in sorted(known) if len(w) >= 5 and w in n.split("-") and n != w] if w not in known else []
+        part = parts[0] if len(parts) == 1 else None
+        for c in (w, EV_ALIASES.get(w), digit, w + "d", w[:-1] if w.endswith("d") else None, part):
             if c and c in known and c not in EV_STOP and not EV_SKIP_RE.search(c):
                 if c not in out:
                     out.append(c)
