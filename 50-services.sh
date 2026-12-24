@@ -776,10 +776,36 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
     kt=$(awk '!/^[ \t]*#/ && tolower($1)=="keytable" { v=$2; sub(/^(refile|file):/, "", v); print v }' "$od")
     [[ -n $kt && -f $kt ]] && awk '!/^[ \t]*#/ { n = split($2, a, ":"); if (n >= 3) print a[3] }' "$kt")
   for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] && for k in "$d"/*; do [[ -f $k ]] && od_keys+=("$k"); done; done
-  for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] || continue; m=$(stat -c %a "$d"); (( 8#$m & 8#077 )) && fix "chmod 700 $d (DKIM key folder, was $m)" chmod 700 "$d"; done
+  # The daemon must still read its keys: its account (UserID, after the edit above) and that account's group.
+  od_u=$(awk '!/^[ \t]*#/ && tolower($1)=="userid" { split($2, a, ":"); print a[1]; exit }' "$od"); od_u=${od_u:-$od_svc}
+  od_g=""; [[ -n $od_u ]] && od_g=$(id -gn "$od_u" 2>/dev/null)
+  od_reads() { [[ -z $od_u || $od_u == root ]] && return 0; command -v runuser >/dev/null || return 0
+    if [[ -d $1 ]]; then runuser -u "$od_u" -- test -r "$1" -a -x "$1"; else runuser -u "$od_u" -- test -r "$1"; fi; }
+  # od_perm PATH DIR|KEY: owner only, or owner + group read when the group is the daemon's own (root:opendkim 640/750);
+  # a key the daemon reads neither as owner nor through its group (UserID changed from root, or a 644 key) is given to
+  # the daemon's account first; a change that
+  # takes the key from the daemon is put back.
+  od_perm() {
+    local f=$1 kind=$2 m g o gmask want before=0
+    m=$(stat -c %a "$f"); g=$(stat -c %G "$f"); o=$(stat -c %U "$f")
+    od_reads "$f" && before=1
+    # The daemon reads it neither as owner nor through its group (only through "others", or not at all): make it the owner.
+    if [[ -n $od_u && $od_u != root && $o != "$od_u" && $g != "$od_g" ]]; then chown "$od_u" "$f"; before=1; fi
+    gmask=0; [[ -n $od_g && $g == "$od_g" ]] && { [[ $kind == DIR ]] && gmask=5 || gmask=4; }
+    want=$(printf '%o' $(( (8#$m & 8#700) | (8#$m & (gmask << 3)) )))
+    [[ $want == "$m" ]] || chmod "$want" "$f"
+    if (( before )) && ! od_reads "$f"; then chmod "$m" "$f"; chown "$o:$g" "$f"; echo "$od_u could no longer read $f - mode and owner put back"; return 1; fi
+  }
+  od_need() { # PATH DIR|KEY: is there anything for od_perm to do?
+    local m g gmask; m=$(stat -c %a "$1"); g=$(stat -c %G "$1"); od_reads "$1" || return 0
+    gmask=0; [[ -n $od_g && $g == "$od_g" ]] && { [[ $2 == DIR ]] && gmask=5 || gmask=4; }
+    (( 8#$m & 8#077 & ~(gmask << 3) ))
+  }
+  for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] || continue
+    od_need "$d" DIR && fix "DKIM key folder $d: no access for others, group only the daemon's (was $(stat -c '%a %U:%G' "$d"))" od_perm "$d" DIR; done
   for k in $(printf '%s\n' "${od_keys[@]}" | sort -u); do
     [[ $k == *.txt ]] && continue   # the public half (DNS record) may be read
-    m=$(stat -c %a "$k"); (( 8#$m & 8#077 )) && fix "chmod 600 $k (DKIM private key, was $m)" chmod 600 "$k"; done
+    od_need "$k" KEY && fix "DKIM private key $k: readable only by its owner and the daemon's group (was $(stat -c '%a %U:%G' "$k"))" od_perm "$k" KEY; done
 fi
 
 section "RabbitMQ settings (RABBITMQ_FIX)"
