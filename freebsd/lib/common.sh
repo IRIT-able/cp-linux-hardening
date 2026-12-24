@@ -42,7 +42,7 @@ PERM_FIX="yes"; WORLD_WRITABLE_FIX="yes"; SUID_FIX="yes"; CHFLAGS_FIX="yes"
 SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_ACCEPT_RA="no"; BLACKLISTD_ENABLE="yes"
 # 100 persistence
 CRON_FIX="yes"; RCLOCAL_FIX="yes"; RCD_FIX="yes"; SHELL_RC_FIX="yes"; KLD_FIX="yes"; LISTENER_KILL="yes"
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
 # 110 apps
 DM_HARDEN="yes"; APACHE_HARDEN="yes"; NGINX_HARDEN="yes"; PHP_HARDEN="yes"; VSFTPD_HARDEN="yes"; SAMBA_HARDEN="yes"
 MYSQL_HARDEN="yes"; CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; FIREFOX_POLICY="yes"
