@@ -31,7 +31,7 @@ bats-ubuntu2204|linux|bats suite in an Ubuntu 22.04 container (the base of Mint 
 forensics-debian12|linux|forensics-answer.py on real-format question files, in the container it asks for
 forensics-ubuntu2204|linux|the same with Ubuntu 22.04 and its Python
 solvers|linux|forensics solvers added from the practice rounds
-forensics-show|linux|the evidence forensics-answer.py prints under each question (look-only and --show)
+forensics-show|linux|the evidence forensics-answer.py prints under each question (look-only and --show), and its own SQLite reader
 freebsd-offline|linux|FreeBSD libraries and parsers on sample text (freebsd/tests)
 deep-audit|linux|tests/sh/*.sh, each in its own container on both systems (3 at a time): recon.sh --deep from start to end, the service and module tests
 parse-ps|pwsh|every .ps1 and .psd1 parses, and uses no syntax Windows PowerShell 5.1 lacks
@@ -82,7 +82,7 @@ forensics_in() { engine || return; image "$1" || return 1; inside 'python3 tests
 p_forensics_debian12() { forensics_in debian:12; }
 p_forensics_ubuntu2204() { forensics_in ubuntu:22.04; }
 p_solvers() { engine || return; image debian:12 || return 1; inside 'python3 tests/test-forensics-solvers.py'; }
-p_forensics_show() { engine || return; local b; for b in $BASES; do image "$b" || return 1; echo "== $b"; inside 'python3 -I -B tests/test-forensics-show.py' || return 1; done; }
+p_forensics_show() { engine || return; local b; for b in $BASES; do image "$b" || return 1; echo "== $b"; inside 'python3 -I -B tests/test-forensics-show.py && python3 -I -B tests/test-sqlite-ro.py' || return 1; done; }
 p_freebsd_offline() { engine || return; image debian:12 || return 1   # in a container too: test-forensics.py reads the machine's accounts
   inside 'rc=0; for t in freebsd/tests/test-*.sh; do echo "== $t"; bash "$t" || rc=1; done; echo "== test-forensics.py"; python3 freebsd/tests/test-forensics.py || rc=1; exit $rc' >"$T/out" 2>&1; local rc=$?; cat "$T/out"
   count "$(awk '/^[0-9]+ passed, [0-9]+ failed/ {p+=$1; f+=$3} END {printf "%d ok, %d failed", p, f}' "$T/out") + test-forensics.py"; return $rc; }
