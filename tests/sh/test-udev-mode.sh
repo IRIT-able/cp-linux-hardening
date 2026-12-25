@@ -24,6 +24,19 @@ if (( EUID == 0 )); then
   pk=$(dpkg -S /lib/udev/rules.d 2>/dev/null | head -1)
   f=$(ls /lib/udev/rules.d/*.rules 2>/dev/null | head -1)
   [[ -n $f ]] && eq "a packaged rule is untouched" 0 "$(grep -c "$f: take the other bits" "$W/out")"
+  rm -f "$R"
+  # a node the rule matches, held open by a user that is not root: only reported, the file stays; nobody: fixed.
+  # A rootless container may not read another user's /proc/PID/fd, so a stand-in process tree (CP_PROC) holds it.
+  R=/etc/udev/rules.d/61-zz-qa-dev.rules; N=/dev/zero; FP=$(mktemp -d)
+  printf 'KERNEL=="zero", MODE="0666"\n' >"$R"
+  mkdir -p "$FP/4242/fd"; ln -s "$N" "$FP/4242/fd/3"; echo upsmond >"$FP/4242/comm"; chown -R nobody "$FP/4242"
+  (cd "$W" && yes | CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out2" 2>&1)
+  eq "held by a non-root process: the rule is unchanged" 'KERNEL=="zero", MODE="0666"' "$(cat "$R")"
+  eq "held by a non-root process: reported with the process" 1 "$(grep -c "61-zz-qa-dev.rules gives every user a device, but a service may reach it only that way.*$N is held open by upsmond (pid 4242, user nobody)" "$W/out2")"
+  rm -rf "$FP/4242"
+  (cd "$W" && yes | CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out3" 2>&1)
+  eq "nobody holds it: the rule is fixed" 'KERNEL=="zero", MODE="0660"' "$(cat "$R")"
+  rm -rf "$FP"
   rm -f "$R"; rm -rf "$W"
 fi
 rm -rf "$T"

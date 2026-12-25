@@ -539,6 +539,9 @@ done
 # A udev rule from no package that gives every user a device (MODE="0666" on the serial ports, a disk, /dev/mem)
 # lets anyone read or drive it. The "other" bits come out of the MODE (0666 -> 0660; the GROUP the rule names keeps
 # its access), then udev reloads its rules and applies them again to that subsystem. Option UDEV_MODE_FIX.
+# A MODE like that can be the only way a service with its own user reaches its device (a UPS on USB, a serial line):
+# when a process that is not root holds one of the nodes the rule matches, or a required service's user is neither
+# the node's owner nor in its group, the rule is only reported.
 section "Device modes in udev rules"
 udev_mode_stream() { # file: the active MODE= values with the "other" bits taken out
   awk '/^[ \t]*#/ { print; next }
@@ -562,6 +565,46 @@ udev_mode_fix() { # file
   fi
   return 0
 }
+udev_rule_nodes() { # rule file: the device nodes in /dev its active lines with an open MODE can match
+  local line k s pats p n d
+  while IFS= read -r line; do
+    [[ $line =~ MODE[[:space:]]*:?=[[:space:]]*\"0?[0-7][0-7][1-7]\" ]] || continue
+    k=$(grep -oE 'KERNEL[[:space:]]*==[[:space:]]*"[^"]+"' <<<"$line" | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
+    if [[ -n $k ]]; then
+      IFS='|' read -ra pats <<<"$k"
+      for n in /dev/* /dev/*/*; do
+        [[ -c $n || -b $n ]] || continue
+        for p in "${pats[@]}"; do [[ ${n##*/} == $p ]] && { echo "$n"; break; }; done
+      done
+    else
+      s=$(grep -oE 'SUBSYSTEM[[:space:]]*==[[:space:]]*"[a-z0-9_-]+"' <<<"$line" | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
+      [[ -n $s ]] || continue
+      for d in /sys/class/"$s"/*; do [[ -e /dev/${d##*/} ]] && echo "/dev/${d##*/}"; done
+    fi
+  done < <(grep -v '^[[:space:]]*#' "$1") | sort -u
+}
+udev_node_needs() { # node...: why taking the other bits out could cut off a service (one line each), nothing if none
+  local fd t pid u n su g own grp P=${CP_PROC:-/proc}   # CP_PROC: a test's stand-in for /proc
+  declare -A want=(); for n in "$@"; do want[$n]=1; done
+  for fd in "$P"/[0-9]*/fd/*; do
+    t=$(readlink "$fd" 2>/dev/null) || continue
+    [[ -n ${want[$t]:-} ]] || continue
+    pid=${fd#"$P"/}; pid=${pid%%/*}
+    u=$(stat -c %U "$P/$pid" 2>/dev/null); [[ -z $u || $u == root ]] && continue
+    echo "$t is held open by $(cat "$P/$pid/comm" 2>/dev/null) (pid $pid, user $u)"
+  done | sort -u
+  for su in "${REQUIRED_SERVICES[@]}"; do
+    u=$(systemctl show -p User --value "$(svc_key "$su").service" 2>/dev/null)
+    [[ -z $u || $u == root ]] && continue
+    id "$u" >/dev/null 2>&1 || continue
+    g=" $(id -nG "$u" 2>/dev/null) "
+    for n in "$@"; do
+      read -r own grp < <(stat -c '%U %G' "$n" 2>/dev/null) || continue
+      [[ $own == "$u" || $g == *" $grp "* ]] && continue
+      echo "the required service $su runs as $u, which is neither the owner nor in the group of $n"
+    done
+  done
+}
 n=0
 for f in /etc/udev/rules.d/*.rules /lib/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules; do
   [[ -f $f && ! -L $f ]] || continue
@@ -570,7 +613,11 @@ for f in /etc/udev/rules.d/*.rules /lib/udev/rules.d/*.rules /usr/lib/udev/rules
   bad=$(grep -v '^[[:space:]]*#' "$f" | grep -E 'MODE[[:space:]]*:?=[[:space:]]*"0?[0-7][0-7][1-7]"' | head -3)
   [[ -n $bad ]] || continue
   n=$((n + 1))
-  if [[ ${UDEV_MODE_FIX,,} == no ]]; then report "$f gives every user a device (other bits in MODE): $bad"
+  if [[ ${UDEV_MODE_FIX,,} == no ]]; then report "$f gives every user a device (other bits in MODE): $bad"; continue; fi
+  mapfile -t nodes < <(udev_rule_nodes "$f")
+  need=""; (( ${#nodes[@]} )) && need=$(udev_node_needs "${nodes[@]}")
+  if [[ -n $need ]]; then
+    report "$f gives every user a device, but a service may reach it only that way, so it is not changed: $bad; $(paste -sd ';' <<<"$need" | sed 's/;/; /g') - give the device the service's GROUP in the rule, then take the other bits out"
   else fix "$f: take the other bits out of MODE (every user could use the device): $bad" udev_mode_fix "$f"; fi
 done
 (( n == 0 )) && ok "no udev rule from a package-less file gives every user a device"
