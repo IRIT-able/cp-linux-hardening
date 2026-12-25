@@ -59,5 +59,9 @@ new 'Port 22'; echo 'sshd_flags="-o PermitRootLogin=yes"' >>/etc/rc.conf; touch 
 eq "a failed restart: options back, server started, an error" "-o PermitRootLogin=yes there 1" "$(fl sshd_flags) $([[ -e $W/svc/sshd ]] && echo there) $(said 'ERROR.*restart sshd')"
 cp /usr/sbin/sshd /usr/local/sbin/sshd; new 'Port 22'; echo 'Port 22' >/usr/local/etc/ssh/sshd_config; printf 'sshd_enable="NO"\nopenssh_enable="YES"\nopenssh_flags="-o PermitRootLogin=yes"\n' >/etc/rc.conf; rm -f "$W/svc/sshd"; touch "$W/svc/openssh"; bsd_run 30-ssh apply
 eq "openssh_flags of the package's server" " 1" "$(fl openssh_flags) $(grep -c 'service openssh restart' "$W/calls")"; rm -f /usr/local/sbin/sshd
+# The README's own limits (stricter than the toolkit's): used.
+bsd_config 'AUTHORIZED_ADMINS=(anna)' 'AUTHORIZED_USERS=(bert)' 'CURRENT_USER="anna"' 'REQUIRED_SERVICES=(sshd)' 'SSH_MAX_SESSIONS="3"' 'SSH_LOGIN_GRACE="45"'
+new 'Port 22' 'MaxSessions 10' 'LoginGraceTime 120'; bsd_run 30-ssh apply
+eq "SSH_MAX_SESSIONS and SSH_LOGIN_GRACE from the README" "3 45" "$(now maxsessions) $(now logingracetime)"; again "README limits"
 (( fail )) && [[ -n ${QA_SHOW:-} ]] && cat "$W/out"
 echo "freebsd-ssh: $pass passed, $fail failed"; (( fail == 0 ))

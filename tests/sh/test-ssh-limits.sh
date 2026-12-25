@@ -42,5 +42,17 @@ CP_TS=qa2; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out2" 2>&1)
 eq "ClientAliveInterval 120 kept" 120 "$(t clientaliveinterval)"
 (( rsa )) && eq "stock default (1024 in OpenSSH 9.x) also raised to 2048" 2048 "$(t requiredrsasize)"
 eq "stock AuthorizedKeysFile kept" 0 "$(grep -c '^AuthorizedKeysFile' $C)"
+# The README's own limits, stricter than the toolkit's: used; looser ones, or no number: the toolkit's stay.
+cp -a $B $C; printf 'SSH_MAX_SESSIONS="3"\nSSH_LOGIN_GRACE="45"\n' >>"$W/config.conf"
+CP_TS=qa3; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out3" 2>&1)
+eq "SSH_MAX_SESSIONS=3: MaxSessions 3" 3 "$(t maxsessions)"
+eq "SSH_LOGIN_GRACE=45: LoginGraceTime 45" 45 "$(t logingracetime)"
+eq "... and sshd accepts it" 0 "$(/usr/sbin/sshd -t >/dev/null 2>&1; echo $?)"
+CP_TS=qa4; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out4" 2>&1)
+eq "second run changes nothing" 0 "$(grep -c '\[CHANGED\]' "$W/out4")"
+cp -a $B $C; printf 'SSH_MAX_SESSIONS="8"\nSSH_LOGIN_GRACE="2m"\n' >>"$W/config.conf"
+CP_TS=qa5; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out5" 2>&1)
+eq "a looser README limit: MaxSessions 4 stays the most" 4 "$(t maxsessions)"
+eq "no whole number: LoginGraceTime 60, and it is said" "60 1" "$(t logingracetime) $(grep -c 'SSH_LOGIN_GRACE="2m" is not a whole number' "$W/out5")"
 mv $B $C
 echo "ssh-limits: $pass passed, $fail failed"; (( fail == 0 ))

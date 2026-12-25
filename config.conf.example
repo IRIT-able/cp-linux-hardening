@@ -162,6 +162,8 @@ PII_FILES_FIX="yes"
 # AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
 SSH_EXTRA="yes"
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels. With x2goserver required, TCP forwarding stays on by itself. X11 over SSH: SSH_EXTRA="no", then DisableForwarding is not set
+SSH_MAX_SESSIONS=""               # MaxSessions when the README asks for fewer than 4 sessions per connection, e.g. "3" (empty: 4)
+SSH_LOGIN_GRACE=""                # LoginGraceTime in seconds when the README asks for less than 60, e.g. "45" (empty: 60)
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 TINYPROXY_FIX="yes"              # tinyproxy: no Upstream, XTinyproxy No, DisableViaHeader Yes, User/Group tinyproxy, LogLevel >= Connect, ConnectPort 443 563 only
 TINYPROXY_ALLOW=()               # the networks the README lets use the proxy, e.g. ("10.0.0.0/24"); 127.0.0.1 and ::1 are added
