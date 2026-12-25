@@ -477,6 +477,11 @@ for f in /etc/apcupsd/*; do
   (( ${#lns[@]} )) || continue
   report "apcupsd event script $f runs a program from no package: ${bad[*]}"
   [[ ${HOOK_FIX,,} == no ]] && continue
+  # An "if" or a loop over several lines falls apart when only some of them go: the result is checked first.
+  sh=bash; [[ $(head -1 "$f") =~ ^#!.*/(sh|dash)([[:space:]]|$) ]] && sh=sh
+  if "$sh" -n "$f" 2>/dev/null && ! "$sh" -n <(awk -v L=" ${lns[*]} " 'index(L, " " NR " ") { print "#"; next } { print }' "$f") 2>/dev/null; then
+    report "$f: without line(s) ${lns[*]} the script would no longer run (an if or a loop over several lines) - left; edit it by hand"; continue
+  fi
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
   elif forensics_gate "edit $f"; then fix "$f: comment out the event script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done

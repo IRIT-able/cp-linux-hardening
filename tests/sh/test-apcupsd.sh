@@ -31,6 +31,7 @@ if (( EUID == 0 )) && [[ -f /etc/apcupsd/apcupsd.conf ]]; then
   sed -i -E 's/^BATTERYLEVEL .*/BATTERYLEVEL 0/; s/^MINUTES .*/MINUTES 0/; s|^SCRIPTDIR .*|SCRIPTDIR /var/tmp/.ups|; s/^NISIP .*/NISIP 0.0.0.0/' $C; chmod 666 $C
   mkdir -p /usr/local/lib/qa; printf '#!/bin/sh\nexit 0\n' >/usr/local/lib/qa/ups-relay; chmod 755 /usr/local/lib/qa/ups-relay
   printf '#!/bin/sh\n# power back\nlogger "mains back"\n/usr/local/lib/qa/ups-relay --home >/dev/null 2>&1 &\nexit 0\n' >/etc/apcupsd/mainsback; chmod 755 /etc/apcupsd/mainsback
+  printf '#!/bin/sh\nif [ -x /usr/local/lib/qa/ups-relay ]; then\n  /usr/local/lib/qa/ups-relay --away\nfi\nexit 99\n' >/etc/apcupsd/qaevent; chmod 755 /etc/apcupsd/qaevent; cp /etc/apcupsd/qaevent /root/qa-event
   W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"; printf 'FORENSICS_DONE="yes"\n' >>"$W/config.conf"
   export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
   mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
@@ -41,6 +42,7 @@ if (( EUID == 0 )) && [[ -f /etc/apcupsd/apcupsd.conf ]]; then
   eq "apcupsd.conf not writable by others" 0 "$(( 8#$(stat -c %a $C) & 8#022 ))"
   eq "the event script's unknown program commented out" 0 "$(grep -v '^[[:space:]]*#' /etc/apcupsd/mainsback | grep -c ups-relay)"
   eq "... its other lines kept" 1 "$(grep -cx 'logger "mains back"' /etc/apcupsd/mainsback)"
+  eq "an if over several lines is left whole and reported" "|1" "$(diff /etc/apcupsd/qaevent /root/qa-event)|$(grep -c 'REPORT.*qaevent: without line(s) .* would no longer run' "$W/out100")"; rm -f /etc/apcupsd/qaevent
   eq "a package's event script untouched" 0 "$(cmp -s /etc/apcupsd/onbattery /root/qa-onbattery; echo $?)"
   # The real apcupsd, with a file that has no NISIP line, then listens on this machine only.
   sed -i -E '/^NISIP /d; s/^UPSCABLE .*/UPSCABLE ether/; s/^UPSTYPE .*/UPSTYPE net/; s/^DEVICE .*/DEVICE 127.0.0.1:3999/' $C
