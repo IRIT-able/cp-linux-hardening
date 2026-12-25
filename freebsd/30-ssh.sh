@@ -120,8 +120,18 @@ if on SSH_EXTRA; then
   want IgnoreRhosts yes "OpenSSH default"
   want HostbasedUsesNameFromPacketOnly no "the client's own claim of its host name is never trusted for host-based logins (OpenSSH default)"
   want StrictModes yes "OpenSSH default (sshd refuses keys in files or homes others can write)"
-  want_at_most LoginGraceTime 60 "CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
-  want_at_most MaxSessions 4 "sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
+  # A README's own limit, when it is stricter than the toolkit's (a looser one is not used: the stricter value
+  # still keeps to the README's "at most").
+  readme_limit() { # OPTION DEFAULT -> LIMIT and LIMIT_SRC
+    local v=${!1}; LIMIT=$2; LIMIT_SRC=""
+    if [[ -z $v ]]; then return; fi
+    if [[ ! $v =~ ^[1-9][0-9]*$ ]]; then err "$1=\"$v\" is not a whole number of 1 or more, so $2 is used"; return; fi
+    (( v < $2 )) && { LIMIT=$v; LIMIT_SRC="the README ($1); "; }
+  }
+  readme_limit SSH_LOGIN_GRACE 60
+  want_at_most LoginGraceTime "$LIMIT" "${LIMIT_SRC}CIS: at most 60 s to log in, so unauthenticated connections cannot pile up"
+  readme_limit SSH_MAX_SESSIONS 4
+  want_at_most MaxSessions "$LIMIT" "${LIMIT_SRC}sessions per connection (CIS: 10 or less); 4 keeps one stolen login from opening many shells"
   want_at_most ClientAliveCountMax 3 "CIS: an unresponsive client is dropped after at most 3 missed keep-alives"
   # RequiredRSASize (OpenSSH 9.1+; sshd -T prints it only where it exists): RSA keys shorter than 2048 bits are refused.
   rsa=$(effective requiredrsasize)

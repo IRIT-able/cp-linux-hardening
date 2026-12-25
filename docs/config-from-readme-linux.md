@@ -82,6 +82,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `UFW_ALLOW` | `()` | README needs a port no required service explains; ufw's own syntax: `("8080/tcp" "https" "443,80/tcp" "from 10.0.0.0/8 to any port 5432")` |
 | `UFW_CLOSE` | `()` | README says a required service's port must not be open: `"N/tcp"` leaves N/udp open, `"N"` closes both |
 | `SSH_FORWARDING` | `"no"` | `"yes"` when the README needs SSH tunnels. With x2goserver required, TCP forwarding stays on by itself. X11 over SSH: `SSH_EXTRA="no"` |
+| `SSH_MAX_SESSIONS` | `""` (4) | The README's number when it asks for fewer than 4 sessions per connection, e.g. `"3"` |
+| `SSH_LOGIN_GRACE` | `""` (60) | The README's seconds when it gives a client less than 60 to log in, e.g. `"45"` |
 | `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
@@ -235,6 +237,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `LOGIN_CONF_FIX`, `PASSWDQC_ENABLE`, `NULLOK_FIX`, `PASSWORD_EXPIRY_FIX`, `WEAK_PW_FIX` | `"yes"` | - |
 | `SSH_HARDEN`, `SSH_EXTRA` | `"yes"` | README requires root SSH logins or X11 forwarding |
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no). With X2Go required, forwarding stays as it is by itself |
+| `SSH_MAX_SESSIONS` | `""` (4) | The README's number when it asks for fewer than 4 sessions per connection, e.g. `"3"` |
+| `SSH_LOGIN_GRACE` | `""` (60) | The README's seconds when it gives a client less than 60 to log in, e.g. `"45"` |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
 | `TINC_FIX` | `"yes"` | README wants the tinc VPN left alone, or its scripts run a program from no package: `"no"` |
 | `TINC_NODES` | `()` | README lists the VPN's nodes: ALL of their tinc names; any other host file is moved aside (empty: only listed) |

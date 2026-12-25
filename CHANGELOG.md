@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 **Linux**
+- SSH (Linux and FreeBSD): new options SSH_MAX_SESSIONS and SSH_LOGIN_GRACE for a README that asks for fewer than 4 sessions per connection or less than 60 seconds to log in; a looser number keeps the toolkit's own, a value that is no whole number is said and not used. tests/sh/test-ssh-limits.sh, tests/sh/test-freebsd-ssh.sh.
 - Required services (50, 60, lib/required-last.sh): a service is recognised under every name of its unit, its package or its socket (redis, nfs-kernel-server, ssh behind ssh.socket, tor@default), so the run no longer disables or purges it, nor its helper (nmbd, rpcbind). A masked, failed or stopped one is unmasked and started, and checked once more at the end of a full run; one without a unit is a warning there.
 - Config: commas or one pair of quotes around several names, Windows line endings and a byte order mark are read; an unclosed bracket stops the run on bash 5.1 too; a user name that differs from an account only in capitals is that account and is reported (it used to get the account deleted); a list missing from an older config no longer ends a module.
 - Library: UID_MIN from /etc/login.defs counts only from 1000 up (a planted low value had system accounts deleted); the backup of a linked file holds its text and an edit keeps the link; a copy that broke off is no backup; new settings files are readable whatever root's umask is; every apt-get waits up to 5 minutes for the dpkg lock.

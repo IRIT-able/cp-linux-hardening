@@ -80,6 +80,8 @@ WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get 
 SSH_HARDEN="yes"                 # PermitRootLogin no, PermitEmptyPasswords no (sshd -t checked, then service sshd reload)
 SSH_EXTRA="yes"                  # X11Forwarding no, MaxAuthTries 3, PermitUserEnvironment no, HostbasedAuthentication no, IgnoreRhosts yes
 SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
+SSH_MAX_SESSIONS=""               # MaxSessions when the README asks for fewer than 4 sessions per connection, e.g. "3" (empty: 4)
+SSH_LOGIN_GRACE=""                # LoginGraceTime in seconds when the README asks for less than 60, e.g. "45" (empty: 60)
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 
 # =====================================================================================================================
