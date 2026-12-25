@@ -21,6 +21,9 @@ try {
         @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 1); want = 'HideZoneInfoOnProperties=0' },
         @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Attachments' 'HideZoneInfoOnProperties' 0); want = '' },
         @{ e = (E 'Software\Policies\Microsoft\Windows\LanmanWorkstation' 'AllowInsecureGuestAuth' 1); want = 'AllowInsecureGuestAuth=0' },
+        @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 0); want = 'NoDriveTypeAutoRun=255' },
+        @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 255); want = '' },
+        @{ e = (E 'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer' 'NoDriveTypeAutoRun' 181); want = '' },
         @{ e = (E $ts 'DeleteTempDirsOnExit' 0); want = 'DeleteTempDirsOnExit=1' },
         @{ e = (E 'Software\Policies\Microsoft\Windows\CredentialsDelegation' 'AllowSavedCredentialsWhenNTLMOnly' 1); want = 'AllowSavedCredentialsWhenNTLMOnly=0' },
         @{ e = (E 'Software\Policies\Microsoft\Windows\CredentialsDelegation' 'AllowFreshCredentialsWhenNTLMOnly' 1); want = 'AllowFreshCredentialsWhenNTLMOnly=0' }, @{ e = (E $ts 'DeleteTempDirsOnExit' 1); want = '' },
@@ -31,5 +34,5 @@ try {
         $got = (@(Get-BadPolEntries 'Security' $pol) | ForEach-Object { "$($_.Name)=$($_.Safe)" }) -join ','
         if ($got -ne $c.want) { throw "policy rules: expected '$($c.want)', got '$got'" }
     }
-    'Registry.pol security rules: Shadow without consent, hidden zone information, insecure guest logons, kept RDP temp folders, NTLM-only credential delegation and a forced Unrestricted execution policy found; safe values left'
+    'Registry.pol security rules: Shadow without consent, hidden zone information, insecure guest logons, AutoRun on every drive, kept RDP temp folders, NTLM-only credential delegation and a forced Unrestricted execution policy found; safe values left'
 } finally { Remove-Item -LiteralPath $pol -Force -ErrorAction SilentlyContinue }
