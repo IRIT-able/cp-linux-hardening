@@ -192,6 +192,7 @@ COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readi
 F2B_FIX="yes"                    # fail2ban: ignoreip, bantime/findtime >= 600 and maxretry <= 5 for all jails and SSH's (another jail's own numbers are reported), destemail, dbfile on disk, sshd jail on; an ignorecommand goes only when its program looks like a backdoor
 F2B_IGNOREIP=()                  # the README's spared addresses, e.g. (127.0.0.1/8 ::1 10.58.0.0/24); empty: outside entries are reported, not changed
 F2B_DESTEMAIL=""                 # the README's report address; empty: an outside address is reported, not changed
+F2B_IGNORECOMMAND=""             # "remove" when the README says no program may decide whom fail2ban spares; empty: an ignorecommand from no package is reported and stays
 SER2NET_FIX="yes"                # ser2net: no trace files, no control port open to the network; with SER2NET_PORTS only those ports
 SER2NET_PORTS=()                 # the README ports of ser2net, e.g. (2001 2002); empty: other connections are only reported
 HITCH_FIX="yes"                  # hitch: TLS 1.2/1.3, no weak ciphers, prefer-server-ciphers, syslog, log-level >= 1, key files closed to others; sni-nomatch-abort is only reported

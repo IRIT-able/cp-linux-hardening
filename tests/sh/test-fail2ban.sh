@@ -81,6 +81,10 @@ X
   eq "jail.local stays a link" 1 "$( [[ -L $D/jail.local ]] && echo 1)"
   hit 198.51.100.10; eq "the running server bans afterwards" 198.51.100.10 "$(sort -u /tmp/qa-bans)"
   o=$(fail2ban_harden 2>&1); eq "second run OK" "1|0" "$(grep -c '^OK' <<<"$o")|$(grep -c '^FIX' <<<"$o")"
+  fresh; printf '%sbantime = 1200\nignorecommand = /opt/qa/spare\n   <ip>\n' "$BASE" >$D/jail.local; printf '#!/bin/sh\nexit 0\n' >/opt/qa/spare
+  "$T/stub/systemctl" restart fail2ban; F2B_IGNORECOMMAND=remove; o=$(fail2ban_harden 2>&1); F2B_IGNORECOMMAND=""; hit 198.51.100.12
+  eq "F2B_IGNORECOMMAND=remove: a program from no package goes from the file and from what fail2ban runs, and the jail still bans" "0|0|1|198.51.100.12" "$(grep -cE '^ignorecommand' $D/jail.local)|$(fail2ban-client -d 2>/dev/null | grep -c /opt/qa/spare)|$(grep -c 'F2B_IGNORECOMMAND=remove, so it goes' <<<"$o")|$(sort -u /tmp/qa-bans)"
+  printf '#!/bin/sh\nexit 1\n' >/opt/qa/spare
   fresh; printf '%sbantime = 1200\nignorecommand = /opt/qa/spare\n   <ip>\n' "$BASE" >$D/jail.local; chmod 777 /opt/qa/spare
   "$T/stub/systemctl" restart fail2ban; fail2ban_harden >/dev/null 2>&1; hit 198.51.100.11
   eq "an ignorecommand anyone can change goes, and the jail still bans" "1200|198.51.100.11" "$(eff bantime)|$(sort -u /tmp/qa-bans)"; chmod 755 /opt/qa/spare
