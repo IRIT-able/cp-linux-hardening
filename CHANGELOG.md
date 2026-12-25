@@ -4,6 +4,7 @@ This file logs every change to the hardening scripts: the Linux modules 10-120, 
 
 ## Pending
 - ser2net (new, SER2NET_FIX): trace-read/trace-write/trace-both/tracefile options are taken out, an admin: control port that is not on the loopback address is commented out, and with SER2NET_PORTS (the README ports) a connection on another port is commented out (loopback connections and ones whose anchor is used elsewhere stay); without it those connections are only reported. ser2net is restarted only when it was running, and the file goes back if it does not come up.
+- FreeBSD firewall: a required service whose usual port is UDP (an SNMP agent) no longer gets its other TCP ports (a management or sub-agent socket) opened as if they were its usual port moved; they are reported.
 - fail2ban: new option F2B_IGNORECOMMAND. "remove" takes out an ignorecommand whose program comes from no package, for a README that says no program may decide whom fail2ban spares; empty (the default) reports it and leaves it, as before.
 - Permissions: a udev rule from no package that gives every user a device (MODE="0666" on the serial ports, for example) loses the "other" bits of its MODE (0666 -> 0660, the GROUP it names keeps access); udev reloads and applies its rules again. Option UDEV_MODE_FIX ("no": report only).
 - Software (Linux and FreeBSD): the packet forging and rewriting tools netsed, sendip, nemesis and packit are in the hacking-tool list.

@@ -31,6 +31,9 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   # Where the service listens now: it may have been given other ports than the usual ones.
   usual=0; more=()
   while read -r p; do if [[ " ${known[*]} " == *" $p/tcp "* ]]; then usual=1; elif ! in_list "$p" "${TCP[@]}"; then more+=("$p"); fi; done < <(svc_listen "$s")
+  # svc_listen lists TCP only: a service whose usual ports are all UDP (an SNMP agent) still answers on them, so its other
+  # TCP ports (a management or sub-agent socket) are extra ones, not its usual port moved.
+  (( ${#known[@]} )) && [[ " ${known[*]} " != */tcp\ * ]] && usual=1
   # 110-apps-desktop.sh and 50-services.sh bind these two to this machine: a rule made now would go again in the next run.
   loc=""
   case $(svc_key "$s") in

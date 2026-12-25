@@ -28,6 +28,10 @@ bsd_run 40-firewall apply; eq "no host keys: the files are read" 2244 "$(tcp)"; 
 base 'REQUIRED_SERVICES=(sshd nginx apache24 postgresql qatrack)'; sock nginx tcp4 '*:8080'; sock httpd tcp4 '*:80'; sock httpd tcp46 '*:8443'; sock postgres tcp4 127.0.0.1:5444; sock qatrack tcp4 192.0.2.7:9443; sock nc tcp4 '*:4444'
 bsd_run 40-firewall apply; eq "services on other ports than usual" "22, 80, 443, 5432, 8080, 9443" "$(tcp)"
 eq "... and it is said; one more port beside the usual one is only reported" "1 1 1" "$(said 'nginx listens on 8080') $(said 'qatrack listens on 9443') $(said 'apache24 also listens on 8443')"
+# A service whose usual port is UDP (it is not in the TCP listener list): its other TCP ports are not its usual ones moved,
+# so they stay closed and are only reported.
+printf '#!/bin/sh\n' >/usr/local/etc/rc.d/snmpd; base 'REQUIRED_SERVICES=(sshd snmpd)' 'FW_ALLOW=("161/udp" "161/tcp")'; sock snmpd udp4 '*:161'; sock snmpd tcp4 '*:161'; sock snmpd tcp4 '*:199'; sock snmpd tcp4 '*:705'
+bsd_run 40-firewall apply; eq "UDP service: its other TCP ports are not opened" "22, 161|161|1" "$(tcp)|$(sed -n 's/^udp_in = "{ \(.*\) }"/\1/p' $F)|$(said 'snmpd also listens on 199 705')"; rm -f /usr/local/etc/rc.d/snmpd
 base 'FW_ALLOW=("http/tcp" "https/tcp" "imaps/tcp" "6000/tcp" "6000:6010/tcp" "8000")'; bsd_run 40-firewall apply; eq "FW_ALLOW with names and ranges" "22, 80, 443, 993, 6000, 6000:6010, 8000" "$(tcp)"
 bsd_run 40-firewall apply; eq "names: second run changes nothing" "" "$(grep '\[CHANGED\] \(write\|edit\)' "$W/out")"
 
