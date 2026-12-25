@@ -792,7 +792,7 @@ sa_cf_stream() {
 # sa_plugin_rules PLUGINS FILE...: the names of the rules whose eval: function one of the PLUGINS (.pm files) registers.
 sa_plugin_rules() {
   local pl=$1 r fn pm; shift
-  while read -r r fn; do for pm in $pl; do [[ -f $pm ]] && grep -Eq "register_eval_rule[^;]*[\"']$fn[\"']" "$pm" && { printf '%s ' "$r"; break; }; done
+  while read -r r fn; do for pm in $pl; do [[ -f $pm ]] && grep -Eq "register_eval_rule[^;]*[\"']${fn}[\"']" "$pm" && { printf '%s ' "$r"; break; }; done
   done < <(awk '!/^[ \t]*#/ && match($0, /[ \t]eval:[A-Za-z0-9_]+/) { print $2, substr($0, RSTART + 6, RLENGTH - 6) }' "$@" /dev/null </dev/null)
 }
 # spamd_default_stream FILE ALLOWED: the OPTIONS line of /etc/default/spamd (or spamassassin) without --allow-tell
