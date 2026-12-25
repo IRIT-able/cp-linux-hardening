@@ -1321,7 +1321,7 @@ function Uninstall-App($p) {
 $MediaExt   = 'mp3', 'mp4', 'm4a', 'm4v', 'wav', 'wma', 'wmv', 'flac', 'aac', 'ogg', 'avi', 'mkv', 'mov', 'flv', 'webm', 'mpg', 'mpeg', '3gp', 'aiff'
 $ImageExt   = 'jpg', 'jpeg', 'png', 'gif', 'bmp', 'heic', 'tif', 'tiff'
 $SuspectExt = 'exe', 'msi', 'bat', 'cmd', 'ps1', 'vbs', 'zip', '7z', 'rar', 'iso', 'torrent', 'pcap', 'pcapng', 'kdbx'
-$SuspectName = 'pass(word|wd)?s?|cred|secret|hack|crack|keygen|backdoor|payload|mimikatz|netcat|nc64|exploit|shell|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|winpeas|kerbrute'
+$SuspectName = 'pass(word|wd)?s?|cred|secret|hack|crack|keygen|backdoor|payload|mimikatz|netcat|nc64|exploit|shell|sharphound|bloodhound|rubeus|lazagne|powersploit|pwdump|fgdump|psexec|winpeas|kerbrute|wordlist|brute|passlist|spray|rockyou'
 
 # Auto mode deletes media + files named like hacking tools (never inside AppData); everything else is only listed.
 $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john|ophcrack|\bcain\b|hydra|aircrack|metasploit|burp|nessus|keygen|crack|backdoor|payload|exploit|\.torrent$' +
@@ -1329,7 +1329,10 @@ $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john
     # NirSoft-style password recovery tools (mail, browser, network, Wi-Fi passwords): password-cracking tools to a README
     '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft' +
     # sign-in password capture: network provider loggers (NPPSpy and look-alikes), SSP / password-filter loggers
-    '|nppspy|npplog|mimilib|memssp|passwordfilter\.dll'
+    '|nppspy|npplog|mimilib|memssp|passwordfilter\.dll' +
+    # password guessing: brute-force and spraying scripts or programs, and the best-known password list. A plain word list
+    # (a school's spelling list) is only listed, not deleted
+    '|(wordlist|brute|passlist)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|brute.?forc|password.?spray|rockyou'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.
@@ -1423,6 +1426,19 @@ function Get-RunEntries {
     foreach ($k in $RunKeys) {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { [pscustomobject]@{ Key = $k; Name = $_.Name; Cmd = $_.Value } } }
+    }
+    Get-RunOnceExEntries
+}
+# RunOnceEx runs each string value of its numbered subkeys at the next sign-in ("dll|function|args" or "||command"); the
+# subkey's (default) value is only its title. Windows leaves the key empty, so every entry is checked like a Run entry.
+$RunOnceExKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnceEx'
+function Get-RunOnceExEntries {
+    # Only keys that exist, by literal path: with -Recurse, Windows PowerShell 5.1 takes a missing key's last part as a name
+    # filter and walks the whole parent tree (CurrentVersion), which ended a run with a stack overflow.
+    foreach ($sk in @($RunOnceExKeys | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue })) {
+        $p = Get-ItemProperty -LiteralPath $sk.PSPath -ErrorAction SilentlyContinue
+        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } |
+                ForEach-Object { [pscustomobject]@{ Key = $sk.PSPath; Name = $_.Name; Cmd = ($_.Value -replace '^\|+', '').Trim() } } }
     }
 }
 function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') }
@@ -2528,6 +2544,7 @@ function Get-Launchers($Path) {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if ($p) { $out += @($p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and "$($_.Value)" -match $leaf } | ForEach-Object { [pscustomobject]@{ Kind = 'run'; Name = $_.Name; Detail = "$($_.Value)"; Key = $k } }) }
     }
+    $out += @(Get-RunOnceExEntries | Where-Object { "$($_.Cmd)" -match $leaf } | ForEach-Object { [pscustomobject]@{ Kind = 'run'; Name = $_.Name; Detail = $_.Cmd; Key = $_.Key } })
     $out
 }
 
