@@ -1363,47 +1363,81 @@ tinc_host_stream() {
     k($0) == "maclength" && (v($0) !~ /^[0-9]+$/ || v($0) + 0 < 4) { print "MACLength = 4"; next }
     { print }' "$1" </dev/null
 }
-# hitch_conf_stream FILE: hitch.conf (key = value, # comments) with tls-protos limited to TLS 1.2 and 1.3, ciphers
-# with no null, export, RC4, DES or 3DES suite (else the Mozilla intermediate list), and prefer-server-ciphers,
-# sni-nomatch-abort and syslog on; log-level at least 1. Settings that are not there stay as hitch's defaults.
+# hitch_conf_stream FILE: hitch.conf (key = value, "frontend = { ... }" and "pem-file = { ... }" blocks, # comments) with
+# tls-protos limited to TLS 1.2 and 1.3, ciphers with no null, export, RC4, DES or 3DES suite (else the Mozilla
+# intermediate list), prefer-server-ciphers and syslog on, log-level at least 1. Settings that are not there stay as
+# hitch's defaults. sni-nomatch-abort is only reported (hitch_harden): on, hitch refuses every client that asks for a
+# name no certificate has, a check of https://localhost included.
 hitch_conf_stream() {
   awk '
     /^[ \t]*#/ || !/=/ { print; next }
     {
+      match($0, /^[ \t]*/); ind = substr($0, 1, RLENGTH)
       k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
-      u = v; gsub(/"/, "", u)
-      if (k == "tls-protos" && u ~ /SSLv3|TLSv1\.[01]([^0-9]|$)/) { print "tls-protos = TLSv1.2 TLSv1.3"; next }
+      u = v; if (u ~ /^"/) { sub(/^"/, "", u); sub(/".*/, "", u) } else sub(/[ \t]*#.*/, "", u)
+      if (k == "tls-protos" && u ~ /SSLv3|TLSv1\.[01]([^0-9]|$)/) { print ind "tls-protos = TLSv1.2 TLSv1.3"; next }
       if (k == "ciphers") { n = split(u, c, ":"); bad = 0
         for (i = 1; i <= n; i++) if (c[i] !~ /^[!-]/ && toupper(c[i]) ~ /(^|[+])(ALL|ANULL|ENULL|NULL|RC4|3DES|DES|EXP|EXPORT|MD5|LOW)([+]|$)/) bad = 1
-        if (bad) { print "ciphers = \"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305\""; next } }
-      if ((k == "prefer-server-ciphers" || k == "sni-nomatch-abort" || k == "syslog") && u ~ /^(off|false|no|0)$/) { print k " = on"; next }
-      if (k == "log-level" && u ~ /^[0-9]+$/ && u + 0 < 1) { print "log-level = 1"; next }
+        if (bad) { print ind "ciphers = \"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305\""; next } }
+      if ((k == "prefer-server-ciphers" || k == "syslog") && u ~ /^(off|false|no|0)$/) { print ind k " = on"; next }
+      if (k == "log-level" && u ~ /^[0-9]+$/ && u + 0 < 1) { print ind "log-level = 1"; next }
       print
     }' "$1" </dev/null
 }
-
-# hitch_harden CONF: hitch_conf_stream on CONF (hitch --test must accept it), its pem-files closed to other users
-# (640), hitch restarted when it ran, and the file put back if it does not come back.
+# hitch_key_files CONF: every file with a private key that CONF names: pem-file, cert and private-key (in a block too)
+# and the files of pem-dir.
+hitch_key_files() {
+  local v f
+  sed -E 's/^[[:space:]]*#.*//' "$1" | grep -oE '(^|[[:space:]{])(pem-file|cert|private-key|pem-dir)[[:space:]]*=[[:space:]]*("[^"]*"|[^"{[:space:]#]+)' |
+    sed -E 's/^[^=]*=[[:space:]]*"?//; s/"$//' | while IFS= read -r v; do
+      for f in "$v" "$v"/*; do [[ -f $f ]] && grep -q 'PRIVATE KEY' "$f" 2>/dev/null && printf '%s\n' "$f"; done
+    done | sort -u
+}
+# would_read USER FILE: USER still reads FILE once it is closed to other users (as its owner or through its group).
+would_read() {
+  local o g m; [[ $1 == root ]] && return 0
+  read -r o g m < <(stat -Lc '%U %G %a' "$2"); [[ $o == "$1" ]] && (( 8#$m & 8#400 )) && return 0
+  (( 8#$m & 8#040 )) && [[ " $(id -nG "$1" 2>/dev/null) " == *" $g "* ]]
+}
+# hitch_harden CONF: hitch_conf_stream on CONF (hitch --test must accept it), its key files closed to other users,
+# hitch restarted when it ran; the file and the key files' modes are put back if it does not come back. A key file
+# that hitch's own account could then not read, or that another program's settings name, is only reported.
 hitch_harden() {
-  local c=$1 new p pems=() m
+  local c=$1 new p pems=() modes=() m hu o what etc=()
   [[ -f $c ]] || return 0
+  hu=$(systemctl show -p User --value hitch 2>/dev/null); hu=${hu:-root}   # the account it is started as (root reads the keys first)
   new=$(mktemp) || return 1; hitch_conf_stream "$c" >"$new"
-  while IFS= read -r p; do [[ -f $p ]] || continue; m=$(stat -c %a "$p"); (( 8#$m & 8#007 )) && pems+=("$p"); done < <(awk -F= '$1 ~ /^[ \t]*pem-file[ \t]*$/ { v = $2; gsub(/[" \t]/, "", v); print v }' "$c")
-  if cmp -s "$new" "$c" && (( ${#pems[@]} == 0 )); then rm -f "$new"; ok "hitch $c: TLS 1.2/1.3, strong ciphers, server order, SNI checked, syslog, key files closed"; return 0; fi
-  diff "$new" "$c" | grep '^<' | while IFS= read -r p; do report "hitch: $c: ${p#< }"; done
-  for p in "${pems[@]}"; do report "hitch: $p (certificate and private key) can be read by other users"; done
-  if command -v hitch >/dev/null 2>&1 && ! cmp -s "$new" "$c" && ! hitch --test --config="$new" >/dev/null 2>&1; then report "hitch: the edited $c does not pass hitch --test - settings left"; cp "$c" "$new"; fi
+  for p in /etc/*; do [[ $p == /etc/hitch ]] || etc+=("$p"); done
+  while IFS= read -r p; do
+    m=$(stat -Lc %a "$p"); (( 8#$m & 8#027 )) || continue
+    o=$(key_other_config "$p" "${etc[@]}")
+    if ! would_read "$hu" "$p"; then report "hitch: $p (private key) can be read or changed by other users, but hitch runs as $hu and could not read it at 640 - give the file to a group of $hu, then close it"
+    elif [[ -n $o ]]; then report "hitch: $p (private key) can be read or changed by other users; $o uses it too - close it by hand once that program can still read it"
+    else pems+=("$p"); modes+=("$m"); fi
+  done < <(hitch_key_files "$c")
+  grep -Eq '^[^#]*sni-nomatch-abort[[:space:]]*=[[:space:]]*"?(off|false|no|0)' "$c" && report "hitch: $c: sni-nomatch-abort is off: a client asking for an unknown name gets the first certificate. On would refuse clients that use another name (localhost, a short name) - left"
+  grep -Ev '^[[:space:]]*#' "$new" | grep -Eq '(tls-protos.*(SSLv3|TLSv1\.[01]([^0-9]|$)))' && report "hitch: $c still allows old TLS versions in a line these scripts cannot edit - set tls-protos = TLSv1.2 TLSv1.3 by hand"
+  if ! cmp -s "$new" <(awk 1 "$c") && command -v hitch >/dev/null 2>&1 && ! hitch --test --config="$new" >/dev/null 2>&1; then
+    report "hitch: hitch --test does not accept $c with stronger settings (does it accept the file as it is?) - its settings are left"; cp "$c" "$new"
+  elif cmp -s "$new" <(awk 1 "$c"); then cp "$c" "$new"; fi
+  if cmp -s "$new" "$c" && (( ${#pems[@]} == 0 )); then rm -f "$new"; ok "hitch $c: nothing more to change (TLS versions, ciphers, server order, log, key files)"; return 0; fi
+  what=$(diff "$new" "$c" | sed -nE 's/^< +//p' | tr '\n' ';'); what=${what//;/; }
+  for p in "${pems[@]}"; do what+="$p closed to other users; "; done
+  hitch_back() { local i; files_back "$1" "$c"; for i in "${!pems[@]}"; do chmod "${modes[$i]}" "${pems[$i]}"; done; }
   hitch_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    if ! cmp -s "$new" "$c"; then backup_file "$c"; put_back "$new" "$c" || { rm -f "$b"; return 1; }; else rm -f "$new"; fi
-    for p in "${pems[@]}"; do backup_file "$p"; chmod o-rwx "$p"; done
+    local b; b=$(mktemp -d) || return 1; files_save "$b" "$c" || { rm -rf "$b" "$new"; return 1; }
+    if cmp -s "$new" "$c"; then rm -f "$new"; else put_back "$new" "$c" || { hitch_back "$b"; rm -rf "$b"; return 1; }; fi
+    for p in "${pems[@]}"; do backup_file "$(readlink -f "$p")"; chmod g-w,o-rwx "$p"; done
     if systemctl is-active --quiet hitch 2>/dev/null; then
       systemctl restart hitch 2>/dev/null; sleep 2
-      if ! systemctl is-active --quiet hitch; then cp -p "$b" "$c"; systemctl restart hitch 2>/dev/null; rm -f "$b"; echo "hitch did not come back with the new settings - $c put back"; return 1; fi
+      if ! systemctl is-active --quiet hitch; then
+        hitch_back "$b"; systemctl restart hitch 2>/dev/null; rm -rf "$b"; echo "hitch did not come back with the new settings - $c and the key files' modes put back"; return 1
+      fi
     fi
-    rm -f "$b"
+    rm -rf "$b"
   }
-  if forensics_gate "edit hitch's settings in $c"; then fix "hitch $c: TLS 1.2/1.3, strong ciphers, prefer-server-ciphers, sni-nomatch-abort, syslog, log-level >= 1, key files 640" hitch_fix; else rm -f "$new"; fi
+  if forensics_gate "edit hitch's settings in $c"; then fix "hitch $c: ${what%; }" hitch_fix; fi
+  rm -f "$new"
 }
 
 # fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL: one fail2ban jail or main file (ini: [section], key = value,
