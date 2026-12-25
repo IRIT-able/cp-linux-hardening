@@ -32,8 +32,14 @@ eq "sni-nomatch-abort stays" 1 "$(grep -cx 'sni-nomatch-abort = off' <<<"$o")"
 eq "log-level 1, a comment behind the value or not" "log-level = 1" "$(grep '^log-level' <<<"$o")"
 eq "backend, workers and comment kept" 3 "$(grep -cE '^(backend|workers) = |^# tls-protos = SSLv3' <<<"$o")"
 eq "a strong cipher list kept" 'ciphers = "EECDH+AESGCM:EDH+AESGCM"' "$(printf 'ciphers = "EECDH+AESGCM:EDH+AESGCM"\n' >"$T/c.conf"; hitch_conf_stream "$T/c.conf")"
+for c in 'RC4-SHA' 'DES-CBC3-SHA' 'EXP-RC4-MD5' 'NULL-SHA' 'ADH-AES256-SHA' 'ECDHE-RSA-DES-CBC3-SHA'; do
+  printf 'ciphers = "ECDHE-RSA-AES128-GCM-SHA256:%s"\n' "$c" >"$T/c.conf"; eq "the suite $c is weak" 0 "$(hitch_conf_stream "$T/c.conf" | grep -c -- "$c")"; done
+printf 'ciphers = "ECDHE-RSA-AES128-SHA256:!RC4-SHA:-DES-CBC3-SHA:DHE-RSA-CHACHA20-POLY1305"\n' >"$T/c.conf"; eq "a list that only names weak suites to leave them out stays" "" "$(diff <(hitch_conf_stream "$T/c.conf") "$T/c.conf")"
+printf 'tls = on\n' >"$T/c.conf"; eq "tls = on becomes tls-protos" "tls-protos = TLSv1.2 TLSv1.3" "$(hitch_conf_stream "$T/c.conf")"
+printf 'ssl = off\n' >"$T/c.conf"; eq "ssl = off stays" "ssl = off" "$(hitch_conf_stream "$T/c.conf")"
 mkdir -p "$T/pd"; echo '-----BEGIN PRIVATE KEY-----' | tee "$T/a.pem" "$T/b.key" >"$T/pd/c.pem"; echo '-----BEGIN CERTIFICATE-----' >"$T/b.crt"
 printf 'pem-file = "%s"\npem-file = {\n  cert = "%s"\n  private-key = "%s"\n}\npem-dir = "%s"\n' "$T/a.pem" "$T/b.crt" "$T/b.key" "$T/pd" >"$T/k.conf"
+eq "a pem-dir written with a slash at its end gives the same names" "$T/pd/c.pem" "$(printf 'pem-dir = "%s/"\n' "$T/pd" >"$T/k2.conf"; hitch_key_files "$T/k2.conf")"
 eq "key files: pem-file, private-key and pem-dir, no public certificate" "$T/a.pem $T/b.key $T/pd/c.pem " "$(hitch_key_files "$T/k.conf" | tr '\n' ' ')"
 
 if (( EUID == 0 )) && [[ -n ${CP_TEST_SANDBOX:-} ]] && command -v hitch >/dev/null 2>&1; then
@@ -84,7 +90,14 @@ P
   setup "pem-file = \"$K/none.pem\"\ntls-protos = TLSv1.0 TLSv1.2\n"; o=$(hitch_harden $C 2>&1)
   eq "settings hitch --test does not accept: left, and not called changed" "0|1" "$(grep -c '^FIX' <<<"$o")|$(grep -c 'REPORT.*does not accept' <<<"$o")"
   setup "pem-file = \"$K/shop.pem\"\ntls-protos = TLSv1.0 TLSv1.2\n"; mkdir -p /etc/qa-broker; echo "keyfile $K/shop.pem" >/etc/qa-broker/broker.conf; o=$(hitch_harden $C 2>&1)
-  eq "a key another program names too is only reported" "644|1" "$(stat -c %a $K/shop.pem)|$(grep -c 'REPORT.*broker.conf uses it too' <<<"$o")"; rm -rf /etc/qa-broker
+  eq "a key another program names too is only reported" "644|1" "$(stat -c %a $K/shop.pem)|$(grep -c 'REPORT.*broker.conf uses it too' <<<"$o")"
+  setup "pem-dir = \"$K/\"\n"; o=$(hitch_harden $C 2>&1)
+  eq "... also when hitch names its folder with a slash at the end" "644|1" "$(stat -c %a $K/shop.pem)|$(grep -c 'REPORT.*broker.conf uses it too' <<<"$o")"
+  setup "pem-file = \"$K/link.pem\"\n"; ln -s shop.pem $K/link.pem; o=$(hitch_harden $C 2>&1)
+  eq "... or a link to it" "644|1" "$(stat -c %a $K/shop.pem)|$(grep -c 'REPORT.*broker.conf uses it too' <<<"$o")"; rm -rf /etc/qa-broker
+  old() { echo | OPENSSL_CONF=/dev/null timeout 5 openssl s_client -connect 127.0.0.1:8443 -tls1 -cipher DEFAULT:@SECLEVEL=0 2>/dev/null | grep -c '^New, TLSv1'; }
+  export OPENSSL_CONF=/dev/null; setup "pem-file = \"$K/shop.pem\"\nciphers = \"DEFAULT:@SECLEVEL=0\"\ntls = on\n"; systemctl restart hitch; sleep 1; was=$(old); hitch_harden $C >/dev/null 2>&1; sleep 1
+  eq "tls = on let in a TLS 1.0 client; none afterwards, the page still comes" "1|0|page page" "$was|$(old)|$(pages)"; unset OPENSSL_CONF
   pkill -x hitch; kill $web 2>/dev/null; rm -rf $K $C /tmp/qa-systemctl.log /tmp/qa-refuse /tmp/qa-user; [[ -f $T/stock.conf ]] && cp -a "$T/stock.conf" $C
 else echo "SKIP the real hitch (not installed, not root or not in a container)"; fi
 rm -rf "$T"

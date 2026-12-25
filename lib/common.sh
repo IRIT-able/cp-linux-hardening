@@ -1364,7 +1364,8 @@ tinc_host_stream() {
     { print }' "$1" </dev/null
 }
 # hitch_conf_stream FILE: hitch.conf (key = value, "frontend = { ... }" and "pem-file = { ... }" blocks, # comments) with
-# tls-protos limited to TLS 1.2 and 1.3, ciphers with no null, export, RC4, DES or 3DES suite (else the Mozilla
+# tls-protos limited to TLS 1.2 and 1.3 (the old "tls = on" and "ssl = on" let in TLS 1.0 and stand in its place), ciphers
+# with no null, anonymous, export, RC4, DES or 3DES suite (else the Mozilla
 # intermediate list), prefer-server-ciphers and syslog on, log-level at least 1. Settings that are not there stay as
 # hitch's defaults. sni-nomatch-abort is only reported (hitch_harden): on, hitch refuses every client that asks for a
 # name no certificate has, a check of https://localhost included.
@@ -1376,8 +1377,9 @@ hitch_conf_stream() {
       k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
       u = v; if (u ~ /^"/) { sub(/^"/, "", u); sub(/".*/, "", u) } else sub(/[ \t]*#.*/, "", u)
       if (k == "tls-protos" && u ~ /SSLv3|TLSv1\.[01]([^0-9]|$)/) { print ind "tls-protos = TLSv1.2 TLSv1.3"; next }
+      if ((k == "tls" || k == "ssl") && u ~ /^(on|true|yes|1)$/) { print ind "tls-protos = TLSv1.2 TLSv1.3"; next }
       if (k == "ciphers") { n = split(u, c, ":"); bad = 0
-        for (i = 1; i <= n; i++) if (c[i] !~ /^[!-]/ && toupper(c[i]) ~ /(^|[+])(ALL|ANULL|ENULL|NULL|RC4|3DES|DES|EXP|EXPORT|MD5|LOW)([+]|$)/) bad = 1
+        for (i = 1; i <= n; i++) if (c[i] !~ /^[!-]/ && toupper(c[i]) ~ /(^|[+-])(ALL|ANULL|ENULL|NULL|ADH|AECDH|RC4|3DES|DES|EXP|EXPORT|MD5|LOW)([+-]|$)/) bad = 1
         if (bad) { print ind "ciphers = \"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305\""; next } }
       if ((k == "prefer-server-ciphers" || k == "syslog") && u ~ /^(off|false|no|0)$/) { print ind k " = on"; next }
       if (k == "log-level" && u ~ /^[0-9]+$/ && u + 0 < 1) { print ind "log-level = 1"; next }
@@ -1389,7 +1391,7 @@ hitch_conf_stream() {
 hitch_key_files() {
   local v f
   sed -E 's/^[[:space:]]*#.*//' "$1" | grep -oE '(^|[[:space:]{])(pem-file|cert|private-key|pem-dir)[[:space:]]*=[[:space:]]*("[^"]*"|[^"{[:space:]#]+)' |
-    sed -E 's/^[^=]*=[[:space:]]*"?//; s/"$//' | while IFS= read -r v; do
+    sed -E 's/^[^=]*=[[:space:]]*"?//; s/"$//; s,(.)/+$,\1,' | while IFS= read -r v; do
       for f in "$v" "$v"/*; do [[ -f $f ]] && grep -q 'PRIVATE KEY' "$f" 2>/dev/null && printf '%s\n' "$f"; done
     done | sort -u
 }
@@ -1410,7 +1412,7 @@ hitch_harden() {
   for p in /etc/*; do [[ $p == /etc/hitch ]] || etc+=("$p"); done
   while IFS= read -r p; do
     m=$(stat -Lc %a "$p"); (( 8#$m & 8#027 )) || continue
-    o=$(key_other_config "$p" "${etc[@]}")
+    o=$(key_other_config "$p" "${etc[@]}"); [[ -n $o ]] || o=$(key_other_config "$(readlink -f "$p")" "${etc[@]}")   # by its own name too when hitch names a link
     if ! would_read "$hu" "$p"; then report "hitch: $p (private key) can be read or changed by other users, but hitch runs as $hu and could not read it at 640 - give the file to a group of $hu, then close it"
     elif [[ -n $o ]]; then report "hitch: $p (private key) can be read or changed by other users; $o uses it too - close it by hand once that program can still read it"
     else pems+=("$p"); modes+=("$m"); fi
