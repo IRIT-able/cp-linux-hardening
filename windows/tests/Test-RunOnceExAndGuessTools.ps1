@@ -14,8 +14,10 @@ $script:Tree = @{
     'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx\0001' = [pscustomobject]@{ '(default)' = 'Finishing setup'; 'Line1' = '||C:\ProgramData\stage\run.cmd'; 'Empty' = '' }
     'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx\0002' = [pscustomobject]@{ 'Lib' = 'C:\Users\Public\x.dll|Start|' ; 'Count' = 3 }
 }
-function Get-ChildItem { param($Path, [switch]$Recurse, $ErrorAction)
-    foreach ($k in $script:Tree.Keys | Sort-Object) { if (@($Path | Where-Object { $k -like "$_\*" })) { [pscustomobject]@{ PSPath = $k; PSChildName = Split-Path $k -Leaf } } } }
+function Test-Path { param($LiteralPath) $LiteralPath -like '*\Microsoft\Windows\CurrentVersion\RunOnceEx' }
+function Get-ChildItem { param($Path, $LiteralPath, [switch]$Recurse, $ErrorAction)
+    if ($Path) { throw 'RunOnceEx keys must be read by -LiteralPath (with -Recurse, -Path walks the parent tree when a key is missing)' }
+    foreach ($k in $script:Tree.Keys | Sort-Object) { if ($k -like "$LiteralPath\*") { [pscustomobject]@{ PSPath = $k; PSChildName = Split-Path $k -Leaf } } } }
 function Get-ItemProperty { param($LiteralPath, $ErrorAction) $script:Tree[$LiteralPath] }
 $e = @(Get-RunOnceExEntries)
 $got = ($e | ForEach-Object { "$(Split-Path $_.Key -Leaf)/$($_.Name)=$($_.Cmd)" }) -join ' ; '

@@ -1432,7 +1432,9 @@ function Get-RunEntries {
 # subkey's (default) value is only its title. Windows leaves the key empty, so every entry is checked like a Run entry.
 $RunOnceExKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnceEx'
 function Get-RunOnceExEntries {
-    foreach ($sk in @(Get-ChildItem $RunOnceExKeys -Recurse -ErrorAction SilentlyContinue)) {
+    # Only keys that exist, by literal path: with -Recurse, Windows PowerShell 5.1 takes a missing key's last part as a name
+    # filter and walks the whole parent tree (CurrentVersion), which ended a run with a stack overflow.
+    foreach ($sk in @($RunOnceExKeys | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue })) {
         $p = Get-ItemProperty -LiteralPath $sk.PSPath -ErrorAction SilentlyContinue
         if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } |
                 ForEach-Object { [pscustomobject]@{ Key = $sk.PSPath; Name = $_.Name; Cmd = ($_.Value -replace '^\|+', '').Trim() } } }
