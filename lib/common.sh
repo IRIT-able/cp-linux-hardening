@@ -1464,10 +1464,12 @@ f2b_opts() {
     match($0, /[=:]/) { r = RSTART; flush(); k = tolower(trim(substr($0, 1, r - 1))); v = val(substr($0, r + 1)); ind = n; next }
     END { flush() }' "$1" </dev/null
 }
-# fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL [BADCMDS] [STOCK] [KINDS]: one fail2ban jail or main file with
+# fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL [BADCMDS] [STOCK] [KINDS] [SSHJAILS]: one fail2ban jail or main file with
 # - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it the line stays and outside entries are
 #   only reported (fail2ban_harden);                                                                    (kind ignoreip)
-# - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher;   (kind limits)
+# - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher, in [DEFAULT]
+#   and the SSH jails (SSHJAILS, names with blanks around them; default sshd) alone: another jail's own numbers may be a
+#   limit on all visits (300 pages in 5 minutes), and 5 would ban every visitor;                         (kind limits)
 # - ignorecommand commented out, in the sections BADCMDS (one per line) names;                          (kind command)
 # - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it the line stays and is only reported;   (kind destemail)
 # - dbfile :memory: or None back to /var/lib/fail2ban/fail2ban.sqlite3 (bans are forgotten at every restart); (kind dbfile)
@@ -1475,8 +1477,8 @@ f2b_opts() {
 # STOCK is the f2b_opts output of the package's jail.conf: an option of a jail other than sshd that has its value there
 # stays. KINDS limits the changes to those kinds (default: all).
 fail2ban_conf_stream() {
-  awk -v ign="$2" -v dest="$3" -v sshjail="$4" -v badc=$'\n'"${5:-}"$'\n' -v kinds=" ${7:-ignoreip limits command destemail dbfile sshd} " "$F2B_AWK"'
-    function on(x) { return index(kinds, " " x " ") }
+  awk -v ign="$2" -v dest="$3" -v sshjail="$4" -v badc=$'\n'"${5:-}"$'\n' -v kinds=" ${7:-ignoreip limits command destemail dbfile sshd} " -v sshj=" DEFAULT ${8:-sshd} " "$F2B_AWK"'
+    function on(x) { return index(kinds, " " x " ") && (x != "limits" || index(sshj, " " sec " ")) }
     function flush(  i, new, off, t) {
       if (k != "") { v = trim(v); new = ""; off = 0; t = secs(v)
         if (sec == "DEFAULT" || sec == "sshd" || k == "ignorecommand" || !((sec "\t" k) in st) || st[sec "\t" k] != v) {
@@ -1504,23 +1506,27 @@ fail2ban_conf_stream() {
     { flush(); print raw }
     END { flush() }' m=1 "${6:-/dev/null}" m=2 "$1" </dev/null
 }
-# f2b_weak_now SSHJAIL STOCK: what is still weak in the settings fail2ban itself puts together from all its files
-# (fail2ban-client -d), one line each; nothing when all is well or fail2ban-client cannot tell.
+# f2b_weak_now SSHJAIL STOCK SSHJAILS: what is still weak in the settings fail2ban itself puts together from all its
+# files (fail2ban-client -d), one line each, a time only fail2ban can read ("1 # note", "2*30") and an address of
+# F2B_IGNOREIP that is missing included; nothing when all is well or fail2ban-client cannot tell.
 f2b_weak_now() {
   local o; command -v fail2ban-client >/dev/null 2>&1 || return 0
   o=$(fail2ban-client -d 2>/dev/null) && [[ -n $o ]] || return 0
-  sed -E "s/^\[//; s/\]\$//; s/', '/'\t'/g; s/', ([^'])/'\t\1/g; s/'//g" <<<"$o" | awk -F'\t' -v ign=" ${F2B_IGNOREIP[*]} " -v sshjail="$1" "$F2B_AWK"'
+  sed -E "s/^\[//; s/\]\$//; s/', '/'\t'/g; s/', ([^'])/'\t\1/g; s/'//g" <<<"$o" | awk -F'\t' -v ign=" ${F2B_IGNOREIP[*]} " -v sshjail="$1" -v sshj=" ${3:-sshd} " "$F2B_AWK"'
+    function say(x) { print "jail " $2 ": " x (index(sshj, " " $2 " ") ? " - set by a file or a value these scripts cannot edit" : " - left: it is that jail\047s own value, and a limit on all visits may need it. Read it") }
     m == 1 { st[$1 "\t" $2] = $3; next }
     $1 == "add" { jail[$2] = 1 }
     $1 == "set" && $2 == "dbfile" && tolower($3) ~ /^(:memory:|none)$/ { print "dbfile = " $3 " (bans are forgotten at a restart)" }
     $1 == "set" && NF >= 4 {
-      if ($3 ~ /^(bantime|findtime|maxretry)$/ && $4 ~ /\\n/) { print "jail " $2 ": " $3 " = " $4 " (cannot be read)"; next }
+      if ($3 ~ /^(bantime|findtime|maxretry)$/ && $4 ~ /\\n/) { say($3 " = " $4 " (cannot be read)"); next }
       if ($2 != "sshd" && (($2 "\t" $3) in st) && st[$2 "\t" $3] == $4) next
-      if (($3 == "bantime" || $3 == "findtime") && secs($4) >= 0 && secs($4) < 600) print "jail " $2 ": " $3 " = " $4
-      if ($3 == "maxretry" && $4 ~ /^[0-9]+$/ && $4 + 0 > 5) print "jail " $2 ": maxretry = " $4
-      if ($3 == "addignoreip" && ign != "  ") for (i = 4; i <= NF; i++) if (!index(ign, " " $i " ")) print "jail " $2 ": still spares " $i
+      if (($3 == "bantime" || $3 == "findtime") && secs($4) == -2) say($3 " = " $4 " (cannot be read)")
+      else if (($3 == "bantime" || $3 == "findtime") && secs($4) >= 0 && secs($4) < 600) say($3 " = " $4)
+      if ($3 == "maxretry" && $4 ~ /^[0-9]+$/ && $4 + 0 > 5) say("maxretry = " $4)
+      if ($3 == "addignoreip" && ign != "  ") for (i = 4; i <= NF; i++) { got[$2, $i] = 1; if (!index(ign, " " $i " ")) print "jail " $2 ": still spares " $i " (ignoreip), which is not in F2B_IGNOREIP" }
     }
-    END { if (sshjail == "yes" && !jail["sshd"]) print "the sshd jail is off" }' m=1 "${2:-/dev/null}" m=2 -
+    END { if (sshjail == "yes" && !jail["sshd"]) print "the sshd jail is off"
+      n = split(ign, a, " "); for (j in jail) for (i = 1; i <= n; i++) if (!((j, a[i]) in got)) print "jail " j ": does not spare " a[i] " (F2B_IGNOREIP)" }' m=1 "${2:-/dev/null}" m=2 -
 }
 # f2b_live: the jails the running fail2ban has set up completely (a jail whose settings failed half-way has no action).
 f2b_live() {
@@ -1530,15 +1536,21 @@ f2b_live() {
 }
 # fail2ban_harden: fail2ban_conf_stream over jail.local, jail.d/*, fail2ban.local and fail2ban.d/*. A weak value in the
 # package's own jail.conf / fail2ban.conf ([DEFAULT] and [sshd]) that no other file sets is overridden in
-# jail.d/zz-cp-hardening.local / fail2ban.d/zz-cp-hardening.local. fail2ban-client -t must accept the result: when it does not, each
+# jail.d/zz-cp-hardening.local / fail2ban.d/zz-cp-hardening.local, and F2B_IGNOREIP is written there when no file sets
+# ignoreip for all jails. fail2ban-client -t must accept the result: when it does not, each
 # kind of change is tried alone and only the refused ones are left. fail2ban is restarted when it ran, and the files
 # put back when it does not come back with every jail it had. What is in effect afterwards is read again.
 fail2ban_harden() {
-  local d=/etc/fail2ban f files=() chg=() sj=no stock badc="" l a sec k v t why unk toks ov="" kinds="ignoreip limits command destemail dbfile sshd" new x ovf all
+  local d=/etc/fail2ban f files=() chg=() sj=no stock wstock sshj opts badc="" l a sec k v t why unk toks ov="" kinds="ignoreip limits command destemail dbfile sshd" new x ovf all
   [[ -d $d ]] || return 0
   is_protected_service ssh && sj=yes
   for f in "$d"/jail.local "$d"/jail.d/*.conf "$d"/jail.d/*.local "$d"/fail2ban.local "$d"/fail2ban.d/*.conf "$d"/fail2ban.d/*.local; do [[ -f $f ]] && files+=("$f"); done
   stock=$(mktemp) || return 1; [[ -f $d/jail.conf ]] && f2b_opts "$d/jail.conf" >"$stock"
+  # what fail2ban reports as in effect is compared with the package's own values only while jail.conf still is the package's
+  wstock=$stock; [[ $(dpkg-query -W -f='${Conffiles}\n' fail2ban 2>/dev/null | awk '$1 == "/etc/fail2ban/jail.conf" { print $2 }') == "$(md5sum "$d/jail.conf" 2>/dev/null | cut -d' ' -f1)" ]] || wstock=/dev/null
+  # every option in the order fail2ban reads the files, a later one wins; the jails that use the sshd filter
+  opts=$(for f in "$d"/jail.conf "$d"/jail.d/*.conf "$d"/jail.local "$d"/jail.d/*.local; do [[ -f $f ]] && f2b_opts "$f"; done)
+  sshj="sshd $(awk -F'\t' '$2 == "filter" { v[$1] = $3 } END { for (s in v) if (s != "DEFAULT" && v[s] ~ /^sshd([[]|$)/) printf "%s ", s }' <<<"$opts")"
   # addresses and programs the README does not name are reported, never changed without its values
   for f in "${files[@]}" "$d/jail.conf"; do
     [[ -f $f ]] || continue
@@ -1554,7 +1566,7 @@ fail2ban_harden() {
       esac
     done < <(f2b_opts "$f")
   done
-  f2b_new() { fail2ban_conf_stream "$1" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj" "$badc" "$stock" "$2"; }   # file kinds
+  f2b_new() { fail2ban_conf_stream "$1" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj" "$badc" "$stock" "$2" "$sshj"; }   # file kinds
   for f in "${files[@]}"; do cmp -s <(f2b_new "$f" "$kinds") <(awk 1 "$f") || chg+=("$f"); done
   # ov: "jail|fail2ban<TAB>kind<TAB>section<TAB>key<TAB>value" for the override files
   for x in jail fail2ban; do
@@ -1565,16 +1577,23 @@ fail2ban_harden() {
         new=$(f2b_opts <(f2b_new "$d/$x.conf" "$k") | grep -F -- "$sec"$'\t'"$t"$'\t' | tail -1); ov+="$x"$'\t'"$k"$'\t'"$sec"$'\t'"$t"$'\t'"${new##*$'\t'}"$'\n'
       done < <(diff <(f2b_opts "$d/$x.conf") <(f2b_opts <(f2b_new "$d/$x.conf" "$k")) | sed -n 's/^< //p')
     done
+    if [[ $x == jail ]]; then
+      (( ${#F2B_IGNOREIP[@]} )) && ! grep -q $'^DEFAULT\tignoreip\t' <<<"$opts" && ov+=$'jail\tignoreip\tDEFAULT\tignoreip\t'"${F2B_IGNOREIP[*]}"$'\n'
+      # a jail with its own high maxretry that counts over [DEFAULT]'s short findtime keeps that time when [DEFAULT]'s goes up
+      ov+=$(awk -F'\t' -v sshj=" $sshj " "$F2B_AWK"' $2 == "findtime" { ft[$1] = $3 } $2 == "maxretry" { mr[$1] = $3 }
+        END { t = secs(ft["DEFAULT"]); if (t >= 0 && t < 600) for (s in mr) if (s != "DEFAULT" && !(s in ft) && mr[s] + 0 > 5 && !index(sshj, " " s " ")) print "jail\tlimits\t" s "\tfindtime\t" ft["DEFAULT"] }' <<<"$opts")
+      [[ -z $ov || $ov == *$'\n' ]] || ov+=$'\n'
+    fi
     [[ $x == jail && $sj == yes ]] && ! cat - "$stock" <<<"$all" | grep -qiE $'^sshd\tenabled\t|^DEFAULT\tenabled\t(true|yes|1|on)$' && ov+=$'jail\tsshd\tsshd\tenabled\ttrue\n'
   done
   if (( ${#chg[@]} == 0 )) && [[ -z $ov ]]; then
-    x=$(f2b_weak_now "$sj" "$stock"); rm -f "$stock"
+    x=$(f2b_weak_now "$sj" "$wstock" "$sshj"); rm -f "$stock"
     if [[ -z $x ]]; then ok "fail2ban: bantime, findtime, maxretry, dbfile and the sshd jail are as they should be"
-    else while IFS= read -r l; do report "fail2ban: in effect: $l - set by a file or a value these scripts cannot edit"; done <<<"$x"; fi
+    else while IFS= read -r l; do report "fail2ban: in effect: $l"; done <<<"$x"; fi
     return 0
   fi
   for f in "${chg[@]}"; do diff <(f2b_new "$f" "$kinds") <(awk 1 "$f") | sed -n 's/^< //p' | while IFS= read -r l; do report "fail2ban: $f: $l"; done; done
-  while IFS=$'\t' read -r x k sec t v; do [[ -n $x ]] && report "fail2ban: $d/$x.conf has a weak or no value: $d/$x.d/zz-cp-hardening.local gets [$sec] $t = $v"; done <<<"$ov"
+  while IFS=$'\t' read -r x k sec t v; do [[ -n $x ]] && report "fail2ban: $d/$x.conf has a weak or no value, or one a jail relies on: $d/$x.d/zz-cp-hardening.local gets [$sec] $t = $v"; done <<<"$ov"
   F2B_REFUSED=""
   fail2ban_fix() {
     local b was=0 before="" j i w good="" had=()
@@ -1612,7 +1631,7 @@ fail2ban_harden() {
     fix "fail2ban: the settings reported above (${chg[*]}${ov:+ and zz-cp-hardening.local})" fail2ban_fix
     if is_apply; then
       for k in $F2B_REFUSED; do report "fail2ban-client -t refuses the change of '$k' - left as it was$([[ $k == sshd ]] && echo " (the sshd jail needs a log it can read: logpath, or backend = systemd)")"; done
-      x=$(f2b_weak_now "$sj" "$stock"); [[ -z $x ]] || while IFS= read -r l; do report "fail2ban: still in effect: $l"; done <<<"$x"
+      x=$(f2b_weak_now "$sj" "$wstock" "$sshj"); [[ -z $x ]] || while IFS= read -r l; do report "fail2ban: still in effect: $l"; done <<<"$x"
     fi
   fi
   rm -f "$stock"
