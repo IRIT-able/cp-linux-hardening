@@ -40,7 +40,7 @@ ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin root shadow disk kmem)
-CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
+CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
@@ -3063,6 +3063,101 @@ remove_kept() {
 # undo_save FILE...: keep the files as they are now (the backup folder has them as they were before the whole run, so
 # restoring from there would also undo the run's earlier fixes). undo_back puts them back; undo_drop forgets them.
 UNDO_DIR=""
+# ser2net_conf_stream FILE MODE [PORTS]: ser2net.yaml (top-level "connection:", "admin:", "define:" blocks, block or
+# flow style). MODE "fix" prints the file with:
+#  - trace-read / trace-write / trace-both / tracefile options taken out (they copy everything on a serial line into
+#    a file); a flow map left empty, or an "options:" key left with no option, is commented out;
+#  - an admin: block (the control port: anyone who reaches it can change or read every port) commented out unless it
+#    listens on the loopback address;
+#  - with PORTS (the README's ports, space separated): a connection whose accepter port is not one of them commented
+#    out, unless it listens on the loopback address or its anchor is used elsewhere in the file.
+# MODE "report" prints one line per finding instead (also connections that relay to another machine and, without
+# PORTS, connections the README may not name), and nothing else.
+ser2net_conf_stream() {
+  awk -v mode="$2" -v ports=" ${3:-} " '
+    function flush(   i, txt, acc, con, host, port, anc, lo, drop, why, t, o, n, k) {
+      if (nb == 0) return
+      txt = ""; for (i = 1; i <= nb; i++) if (b[i] !~ /^[ \t]*#/) txt = txt " " b[i]
+      gsub(/[ \t]+/, " ", txt)
+      acc = ""; if (match(txt, /accepter: *"?[a-z0-9]+(,[^,"}]*)?,[0-9]+/)) { acc = substr(txt, RSTART, RLENGTH); sub(/accepter: *"?/, "", acc) }
+      con = ""; if (match(txt, /connector: *"?[a-z]+ *, *[^,"}]+/)) { con = substr(txt, RSTART, RLENGTH); sub(/connector: *"?/, "", con); gsub(/ /, "", con) }
+      n = split(acc, t, ","); port = (n ? t[n] : ""); host = (n == 3 ? t[2] : "")
+      lo = (host ~ /^(127\.[0-9.]+|localhost|::1|\[::1\])$/)
+      anc = ""; if (match(b[1], /&[A-Za-z0-9_-]+/)) anc = substr(b[1], RSTART + 1, RLENGTH - 1)
+      drop = 0; why = ""
+      if (key == "admin" && !lo) { drop = 1; why = "control port (admin) on " acc }
+      if (key == "connection" && acc != "" && !lo) {
+        if (ports != "  " && index(ports, " " port " ") == 0) {
+          if (anc != "" && index(alltxt, "*" anc) > 0) { if (mode == "report") print "connection on port " port " (" con ") is not one of the README ports but its anchor *" anc " is used elsewhere - read it" }
+          else { drop = 1; why = "connection on port " port " (" con ") is not one of the README ports" }
+        } else if (mode == "report" && ports == "  ") print "connection on port " port " to " con " - set SER2NET_PORTS to the README ports"
+        if (mode == "report" && con ~ /^(tcp|udp),/ && con !~ /,(127\.[0-9.]+|localhost|::1)$/ && index(ports, " " port " ") > 0) print "connection on port " port " relays to " con " (a README port: read it)"
+      }
+      if (drop) {
+        if (mode == "report") print why " - commented out"
+        else for (i = 1; i <= nb; i++) print (b[i] ~ /^[ \t]*(#|$)/ ? b[i] : "# disabled by cp scripts: " b[i])
+      } else for (i = 1; i <= nb; i++) {
+        o = b[i]
+        if (o !~ /^[ \t]*#/ && o ~ /(trace-(read|write|both)|tracefile)[ \t]*:/) {
+          if (mode == "report") { print "trace option copies a serial line into a file: " o " - taken out"; continue }
+          if (o ~ /\{/) {
+            while (match(o, /,?[ \t]*(trace-(read|write|both)|tracefile)[ \t]*:[ \t]*('"'"'[^'"'"']*'"'"'|"[^"]*"|[^,}]*)/)) o = substr(o, 1, RSTART - 1) substr(o, RSTART + RLENGTH)
+            sub(/\{[ \t]*,[ \t]*/, "{", o)
+            if (o ~ /^[ \t]*options:[ \t]*\{[ \t]*\}[ \t]*$/) o = "# disabled by cp scripts: " b[i]
+            else gsub(/options:[ \t]*\{[ \t]*\}[ \t]*,?[ \t]*/, "", o)
+            print o
+          } else print "# disabled by cp scripts: " o
+          continue
+        }
+        if (mode != "report") {
+          # an "options:" key whose every option was a trace option would be left empty: comment it out too
+          if (o ~ /^[ \t]+options:[ \t]*$/) {
+            k = 0; ind = match(o, /[^ \t]/)
+            for (j = i + 1; j <= nb; j++) { if (b[j] ~ /^[ \t]*(#|$)/) continue; if (match(b[j], /[^ \t]/) <= ind) break; if (b[j] !~ /(trace-(read|write|both)|tracefile)[ \t]*:/) k++ }
+            if (k == 0) { print "# disabled by cp scripts: " o; continue }
+          }
+          print o
+        }
+      }
+      nb = 0
+    }
+    FNR == NR { alltxt = alltxt " " $0; next }
+    /^[A-Za-z][A-Za-z0-9_-]*[ \t]*:/ { flush(); key = $0; sub(/[ \t]*:.*/, "", key); b[++nb] = $0; next }
+    /^(%|---|\.\.\.)/ { flush(); if (mode != "report") print; next }
+    nb > 0 { b[++nb] = $0; next }
+    { if (mode != "report") print }
+    END { flush() }' "$1" "$1"
+}
+# ser2net_harden FILE: the fixes above, with SER2NET_PORTS; ser2net restarted when it was running, and the file put
+# back (and ser2net restarted again) if ser2net does not come up with it.
+ser2net_harden() {
+  local f=$1 r t was=0
+  is_protected_path "$f" && return 0
+  r=$(ser2net_conf_stream "$f" report "${SER2NET_PORTS[*]}")
+  if [[ -z $r ]]; then ok "ser2net ($f): no trace files, no open control port, every connection on a README port"; return 0; fi
+  while IFS= read -r t; do report "ser2net ($f): $t"; done <<<"$r"
+  cmp -s <(ser2net_conf_stream "$f" fix "${SER2NET_PORTS[*]}") "$f" && return 0
+  ser2net_fix() {
+    local t; t=$(mktemp) || return 1
+    ser2net_conf_stream "$f" fix "${SER2NET_PORTS[*]}" >"$t"
+    [[ -s $t ]] || { rm -f "$t"; return 1; }
+    undo_save "$f" || { rm -f "$t"; return 1; }
+    backup_file "$f"; [[ -L $f ]] && cp -L "$f" "$CP_BACKUP$f.content" 2>/dev/null
+    put_back "$t" "$f" || { undo_drop; return 1; }
+    systemctl is-active --quiet ser2net 2>/dev/null && was=1
+    if (( was )); then
+      systemctl restart ser2net 2>/dev/null; sleep 2
+      if ! systemctl is-active --quiet ser2net; then
+        echo "ser2net did not start with the edited $f - put back"; undo_back "$f"; systemctl restart ser2net 2>/dev/null; return 1
+      fi
+    fi
+    undo_drop
+    # read the result again: say done only when nothing the fix should take out is left
+    [[ -z $(ser2net_conf_stream "$f" report "${SER2NET_PORTS[*]}" | grep -E ' - (commented out|taken out)$') ]]
+  }
+  fix "ser2net ($f): take out trace files, a control port open to the network and connections not on the README ports" ser2net_fix
+}
+
 undo_save() { local f; UNDO_DIR=$(mktemp -d) || return 1; for f; do mkdir -p "$UNDO_DIR$(dirname "$f")" && cp -p "$f" "$UNDO_DIR$f" || return 1; done; }
 undo_back() { local f; for f; do [[ -f $UNDO_DIR$f ]] && cat "$UNDO_DIR$f" >"$f"; done; undo_drop; }
 undo_drop() { [[ -n $UNDO_DIR && -d $UNDO_DIR ]] && rm -rf -- "${UNDO_DIR:?}"; UNDO_DIR=""; }

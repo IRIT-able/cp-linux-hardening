@@ -1177,6 +1177,13 @@ if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
   for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
 fi
 
+section "ser2net settings (SER2NET_FIX)"
+# ser2net_harden in lib/common.sh: trace files, a control port open to the network, and (with SER2NET_PORTS)
+# connections on ports the README does not name.
+for f in /etc/ser2net.yaml /etc/ser2net/ser2net.yaml; do
+  [[ ${SER2NET_FIX,,} != no && -f $f ]] && ser2net_harden "$f"
+done
+
 section "hitch TLS settings (HITCH_FIX)"
 # hitch_harden in lib/common.sh for /etc/hitch/hitch.conf.
 [[ ${HITCH_FIX,,} != no && -f /etc/hitch/hitch.conf ]] && hitch_harden /etc/hitch/hitch.conf
