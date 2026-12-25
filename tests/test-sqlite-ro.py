@@ -96,6 +96,20 @@ with tempfile.TemporaryDirectory() as d:
                 check("a row only in the -wal file is read", "https://www.search.test/?q=lantern+keys" in without[0])
                 check("... and its search words found", terms_without[0] == ["lantern keys"], str(terms_without))
 
+    one = os.path.join(d, "one", "places.sqlite")   # a history file with moz_places only (no visits table)
+    os.makedirs(os.path.dirname(one))
+    con = sqlite3.connect(one)
+    con.execute("create table moz_places (id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, last_visit_date INTEGER)")
+    con.executemany("insert into moz_places (url, title, last_visit_date) values (?,?,?)",
+                    [("https://www.harbour.test/staff", "Staff", 1802423462000000), ("https://wiki.lantern.test/how-to", "How to", 1802562110000000)])
+    con.commit(); con.close()
+    sys.modules["sqlite3"] = None
+    try:
+        rows = fa.ev_browser_rows(one)
+    finally:
+        sys.modules["sqlite3"] = sqlite3
+    check("no visits table: each page's last visit, newest first", len(rows) == 2 and "wiki.lantern.test/how-to" in rows[0], str(rows))
+
     bad = os.path.join(d, "bad.sqlite")
     with open(bad, "wb") as f:
         f.write(b"not a database at all" * 50)
