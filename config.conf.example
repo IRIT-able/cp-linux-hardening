@@ -271,7 +271,7 @@ SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
 PAM_PERMIT_FIX="yes"
 # Programs from no package run by systemd generators, udev rules, APT hooks, unit drop-ins, anacron; library
-# search paths in data/temp directories (ld.so.conf.d): disabled.
+# search paths in data/temp directories (ld.so.conf.d), LD_PRELOAD/LD_AUDIT in a unit: disabled.
 HOOK_FIX="yes"
 # login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).
 UMASK_FIX="yes"

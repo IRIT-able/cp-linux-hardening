@@ -154,6 +154,11 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `TACPLUS_USERS` | `()` | README lists who may log in to the network devices: ALL of them; any other user block is turned off (empty: none is) |
 | `DNSDIST_FIX` | `"yes"` | README says other machines use dnsdist's console or web server, or that it answers public clients: `"no"` |
 | `DNSDIST_KEEP_SPOOF` | `"no"` | README wants dnsdist to answer some names itself: `"yes"` |
+| `F2B_FIX` | `"yes"` | README wants fail2ban's ban times and limits left alone: `"no"` |
+| `F2B_IGNOREIP` | `()` | README lists the addresses fail2ban must never ban: ALL of them, `127.0.0.1/8` and `::1` too (empty: outside addresses are only reported) |
+| `F2B_DESTEMAIL` | `""` | README names the address that gets fail2ban's reports (empty: an outside address is only reported) |
+| `HITCH_FIX` | `"yes"` | README says old clients need TLS 1.0 or 1.1 through hitch: `"no"` |
+| `HOOK_FIX` | `"yes"` | README says a service needs a preloaded library (`LD_PRELOAD` in its unit) or a script from no package at boot, login or a power event: `"no"` |
 
 ### FreeBSD (`freebsd/config.conf`)
 
