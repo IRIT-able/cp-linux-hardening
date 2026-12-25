@@ -231,6 +231,7 @@ sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active 
 sudoers_drop_mailer() { # file program: only that mailerpath option out of its Defaults line (the rest stays)
   local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
   sudo_drop_default_stream "$f" "$(sudo_mailer_ere "$2")" >"$t"
+  if grep -E '^[[:space:]]*Defaults' "$t" | grep -Eq "$(sudo_mailer_ere "$2")"; then echo "mailerpath=$2 is written in a way these scripts cannot take out of $f; left unchanged"; rm -f "$t"; return 1; fi
   if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_drop_default() { # file: weak options out of its Defaults lines
@@ -264,14 +265,15 @@ else
         continue
       fi
       if mp=$(sudo_mailer_unknown "$line"); then
-        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$mp"
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$mp" || continue
         else report "$f: sudo mails through $mp, which no package installed: $line"; fi
-        continue
+        # the line's other options are looked at too, in the line as it is now
+        line=$(sudo_drop_default_stream <(printf '%s\n' "$line") "$(sudo_mailer_ere "$mp")"); [[ $line == '#'* ]] && continue
       fi
       if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
-        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f"
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f" || continue
         else report "$f: weakened default: $line"; fi
-        continue
+        line=$(sudo_drop_default_stream <(printf '%s\n' "$line")); [[ $line == '#'* ]] && continue
       fi
       case $line in
         *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,\)]SETENV:*)

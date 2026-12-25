@@ -2654,7 +2654,7 @@ sudo_weak_default() {
 # mailer as root for every warning mail (a wrong password, an unlisted user), so that program is a root hook.
 sudo_mailer_unknown() {
   [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
-  local m; m=$(sed -nE 's/.*mailerpath[[:space:]]*=[[:space:]]*"?([^",[:space:]]+).*/\1/p' <<<"$1")
+  local m; m=$(sed -nE 's/.*mailerpath[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p; t; s/.*mailerpath[[:space:]]*=[[:space:]]*([^",[:space:]]+).*/\1/p' <<<"$1")
   [[ -n $m ]] || return 1
   [[ -e $m ]] && is_pkg_file "$m" && return 1
   printf '%s\n' "$m"
