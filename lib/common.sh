@@ -701,8 +701,9 @@ files_back() {
 # business's own (then it is only reported).
 prog_bad_why() {
   local p=$1 l=${2:-} m
-  # the shell after the pipe must end there: "| sha256sum" or "| shuf" is no shell
-  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([[:space:];|&)]|$)'
+  # the shell after the pipe must end there (a blank, a sign such as ; or >, the quote of sh -c "..."): "| sha256sum" or
+  # "| sh-report" is no shell
+  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([][:space:];|&()<>"`}'"'"']|$)'
   is_protected_path "$p" && return 0
   if grep -Eq "$LISTEN_RE|$dl" <<<"$l"; then echo "it opens a listener or a shell, or downloads and runs something"; return 0; fi
   [[ -e $p ]] || return 0
