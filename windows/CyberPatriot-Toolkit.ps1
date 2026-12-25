@@ -1330,8 +1330,9 @@ $ToolFilePattern = 'nmap|wireshark|netcat|\bnc(64)?\b|ncat|mimikatz|hashcat|john
     '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft' +
     # sign-in password capture: network provider loggers (NPPSpy and look-alikes), SSP / password-filter loggers
     '|nppspy|npplog|mimilib|memssp|passwordfilter\.dll' +
-    # password guessing: word lists and brute-force / spraying scripts
-    '|wordlist|brute|passlist|password.?spray|rockyou'
+    # password guessing: brute-force and spraying scripts or programs, and the best-known password list. A plain word list
+    # (a school's spelling list) is only listed, not deleted
+    '|(wordlist|brute|passlist)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|brute.?forc|password.?spray|rockyou'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.

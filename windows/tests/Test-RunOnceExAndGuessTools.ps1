@@ -27,5 +27,5 @@ foreach ($n in 'ftp-wordlist-run.py', 'smb_brute.ps1', 'rockyou.txt', 'password-
     if ((Split-Path $n -LeafBase) -notmatch $SuspectName) { throw "$n is not found by the file scan" }
     if ($n -notmatch $ToolFilePattern) { throw "$n is not deleted by the automatic run" }
 }
-foreach ($n in 'attributes.xml', 'price-list.csv', 'distribute-orders.xlsx') { if ($n -match $ToolFilePattern) { throw "$n would be deleted" } }
+foreach ($n in 'attributes.xml', 'price-list.csv', 'distribute-orders.xlsx', 'spelling-wordlist-year4.txt', 'german-wordlist.csv') { if ($n -match $ToolFilePattern) { throw "$n would be deleted" } }
 'RunOnceEx entries read like Run entries; password-guessing files found and deleted; ordinary names left'
