@@ -3,6 +3,8 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows forensics report: registry values listed as evidence are also decoded when they hold hex or base64 text, as file contents already were.
+- Windows: a Group Policy file that turns AutoRun on for every drive (NoDriveTypeAutoRun = 0) is reported by the PolicyFile extra and set back to 255; the 255 and 181 that Windows' own AutoPlay policy writes are left alone.
 - Windows: the Startup folder fix for new accounts writes the path back as an expandable string (a planted plain-text value stayed plain text, which left new accounts without a working Startup folder), finds a path that leads out of the profile with "..", and leaves the logon screen profile's own path alone.
 - Windows: the DefaultProfile extra now finds a Startup folder moved out of the profile (User Shell Folders or Shell Folders, read without expanding %USERPROFILE%), so whatever sits in that shared folder no longer starts in every new account; the fix sets the Windows path back. The audit flags it too.
 - Windows file scan: a plain word list (spelling-wordlist.txt) is listed for you to check; only scripts and programs named like word-list or brute-force tools, spraying scripts and rockyou files are deleted by the automatic run.

@@ -931,6 +931,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows\\Explorer$', '^NoDataExecutionPrevention$', 'ne', 0, 0),
         # computers may sign in to file shares as a guest (no password, no signing)
         @('\\Policies\\Microsoft\\Windows\\LanmanWorkstation$', '^AllowInsecureGuestAuth$', 'ne', 0, 0),
+        # AutoRun on every drive (0); Windows' own "Turn off AutoPlay" policy writes 255 (all drives) or 181
+        @('\\Windows\\CurrentVersion\\Policies\\Explorer$', '^NoDriveTypeAutoRun$', 'eq', 0, 255),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^EnableLUA$', 'eq', 0, 1),
         @('\\Windows\\CurrentVersion\\Policies\\System$', '^LocalAccountTokenFilterPolicy$', 'ne', 0, 0),
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^SaveZoneInformation$', 'eq', 1, 2),

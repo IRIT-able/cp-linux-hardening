@@ -112,7 +112,8 @@ function Show-RegValues($Key, [int]$Max = 60) {
     foreach ($k in @(Get-Item -LiteralPath $Key) + @(Get-ChildItem -LiteralPath $Key -Recurse -ErrorAction SilentlyContinue)) {
         foreach ($v in $k.GetValueNames()) {
             if ($n++ -ge $Max) { W '      ... (more values)'; return }
-            W "    REG $($k.Name)\$(if ($v) { $v } else { '(default)' }) = $($k.GetValue($v))"
+            $val = $k.GetValue($v); W "    REG $($k.Name)\$(if ($v) { $v } else { '(default)' }) = $val"
+            if ($val -is [string] -and $val.Length -ge 16) { Show-Decoded $val.Trim() }   # a note stored as hex or base64 text
         }
     }
     if (-not $n) { W "    REG $Key : (no values)" }
