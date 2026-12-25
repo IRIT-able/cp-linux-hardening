@@ -1191,7 +1191,7 @@ section "hitch TLS settings (HITCH_FIX)"
 [[ ${HITCH_FIX,,} != no && -f /etc/hitch/hitch.conf ]] && hitch_harden /etc/hitch/hitch.conf
 
 section "fail2ban settings (F2B_FIX, F2B_IGNOREIP, F2B_DESTEMAIL)"
-# fail2ban_harden in lib/common.sh for /etc/fail2ban (never jail.conf / fail2ban.conf: the package's files, which
+# fail2ban_harden in lib/common.sh for /etc/fail2ban (jail.conf / fail2ban.conf stay: the package's files, which
 # the .local and .d files override).
 [[ ${F2B_FIX,,} != no ]] && fail2ban_harden
 
