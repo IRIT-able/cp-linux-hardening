@@ -159,18 +159,8 @@ done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/lo
 # it opens a listener or a shell, downloads and runs something, has a hidden name, lives in /tmp, /var/tmp or
 # /dev/shm, or others can write to it. A required service, PERSIST_UNIT_FIX=no or a packaged program leaves them.
 path_prog_why() { # program ExecStart-line: prints why the program looks like a backdoor, nothing when it does not
-  local p=$1 l=$2 m
-  [[ -e $p ]] || { echo "the program no longer exists"; return; }
-  case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return ;; esac
-  # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
-  [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return; }
-  m=$(stat -L -c %a "$p" 2>/dev/null); [[ -n $m ]] && (( 8#$m & 8#002 )) && { echo "others can write to it"; return; }
-  if grep -Eq "$LISTEN_RE" <<<"$l" || { [[ -f $p ]] && (( $(stat -L -c %s "$p" 2>/dev/null || echo 0) < 1048576 )) && grep -Iq . "$p" 2>/dev/null && grep -Eq "$LISTEN_RE" "$p"; }; then
-    echo "it opens a listener or a shell"; return
-  fi
-  # the shell after the pipe must end there: "| sha256sum" or "| shuf" is no shell
-  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([[:space:];|&)]|$)'
-  if grep -Eq "$dl" <<<"$l" || { [[ -f $p ]] && grep -Iq . "$p" 2>/dev/null && grep -Eq "$dl" "$p"; }; then echo "it downloads and runs something"; fi
+  [[ -e $1 ]] || { echo "the program no longer exists"; return; }
+  prog_bad_why "$1" "$2"
 }
 # path_exec_prog UNIT-FILE: the program of the first ExecStart= line (prefix characters -@:+! dropped, a quoted path
 # unquoted). Prints nothing and returns 1 when the path cannot be read safely: an unclosed quote or a % specifier.

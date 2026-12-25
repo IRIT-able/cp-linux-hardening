@@ -700,12 +700,15 @@ files_back() {
 # prog_bad_why PROGRAM [COMMAND]: why a program from no package looks like a backdoor; nothing when it may be the
 # business's own (then it is only reported).
 prog_bad_why() {
-  local p=$1 l=${2:-} m dl='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
+  local p=$1 l=${2:-} m
+  # the shell after the pipe must end there: "| sha256sum" or "| shuf" is no shell
+  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([[:space:];|&)]|$)'
   is_protected_path "$p" && return 0
   if grep -Eq "$LISTEN_RE|$dl" <<<"$l"; then echo "it opens a listener or a shell, or downloads and runs something"; return 0; fi
   [[ -e $p ]] || return 0
   case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return 0 ;; esac
-  [[ $p == */.* ]] && { echo "it has a hidden name"; return 0; }
+  # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
+  [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return 0; }
   m=$(stat -Lc %a "$p" 2>/dev/null || stat -Lf %Lp "$p"); (( 8#$m & 8#002 )) && { echo "others can write to it"; return 0; }
   if [[ -f $p ]] && (( $(wc -c <"$p") < 1048576 )) && LC_ALL=C grep -Iq . "$p" && grep -Eq "$LISTEN_RE|$dl" "$p"; then
     echo "it opens a listener or a shell, or downloads and runs something"
