@@ -620,6 +620,9 @@ if (Test-Path -LiteralPath $dhive) {
             $env0 = Get-ItemProperty "$r\Environment"
             if ($env0) { $env0.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and $_.Name -notmatch '^(TEMP|TMP|Path|OneDrive)$' } | ForEach-Object { F "Default profile Environment\$($_.Name) = $($_.Value) (UserInitMprLogonScript runs at every logon)" } }
             $wl0 = Get-ItemProperty "$r\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"; if ($wl0.Shell) { F "Default profile Winlogon Shell = $($wl0.Shell)" }
+            # the Startup folder moved out of the profile (read unexpanded): whatever is in that folder starts in every new account
+            foreach ($sf in 'User Shell Folders', 'Shell Folders') { $sk = Get-Item "$r\Software\Microsoft\Windows\CurrentVersion\Explorer\$sf"; if ($sk) { $sv = "$($sk.GetValue('Startup', $null, 'DoNotExpandEnvironmentNames'))"
+                W "  Default profile $sf\Startup = $sv"; if ($sv -and ($sv -match '\.\.' -or ($sv -notmatch '(?i)^(%USERPROFILE%|%APPDATA%)\\' -and $sv -notmatch '(?i)^[A-Z]:\\Users\\[^\\]+\\AppData\\Roaming\\'))) { F "Default profile $sf\Startup = $sv (every new account's Startup folder is moved there)" } } }
             $lw0 = Get-ItemProperty "$r\Software\Microsoft\Windows NT\CurrentVersion\Windows"; foreach ($n in 'Load', 'Run') { if ("$($lw0.$n)".Trim()) { F "Default profile autostart Windows NT\CurrentVersion\Windows\$n = $($lw0.$n) (legacy, starts at every sign-in of a new account)" } }
             $cp0 = (Get-ItemProperty "$r\Software\Microsoft\Command Processor").AutoRun; if ($cp0) { F "Default profile autostart Command Processor\AutoRun = $cp0 (runs in every Command Prompt a new account opens)" }
             $dt0 = Get-ItemProperty "$r\Control Panel\Desktop"
