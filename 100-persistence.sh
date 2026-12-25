@@ -314,17 +314,35 @@ unowned_prog() { # line -> first absolute path in it that is not from a package
       owned "$p" && continue
       if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || ( ${ETC_TEXT:-0} == 1 && $p == /etc/* ) || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
         q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
-        grep -Eq "(^|[[:space:];&|(\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
+        grep -Eq "(^|[[:space:];&|(=/\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
       fi
       echo "$p"; return 0
     elif missing_prog "$p"; then echo "$p"; return 0
     fi
   done < <(progs_in "$1"); return 1
 }
-hook_comment() { # file ERE-for-lines
-  local f=$1 re=$2 t; t=$(mktemp) || return 1; backup_file "$f"
+# exec_unowned LINE: the same for an Exec...= line of a systemd unit. There the first word is the program and the rest are its
+# arguments: a settings, log or data file that a packaged program is given ("ocserv --config /etc/ocserv/site.conf") is
+# no program. An argument counts when it can be run itself ("timeout 5 /opt/x") or when the first word is a shell, an
+# interpreter or a program that starts another one.
+exec_unowned() {
+  local v=${1#*=} w a; while [[ $v == [[:space:]@:+!-]* ]]; do v=${v:1}; done
+  w=${v%%[[:space:]]*}; w=${w//[\"\']/}
+  case ${w##*/} in
+    sh|bash|dash|zsh|ksh|busybox|python*|perl*|ruby*|php*|node|nodejs|lua*|env|nohup|setsid|nice|ionice|timeout|sudo|su|runuser|setpriv|chrt|taskset|stdbuf|systemd-run|xargs|script|unshare|nsenter|flock)
+      ETC_TEXT=1 unowned_prog "$1"; return ;;
+  esac
+  if [[ $w == /* ]]; then
+    if [[ -e $w ]]; then owned "$w" || { echo "$w"; return 0; }
+    elif missing_prog "$w"; then echo "$w"; return 0; fi
+  fi
+  while read -r a; do [[ -n $a && $a != "$w" && -f $a && -x $a ]] && ! owned "$a" && { echo "$a"; return 0; }; done < <(progs_in "$v")
+  return 1
+}
+hook_comment() { # file ERE-for-lines [function that names the program]
+  local f=$1 re=$2 who=${3:-unowned_prog} t; t=$(mktemp) || return 1; backup_file "$f"
   while IFS= read -r l; do
-    if [[ $l =~ $re ]] && [[ ! $l =~ ^[[:space:]]*# ]] && unowned_prog "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
+    if [[ $l =~ $re ]] && [[ ! $l =~ ^[[:space:]]*# ]] && "$who" "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
   done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
 }
 hook_remove() { remove_kept "$1"; }
@@ -343,19 +361,30 @@ startup_progs() {
 }
 startup_progs_re() { printf '%s\n' "$@" | sed 's/[][\.*^$/+?(){}|]/\\&/g' | paste -sd'|'; }   # paths -> one ERE
 hook_case() { # label file ERE
-  local label=$1 f=$2 re=$3 hits=() l p
+  local label=$1 f=$2 re=$3 hits=() l p who=unowned_prog main=0 keep=0 svc
+  [[ $label == "systemd drop-in" ]] && who=exec_unowned
   while IFS= read -r l; do
     [[ $l =~ ^[[:space:]]*# ]] && continue
-    p=$(unowned_prog "$l") && hits+=("$p")
+    p=$("$who" "$l") || { [[ $l =~ =[[:space:]]*$ ]] || keep=1; continue; }   # another command in the same file stays
+    hits+=("$p"); [[ $who == exec_unowned && $l =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] && main=1
   done < <(grep -E "$re" "$f" 2>/dev/null)
   (( ${#hits[@]} )) || return 0
   report "$label $f runs a program from no package: ${hits[*]}"
   [[ ${HOOK_FIX,,} == no ]] && return 0
+  # the command of a required service itself: without it the service is another one, or none
+  svc=$(basename "$(dirname "$f")"); svc=${svc%.d}
+  if (( main )) && { is_protected_service "$svc" || is_protected_service "${svc%.service}"; }; then
+    report "$f sets the command of the required service ${svc%.service}: left; check ${hits[*]} by hand"; return 0
+  fi
   if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; return 0; fi
   forensics_gate "disable $f" || return 0
   local other; other=$(grep -Ev '^[[:space:]]*(#|$|\[)' "$f" | grep -Evc "$re")
-  if ! owned "$f" && (( other == 0 )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
-  else fix "$label: comment out the lines of $f that run ${hits[*]}" hook_comment "$f" "$re"; fi
+  if ! owned "$f" && (( other == 0 && keep == 0 )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
+  else fix "$label: comment out the lines of $f that run ${hits[*]}" hook_comment "$f" "$re" "$who"
+    # "ExecStart=" alone clears the unit's own command: with the line after it gone, the service would have none
+    if (( main )) && is_apply && ! grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[^[:space:]]' "$f"; then
+      safe_sed "$f" true 's/^([[:space:]]*ExecStart[[:space:]]*=[[:space:]]*)$/# disabled by cp scripts: \1/'; fi
+  fi
   HOOKS_CHANGED=1
 }
 for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/lib/systemd/system-generators /run/systemd/system-generators; do
