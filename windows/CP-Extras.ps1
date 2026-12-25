@@ -499,7 +499,8 @@ $Extras = [ordered]@{
         Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings'
         Detect = { Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
         Fix    = { Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
-                    if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
+                    $ty = @{}; if ($b.Type) { $ty.Type = $b.Type }   # without a type the planted value's own type stays
+                    if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe @ty } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)' -and (Test-Path -LiteralPath $f)) { Move-ToQuarantine $f } }
                     Ok "${what}: removed $($b.Key)\$($b.Name) ($($b.Value))" } } }
     }
@@ -1070,8 +1071,9 @@ function Get-ExtraStartupRedirect($Root) {
     foreach ($k in 'User Shell Folders', 'Shell Folders') {
         $key = Get-Item "$Root\Software\Microsoft\Windows\CurrentVersion\Explorer\$k" -ErrorAction SilentlyContinue; if (-not $key) { continue }
         $v = "$($key.GetValue('Startup', $null, 'DoNotExpandEnvironmentNames'))"
-        if ($v -and $v -notmatch '(?i)^(%USERPROFILE%|%APPDATA%)\\' -and $v -notmatch '(?i)^[A-Z]:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup$') {
-            [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\$k"; Name = 'Startup'; Value = $v; Kind = 'setting'
+        # normal too: the expanded path of a profile, and the logon screen's (SYSTEM's own profile). '..' leads out of the profile
+        if ($v -and ($v -match '\.\.' -or ($v -notmatch '(?i)^(%USERPROFILE%|%APPDATA%)\\' -and $v -notmatch '(?i)^[A-Z]:\\(Users\\[^\\]+|Windows\\System32\\config\\systemprofile)\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup$'))) {
+            [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\$k"; Name = 'Startup'; Value = $v; Kind = 'setting'; Type = 'ExpandString'
                 Safe = $(if ($k -eq 'User Shell Folders') { $StartupFolderDefault } else { $null }) } }
     }
 }

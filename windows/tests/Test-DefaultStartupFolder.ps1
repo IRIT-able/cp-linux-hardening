@@ -20,4 +20,10 @@ $script:Keys = @{ 'User Shell Folders' = (New-Key $Default); 'Shell Folders' = (
 if (@(Get-ExtraStartupRedirect 'Registry::HKEY_USERS\T').Count) { throw 'a normal Startup folder was flagged' }
 $script:Keys = @{ 'User Shell Folders' = (New-Key '%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup') }
 if (@(Get-ExtraStartupRedirect 'Registry::HKEY_USERS\T').Count) { throw '%APPDATA% Startup folder was flagged' }
+$script:Keys = @{ 'Shell Folders' = (New-Key 'C:\WINDOWS\system32\config\systemprofile\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup') }
+if (@(Get-ExtraStartupRedirect 'Registry::HKEY_USERS\.DEFAULT').Count) { throw 'the logon screen profile was flagged' }
+$script:Keys = @{ 'User Shell Folders' = (New-Key '%USERPROFILE%\..\Public\Startup') }
+$r = @(Get-ExtraStartupRedirect 'Registry::HKEY_USERS\T')
+if ($r.Count -ne 1) { throw 'a path leading out of the profile was not found' }
+if ($r[0].Type -ne 'ExpandString') { throw 'the value must be written back as an expandable string' }
 'Default profile Startup folder: moved folders found and set back, normal ones left'
