@@ -2731,6 +2731,182 @@ def browser_dbs(home):
     return dbs
 
 
+def _varint(b, i):
+    """SQLite variable-length integer at b[i]: (value, next index)."""
+    v = 0
+    for k in range(8):
+        c = b[i + k]
+        v = (v << 7) | (c & 0x7f)
+        if not c & 0x80:
+            return v, i + k + 1
+    return (v << 8) | b[i + 8], i + 9
+
+
+class SqliteRO:
+    """Read-only reader of an SQLite 3 file in plain Python, for a Python built without its sqlite3 module (FreeBSD's
+    python package leaves it to py-sqlite3). Tables with a rowid only; committed pages of a -wal file are read too.
+    The file is only read, never locked or written."""
+
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            self.data = f.read()
+        d = self.data
+        if d[:16] != b"SQLite format 3\x00":
+            raise ValueError("not an SQLite 3 database")
+        ps = int.from_bytes(d[16:18], "big")
+        self.ps = 65536 if ps == 1 else ps
+        self.usable = self.ps - d[20]
+        self.enc = {2: "utf-16-le", 3: "utf-16-be"}.get(int.from_bytes(d[56:60], "big"), "utf-8")
+        self.wal = {}
+        if os.path.exists(path + "-wal"):
+            with open(path + "-wal", "rb") as f:
+                self._read_wal(f.read())
+
+    def _read_wal(self, w):
+        if len(w) < 32 or int.from_bytes(w[:4], "big") not in (0x377f0682, 0x377f0683):
+            return
+        ps, salt = int.from_bytes(w[8:12], "big"), w[16:24]
+        if ps != self.ps:
+            return
+        pend, i = {}, 32
+        while i + 24 + ps <= len(w):
+            if w[i + 8:i + 16] != salt:   # a frame left from before the last checkpoint
+                break
+            pend[int.from_bytes(w[i:i + 4], "big")] = w[i + 24:i + 24 + ps]
+            if int.from_bytes(w[i + 4:i + 8], "big"):   # a commit frame: what came before it counts
+                self.wal.update(pend)
+                pend = {}
+            i += 24 + ps
+
+    def page(self, n):
+        if n in self.wal:
+            return self.wal[n]
+        p = self.data[(n - 1) * self.ps:n * self.ps]
+        if len(p) < self.ps:
+            raise ValueError(f"page {n} is past the end of the file")
+        return p
+
+    def _payload(self, p, i, size):
+        u = self.usable
+        x = u - 35
+        if size <= x:
+            return p[i:i + size]
+        m = ((u - 12) * 32 // 255) - 23
+        k = m + (size - m) % (u - 4)
+        local = k if k <= x else m
+        out, nxt, seen = bytearray(p[i:i + local]), int.from_bytes(p[i + local:i + local + 4], "big"), set()
+        while nxt and len(out) < size and nxt not in seen:
+            seen.add(nxt)
+            o = self.page(nxt)
+            out += o[4:u]
+            nxt = int.from_bytes(o[:4], "big")
+        return bytes(out[:size])
+
+    def cells(self, root):
+        """(rowid, record bytes) of a table b-tree, in rowid order."""
+        stack, seen = [root], set()
+        while stack:
+            n = stack.pop()
+            if n in seen:
+                continue
+            seen.add(n)
+            p = self.page(n)
+            off = 100 if n == 1 else 0
+            kind, count = p[off], int.from_bytes(p[off + 3:off + 5], "big")
+            hdr = 12 if kind in (2, 5) else 8
+            ptrs = [int.from_bytes(p[off + hdr + 2 * j:off + hdr + 2 * j + 2], "big") for j in range(count)]
+            if kind == 5:
+                kids = [int.from_bytes(p[c:c + 4], "big") for c in ptrs] + [int.from_bytes(p[off + 8:off + 12], "big")]
+                stack += reversed(kids)
+            elif kind == 13:
+                for c in ptrs:
+                    size, c = _varint(p, c)
+                    rowid, c = _varint(p, c)
+                    yield rowid, self._payload(p, c, size)
+            else:
+                raise ValueError(f"page {n} is not a table page")
+
+    def record(self, b):
+        hsize, i = _varint(b, 0)
+        types = []
+        while i < hsize:
+            t, i = _varint(b, i)
+            types.append(t)
+        vals, j = [], hsize
+        for t in types:
+            if t == 0:
+                vals.append(None)
+            elif 1 <= t <= 6:
+                n = (1, 2, 3, 4, 6, 8)[t - 1]
+                vals.append(int.from_bytes(b[j:j + n], "big", signed=True)); j += n
+            elif t == 7:
+                vals.append(struct.unpack(">d", b[j:j + 8])[0]); j += 8
+            elif t in (8, 9):
+                vals.append(t - 8)
+            elif t >= 12:
+                n = (t - 12) // 2
+                v = b[j:j + n]; j += n
+                vals.append(v if t % 2 == 0 else v.decode(self.enc, "replace"))
+            else:
+                vals.append(None)
+        return vals
+
+    def tables(self):
+        """{table name: (root page, column names, index of an INTEGER PRIMARY KEY column or None)}."""
+        out = {}
+        for _, rec in self.cells(1):
+            r = self.record(rec) + [None] * 5
+            if r[0] != "table" or not isinstance(r[3], int) or not r[3] or "without rowid" in (r[4] or "").lower():
+                continue
+            cols, ipk = sql_columns(r[4] or "")
+            out[r[1]] = (r[3], cols, ipk)
+        return out
+
+    def rows(self, table):
+        """Rows of one table as dicts (column name to value), in rowid order; the key "rowid" is added."""
+        t = self.tables().get(table)
+        if not t:
+            raise KeyError(f"no table {table}")
+        root, cols, ipk = t
+        for rowid, rec in self.cells(root):
+            v = self.record(rec)
+            v += [None] * (len(cols) - len(v))   # columns added later by ALTER TABLE are not stored in older rows
+            if ipk is not None:
+                v[ipk] = rowid
+            d = dict(zip(cols, v))
+            d["rowid"] = rowid
+            yield d
+
+
+def sql_columns(sql):
+    """Column names of a CREATE TABLE statement, and the index of its INTEGER PRIMARY KEY column (None if none)."""
+    a, b = sql.find("("), sql.rfind(")")
+    body, parts, depth, cur = sql[a + 1:b], [], 0, ""
+    for ch in body:
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            parts.append(cur); cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    cols, ipk = [], None
+    for p in parts:
+        p = p.strip()
+        if not p or re.match(r"(?i)(constraint|primary|unique|check|foreign)\b", p):
+            continue
+        m = re.match(r'"((?:[^"]|"")+)"|`([^`]+)`|\[([^\]]+)\]|(\S+)', p)
+        name = next(g for g in m.groups() if g is not None).replace('""', '"')
+        if re.match(r"(?i)\s*integer\s+primary\s+key\b(?!\s+desc\b)", p[m.end():]):
+            ipk = len(cols)
+        cols.append(name)
+    return cols, ipk
+
+
+def sqlite_ro_rows(db, table):
+    """Rows (dicts) of one table, read by SqliteRO: the way in when Python has no sqlite3 module."""
+    return list(SqliteRO(db).rows(table))
+
+
 def history_urls(db):
     """URLs in one history database. Python's sqlite3 reads a copy (a running browser holds a lock, and the sqlite3
     program is often not installed); the sqlite3 program is the fallback."""
@@ -2749,7 +2925,10 @@ def history_urls(db):
             finally:
                 con.close()
     except Exception:
-        return sh(["sqlite3", db, sql], 30).splitlines()
+        try:
+            return [r["url"] for r in sqlite_ro_rows(db, "moz_places" if db.endswith("places.sqlite") else "urls") if r.get("url")]
+        except Exception:
+            return sh(["sqlite3", db, sql], 30).splitlines()
 
 
 def s_paste_site(q):
@@ -3780,7 +3959,11 @@ def history_entries(db):
             finally:
                 con.close()
     except Exception:
-        return [(u, "") for u in history_urls(db)]
+        try:
+            return [(r["url"], r.get("title") or "") for r in sqlite_ro_rows(db, "moz_places" if db.endswith("places.sqlite") else "urls")
+                    if r.get("url")]
+        except Exception:
+            return [(u, "") for u in history_urls(db)]
 
 
 def s_browser_site(q):
@@ -4527,7 +4710,7 @@ def s_search_terms(q):
     """Words typed into a search engine (the q= of a search URL in browser history) of the named user. With several,
     the last search before the visit the question describes (a page whose address or title shares its words)."""
     from urllib.parse import urlparse, parse_qs
-    import sqlite3, tempfile
+    import tempfile
     homes = named_homes(q) or home_dirs()
     visits = []
     for h in homes:
@@ -4540,11 +4723,17 @@ def s_search_terms(q):
                     for ext in ("-wal", "-shm"):
                         if os.path.exists(db + ext):
                             shutil.copy2(db + ext, c + ext)
+                    import sqlite3
                     con = sqlite3.connect(c)
                     visits += [tuple(r) for r in con.execute(sql)]
                     con.close()
             except Exception:
-                continue
+                try:
+                    ff = db.endswith("places.sqlite")
+                    visits += [(r["url"], r.get("title") or "", r.get("last_visit_date" if ff else "last_visit_time") or 0)
+                               for r in sqlite_ro_rows(db, "moz_places" if ff else "urls") if r.get("url")]
+                except Exception:
+                    continue
     visits.sort(key=lambda r: r[2] or 0)
     def terms(u):
         p = urlparse(u)
@@ -8036,9 +8225,36 @@ def ev_binary_lines(path, raw):
     return out
 
 
+def ev_sqlite_lines_ro(path, newest=5):
+    """ev_sqlite_lines by SqliteRO, for a Python without its sqlite3 module."""
+    r = SqliteRO(path)
+    t = r.tables()
+    out, empty = ["tables: " + ", ".join(sorted(t))], []
+    for tb in sorted(t)[:20]:
+        try:
+            rows = list(r.rows(tb))
+        except (ValueError, IndexError, KeyError) as e:
+            out.append(f"[{tb}] could not be read: {e}")
+            continue
+        if not rows:
+            empty.append(tb)
+            continue
+        cols = t[tb][1]
+        out.append(f"[{tb}] {len(rows)} row(s), newest first; columns: {', '.join(cols)}")
+        for d in rows[::-1][:newest]:
+            out.append("  " + " | ".join((repr(d[c])[:100] if isinstance(d[c], bytes) else str(d[c])[:100]) for c in cols))
+    if empty:
+        out.append("empty tables: " + ", ".join(empty))
+    return out
+
+
 def ev_sqlite_lines(path, newest=5):
     """Table names and the newest rows of each table, read from a temporary copy (read-only; a lock is not touched)."""
-    import sqlite3, tempfile
+    try:
+        import sqlite3
+    except ImportError:
+        return ev_sqlite_lines_ro(path, newest)
+    import tempfile
     out = []
     with tempfile.TemporaryDirectory() as t:
         c = os.path.join(t, "copy.sqlite")
@@ -8445,8 +8661,30 @@ def ev_changed_home_files(home, n=6, limit=64 * 1024):
     return [p for _, p in out[:n]]
 
 
+def ev_browser_rows_ro(db, n=30):
+    """ev_browser_rows by SqliteRO: every visit with its page (Firefox), or each page's last visit (Chromium)."""
+    r = SqliteRO(db)
+    if db.endswith("places.sqlite"):
+        pages = {d["id"]: d for d in r.rows("moz_places")}
+        try:
+            rows = [((v.get("visit_date") or 0) // 1000000, pages[v["place_id"]]["url"], pages[v["place_id"]].get("title"))
+                    for v in r.rows("moz_historyvisits") if v.get("place_id") in pages]
+        except KeyError:
+            rows = []
+        if not rows:
+            rows = [((d.get("last_visit_date") or 0) // 1000000, d["url"], d.get("title")) for d in pages.values()]
+    else:
+        rows = [((d.get("last_visit_time") or 0) // 1000000 - 11644473600, d["url"], d.get("title")) for d in r.rows("urls")]
+    rows.sort(key=lambda x: x[0] or 0, reverse=True)
+    return [f"{ev_when(x[0]) if x[0] else '-'}  {x[1]}  {x[2] or ''}" for x in rows[:n]]
+
+
 def ev_browser_rows(db, n=30):
-    import sqlite3, tempfile
+    try:
+        import sqlite3
+    except ImportError:
+        return ev_browser_rows_ro(db, n)
+    import tempfile
     if db.endswith("places.sqlite"):
         sql = ("select v.visit_date/1000000, p.url, p.title from moz_historyvisits v join moz_places p on p.id = v.place_id "
                f"order by v.visit_date desc limit {n}")
