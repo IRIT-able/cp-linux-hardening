@@ -178,19 +178,19 @@ FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separate
 MPD_FIX="yes"                    # MPD: follow_outside_symlinks/zeroconf_enabled "no", user mpd not root, read-only guests when a password is set, mpd.conf not readable by others
 MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above MPD's default 100
 MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
-TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
-TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
-TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
-TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
-DNSDIST_FIX="yes"                # dnsdist: console and web server only on this machine, no ACL for every address, no TeeAction or outside loggers, no spoofed answers
-DNSDIST_KEEP_SPOOF="no"          # "yes" when the README wants dnsdist to answer some names itself (SpoofAction)
+TINC_FIX="yes"                   # tinc: KeyExpire <= 3600, StrictSubnets no to yes when TINC_NODES all have their host file here, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
+TINC_NODES=()                    # ALL tinc node names of the README; any other host file in hosts/ is moved aside (empty: only listed)
+TACPLUS_FIX="yes"                # tac_plus: no default authentication from /etc/passwd (unless a device user has no other login), no unknown authorization program, conf 600
+TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: none is, clear-text passwords are reported)
+DNSDIST_FIX="yes"                # dnsdist: console and web server only on this machine, no ACL for every address, no TeeAction or loggers to an outside address, no answers with an outside address
+DNSDIST_KEEP_SPOOF="no"          # "yes" when the README wants dnsdist to answer some names itself (SpoofAction; 0.0.0.0, :: and 127.x always stay)
+COLLECTD_FIX="yes"               # collectd: Forward false, SecurityLevel None raised where an AuthFile is set, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
+COLLECTD_SERVERS=()              # hosts the README says collectd sends to; any other Server outside this network is turned off (empty: only reported)
+COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign); only where a Listen block has an AuthFile
 F2B_FIX="yes"                    # fail2ban: ignoreip, bantime/findtime >= 600, maxretry <= 5, no ignorecommand, destemail, dbfile on disk, sshd jail on
 F2B_IGNOREIP=()                  # the README's spared addresses, e.g. (127.0.0.1/8 ::1 10.58.0.0/24); empty: outside entries are reported, not changed
 F2B_DESTEMAIL=""                 # the README's report address; empty: an outside address is reported, not changed
 HITCH_FIX="yes"                  # hitch: TLS 1.2/1.3, no weak ciphers, prefer-server-ciphers, sni-nomatch-abort, syslog, log-level >= 1, pem files 640
-COLLECTD_FIX="yes"               # collectd: Forward false, no outside Server, SecurityLevel None raised, SocketPerms 0660, no Exec of a program from no package, AuthFile not readable by others
-COLLECTD_SERVERS=()              # hosts the README says collectd sends to; empty = only private, loopback and .lan/.local hosts
-COLLECTD_SECURITY_LEVEL=""       # the README's SecurityLevel for received readings: "Encrypt" or "Sign" (empty: Sign when an AuthFile is set)
 APCUPSD_FIX="yes"                # apcupsd: BATTERYLEVEL/MINUTES at least the values below, SCRIPTDIR /etc/apcupsd, NISIP below, apcupsd.conf not writable by others
 APCUPSD_BATTERYLEVEL="5"         # the README's "shut down at N per cent battery" (Debian's default 5)
 APCUPSD_MINUTES="3"              # the README's "shut down with N minutes left" (Debian's default 3)
@@ -254,7 +254,7 @@ BITLBEE_PROXY="no"               # "yes" when the README says the gateway must u
 PHP_HARDEN="yes"                 # php.ini: expose_php/display_errors/allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies; PHP-FPM pools: only .php, no security overrides
 PHPFPM_ALLOWED_CLIENTS=""        # PHP-FPM listen.allowed_clients from the README (the web server's address), e.g. "10.0.0.20"
 MEMCACHED_FIX="yes"              # memcached: only on 127.0.0.1, no UDP, no shutdown command
-UWSGI_FIX="yes"                  # uWSGI apps: not root, no raw TCP socket beside HTTP, no stats server, logging on, no writable pythonpath or unknown daemons
+UWSGI_FIX="yes"                  # uWSGI apps: not root, raw TCP socket (beside HTTP) and stats server only on this machine, logging on, no writable pythonpath, no backdoor programs
 SPAMASSASSIN_FIX="yes"           # SpamAssassin/spamd: score <= 6, no trusted 0/0, no user rules, no welcome lists, no unknown plugins, no --allow-tell
 SPAMD_ALLOWED_IPS=()             # the mail gateway(s) the README names; spamd then answers only 127.0.0.1 and these (e.g. (10.0.0.25))
 MEMCACHED_REMOTE="no"            # "yes" when the README says other machines use this memcached

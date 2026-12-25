@@ -159,21 +159,26 @@ else
       return 0
     }
     # auditd.conf (auditd_conf_stream in lib/common.sh) and plugins.d: an active plugin whose program is from no package
-    # gets every record (active = no). auditd reads both again on SIGHUP (its unit refuses a manual stop).
+    # gets every record (active = no). auditd reads both again on SIGHUP (its unit refuses a manual stop), but
+    # local_events only when it starts: then it gets SIGTERM and is started again.
     AC2=/etc/audit/auditd.conf; aud_plug=()
     for f in /etc/audit/plugins.d/*.conf; do
       [[ -f $f ]] || continue
       grep -Eiq '^[[:space:]]*active[[:space:]]*=[[:space:]]*yes' "$f" || continue
       p=$(awk -F= 'tolower($1) ~ /^[ \t]*path[ \t]*$/ { v = $2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f" </dev/null)
-      [[ $p == /* ]] || continue
+      [[ $p == /* ]] && ! is_protected_path "$p" && ! is_protected_path "$f" || continue
       if [[ ! -e $p ]] || ! is_pkg_file "$p"; then aud_plug+=("$f"); report "audit plugin $f hands every record to $p (from no package)"; fi
     done
     if [[ ${AUDITD_CONF_FIX,,} != no && -f $AC2 ]] && { ! cmp -s <(auditd_conf_stream "$AC2") "$AC2" || (( ${#aud_plug[@]} )); }; then
       diff <(auditd_conf_stream "$AC2") "$AC2" | grep '^>' | while IFS= read -r l; do report "auditd: $AC2: ${l#> }"; done
       auditd_conf_fix() {
-        local f; edit_file_with "$AC2" auditd_conf_stream "$AC2" || return 1
+        local f again=0; grep -Eiq '^[[:space:]]*local_events[[:space:]]*=[[:space:]]*no' "$AC2" && pgrep -x auditd >/dev/null && again=1
+        edit_file_with "$AC2" auditd_conf_stream "$AC2" || return 1
         for f in "${aud_plug[@]}"; do backup_file "$f"; sed -E -i 's/^([[:space:]]*active[[:space:]]*=[[:space:]]*)[Yy][Ee][Ss]/\1no/' "$f"; done
-        auditctl --signal reload 2>/dev/null || pkill -HUP -x auditd 2>/dev/null || true
+        if (( again )); then
+          pkill -TERM -x auditd; sleep 2; systemctl start auditd; sleep 1
+          pgrep -x auditd >/dev/null || { echo "auditd does not run again with the new settings"; return 1; }
+        else auditctl --signal reload 2>/dev/null || pkill -HUP -x auditd 2>/dev/null || true; fi
         return 0
       }
       if forensics_gate "edit auditd's settings"; then fix "auditd.conf keeps every record${aud_plug[*]:+; plugins from no package off: ${aud_plug[*]}} (reloaded)" auditd_conf_fix; fi
@@ -1168,13 +1173,17 @@ fi
 section "tinc VPN settings (TINC_FIX, TINC_NODES)"
 # tinc_harden in lib/common.sh, for each network folder in /etc/tinc. tinc@<net> (or tinc) is restarted when it ran,
 # and the files put back if it does not come back.
-tinc_restart_l() { # net
-  local u=tinc@$1; systemctl is-active --quiet "$u" 2>/dev/null || u=tinc
-  systemctl is-active --quiet "$u" 2>/dev/null || return 0
-  systemctl restart "$u" 2>/dev/null; sleep 3; systemctl is-active --quiet "$u"
+tinc_restart_l() { # unit (empty: it did not run)
+  [[ -n ${1:-} ]] || return 0
+  systemctl restart "$1" 2>/dev/null; sleep 3; systemctl is-active --quiet "$1"
 }
 if [[ -d /etc/tinc && ${TINC_FIX,,} != no ]]; then
-  for td in /etc/tinc /etc/tinc/*/; do td=${td%/}; [[ -f $td/tinc.conf ]] && tinc_harden "$td" "tinc_restart_l ${td##*/}"; done
+  for td in /etc/tinc /etc/tinc/*/; do
+    td=${td%/}; [[ -f $td/tinc.conf ]] || continue
+    # Asked before the edit: after a failed start the unit is not active, and must still be started again.
+    tu=""; for u in "tinc@${td##*/}" tinc; do systemctl is-active --quiet "$u" 2>/dev/null && { tu=$u; break; }; done
+    tinc_harden "$td" "tinc_restart_l $tu"
+  done
 fi
 
 section "hitch TLS settings (HITCH_FIX)"
@@ -1187,52 +1196,57 @@ section "fail2ban settings (F2B_FIX, F2B_IGNOREIP, F2B_DESTEMAIL)"
 [[ ${F2B_FIX,,} != no ]] && fail2ban_harden
 
 section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
-# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf.
+# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf and the folders it includes.
 [[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf
 
 section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
-# tacplus_harden in lib/common.sh: no "default authentication" (every account of this machine could log in to the
-# devices), no unknown authorization program, no user that was not set up, tac_plus.conf 600. tacacs_plus is
+# tacplus_harden in lib/common.sh: no "default authentication" for every account of this machine (unless a device user
+# has no other login), no unknown authorization program, no user but TACPLUS_USERS (empty: reported), tac_plus.conf 600. tacacs_plus is
 # restarted when it ran, and the file put back if it does not come back.
 tacplus_restart_l() {
-  local u; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && break; u=""; done
-  [[ -n $u ]] || return 0
-  systemctl restart "$u" 2>/dev/null; sleep 2; systemctl is-active --quiet "$u"
+  [[ -n $tac_unit ]] || return 0
+  systemctl restart "$tac_unit" 2>/dev/null; sleep 2; systemctl is-active --quiet "$tac_unit"
 }
+# Which unit runs is asked before the edit: after a failed start it is not active, and must still be started again.
+tac_unit=""; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && { tac_unit=$u; break; }; done
 if [[ ${TACPLUS_FIX,,} != no ]]; then
   for tc in /etc/tacacs+/tac_plus.conf /etc/tac_plus.conf; do [[ -f $tc ]] && tacplus_harden "$tc" tacplus_restart_l; done
 fi
 
 section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
-# collectd_conf_stream in lib/common.sh over collectd.conf and every collectd.conf.d drop-in: no forwarding of the
-# readings it receives, no Server outside (COLLECTD_SERVERS lists the README's), SecurityLevel None raised in a Listen
-# block, a control socket closed to others, and no Exec of a program from no package. AuthFile password files lose
-# read access for others, and the config files write access. collectd -t must accept the result; collectd is
-# restarted when it ran, and every file put back if it does not come back.
+# collectd_conf_stream in lib/common.sh over collectd.conf and every file it includes: no forwarding of the readings
+# it receives, a Server outside only as the README names it (COLLECTD_SERVERS; empty: reported), SecurityLevel None
+# raised in a Listen block with an AuthFile, a control socket closed to others, and no Exec of a program from no
+# package. AuthFile password files lose read access for others, and the config files write access. collectd -t must
+# accept the result; collectd is restarted when it ran, and every file put back if it does not come back.
 CDD=/etc/collectd
 if [[ -f $CDD/collectd.conf && ${COLLECTD_FIX,,} != no ]]; then
-  cd_files=("$CDD/collectd.conf"); for f in "$CDD"/collectd.conf.d/*.conf; do [[ -f $f ]] && cd_files+=("$f"); done
-  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
-  cd_srv="${COLLECTD_SERVERS[*]}"
+  cd_files=("$CDD/collectd.conf"); while IFS= read -r f; do [[ $f == "$CDD/collectd.conf" ]] || cd_files+=("$f"); done < <(collectd_includes "$CDD/collectd.conf")
+  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] && ! is_protected_path "$p" || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
+  cd_srv="${COLLECTD_SERVERS[*]}"; cd_left=0
   cd_stream() { collectd_conf_stream "$1" "$cd_bad" "$cd_srv" "$COLLECTD_SECURITY_LEVEL"; }
-  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -c %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk '!/^[ \t]*#/ && /^[ \t]*AuthFile[ \t]/ { v = $2; gsub(/"/, "", v); print v }' "${cd_files[@]}" </dev/null | sort -u)
-  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -c %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
-  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
+  if [[ -z $cd_srv ]]; then
+    while IFS= read -r l; do cd_left=1; report "collectd sends its readings to a server outside this network: $l - if the README does not name it, take the line out; COLLECTD_SERVERS lists the ones to keep"; done < <(collectd_outside_servers "" "${cd_files[@]}")
+  fi
+  while IFS= read -r l; do cd_left=1; report "collectd takes readings from any sender: $l - it needs an AuthFile with a user per sender before SecurityLevel${COLLECTD_SECURITY_LEVEL:+ $COLLECTD_SECURITY_LEVEL} can be set (without one collectd closes the port)"; done < <(collectd_open_listens "${cd_files[@]}")
+  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -Lc %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk "$COLLECTD_AWK"' key($0) == "authfile" { print arg($0, 2) }' "${cd_files[@]}" </dev/null | sort -u)
+  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -Lc %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
+  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then (( cd_left )) || ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
   else
     for f in "${cd_chg[@]}"; do diff <(cd_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "collectd: $f: ${l#> }"; done; done
     for p in "${cd_auth[@]}"; do report "collectd: password file $p is readable by other users"; done
     cd_fix() {
       local b f was; b=$(mktemp -d) || return 1; was=$(systemctl is-active collectd 2>/dev/null)
-      for f in "${cd_chg[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; done
-      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || return 1; chmod go-w "$f"; done
+      files_save "$b" "${cd_chg[@]}" || { rm -rf "$b"; return 1; }
+      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || { files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; return 1; }; chmod go-w "$f"; done
       for f in "${cd_auth[@]}"; do backup_file "$f"; chmod o-rwx "$f"; done
       if command -v collectd >/dev/null && ! collectd -t -C "$CDD/collectd.conf" >/dev/null 2>&1; then
-        for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
+        files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
       fi
       if [[ $was == active ]]; then
         systemctl restart collectd 2>/dev/null; sleep 3
         if ! systemctl is-active --quiet collectd; then
-          for f in "${cd_chg[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"
+          files_back "$b" "${cd_chg[@]}"; rm -rf "$b"
           systemctl restart collectd 2>/dev/null; echo "collectd did not start with the new settings - files put back"; return 1
         fi
       fi
@@ -1252,16 +1266,16 @@ if [[ -f $AC && ${APCUPSD_FIX,,} != no ]]; then
   else
     diff <(apcupsd_conf_stream "$AC") "$AC" | grep '^>' | while IFS= read -r l; do report "apcupsd: $AC: ${l#> }"; done
     ap_fix() {
-      local b was; b=$(mktemp) || return 1; cp -a "$AC" "$b"; was=$(systemctl is-active apcupsd 2>/dev/null)
-      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { rm -f "$b"; return 1; }
+      local b was; b=$(mktemp -d) || return 1; files_save "$b" "$AC" || return 1; was=$(systemctl is-active apcupsd 2>/dev/null)
+      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { files_back "$b" "$AC"; rm -rf "$b"; return 1; }
       chmod go-w "$AC"
       if [[ $was == active ]]; then
         systemctl restart apcupsd 2>/dev/null; sleep 3
         if ! systemctl is-active --quiet apcupsd; then
-          cp -a "$b" "$AC"; rm -f "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
+          files_back "$b" "$AC"; rm -rf "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
         fi
       fi
-      rm -f "$b"
+      rm -rf "$b"
     }
     if forensics_gate "edit apcupsd's settings"; then fix "apcupsd settings in $AC (restarted when it ran; put back if it does not start)" ap_fix; fi
   fi
@@ -1437,56 +1451,76 @@ fi
 # another says CUPS must not advertise printers. Option CUPS_BROWSING: "no" or "yes" from the README; "" leaves it.
 section "uWSGI settings (UWSGI_FIX)"
 # uWSGI app files in /etc/uwsgi/apps-enabled (lib/common.sh uwsgi_ini_stream): not as root, no raw-protocol TCP
-# socket beside the app's HTTP socket, no stats server, request logging on, no pythonpath in a folder anyone can write
-# to, no attach-daemon/exec/hook/cron program that no package installed. uWSGI is restarted, and the files come back
-# if it does not start. The app folders and the settings folders lose write access for group and others.
+# socket for other machines beside the app's HTTP socket, the stats server on this machine only, request logging on,
+# no pythonpath in a folder anyone can write to, and no attach-daemon/exec/hook/cron program that looks like a backdoor
+# (prog_bad_why; any other program from no package is only reported, it may be the app's own worker). uWSGI is
+# restarted when it ran, and the files come back if an app that ran does not start. The settings folders lose write
+# access for group and others; the app's own folder only for others (the app or its editors may write there by group).
 if [[ -d /etc/uwsgi/apps-enabled ]]; then
   uw_files=(); for f in /etc/uwsgi/apps-enabled/*.ini; do [[ -f $f ]] && uw_files+=("$f"); done
   uw_runas=""; id www-data >/dev/null 2>&1 && uw_runas=www-data
-  uw_bp=""; uw_bd=""
+  uw_bp=""; uw_bd=""; uw_kp=""; uw_left=0
   if (( ${#uw_files[@]} )); then
-    while read -r k v; do
-      p=${v%%[[:space:]]*}; [[ -n $p ]] || continue
-      if [[ $k =~ ^(pythonpath|python-path|pp)$ ]]; then
-        case $p in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*) uw_bd+="$p " ;;
-          *) [[ -d $p ]] && (( 8#$(stat -c %a "$p") & 8#002 )) && uw_bd+="$p " ;; esac
-        continue
-      fi
-      q=$p; [[ $q == */* ]] || q=$(command -v "$q" 2>/dev/null) || continue
-      [[ -e $q ]] && is_pkg_file "$q" && continue
-      uw_bp+="$p "; report "uWSGI starts $p ($k) - from no package"
-    done < <(awk '!/^[ \t]*[#;]/ && /=/ { k = $0; sub(/^[ \t]+/, "", k); sub(/[ \t]*=.*/, "", k); k = tolower(k); v = $0; sub(/^[^=]*=[ \t]*/, "", v)
-      if (k ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|cron2?|unique-cron|legion-cron|mule|pythonpath|python-path|pp)$/ || k ~ /^(exec|hook)-/) print k, v }' "${uw_files[@]}" /dev/null </dev/null)
+    while read -r p; do
+      case $p in /tmp|/tmp/*|/var/tmp|/var/tmp/*|/dev/shm|/dev/shm/*) uw_bd+="$p " ;;
+        *) [[ -d $p ]] && (( 8#$(stat -c %a "$p") & 8#002 )) && uw_bd+="$p " ;; esac
+    done < <(awk "$UWSGI_AWK"' kv($0) && K ~ /^(pythonpath|python-path|pp)$/ { print V }' "${uw_files[@]}" </dev/null)
+    while IFS=$'\t' read -r p v; do
+      q=$p; [[ $q == */* ]] || q=$(command -v "$q" 2>/dev/null) || q=$p
+      is_protected_path "$v" && continue
+      uw_own=1; [[ -e $q ]] && is_pkg_file "$q" && uw_own=0
+      why=$(prog_bad_why "$q" "$v")
+      if [[ -n $why ]]; then uw_bp+="$v"$'\n'; report "uWSGI starts $q: $why"
+      elif (( uw_own )); then report "uWSGI starts $q, from no package - read it; it stays (it may be the app's own)"; fi
+    done < <(uwsgi_programs "${uw_files[@]}")
+    # A web server here may reach the raw socket by this machine's own address: that port must keep listening there.
+    while IFS=$'\t' read -r f p; do
+      grep -RhosE "[][A-Za-z0-9_.:-]*:$p([^0-9]|\$)" /etc/nginx /etc/apache2 /etc/lighttpd /etc/haproxy /etc/caddy 2>/dev/null | grep -qvE '^(127\.|localhost:|\[::1\])' && uw_kp+="$p "
+    done < <(uwsgi_raw_ports "${uw_files[@]}")
   fi
-  uw_chg=(); for f in "${uw_files[@]}"; do diff -q <(uwsgi_ini_stream "$f" "$uw_runas" "$uw_bp" "$uw_bd") "$f" >/dev/null || uw_chg+=("$f"); done
+  uw_stream() { uwsgi_ini_stream "$1" "$uw_runas" "$uw_bp" "$uw_bd" "$uw_kp"; }
+  uw_chg=(); for f in "${uw_files[@]}"; do cmp -s <(uw_stream "$f") "$f" || uw_chg+=("$f"); done
   for f in "${uw_files[@]}"; do
-    awk '!/^[ \t]*[#;]/ && /^[ \t]*(socket|uwsgi-socket)[ \t]*=.*:[0-9]+[ \t]*$/ {found=1} /^[ \t]*(http-socket|https-socket|http|https)[ \t]*=/ {serve=1} END {exit !(found && !serve)}' "$f" &&
-      report "$f: uWSGI's raw protocol on a TCP port is the only socket - bind it to 127.0.0.1 or a unix socket by hand"
+    while IFS=$'\t' read -r _ p; do uw_left=1
+      report "$f: other machines can reach uWSGI's raw protocol on TCP port $p, and it may be how a web server reaches the app - bind it to 127.0.0.1 or a unix socket by hand if no other machine needs it"
+    done < <(uwsgi_raw_ports <(uw_stream "$f"))
   done
+  uw_alive() { local p; p=$(cat "/run/uwsgi/app/$1/pid" 2>/dev/null) && [[ -n $p ]] && kill -0 "$p" 2>/dev/null; }
   uw_fix() {
-    local bak f was=0; bak=$(mktemp -d) || return 1
+    local bak f n was=0 bad="" ran=(); bak=$(mktemp -d) || return 1
     systemctl is-active --quiet uwsgi 2>/dev/null && was=1
-    for f in "${uw_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${uw_chg[@]}"; do edit_file_with "$f" uwsgi_ini_stream "$f" "$uw_runas" "$uw_bp" "$uw_bd" || return 1; done
-    systemctl restart uwsgi 2>/dev/null; sleep 2
-    if (( was )) && ! systemctl is-active --quiet uwsgi; then
-      for f in "${uw_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
-      systemctl restart uwsgi 2>/dev/null; rm -rf "$bak"; echo "uWSGI did not start with the new settings - files restored"; return 1
+    for f in "${uw_files[@]}"; do n=$(basename "$f" .ini); uw_alive "$n" && ran+=("$n"); done
+    files_save "$bak" "${uw_chg[@]}" || { rm -rf "$bak"; return 1; }
+    for f in "${uw_chg[@]}"; do edit_file_with "$f" uw_stream "$f" || { files_back "$bak" "${uw_chg[@]}"; rm -rf "$bak"; return 1; }; done
+    if (( was )); then
+      systemctl restart uwsgi 2>/dev/null; sleep 3
+      systemctl is-active --quiet uwsgi || bad=uwsgi
+      for n in "${ran[@]}"; do uw_alive "$n" || bad+=" $n"; done
+      if [[ -n $bad ]]; then
+        files_back "$bak" "${uw_chg[@]}"; rm -rf "$bak"
+        systemctl restart uwsgi 2>/dev/null; echo "uWSGI did not start with the new settings ($bad) - files restored"; return 1
+      fi
     fi
     rm -rf "$bak"
   }
   if (( ${#uw_chg[@]} )); then
     if [[ ${UWSGI_FIX:-yes} == [Nn][Oo] ]]; then report "uWSGI settings left (UWSGI_FIX=no): ${uw_chg[*]}"
-    else fix "uWSGI: root account, raw TCP socket, stats server, logging, writable pythonpath, unknown daemons in ${uw_chg[*]} (restarted)" uw_fix; fi
-  elif (( ${#uw_files[@]} )); then ok "uWSGI: not root, no raw TCP socket beside HTTP, no stats server, logging on"; fi
+    else fix "uWSGI: root account, raw TCP socket, stats server, logging, writable pythonpath, backdoor programs in ${uw_chg[*]} (restarted when it ran)" uw_fix; fi
+  elif (( ${#uw_files[@]} && ! uw_left )); then ok "uWSGI: not root, no raw TCP socket for other machines, no open stats server, logging on"; fi
   if [[ ${UWSGI_FIX:-yes} != [Nn][Oo] ]]; then
-    uw_perm=(/etc/uwsgi /etc/uwsgi/apps-enabled /etc/uwsgi/apps-available "${uw_files[@]}")
-    while read -r v; do [[ -n $v ]] || continue; uw_perm+=("$v"); [[ -f $v ]] && uw_perm+=("$(dirname "$v")"); done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(wsgi-file|module-file|wsgi)[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${uw_files[@]}" /dev/null 2>/dev/null </dev/null)
-    for p in "${uw_perm[@]}"; do
-      [[ -e $p && ! -L $p ]] || continue
-      case $p in /|/usr|/usr/*|/bin|/sbin|/lib*|/srv|/opt|/var|/home|/tmp|/var/tmp) continue ;; esac
-      m=$(stat -c %a "$p"); (( 8#$m & 8#022 )) && fix "chmod go-w $p (uWSGI settings or app code, was $m)" chmod go-w "$p"
-    done
+    uw_perm() { # mask path...
+      local k=$1 p m; shift
+      for p in "$@"; do
+        p=$(readlink -f "$p") && [[ -e $p ]] || continue
+        case $p in /|/usr|/usr/*|/bin|/sbin|/lib*|/srv|/opt|/var|/home|/tmp|/var/tmp) continue ;; esac
+        m=$(stat -c %a "$p"); if (( 8#$m & 8#$k )); then
+          if [[ $k == 022 ]]; then fix "chmod go-w $p (uWSGI settings, was $m)" chmod go-w "$p"; else fix "chmod o-w $p (uWSGI app code, was $m)" chmod o-w "$p"; fi
+        fi
+      done
+    }
+    uw_perm 022 /etc/uwsgi /etc/uwsgi/apps-enabled /etc/uwsgi/apps-available "${uw_files[@]}"
+    uw_app=(); while read -r v; do [[ -n $v ]] || continue; uw_app+=("$v"); [[ -f $v ]] && uw_app+=("$(dirname "$v")"); done < <(awk "$UWSGI_AWK"' kv($0) && K ~ /^(wsgi-file|module-file|wsgi)$/ { print V }' "${uw_files[@]}" /dev/null 2>/dev/null </dev/null)
+    uw_perm 002 "${uw_app[@]}"
   fi
 fi
 
@@ -1500,38 +1534,60 @@ section "SpamAssassin and spamd settings (SPAMASSASSIN_FIX, SPAMD_ALLOWED_IPS)"
 if [[ -d /etc/spamassassin ]]; then
   sa_files=(); for f in /etc/spamassassin/*.cf /etc/spamassassin/*.pre; do [[ -f $f ]] && sa_files+=("$f"); done
   sa_bp=""
-  while read -r pm; do [[ -n $pm ]] || continue; [[ -e $pm ]] && is_pkg_file "$pm" && continue; sa_bp+="$pm "
+  while read -r pm; do [[ -n $pm ]] || continue; [[ -e $pm ]] && is_pkg_file "$pm" && continue; is_protected_path "$pm" && continue; sa_bp+="$pm "
     report "SpamAssassin loads the plugin $pm - from no package"; done < <(awk '!/^[ \t]*#/ && tolower($1) == "loadplugin" && NF >= 3 { print $3 }' "${sa_files[@]}" /dev/null 2>/dev/null </dev/null)
   sa_def=""; for f in /etc/default/spamd /etc/default/spamassassin; do [[ -f $f ]] && grep -q '^[[:space:]]*OPTIONS' "$f" && { sa_def=$f; break; }; done
   sa_svc=spamd; systemctl cat spamd >/dev/null 2>&1 || sa_svc=spamassassin
   sa_al=""; if (( ${#SPAMD_ALLOWED_IPS[@]} )); then sa_al=127.0.0.1; for a in "${SPAMD_ALLOWED_IPS[@]}"; do [[ $a == 127.0.0.1 ]] || sa_al+=",$a"; done; fi
-  sa_chg=(); for f in "${sa_files[@]}"; do diff -q <(sa_cf_stream "$f" "$sa_bp") "$f" >/dev/null || sa_chg+=("$f"); done
+  sa_br=$(sa_plugin_rules "$sa_bp" "${sa_files[@]}")
+  sa_chg=(); for f in "${sa_files[@]}"; do diff -q <(sa_cf_stream "$f" "$sa_bp" "$sa_br") "$f" >/dev/null || sa_chg+=("$f"); done
   [[ -n $sa_def ]] && ! diff -q <(spamd_default_stream "$sa_def" "$sa_al") "$sa_def" >/dev/null && sa_chg+=("$sa_def")
   if [[ -n $sa_def ]] && grep -Eq '^[[:space:]]*OPTIONS.*(--allowed-ips|-A)[= ]*([^ "]*,)?0(\.0\.0\.0)?/0' "$sa_def" && [[ -z $sa_al ]]; then
     report "$sa_def: spamd answers every address (--allowed-ips 0.0.0.0/0) - set SPAMD_ALLOWED_IPS to the mail gateway(s) from the README"
   fi
-  sa_fix() {
-    local bak f was=0; bak=$(mktemp -d) || return 1
-    systemctl is-active --quiet "$sa_svc" 2>/dev/null && was=1
-    for f in "${sa_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${sa_chg[@]}"; do
+  sa_write() { # plugins rules
+    local f; for f in "${sa_chg[@]}"; do
       if [[ $f == "$sa_def" ]]; then edit_file_with "$f" spamd_default_stream "$f" "$sa_al" || return 1
-      else edit_file_with "$f" sa_cf_stream "$f" "$sa_bp" || return 1; fi
+      else edit_file_with "$f" sa_cf_stream "$f" "$1" "$2" || return 1; fi
     done
-    if command -v spamassassin >/dev/null && ! spamassassin --lint >/dev/null 2>&1; then
-      for f in "${sa_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"; echo "spamassassin --lint rejects the edited settings - files restored"; return 1
+  }
+  sa_lint() { ! command -v spamassassin >/dev/null || spamassassin --lint >/dev/null 2>&1; }
+  sa_fix() {
+    local bak was=0 lint=1; bak=$(mktemp -d) || return 1
+    systemctl is-active --quiet "$sa_svc" 2>/dev/null && was=1
+    sa_lint || lint=0   # already rejected before the edit: then lint says nothing about the edit
+    files_save "$bak" "${sa_chg[@]}" || { rm -rf "$bak"; return 1; }
+    sa_write "$sa_bp" "$sa_br" || { files_back "$bak" "${sa_chg[@]}"; rm -rf "$bak"; return 1; }
+    if (( lint )) && ! sa_lint && [[ -n $sa_bp ]]; then
+      # Other rules still need the plugin: everything else is fixed, and the plugin stays for a person to take out.
+      files_back "$bak" "${sa_chg[@]}"; sa_write "" "" || { files_back "$bak" "${sa_chg[@]}"; rm -rf "$bak"; return 1; }; sa_left=1
     fi
-    systemctl restart "$sa_svc" 2>/dev/null; sleep 2
-    if (( was )) && ! systemctl is-active --quiet "$sa_svc"; then
-      for f in "${sa_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
-      systemctl restart "$sa_svc" 2>/dev/null; rm -rf "$bak"; echo "spamd did not start with the new settings - files restored"; return 1
+    if (( lint )) && ! sa_lint; then
+      files_back "$bak" "${sa_chg[@]}"; rm -rf "$bak"; echo "spamassassin --lint rejects the edited settings - files restored"; return 1
+    fi
+    if (( was )); then
+      systemctl restart "$sa_svc" 2>/dev/null; sleep 2
+      if ! systemctl is-active --quiet "$sa_svc"; then
+        files_back "$bak" "${sa_chg[@]}"; rm -rf "$bak"
+        systemctl restart "$sa_svc" 2>/dev/null; echo "spamd did not start with the new settings - files restored"; return 1
+      fi
     fi
     rm -rf "$bak"
   }
+  # What SpamAssassin itself reads from all its files (only asked when no unknown plugin would be loaded for it).
+  sa_effective() { timeout 60 perl -MMail::SpamAssassin -e 'my $s = Mail::SpamAssassin->new({local_tests_only => 1, dont_copy_prefs => 1, userprefs_filename => "/dev/null"}); $s->init(1); print $s->{conf}{required_score}, " ", ($s->{conf}{allow_user_rules} ? 1 : 0), "\n"' 2>/dev/null; }
   if (( ${#sa_chg[@]} )); then
     if [[ ${SPAMASSASSIN_FIX:-yes} == [Nn][Oo] ]]; then report "SpamAssassin settings left (SPAMASSASSIN_FIX=no): ${sa_chg[*]}"
-    else fix "SpamAssassin/spamd: spam score, trusted networks, user rules, welcome lists, unknown plugins, --allow-tell, open --allowed-ips in ${sa_chg[*]} ($sa_svc restarted)" sa_fix; fi
-  else ok "SpamAssassin/spamd: score, trusted networks, user rules, welcome lists, plugins and spamd options are safe"; fi
+    else
+      sa_left=0; fix "SpamAssassin/spamd: spam score, trusted networks, user rules, welcome lists, unknown plugins, --allow-tell, open --allowed-ips in ${sa_chg[*]} ($sa_svc restarted when it ran)" sa_fix
+      (( sa_left )) && end_warn "SpamAssassin STILL loads ${sa_bp% }: other rules need it, and --lint fails without it - take the loadplugin line and those rules out by hand"
+    fi
+  else
+    read -r sa_score sa_ur < <(sa_effective); sa_score=${sa_score:-0}
+    if awk -v s="$sa_score" 'BEGIN { exit !(s + 0 > 6) }'; then report "SpamAssassin: the score in effect is $sa_score, from a file outside /etc/spamassassin/*.cf - put required_score 5.0 in local.cf"
+    elif [[ ${sa_ur:-0} == 1 ]]; then report "SpamAssassin: user rules are in effect, from a file outside /etc/spamassassin/*.cf"
+    else ok "SpamAssassin/spamd: score, trusted networks, user rules, welcome lists, plugins and spamd options are safe"; fi
+  fi
   if [[ ${SPAMASSASSIN_FIX:-yes} != [Nn][Oo] ]]; then
     for p in /etc/spamassassin "${sa_files[@]}"; do [[ -e $p && ! -L $p ]] || continue
       m=$(stat -c %a "$p"); (( 8#$m & 8#022 )) && fix "chmod go-w $p (SpamAssassin settings, was $m)" chmod go-w "$p"; done
