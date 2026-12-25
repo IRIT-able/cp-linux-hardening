@@ -555,30 +555,56 @@ for f in /etc/security/pam_env.conf /etc/environment /home/*/.pam_environment /r
   [[ ${HOOK_FIX,,} == no ]] && continue
   forensics_gate "edit $f" && fix "$f: loader variable commented out" ldenv_comment "$f" && HOOKS_CHANGED=1
 done
-# A unit or drop-in under /etc/systemd/system that no package installed and that sets LD_PRELOAD, LD_LIBRARY_PATH or
-# LD_AUDIT in Environment= makes the service load that library first, every time it starts (a stock system sets
-# none): the line is commented out (HOOK_FIX), systemd reloaded, and the service restarted when it ran; the file is
-# put back if the service does not come back.
-UNIT_LD_RE='^[[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)='
+# A unit or drop-in under /etc/systemd/system that no package installed and that sets LD_PRELOAD or LD_AUDIT in
+# Environment= makes the service load that library first, every time it starts: that one assignment is taken out
+# (HOOK_FIX), the line's others stay; systemd is reloaded, the service restarted when it ran, and the file put back if
+# it does not come back. Only reported: LD_LIBRARY_PATH (business software often keeps its libraries in its own
+# folder), a library from a package, a required service, and a line that goes on in the next one. The scoring engine's
+# units are never touched.
+# unit_ld_stream FILE [list]: FILE without those assignments; with "list" the assignments themselves, one per line.
+unit_ld_stream() {
+  awk -v list="${2:-}" '
+    cont || !/^[ \t]*Environment[ \t]*=/ || /\\$/ { cont = ($0 ~ /\\$/); if (list == "") print; next }
+    { s = $0; sub(/^[^=]*=/, "", s); keep = drop = t = q = ""; n = length(s)
+      for (i = 1; i <= n + 1; i++) { c = substr(s, i, 1)
+        if (i > n || (q == "" && c ~ /[ \t]/)) {
+          if (t != "") { u = t; gsub(/["\047]/, "", u); if (u ~ /^LD_(PRELOAD|AUDIT)=/) { drop = drop " " t; if (list != "") print u } else keep = keep (keep == "" ? "" : " ") t }
+          t = ""; continue }
+        if (c == "\\") { t = t c substr(s, ++i, 1); continue }
+        if (q == "" && (c == "\"" || c == "\047")) q = c; else if (c == q) q = ""
+        t = t c }
+      if (list != "") next
+      if (drop == "") { print; next }
+      print "# disabled by cp scripts (loads a library into the service): " $0
+      if (keep != "") print "Environment=" keep }' "$1"
+}
 unit_ld_fix() { # file unit
-  local f=$1 u=$2 b; b=$(mktemp) || return 1; cp -p "$f" "$b"
-  backup_file "$f"
-  safe_sed "$f" true "s/^([[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]\"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=.*)$/# disabled by cp scripts (loads a library into the service): \1/" || { rm -f "$b"; return 1; }
+  local f=$1 u=$2 b; b=$(mktemp -d) || return 1; files_save "$b" "$f" || { rm -rf "$b"; return 1; }
+  edit_file_with "$f" unit_ld_stream "$f" || { files_back "$b" "$f"; rm -rf "$b"; return 1; }
   systemctl daemon-reload 2>/dev/null
   if systemctl is-active --quiet "$u" 2>/dev/null; then
     systemctl restart "$u" 2>/dev/null; sleep 2
-    if ! systemctl is-active --quiet "$u"; then cp -p "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -f "$b"; echo "$u did not come back - $f put back"; return 1; fi
+    if ! systemctl is-active --quiet "$u"; then files_back "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -rf "$b"; echo "$u did not come back - $f put back"; return 1; fi
   fi
-  rm -f "$b"
+  rm -rf "$b"
 }
 for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf; do
   [[ -f $f ]] || continue; is_pkg_file "$f" && continue
-  grep -Eq "$UNIT_LD_RE" "$f" || continue
+  l=$(sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' "$f" | grep -E '^[[:space:]]*Environment[[:space:]]*=' | grep -oE "(^|[[:space:]\"'=])LD_(PRELOAD|LIBRARY_PATH|AUDIT)=[^\"']*" | sed -E "s/^[[:space:]\"'=]//" | tr '\n' ' ')
+  [[ -n $l ]] || continue
   if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; else u=${f##*/}; fi
-  report "$f makes $u load a library first: $(grep -Em1 "$UNIT_LD_RE" "$f")"
+  # the scoring engine: its unit, or a unit that runs or names one of its files
+  is_protected_path "$f" && continue
+  grep -hE '^[[:space:]]*(Exec|Environment|WorkingDirectory)' "$f" "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u" "/lib/systemd/system/$u" 2>/dev/null | grep -qiE '/(cyberpatriot|ccs)|ccsclient|scoring.*report|uniqueid|bluefire' && continue
+  report "$f makes $u load libraries from a place of its own: $l"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "$f: comment out the loader variable"
-  elif forensics_gate "edit $f"; then fix "$f: loader variable commented out ($u restarted when it ran)" unit_ld_fix "$f" "$u"; fi
+  n=${u%.service}
+  if is_protected_service "${n%%@*}"; then info "$u is a required service - its unit stays; take the line out by hand if the README does not explain it"; continue; fi
+  [[ -n $(unit_ld_stream "$f" list) ]] || continue
+  bad=0; while IFS= read -r p; do is_pkg_file "$p" || bad=1; done < <(unit_ld_stream "$f" list | sed 's/^[^=]*=//' | tr ' :' '\n\n' | sed '/^$/d')
+  (( bad )) || { info "$u: that library is from a package - left"; continue; }
+  if ! is_apply; then would "$f: take LD_PRELOAD/LD_AUDIT out of its Environment= line"
+  elif forensics_gate "edit $f"; then fix "$f: LD_PRELOAD/LD_AUDIT taken out of its Environment= line ($u restarted when it ran)" unit_ld_fix "$f" "$u"; fi
 done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
