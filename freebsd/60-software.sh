@@ -18,7 +18,7 @@ HACKING=(hydra 'hydra-*' xhydra john 'john-*' nmap zenmap wireshark 'wireshark-*
          patator ffuf feroxbuster dirsearch 'py3*-recon-ng' theharvester enum4linux smbmap wpscan onesixtyone dnsenum dnsmap
          dnsrecon fierce ike-scan sipvicious sslsplit whatweb wapiti skipfish iodine ptunnel dns2tcp udptunnel httptunnel
          slowhttptest siege t50 zmap unicornscan pnscan knocker macchanger 'py3*-mitmproxy' mitmproxy hcxtools hcxdumptool
-         crack samdump2 crackmapexec 'xmrig*' cpuminer)
+         crack samdump2 crackmapexec netsed sendip nemesis packit 'xmrig*' cpuminer)
 GAMES=(xmahjongg gnome-games aisleriot xboard gnuchess 'freeciv*' wesnoth 'nethack*' angband 'supertux*' openarena
        0ad xonotic teeworlds frozen-bubble neverball hedgewars 'minetest*' 'luanti*' freebsd-games bsdgames nsnake
        ninvaders moon-buggy greed xpat2 kpat kmines gnome-mines gnome-sudoku gnome-chess quadrapassel iagno

@@ -31,7 +31,7 @@ HACKING+=(ncrack patator ffuf dirsearch feroxbuster recon-ng theharvester exploi
           iodine ptunnel ptunnel-ng dns2tcp udptunnel httptunnel slowhttptest siege t50 zmap unicornscan pnscan knocker nmapsi4
           macchanger mitmproxy cowpatty bully mfoc hcxtools hcxdumptool weplab airgeddon fern-wifi-cracker wifiphisher changeme
           crack crack-common samdump2 stegcracker routersploit crackmapexec netexec evil-winrm etherape ngrep darkstat tcpflow
-          tcpreplay 'xmrig*')
+          tcpreplay netsed sendip nemesis packit 'xmrig*')
 GAMES+=(dosbox mame retroarch)
 SHARING+=(azureus 'eiskaltdcpp-*' mldonkey-server gnunet nicotine-plus tixati)
 REMOTE+=(teamviewer anydesk rustdesk)

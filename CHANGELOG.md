@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Software (Linux and FreeBSD): the packet forging and rewriting tools netsed, sendip, nemesis and packit are in the hacking-tool list.
 - Evidence view: a damaged compressed file (bad gzip, bzip2 or xz data, with or without the extension) shows its raw bytes instead of stopping the run with an error (zlib.error was not caught).
 - sudo (Linux and FreeBSD): an unknown mailerpath= is taken out of its Defaults line alone; the line's other options (logfile=, mail_badpass) stay. SETENV: right after the runas list ("(ALL)SETENV:ALL") is taken out too.
 - Forensics solvers: the type 7, tac_plus, .forward and Graphviz solvers answer only when the question asks for exactly what they find, and only with one distinct value (no catch-all program answer for any tac_plus question, the named user's accounting rows only, the user rather than the password when the question asks which user, a graph answer only when one end of the marked link is not an inside name). An EXAMPLE with digits and spaces ("20 kg") matches any number of digits, and a tie between lines or two values in one line is left blank.
