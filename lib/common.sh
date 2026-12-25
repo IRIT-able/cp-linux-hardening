@@ -686,50 +686,118 @@ memcached_args_fix() {
   [[ -z $seen_l && $remote != yes ]] && out=("-l" "127.0.0.1" "${out[@]}")
   echo "${out[*]}"
 }
-# uwsgi_ini_stream FILE RUNAS BADPROGS BADPATHS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened, uWSGI's
-# own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
-# otherwise); "socket" on a TCP port (uWSGI's raw protocol, which runs any app or file it is handed) is commented out
-# when an http-socket, http or a unix socket still serves the app, else only reported; a stats server is commented
-# out; disable-logging true goes back to false; a pythonpath in BADPATHS (a folder anyone can write to) and an
-# attach-daemon / exec-* / hook-* / cron line whose program is in BADPROGS (no package installed it) are commented out.
+# files_save DIR FILE...: a copy of each file's content for files_back, read through a symlink (sites and apps are
+# often linked in from an "available" folder; cp -a would save only the link, cp -p follows it). The real file goes to the backup folder.
+files_save() {
+  local b=$1 f; shift
+  for f in "$@"; do [[ -f $f ]] || continue; backup_file "$(readlink -f "$f")"; cp -p "$f" "$b/$(tr / _ <<<"$f")" || return 1; done
+}
+# files_back DIR FILE...: the saved content written back through the link; a file that is gone comes back as it was.
+files_back() {
+  local b=$1 f s; shift
+  for f in "$@"; do s=$b/$(tr / _ <<<"$f"); [[ -f $s ]] || continue; if [[ -e $f ]]; then cat "$s" >"$f"; else cp -p "$s" "$f"; fi; done
+}
+# prog_bad_why PROGRAM [COMMAND]: why a program from no package looks like a backdoor; nothing when it may be the
+# business's own (then it is only reported).
+prog_bad_why() {
+  local p=$1 l=${2:-} m
+  # the shell after the pipe must end there (a blank, a sign such as ; or >, the quote of sh -c "..."): "| sha256sum" or
+  # "| sh-report" is no shell
+  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([][:space:];|&()<>"`}'"'"']|$)'
+  is_protected_path "$p" && return 0
+  if grep -Eq "$LISTEN_RE|$dl" <<<"$l"; then echo "it opens a listener or a shell, or downloads and runs something"; return 0; fi
+  [[ -e $p ]] || return 0
+  case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return 0 ;; esac
+  # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
+  [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return 0; }
+  m=$(stat -Lc %a "$p" 2>/dev/null || stat -Lf %Lp "$p"); (( 8#$m & 8#002 )) && { echo "others can write to it"; return 0; }
+  if [[ -f $p ]] && (( $(wc -c <"$p") < 1048576 )) && LC_ALL=C grep -Iq . "$p" && grep -Eq "$LISTEN_RE|$dl" "$p"; then
+    echo "it opens a listener or a shell, or downloads and runs something"
+  fi
+  return 0
+}
+# uwsgi_ini_stream FILE RUNAS BADCMDS BADPATHS KEEPPORTS: a uWSGI ini app file (/etc/uwsgi/apps-*/NAME.ini) hardened,
+# uWSGI's own option names (uwsgi-docs "Configuration options"): uid/gid root or 0 become RUNAS (the app runs as root
+# otherwise); "socket" on a TCP port other machines can reach (uWSGI's raw protocol, which runs any app or file it is
+# handed) moves to 127.0.0.1 when an http socket still serves other machines, unless its port is in KEEPPORTS (a web
+# server's settings name it on this machine's own address); a stats server moves to 127.0.0.1; disable-logging goes
+# back to false; a pythonpath in BADPATHS (a folder anyone can write to) and an attach-daemon / exec-* / hook-* / cron
+# / mule line whose value is in BADCMDS (one per line) are commented out. Sockets on the machine itself, unix sockets
+# and shared-socket (http = =0 needs it) stay.
+UWSGI_AWK='
+    function kv(l,  t) { t = l; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t); if (t == "" || t ~ /^[#;\[]/) return 0
+      if (t !~ /=/) { K = tolower(t); V = "true"; return K ~ /^[a-z0-9-]+$/ }
+      K = t; sub(/[ \t]*=.*/, "", K); K = tolower(K); V = t; sub(/^[^=]*=[ \t]*/, "", V); return 1 }
+    function here(v) { return v !~ /:[0-9]+$/ || v ~ /^(127\.[0-9.]+|localhost|\[::1\]):[0-9]+$/ }
+    function raw() { return K ~ /^(socket|uwsgi-socket)$/ && !here(V) }
+    function port(v) { sub(/^.*:/, "", v); return v }
+    function isprog() { return K ~ /attach.*daemon2?$|cron2?$|^mule$|^(exec|hook)-/ }'
 uwsgi_ini_stream() {
-  awk -v runas="$2" -v badp=" $3 " -v badd=" $4 " '
-    function kv(l,  t) { t = l; sub(/^[ \t]+/, "", t); if (t ~ /^[#;]/ || t !~ /=/) return 0
-      K = t; sub(/[ \t]*=.*/, "", K); K = tolower(K); V = t; sub(/^[^=]*=[ \t]*/, "", V); sub(/[ \t]+$/, "", V); return 1 }
-    function prog(v,  p) { p = v; sub(/^[ \t]+/, "", p); sub(/[ \t].*/, "", p); return p }
+  UW_BAD="$3" awk -v runas="$2" -v badd=" $4 " -v keepp=" ${5:-} " "$UWSGI_AWK"'
     { L[NR] = $0 }
     END {
-      serve = 0
-      for (i = 1; i <= NR; i++) if (kv(L[i])) {
-        if (K ~ /^(http-socket|https-socket|http|https|http11-socket|fastcgi-socket)$/) serve = 1
-        if (K ~ /^(socket|uwsgi-socket)$/ && V !~ /:[0-9]+$/) serve = 1 }
+      for (i = 1; i <= NR; i++) if (kv(L[i]) && K ~ /^(http|https|http11)(-socket)?$/ && (V !~ /^(127\.|localhost:|\[::1\]:)/)) serve = 1
+      bad = "\n" ENVIRON["UW_BAD"] "\n"
       for (i = 1; i <= NR; i++) {
         l = L[i]
         if (!kv(l)) { print l; continue }
         if (K ~ /^(uid|gid)$/ && V ~ /^(root|0)$/ && runas != "") { print "# cp scripts: was " l; print K " = " runas; continue }
-        if (K ~ /^(socket|uwsgi-socket|shared-socket)$/ && V ~ /:[0-9]+$/ && serve) { print "# disabled by cp scripts: " l; continue }
-        if (K ~ /^(stats|stats-server|stats-http)$/) { print "# disabled by cp scripts: " l; continue }
+        if ((raw() && serve && !index(keepp, " " port(V) " ")) || (K ~ /^stats(-server)?$/ && !here(V))) { print "# cp scripts: was " l; print K " = 127.0.0.1:" port(V); continue }
         if (K == "disable-logging" && tolower(V) ~ /^(true|1|yes|on)$/) { print "# cp scripts: was " l; print "disable-logging = false"; continue }
         if (K ~ /^(pythonpath|python-path|pp)$/ && index(badd, " " V " ")) { print "# disabled by cp scripts: " l; continue }
-        if (K ~ /^(attach-daemon2?|smart-attach-daemon2?|attach-control-daemon|attach-legion-daemon|exec-|hook-|cron2?$|unique-cron|legion-cron|mule$)/ || K ~ /^(exec|hook)-/) {
-          p = prog(V); if (p != "" && index(badp, " " p " ")) { print "# disabled by cp scripts: " l; continue } }
-        print l } }' "$1"
+        if (isprog() && V != "" && index(bad, "\n" V "\n")) { print "# disabled by cp scripts: " l; continue }
+        print l } }' "$1" </dev/null
 }
-# SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS: required_score above 6 goes back to the
-# default 5.0; trusted_networks or internal_networks of every address (0/0) is commented out (then every relay is
-# trusted and forged Received lines pass); allow_user_rules 1 goes back to 0; whitelist_from / welcomelist_from
-# (no check that the sender is real: anyone can forge the From) are commented out; a loadplugin that names a .pm
-# file in BADPLUGINS (no package installed it) is commented out.
+# uwsgi_raw_ports FILE...: "FILE<tab>PORT" for each active raw-protocol socket other machines can reach.
+uwsgi_raw_ports() { awk "$UWSGI_AWK"' kv($0) && raw() { print FILENAME "\t" port(V) }' "$@" /dev/null </dev/null; }
+# uwsgi_programs FILE...: "PROGRAM<tab>VALUE" for each line that starts a program, by each option's own syntax: a
+# pidfile, a legion name or cron's times come before the command, attach-daemon2 has cmd=..., a hook only runs "exec:".
+# The program after an interpreter or wrapper (sh, python3, env ...) is the one that counts.
+uwsgi_programs() {
+  awk "$UWSGI_AWK"'
+    function drop(v, n) { while (n-- > 0) sub(/^[^ \t]+[ \t]*/, "", v); return v }
+    function cmd(  c, n) {
+      c = V
+      if (K == "mule") return (c ~ /^\//) ? c : ""
+      if (K ~ /^hook-/) { if (c !~ /^exec:/) return ""; return substr(c, 6) }
+      if (K == "attach-daemon2") { if (!match(c, /(^|,)(cmd|command|exec)=/)) return ""; c = substr(c, RSTART + RLENGTH); sub(/,[a-z]+=.*/, "", c); return c }
+      n = 0; if (K ~ /legion/) n++; if (K ~ /smart/) n++
+      c = drop(c, n)
+      if (K ~ /cron2$/ && c ~ /^[^ \t]*=/) c = drop(c, 1)
+      if (K ~ /cron2?$/) c = drop(c, 5)
+      return c }
+    kv($0) && isprog() {
+      n = split(cmd(), w, /[ \t]+/); p = ""
+      for (i = 1; i <= n; i++) { x = w[i]; gsub(/["\047]/, "", x)
+        if (x == "" || x ~ /^-/ || x ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+        p = x; b = x; sub(/^.*\//, "", b); if (b !~ /^(sh|bash|dash|ksh|zsh|env|exec|nohup|setsid|nice|sudo|perl|ruby|python[0-9.]*|php[0-9.]*)$/) break }
+      if (p != "") print p "\t" V }' "$@" /dev/null </dev/null
+}
+# SpamAssassin (Mail::SpamAssassin::Conf). sa_cf_stream FILE BADPLUGINS BADRULES: required_score above 6 goes back to
+# the default 5.0; every address (0/0) leaves trusted_networks or internal_networks, the other networks of the line
+# stay (with 0/0 every relay is trusted and forged Received lines pass); allow_user_rules goes back to 0;
+# whitelist_from / welcomelist_from (no check that the sender is real: anyone can forge the From) are commented out; a
+# loadplugin that names a .pm file in BADPLUGINS (no package installed it) is commented out, with the rules in
+# BADRULES (sa_plugin_rules) that need it. A "# comment" at the end of a line is not part of the value.
 sa_cf_stream() {
-  awk -v badp=" $2 " '
-    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t].*/, "", k); k = tolower(k); v = t; sub(/^[^ \t]+[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+  awk -v badp=" $2 " -v badr=" ${3:-} " '
+    { t = $0; sub(/^[ \t]+/, "", t); k = t; sub(/[ \t].*/, "", k); k = tolower(k); v = t; sub(/^[^ \t]+[ \t]*/, "", v); sub(/^#.*|[ \t]+#.*/, "", v); sub(/[ \t]+$/, "", v) }
     t ~ /^#/ { print; next }
-    k == "required_score" || k == "required_hits" { if (v ~ /^[0-9.]+$/ && v + 0 > 6) { print "# cp scripts: was " $0; print k " 5.0"; next } }
-    k == "trusted_networks" || k == "internal_networks" { if (v ~ /(^|[ \t])!?0(\.0\.0\.0)?\/0([ \t]|$)/ || v ~ /(^|[ \t])::\/0([ \t]|$)/) { print "# disabled by cp scripts: " $0; next } }
-    k == "allow_user_rules" { if (v !~ /^0/) { print "# cp scripts: was " $0; print "allow_user_rules 0"; next } }
+    k == "required_score" || k == "required_hits" { if (v !~ /^[0-9.]+$/ || v + 0 > 6) { print "# cp scripts: was " $0; print k " 5.0"; next } }
+    k == "trusted_networks" || k == "internal_networks" { n = split(v, a, /[ \t]+/); keep = ""; cut = 0
+      for (i = 1; i <= n; i++) if (a[i] ~ /^(0(\.0\.0\.0)?|\[?::\]?)\/0$/) cut = 1; else keep = keep " " a[i]
+      if (cut) { if (keep == "") print "# disabled by cp scripts: " $0; else { print "# cp scripts: was " $0; print k keep }; next } }
+    k == "allow_user_rules" { if (tolower(v) !~ /^(0|no)$/) { print "# cp scripts: was " $0; print "allow_user_rules 0"; next } }
     k == "whitelist_from" || k == "welcomelist_from" { print "# disabled by cp scripts: " $0; next }
     k == "loadplugin" { n = split(v, a, /[ \t]+/); if (n >= 2 && index(badp, " " a[2] " ")) { print "# disabled by cp scripts: " $0; next } }
-    { print }' "$1"
+    k ~ /^(header|body|rawbody|full|uri|score|describe|tflags|priority)$/ { split(v, a, /[ \t]+/); if (a[1] != "" && index(badr, " " a[1] " ")) { print "# disabled by cp scripts (needs a plugin that is off): " $0; next } }
+    { print }' "$1" </dev/null
+}
+# sa_plugin_rules PLUGINS FILE...: the names of the rules whose eval: function one of the PLUGINS (.pm files) registers.
+sa_plugin_rules() {
+  local pl=$1 r fn pm; shift
+  while read -r r fn; do for pm in $pl; do [[ -f $pm ]] && grep -Eq "register_eval_rule[^;]*[\"']${fn}[\"']" "$pm" && { printf '%s ' "$r"; break; }; done
+  done < <(awk '!/^[ \t]*#/ && match($0, /[ \t]eval:[A-Za-z0-9_]+/) { print $2, substr($0, RSTART + 6, RLENGTH - 6) }' "$@" /dev/null </dev/null)
 }
 # spamd_default_stream FILE ALLOWED: the OPTIONS line of /etc/default/spamd (or spamassassin) without --allow-tell
 # / -l (anyone allowed to connect could teach spamd what is spam); --allowed-ips / -A of every address becomes
@@ -1270,22 +1338,25 @@ firebird_db_dirs() {
 # address (0.0.0.0/0, ::/0, 0.0.0.0, a bare *) dropped and, when NRPE_ALLOWED_HOSTS is set, every entry not in it or
 # loopback dropped. A command[...] that passes the caller's $ARGn$ on is commented out unless NRPE_ARGS=yes. MAIN=1 adds
 # ssl_version=TLSv1.2+ when the file does not set it.
-# tinc_conf_stream FILE: tinc.conf with StrictSubnets yes (a node may only claim the subnets in its host file here)
-# and KeyExpire at most 3600 (tinc's default: keys renewed every hour).
+# tinc reads "Key = value", "Key=value" and "Key value" alike.
+TINC_AWK='
+       function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t=].*/, "", l); return tolower(l) }
+       function v(l) { sub(/^[ \t]*[^ \t=]+[ \t]*=?[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }'
+# tinc_conf_stream FILE STRICT: tinc.conf with KeyExpire at most 3600 (tinc's default: keys renewed every hour) and,
+# when STRICT is yes, an explicit "StrictSubnets = no" set to yes (a node may only claim the subnets in its host file
+# here). tinc_harden gives yes only when every node of the VPN has its host file here: with StrictSubnets, networks
+# behind a node that is only known through another node are no longer reached.
 tinc_conf_stream() {
-  awk 'function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t]*=.*/, "", l); sub(/[ \t].*/, "", l); return tolower(l) }
-       function v(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+  awk -v strict="${2:-no}" "$TINC_AWK"'
     /^[ \t]*#/ { print; next }
-    k($0) == "strictsubnets" { seen = 1; if (tolower(v($0)) != "yes") { print "StrictSubnets = yes"; next } }
+    k($0) == "strictsubnets" && tolower(v($0)) != "yes" && strict == "yes" { print "StrictSubnets = yes"; next }
     k($0) == "keyexpire" && (v($0) !~ /^[0-9]+$/ || v($0) + 0 > 3600) { print "KeyExpire = 3600"; next }
-    { print }
-    END { if (!seen) print "StrictSubnets = yes" }' "$1" </dev/null
+    { print }' "$1" </dev/null
 }
 # tinc_host_stream FILE: this node's own host file with Cipher and Digest "none" replaced (aes-256-cbc, sha256) and
 # MACLength at least 4 (tinc's default), so traffic to it is encrypted and every packet checked.
 tinc_host_stream() {
-  awk 'function k(l) { sub(/^[ \t]+/, "", l); sub(/[ \t]*=.*/, "", l); sub(/[ \t].*/, "", l); return tolower(l) }
-       function v(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+  awk "$TINC_AWK"'
     /^-----BEGIN/ { key = 1 } key { print; if (/^-----END/) key = 0; next }
     /^[ \t]*#/ { print; next }
     k($0) == "cipher" && tolower(v($0)) == "none" { print "Cipher = aes-256-cbc"; next }
@@ -1293,254 +1364,513 @@ tinc_host_stream() {
     k($0) == "maclength" && (v($0) !~ /^[0-9]+$/ || v($0) + 0 < 4) { print "MACLength = 4"; next }
     { print }' "$1" </dev/null
 }
-# tinc_harden DIR RESTART: one tinc network folder (tinc.conf, hosts/, *-up/*-down scripts). tinc.conf and this node's
-# host file get the streams above, private keys mode 600, script lines that run a program from no package are
-# commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
-# without it the host files are only listed. RESTART is a command that restarts tincd when it runs and fails when it
-# does not come back; then every file is put back. Shared by Linux and FreeBSD 50-services.sh.
-# hitch_conf_stream FILE: hitch.conf (key = value, # comments) with tls-protos limited to TLS 1.2 and 1.3, ciphers
-# with no null, export, RC4, DES or 3DES suite (else the Mozilla intermediate list), and prefer-server-ciphers,
-# sni-nomatch-abort and syslog on; log-level at least 1. Settings that are not there stay as hitch's defaults.
+# hitch_conf_stream FILE: hitch.conf (key = value, "frontend = { ... }" and "pem-file = { ... }" blocks, # comments) with
+# tls-protos limited to TLS 1.2 and 1.3 (the old "tls = on" and "ssl = on" let in TLS 1.0 and stand in its place), ciphers
+# with no null, anonymous, export, RC4, DES or 3DES suite (else the Mozilla
+# intermediate list), prefer-server-ciphers and syslog on, log-level at least 1. Settings that are not there stay as
+# hitch's defaults. sni-nomatch-abort is only reported (hitch_harden): on, hitch refuses every client that asks for a
+# name no certificate has, a check of https://localhost included.
 hitch_conf_stream() {
   awk '
     /^[ \t]*#/ || !/=/ { print; next }
     {
+      match($0, /^[ \t]*/); ind = substr($0, 1, RLENGTH)
       k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
-      u = v; gsub(/"/, "", u)
-      if (k == "tls-protos" && u ~ /SSLv3|TLSv1\.[01]([^0-9]|$)/) { print "tls-protos = TLSv1.2 TLSv1.3"; next }
+      u = v; if (u ~ /^"/) { sub(/^"/, "", u); sub(/".*/, "", u) } else sub(/[ \t]*#.*/, "", u)
+      if (k == "tls-protos" && u ~ /SSLv3|TLSv1\.[01]([^0-9]|$)/) { print ind "tls-protos = TLSv1.2 TLSv1.3"; next }
+      if ((k == "tls" || k == "ssl") && u ~ /^(on|true|yes|1)$/) { print ind "tls-protos = TLSv1.2 TLSv1.3"; next }
       if (k == "ciphers") { n = split(u, c, ":"); bad = 0
-        for (i = 1; i <= n; i++) if (c[i] !~ /^[!-]/ && toupper(c[i]) ~ /(^|[+])(ALL|ANULL|ENULL|NULL|RC4|3DES|DES|EXP|EXPORT|MD5|LOW)([+]|$)/) bad = 1
-        if (bad) { print "ciphers = \"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305\""; next } }
-      if ((k == "prefer-server-ciphers" || k == "sni-nomatch-abort" || k == "syslog") && u ~ /^(off|false|no|0)$/) { print k " = on"; next }
-      if (k == "log-level" && u ~ /^[0-9]+$/ && u + 0 < 1) { print "log-level = 1"; next }
+        for (i = 1; i <= n; i++) if (c[i] !~ /^[!-]/ && toupper(c[i]) ~ /(^|[+-])(ALL|ANULL|ENULL|NULL|ADH|AECDH|RC4|3DES|DES|EXP|EXPORT|MD5|LOW)([+-]|$)/) bad = 1
+        if (bad) { print ind "ciphers = \"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305\""; next } }
+      if ((k == "prefer-server-ciphers" || k == "syslog") && u ~ /^(off|false|no|0)$/) { print ind k " = on"; next }
+      if (k == "log-level" && u ~ /^[0-9]+$/ && u + 0 < 1) { print ind "log-level = 1"; next }
       print
     }' "$1" </dev/null
 }
-
-# hitch_harden CONF: hitch_conf_stream on CONF (hitch --test must accept it), its pem-files closed to other users
-# (640), hitch restarted when it ran, and the file put back if it does not come back.
+# hitch_key_files CONF: every file with a private key that CONF names: pem-file, cert and private-key (in a block too)
+# and the files of pem-dir.
+hitch_key_files() {
+  local v f
+  sed -E 's/^[[:space:]]*#.*//' "$1" | grep -oE '(^|[[:space:]{])(pem-file|cert|private-key|pem-dir)[[:space:]]*=[[:space:]]*("[^"]*"|[^"{[:space:]#]+)' |
+    sed -E 's/^[^=]*=[[:space:]]*"?//; s/"$//; s,(.)/+$,\1,' | while IFS= read -r v; do
+      for f in "$v" "$v"/*; do [[ -f $f ]] && grep -q 'PRIVATE KEY' "$f" 2>/dev/null && printf '%s\n' "$f"; done
+    done | sort -u
+}
+# would_read USER FILE: USER still reads FILE once it is closed to other users (as its owner or through its group).
+would_read() {
+  local o g m; [[ $1 == root ]] && return 0
+  read -r o g m < <(stat -Lc '%U %G %a' "$2"); [[ $o == "$1" ]] && (( 8#$m & 8#400 )) && return 0
+  (( 8#$m & 8#040 )) && [[ " $(id -nG "$1" 2>/dev/null) " == *" $g "* ]]
+}
+# hitch_harden CONF: hitch_conf_stream on CONF (hitch --test must accept it), its key files closed to other users,
+# hitch restarted when it ran; the file and the key files' modes are put back if it does not come back. A key file
+# that hitch's own account could then not read, or that another program's settings name, is only reported.
 hitch_harden() {
-  local c=$1 new p pems=() m
+  local c=$1 new p pems=() modes=() m hu o what etc=()
   [[ -f $c ]] || return 0
+  hu=$(systemctl show -p User --value hitch 2>/dev/null); hu=${hu:-root}   # the account it is started as (root reads the keys first)
   new=$(mktemp) || return 1; hitch_conf_stream "$c" >"$new"
-  while IFS= read -r p; do [[ -f $p ]] || continue; m=$(stat -c %a "$p"); (( 8#$m & 8#007 )) && pems+=("$p"); done < <(awk -F= '$1 ~ /^[ \t]*pem-file[ \t]*$/ { v = $2; gsub(/[" \t]/, "", v); print v }' "$c")
-  if cmp -s "$new" "$c" && (( ${#pems[@]} == 0 )); then rm -f "$new"; ok "hitch $c: TLS 1.2/1.3, strong ciphers, server order, SNI checked, syslog, key files closed"; return 0; fi
-  diff "$new" "$c" | grep '^<' | while IFS= read -r p; do report "hitch: $c: ${p#< }"; done
-  for p in "${pems[@]}"; do report "hitch: $p (certificate and private key) can be read by other users"; done
-  if command -v hitch >/dev/null 2>&1 && ! cmp -s "$new" "$c" && ! hitch --test --config="$new" >/dev/null 2>&1; then report "hitch: the edited $c does not pass hitch --test - settings left"; cp "$c" "$new"; fi
+  for p in /etc/*; do [[ $p == /etc/hitch ]] || etc+=("$p"); done
+  while IFS= read -r p; do
+    m=$(stat -Lc %a "$p"); (( 8#$m & 8#027 )) || continue
+    o=$(key_other_config "$p" "${etc[@]}"); [[ -n $o ]] || o=$(key_other_config "$(readlink -f "$p")" "${etc[@]}")   # by its own name too when hitch names a link
+    if ! would_read "$hu" "$p"; then report "hitch: $p (private key) can be read or changed by other users, but hitch runs as $hu and could not read it at 640 - give the file to a group of $hu, then close it"
+    elif [[ -n $o ]]; then report "hitch: $p (private key) can be read or changed by other users; $o uses it too - close it by hand once that program can still read it"
+    else pems+=("$p"); modes+=("$m"); fi
+  done < <(hitch_key_files "$c")
+  grep -Eq '^[^#]*sni-nomatch-abort[[:space:]]*=[[:space:]]*"?(off|false|no|0)' "$c" && report "hitch: $c: sni-nomatch-abort is off: a client asking for an unknown name gets the first certificate. On would refuse clients that use another name (localhost, a short name) - left"
+  grep -Ev '^[[:space:]]*#' "$new" | grep -Eq '(tls-protos.*(SSLv3|TLSv1\.[01]([^0-9]|$)))' && report "hitch: $c still allows old TLS versions in a line these scripts cannot edit - set tls-protos = TLSv1.2 TLSv1.3 by hand"
+  if ! cmp -s "$new" <(awk 1 "$c") && command -v hitch >/dev/null 2>&1 && ! hitch --test --config="$new" >/dev/null 2>&1; then
+    report "hitch: hitch --test does not accept $c with stronger settings (does it accept the file as it is?) - its settings are left"; cp "$c" "$new"
+  elif cmp -s "$new" <(awk 1 "$c"); then cp "$c" "$new"; fi
+  if cmp -s "$new" "$c" && (( ${#pems[@]} == 0 )); then rm -f "$new"; ok "hitch $c: nothing more to change (TLS versions, ciphers, server order, log, key files)"; return 0; fi
+  what=$(diff "$new" "$c" | sed -nE 's/^< +//p' | tr '\n' ';'); what=${what//;/; }
+  for p in "${pems[@]}"; do what+="$p closed to other users; "; done
+  hitch_back() { local i; files_back "$1" "$c"; for i in "${!pems[@]}"; do chmod "${modes[$i]}" "${pems[$i]}"; done; }
   hitch_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    if ! cmp -s "$new" "$c"; then backup_file "$c"; put_back "$new" "$c" || { rm -f "$b"; return 1; }; else rm -f "$new"; fi
-    for p in "${pems[@]}"; do backup_file "$p"; chmod o-rwx "$p"; done
+    local b; b=$(mktemp -d) || return 1; files_save "$b" "$c" || { rm -rf "$b" "$new"; return 1; }
+    if cmp -s "$new" "$c"; then rm -f "$new"; else put_back "$new" "$c" || { hitch_back "$b"; rm -rf "$b"; return 1; }; fi
+    for p in "${pems[@]}"; do backup_file "$(readlink -f "$p")"; chmod g-w,o-rwx "$p"; done
     if systemctl is-active --quiet hitch 2>/dev/null; then
       systemctl restart hitch 2>/dev/null; sleep 2
-      if ! systemctl is-active --quiet hitch; then cp -p "$b" "$c"; systemctl restart hitch 2>/dev/null; rm -f "$b"; echo "hitch did not come back with the new settings - $c put back"; return 1; fi
-    fi
-    rm -f "$b"
-  }
-  if forensics_gate "edit hitch's settings in $c"; then fix "hitch $c: TLS 1.2/1.3, strong ciphers, prefer-server-ciphers, sni-nomatch-abort, syslog, log-level >= 1, key files 640" hitch_fix; else rm -f "$new"; fi
-}
-
-# fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL: one fail2ban jail or main file (ini: [section], key = value,
-# # and ; comments) with
-# - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it the line stays and outside entries are
-#   only reported (fail2ban_harden);
-# - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher;
-# - an ignorecommand line commented out (a program deciding whom to spare);
-# - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it the line stays and is only reported;
-# - dbfile = :memory: back to /var/lib/fail2ban/fail2ban.sqlite3 (bans are forgotten at every restart otherwise);
-# - enabled = false in the [sshd] jail back to true when SSHJAIL is yes (SSH is a required service).
-fail2ban_conf_stream() {
-  awk -v ign="$2" -v dest="$3" -v sshjail="$4" '
-    function secs(v,  n, u) { n = v; u = v; sub(/[a-z]+$/, "", n); sub(/^[0-9.]+/, "", u)
-      if (n !~ /^[0-9.]+$/) return -1
-      if (u == "" || u == "s") return n + 0; if (u ~ /^m/) return n * 60; if (u ~ /^h/) return n * 3600; if (u ~ /^d/) return n * 86400; if (u ~ /^w/) return n * 604800; return -1 }
-    /^[ \t]*\[[^]]+\]/ { sec = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", sec); print; next }
-    /^[ \t]*[#;]/ || !/=/ { print; next }
-    {
-      k = $0; sub(/[ \t]*=.*/, "", k); gsub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
-      if (k == "ignoreip" && ign != "") { print "ignoreip = " ign; next }
-      if (k == "bantime" || k == "findtime") { t = secs(v); if (t >= 0 && t < 600) { print k " = 600"; next } }
-      if (k == "maxretry" && v ~ /^[0-9]+$/ && v + 0 > 5) { print k " = 5"; next }
-      if (k == "ignorecommand" && v != "") { print "# disabled by cp scripts (a program decides whom to spare): " $0; next }
-      if (k == "destemail" && dest != "") { print "destemail = " dest; next }
-      if (k == "dbfile" && v == ":memory:") { print "dbfile = /var/lib/fail2ban/fail2ban.sqlite3"; next }
-      if (k == "enabled" && sec == "sshd" && sshjail == "yes" && v ~ /^(false|no|0|off)$/) { print "enabled = true"; next }
-      print
-    }' "$1" </dev/null
-}
-
-# fail2ban_harden: fail2ban_conf_stream over jail.local, jail.d/*, fail2ban.local and fail2ban.d/*; fail2ban-client -t
-# must accept the result; fail2ban is restarted when it ran, and the files put back if it does not come back.
-fail2ban_harden() {
-  local d=/etc/fail2ban f files=() chg=() sj=no b
-  [[ -d $d ]] || return 0
-  in_list sshd "${REQUIRED_SERVICES[@]}" || in_list ssh "${REQUIRED_SERVICES[@]}" && sj=yes
-  for f in "$d"/jail.local "$d"/jail.d/*.conf "$d"/jail.d/*.local "$d"/fail2ban.local "$d"/fail2ban.d/*.conf "$d"/fail2ban.d/*.local; do [[ -f $f ]] && files+=("$f"); done
-  for f in "${files[@]}"; do cmp -s <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" || chg+=("$f"); done
-  # users, networks and addresses the README does not name are reported, never changed without its values
-  local l a
-  for f in "${files[@]}"; do
-    if (( ${#F2B_IGNOREIP[@]} == 0 )); then
-      while IFS= read -r l; do
-        for a in ${l//,/ }; do [[ $a =~ ^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|fe80:|f[cd]|localhost$) ]] || report "fail2ban: $f spares $a (ignoreip) - an outside address? set F2B_IGNOREIP to the README's list"; done
-      done < <(awk -F= 'tolower($1) ~ /^[ \t]*ignoreip[ \t]*$/ { print $2 }' "$f")
-    fi
-    if [[ -z $F2B_DESTEMAIL ]]; then
-      while IFS= read -r l; do
-        l=${l//[[:space:]]/}; [[ $l == *@* && $l != *@localhost && $l != *@localhost.localdomain ]] && report "fail2ban: $f sends its reports to $l (destemail) - set F2B_DESTEMAIL to the README's address"
-      done < <(awk -F= 'tolower($1) ~ /^[ \t]*destemail[ \t]*$/ { print $2 }' "$f")
-    fi
-  done
-  if (( ${#chg[@]} == 0 )); then ok "fail2ban: bantime/findtime/maxretry, no ignorecommand, dbfile on disk, sshd jail"; return 0; fi
-  for f in "${chg[@]}"; do diff <(fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj") "$f" | grep '^<' | while IFS= read -r l; do report "fail2ban: $f: ${l#< }"; done; done
-  fail2ban_fix() {
-    b=$(mktemp -d) || return 1
-    for f in "${chg[@]}"; do cp -p "$f" "$b/$(echo "$f" | tr / _)"; done
-    for f in "${chg[@]}"; do backup_file "$f"; fail2ban_conf_stream "$f" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj" >"$f.cp-new" && put_back "$f.cp-new" "$f" || return 1; done
-    if command -v fail2ban-client >/dev/null 2>&1 && ! fail2ban-client -t >/dev/null 2>&1; then
-      for f in "${chg[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; echo "fail2ban-client -t refused the edited settings - files put back"; return 1
-    fi
-    if systemctl is-active --quiet fail2ban 2>/dev/null; then
-      systemctl restart fail2ban 2>/dev/null; sleep 3
-      if ! systemctl is-active --quiet fail2ban; then
-        for f in "${chg[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done; systemctl restart fail2ban 2>/dev/null; rm -rf "$b"
-        echo "fail2ban did not come back with the new settings - files put back"; return 1
+      if ! systemctl is-active --quiet hitch; then
+        hitch_back "$b"; systemctl restart hitch 2>/dev/null; rm -rf "$b"; echo "hitch did not come back with the new settings - $c and the key files' modes put back"; return 1
       fi
     fi
     rm -rf "$b"
   }
-  if forensics_gate "edit fail2ban's settings"; then fix "fail2ban: ignoreip, bantime/findtime >= 600, maxretry <= 5, ignorecommand off, destemail, dbfile on disk, sshd jail on (${chg[*]})" fail2ban_fix; fi
+  if forensics_gate "edit hitch's settings in $c"; then fix "hitch $c: ${what%; }" hitch_fix; fi
+  rm -f "$new"
 }
 
-# dnsdist_conf_stream FILE KEEPSPOOF: dnsdist.conf (Lua, "--" comments) with these lines commented out:
+# fail2ban's files are ini files as Python's configparser reads them: "key = value" or "key: value", keys in any case, a
+# value going on in the indented lines below it, " ;" starting a comment at the end of a line. F2B_AWK: the awk
+# functions both readers below share. secs() reads a time ("600", "10m", "1h 30m"); -1 for a permanent ban, -2 when
+# it cannot tell.
+F2B_AWK='
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    function val(x) { sub(/[ \t]+;.*/, "", x); return trim(x) }
+    function secs(x,  t, n, u, f) { x = tolower(x); gsub(/[ \t]/, "", x); if (x ~ /^-/) return -1; if (x == "") return -2; t = 0
+      while (x != "") { if (!match(x, /^[0-9]+(\.[0-9]+)?/)) return -2
+        n = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1); match(x, /^[a-z]*/); u = substr(x, 1, RLENGTH); x = substr(x, RLENGTH + 1)
+        f = (u == "" || u ~ /^s/) ? 1 : (u ~ /^mo/) ? 2629746 : (u ~ /^m/) ? 60 : (u ~ /^h/) ? 3600 : (u ~ /^d/) ? 86400 : (u ~ /^w/) ? 604800 : (u ~ /^y/) ? 31556952 : 0
+        if (!f) return -2; t += n * f }
+      return t }'
+# f2b_opts FILE: "section<TAB>key<TAB>value" for every option, a value over several lines on one line.
+f2b_opts() {
+  awk "$F2B_AWK"'
+    function flush() { if (k != "") print sec "\t" k "\t" trim(v); k = "" }
+    { sub(/\r$/, ""); match($0, /^[ \t]*/); n = RLENGTH }
+    /^[ \t]*([#;]|$)/ { next }
+    k != "" && n > ind { v = v " " val($0); next }
+    /^[ \t]*\[[^]]+\]/ { flush(); sec = $0; sub(/^[ \t]*\[/, "", sec); sub(/\].*/, "", sec); next }
+    match($0, /[=:]/) { r = RSTART; flush(); k = tolower(trim(substr($0, 1, r - 1))); v = val(substr($0, r + 1)); ind = n; next }
+    END { flush() }' "$1" </dev/null
+}
+# fail2ban_conf_stream FILE IGNOREIP DESTEMAIL SSHJAIL [BADCMDS] [STOCK] [KINDS] [SSHJAILS]: one fail2ban jail or main file with
+# - ignoreip: IGNOREIP (F2B_IGNOREIP, the README's list) replaces it; without it the line stays and outside entries are
+#   only reported (fail2ban_harden);                                                                    (kind ignoreip)
+# - bantime and findtime raised to 600 seconds (10m) when shorter; maxretry lowered to 5 when higher, in [DEFAULT]
+#   and the SSH jails (SSHJAILS, names with blanks around them; default sshd) alone: another jail's own numbers may be a
+#   limit on all visits (300 pages in 5 minutes), and 5 would ban every visitor;                         (kind limits)
+# - ignorecommand commented out, in the sections BADCMDS (one per line) names;                          (kind command)
+# - destemail: DESTEMAIL (F2B_DESTEMAIL) replaces it; without it the line stays and is only reported;   (kind destemail)
+# - dbfile :memory: or None back to /var/lib/fail2ban/fail2ban.sqlite3 (bans are forgotten at every restart); (kind dbfile)
+# - enabled = false in the [sshd] jail back to true when SSHJAIL is yes (SSH is a required service).    (kind sshd)
+# STOCK is the f2b_opts output of the package's jail.conf: an option of a jail other than sshd that has its value there
+# stays. KINDS limits the changes to those kinds (default: all).
+fail2ban_conf_stream() {
+  awk -v ign="$2" -v dest="$3" -v sshjail="$4" -v badc=$'\n'"${5:-}"$'\n' -v kinds=" ${7:-ignoreip limits command destemail dbfile sshd} " -v sshj=" DEFAULT ${8:-sshd} " "$F2B_AWK"'
+    function on(x) { return index(kinds, " " x " ") && (x != "limits" || index(sshj, " " sec " ")) }
+    function flush(  i, new, off, t) {
+      if (k != "") { v = trim(v); new = ""; off = 0; t = secs(v)
+        if (sec == "DEFAULT" || sec == "sshd" || k == "ignorecommand" || !((sec "\t" k) in st) || st[sec "\t" k] != v) {
+          if (k == "ignoreip" && ign != "" && v != ign && on("ignoreip")) new = "ignoreip = " ign
+          else if ((k == "bantime" || k == "findtime") && t >= 0 && t < 600 && on("limits")) new = k " = 600"
+          else if (k == "maxretry" && v ~ /^[0-9]+$/ && v + 0 > 5 && on("limits")) new = "maxretry = 5"
+          else if (k == "ignorecommand" && index(badc, "\n" sec "\n") && on("command")) off = 1
+          else if (k == "destemail" && dest != "" && v != dest && on("destemail")) new = "destemail = " dest
+          else if (k == "dbfile" && tolower(v) ~ /^(:memory:|none)$/ && on("dbfile")) new = "dbfile = /var/lib/fail2ban/fail2ban.sqlite3"
+          else if (k == "enabled" && sec == "sshd" && sshjail == "yes" && tolower(v) ~ /^(false|no|0|off)$/ && on("sshd")) new = "enabled = true"
+        }
+        if (new != "") print new
+        for (i = 1; i <= nl; i++) {
+          if (c[i] || (new == "" && !off)) print L[i]
+          else if (off) print "# disabled by cp scripts (a program decides whom to spare): " L[i]
+        }
+      }
+      k = ""; nl = 0 }
+    m == 1 { split($0, a, "\t"); st[a[1] "\t" a[2]] = a[3]; next }
+    { raw = $0; sub(/\r$/, ""); match($0, /^[ \t]*/); n = RLENGTH }
+    /^[ \t]*([#;]|$)/ { if (k != "") { L[++nl] = raw; c[nl] = 1 } else print raw; next }
+    k != "" && n > ind { v = v " " val($0); L[++nl] = raw; c[nl] = 0; next }
+    /^[ \t]*\[[^]]+\]/ { flush(); sec = $0; sub(/^[ \t]*\[/, "", sec); sub(/\].*/, "", sec); print raw; next }
+    match($0, /[=:]/) { r = RSTART; flush(); k = tolower(trim(substr($0, 1, r - 1))); v = val(substr($0, r + 1)); ind = n; nl = 1; L[1] = raw; c[1] = 0; next }
+    { flush(); print raw }
+    END { flush() }' m=1 "${6:-/dev/null}" m=2 "$1" </dev/null
+}
+# f2b_weak_now SSHJAIL STOCK SSHJAILS: what is still weak in the settings fail2ban itself puts together from all its
+# files (fail2ban-client -d), one line each, a time only fail2ban can read ("1 # note", "2*30") and an address of
+# F2B_IGNOREIP that is missing included; nothing when all is well or fail2ban-client cannot tell.
+f2b_weak_now() {
+  local o; command -v fail2ban-client >/dev/null 2>&1 || return 0
+  o=$(fail2ban-client -d 2>/dev/null) && [[ -n $o ]] || return 0
+  sed -E "s/^\[//; s/\]\$//; s/', '/'\t'/g; s/', ([^'])/'\t\1/g; s/'//g" <<<"$o" | awk -F'\t' -v ign=" ${F2B_IGNOREIP[*]} " -v sshjail="$1" -v sshj=" ${3:-sshd} " "$F2B_AWK"'
+    function say(x) { print "jail " $2 ": " x (index(sshj, " " $2 " ") ? " - set by a file or a value these scripts cannot edit" : " - left: it is that jail\047s own value, and a limit on all visits may need it. Read it") }
+    m == 1 { st[$1 "\t" $2] = $3; next }
+    $1 == "add" { jail[$2] = 1 }
+    $1 == "set" && $2 == "dbfile" && tolower($3) ~ /^(:memory:|none)$/ { print "dbfile = " $3 " (bans are forgotten at a restart)" }
+    $1 == "set" && NF >= 4 {
+      if ($3 ~ /^(bantime|findtime|maxretry)$/ && $4 ~ /\\n/) { say($3 " = " $4 " (cannot be read)"); next }
+      if ($2 != "sshd" && (($2 "\t" $3) in st) && st[$2 "\t" $3] == $4) next
+      if (($3 == "bantime" || $3 == "findtime") && secs($4) == -2) say($3 " = " $4 " (cannot be read)")
+      else if (($3 == "bantime" || $3 == "findtime") && secs($4) >= 0 && secs($4) < 600) say($3 " = " $4)
+      if ($3 == "maxretry" && $4 ~ /^[0-9]+$/ && $4 + 0 > 5) say("maxretry = " $4)
+      if ($3 == "addignoreip" && ign != "  ") for (i = 4; i <= NF; i++) { got[$2, $i] = 1; if (!index(ign, " " $i " ")) print "jail " $2 ": still spares " $i " (ignoreip), which is not in F2B_IGNOREIP" }
+    }
+    END { if (sshjail == "yes" && !jail["sshd"]) print "the sshd jail is off"
+      n = split(ign, a, " "); for (j in jail) for (i = 1; i <= n; i++) if (!((j, a[i]) in got)) print "jail " j ": does not spare " a[i] " (F2B_IGNOREIP)" }' m=1 "${2:-/dev/null}" m=2 -
+}
+# f2b_live: the jails the running fail2ban has set up completely (a jail whose settings failed half-way has no action).
+f2b_live() {
+  local j; for j in $(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr -d ','); do
+    fail2ban-client get "$j" actions 2>/dev/null | grep -q 'following actions' && echo "$j"; done
+  return 0
+}
+# fail2ban_harden: fail2ban_conf_stream over jail.local, jail.d/*, fail2ban.local and fail2ban.d/*. A weak value in the
+# package's own jail.conf / fail2ban.conf ([DEFAULT] and [sshd]) that no other file sets is overridden in
+# jail.d/zz-cp-hardening.local / fail2ban.d/zz-cp-hardening.local, and F2B_IGNOREIP is written there when no file sets
+# ignoreip for all jails. fail2ban-client -t must accept the result: when it does not, each
+# kind of change is tried alone and only the refused ones are left. fail2ban is restarted when it ran, and the files
+# put back when it does not come back with every jail it had. What is in effect afterwards is read again.
+fail2ban_harden() {
+  local d=/etc/fail2ban f files=() chg=() sj=no stock wstock sshj opts badc="" l a sec k v t why unk toks ov="" kinds="ignoreip limits command destemail dbfile sshd" new x ovf all
+  [[ -d $d ]] || return 0
+  is_protected_service ssh && sj=yes
+  for f in "$d"/jail.local "$d"/jail.d/*.conf "$d"/jail.d/*.local "$d"/fail2ban.local "$d"/fail2ban.d/*.conf "$d"/fail2ban.d/*.local; do [[ -f $f ]] && files+=("$f"); done
+  stock=$(mktemp) || return 1; [[ -f $d/jail.conf ]] && f2b_opts "$d/jail.conf" >"$stock"
+  # what fail2ban reports as in effect is compared with the package's own values only while jail.conf still is the package's
+  wstock=$stock; [[ $(dpkg-query -W -f='${Conffiles}\n' fail2ban 2>/dev/null | awk '$1 == "/etc/fail2ban/jail.conf" { print $2 }') == "$(md5sum "$d/jail.conf" 2>/dev/null | cut -d' ' -f1)" ]] || wstock=/dev/null
+  # every option in the order fail2ban reads the files, a later one wins; the jails that use the sshd filter
+  opts=$(for f in "$d"/jail.conf "$d"/jail.d/*.conf "$d"/jail.local "$d"/jail.d/*.local; do [[ -f $f ]] && f2b_opts "$f"; done)
+  sshj="sshd $(awk -F'\t' '$2 == "filter" { v[$1] = $3 } END { for (s in v) if (s != "DEFAULT" && v[s] ~ /^sshd([[]|$)/) printf "%s ", s }' <<<"$opts")"
+  # addresses and programs the README does not name are reported, never changed without its values
+  for f in "${files[@]}" "$d/jail.conf"; do
+    [[ -f $f ]] || continue
+    while IFS=$'\t' read -r sec k v; do
+      case $k in
+        ignoreip) (( ${#F2B_IGNOREIP[@]} == 0 )) && for a in ${v//,/ }; do [[ $a =~ ^(127\.|::1$|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|fe80:|f[cd]|localhost$) ]] || report "fail2ban: $f [$sec] spares $a (ignoreip) - an outside address? set F2B_IGNOREIP to the README's list"; done ;;
+        destemail) l=${v//[[:space:]]/}; [[ -z $F2B_DESTEMAIL && $l == *@* && $l != *@localhost && $l != *@localhost.localdomain ]] && report "fail2ban: $f [$sec] sends its reports to $l (destemail) - set F2B_DESTEMAIL to the README's address" ;;
+        ignorecommand)
+          v=${v//"%(fail2ban_confpath)s"/$d}; v=${v//"%(ignorecommands_dir)s"/$d/filter.d/ignorecommands}; unk=(); why=$(prog_bad_why /nonexistent "$v")
+          read -ra toks <<<"$v"; for t in "${toks[@]}"; do [[ $t == /* ]] || continue; is_pkg_file "$t" && continue; unk+=("$t"); [[ -n $why ]] || why=$(prog_bad_why "$t" "$v"); done
+          if [[ -n $why ]]; then badc+="$sec"$'\n'; report "fail2ban: $f [$sec] asks a program whom to spare: $v ($why)"
+          elif (( ${#unk[@]} )); then report "fail2ban: $f [$sec] asks ${unk[0]} (from no package) whom to spare (ignorecommand) - read it; it may be the business's own, so it stays"; fi ;;
+      esac
+    done < <(f2b_opts "$f")
+  done
+  f2b_new() { fail2ban_conf_stream "$1" "${F2B_IGNOREIP[*]}" "$F2B_DESTEMAIL" "$sj" "$badc" "$stock" "$2" "$sshj"; }   # file kinds
+  for f in "${files[@]}"; do cmp -s <(f2b_new "$f" "$kinds") <(awk 1 "$f") || chg+=("$f"); done
+  # ov: "jail|fail2ban<TAB>kind<TAB>section<TAB>key<TAB>value" for the override files
+  for x in jail fail2ban; do
+    [[ -f $d/$x.conf ]] || continue; all=$(for f in "${files[@]}"; do [[ $f == "$d/$x".* ]] && f2b_opts "$f"; done)
+    for k in $kinds; do
+      while IFS= read -r l; do
+        IFS=$'\t' read -r sec t v <<<"$l"; grep -qF -- "$sec"$'\t'"$t"$'\t' <<<"$all" && continue
+        new=$(f2b_opts <(f2b_new "$d/$x.conf" "$k") | grep -F -- "$sec"$'\t'"$t"$'\t' | tail -1); ov+="$x"$'\t'"$k"$'\t'"$sec"$'\t'"$t"$'\t'"${new##*$'\t'}"$'\n'
+      done < <(diff <(f2b_opts "$d/$x.conf") <(f2b_opts <(f2b_new "$d/$x.conf" "$k")) | sed -n 's/^< //p')
+    done
+    if [[ $x == jail ]]; then
+      (( ${#F2B_IGNOREIP[@]} )) && ! grep -q $'^DEFAULT\tignoreip\t' <<<"$opts" && ov+=$'jail\tignoreip\tDEFAULT\tignoreip\t'"${F2B_IGNOREIP[*]}"$'\n'
+      # a jail with its own high maxretry that counts over [DEFAULT]'s short findtime keeps that time when [DEFAULT]'s goes up
+      ov+=$(awk -F'\t' -v sshj=" $sshj " "$F2B_AWK"' $2 == "findtime" { ft[$1] = $3 } $2 == "maxretry" { mr[$1] = $3 }
+        END { t = secs(ft["DEFAULT"]); if (t >= 0 && t < 600) for (s in mr) if (s != "DEFAULT" && !(s in ft) && mr[s] + 0 > 5 && !index(sshj, " " s " ")) print "jail\tlimits\t" s "\tfindtime\t" ft["DEFAULT"] }' <<<"$opts")
+      [[ -z $ov || $ov == *$'\n' ]] || ov+=$'\n'
+    fi
+    [[ $x == jail && $sj == yes ]] && ! cat - "$stock" <<<"$all" | grep -qiE $'^sshd\tenabled\t|^DEFAULT\tenabled\t(true|yes|1|on)$' && ov+=$'jail\tsshd\tsshd\tenabled\ttrue\n'
+  done
+  if (( ${#chg[@]} == 0 )) && [[ -z $ov ]]; then
+    x=$(f2b_weak_now "$sj" "$wstock" "$sshj"); rm -f "$stock"
+    if [[ -z $x ]]; then ok "fail2ban: bantime, findtime, maxretry, dbfile and the sshd jail are as they should be"
+    else while IFS= read -r l; do report "fail2ban: in effect: $l"; done <<<"$x"; fi
+    return 0
+  fi
+  for f in "${chg[@]}"; do diff <(f2b_new "$f" "$kinds") <(awk 1 "$f") | sed -n 's/^< //p' | while IFS= read -r l; do report "fail2ban: $f: $l"; done; done
+  while IFS=$'\t' read -r x k sec t v; do [[ -n $x ]] && report "fail2ban: $d/$x.conf has a weak or no value, or one a jail relies on: $d/$x.d/zz-cp-hardening.local gets [$sec] $t = $v"; done <<<"$ov"
+  F2B_REFUSED=""
+  fail2ban_fix() {
+    local b was=0 before="" j i w good="" had=()
+    b=$(mktemp -d) || return 1; files_save "$b" "${chg[@]}" "$d"/{jail,fail2ban}.d/zz-cp-hardening.local || { rm -rf "$b"; return 1; }
+    for ovf in "$d"/{jail,fail2ban}.d/zz-cp-hardening.local; do [[ -f $ovf ]] && had+=("$ovf"); done
+    f2b_back() { files_back "$b" "${chg[@]}" "${had[@]}"; for ovf in "$d"/{jail,fail2ban}.d/zz-cp-hardening.local; do [[ -f $b/$(tr / _ <<<"$ovf") ]] || rm -f "$ovf"; done; }
+    f2b_write() { # kinds
+      local n s lx; f2b_back
+      for f in "${chg[@]}"; do n=$(mktemp) || return 1; f2b_new "$b/$(tr / _ <<<"$f")" "$1" >"$n" && put_back "$n" "$f" || return 1; done
+      for s in jail fail2ban; do
+        lx=$(awk -F'\t' -v x="$s" -v kinds=" $1 " '$1 == x && index(kinds, " " $2 " ") { print $3 "\t" $4 "\t" $5 }' <<<"$ov"); [[ -n $lx ]] || continue
+        ovf=$d/$s.d/zz-cp-hardening.local; mkdir -p "$d/$s.d"
+        { echo "# cp scripts: values that $s.conf has too weak"; { [[ -f $ovf ]] && f2b_opts "$ovf"; printf '%s\n' "$lx"; } | sort -s -t $'\t' -k1,1 | awk -F'\t' '$1 != p { print "[" $1 "]"; p = $1 } { print $2 " = " $3 }'; } >"$ovf.cp-new" && cat "$ovf.cp-new" >"$ovf"; rm -f "$ovf.cp-new"
+      done
+    }
+    f2b_test() { ! command -v fail2ban-client >/dev/null 2>&1 || fail2ban-client -t >/dev/null 2>&1; }
+    systemctl is-active --quiet fail2ban 2>/dev/null && { was=1; before=$(f2b_live); }
+    f2b_write "$kinds" || { f2b_back; rm -rf "$b"; return 1; }
+    if ! f2b_test; then
+      f2b_back; if ! f2b_test; then rm -rf "$b"; echo "fail2ban-client -t refuses the settings as they were before - nothing changed"; return 1; fi
+      for k in $kinds; do if f2b_write "$good $k" && f2b_test; then good+=" $k"; else F2B_REFUSED+="$k "; fi; done
+      f2b_write "$good"; [[ -n $good ]] || { f2b_back; rm -rf "$b"; return 1; }
+    fi
+    if (( was )); then
+      systemctl restart fail2ban 2>/dev/null; w=1
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 1; w=0; systemctl is-active --quiet fail2ban || { w=1; continue; }
+        j=" $(f2b_live | tr '\n' ' ') "; while IFS= read -r l; do [[ -z $l || $j == *" $l "* ]] || w=1; done <<<"$before"; (( w )) || break
+      done
+      if (( w )); then f2b_back; systemctl restart fail2ban 2>/dev/null; rm -rf "$b"; echo "fail2ban did not come back with all its jails - files put back"; return 1; fi
+    fi
+    rm -rf "$b"
+  }
+  if forensics_gate "edit fail2ban's settings"; then
+    fix "fail2ban: the settings reported above (${chg[*]}${ov:+ and zz-cp-hardening.local})" fail2ban_fix
+    if is_apply; then
+      for k in $F2B_REFUSED; do report "fail2ban-client -t refuses the change of '$k' - left as it was$([[ $k == sshd ]] && echo " (the sshd jail needs a log it can read: logpath, or backend = systemd)")"; done
+      x=$(f2b_weak_now "$sj" "$wstock" "$sshj"); [[ -z $x ]] || while IFS= read -r l; do report "fail2ban: still in effect: $l"; done <<<"$x"
+    fi
+  fi
+  rm -f "$stock"
+}
+
+# tinc_get KEY FILE...: the value of KEY's first active line.
+tinc_get() { local key=$1; shift; awk -v key="${key,,}" "$TINC_AWK"' !/^[ \t]*#/ && k($0) == key { print v($0); exit }' "$@" </dev/null; }
+# tinc_name FILE...: this node's name as tincd works it out: "$HOST" is the host name, every other sign than a letter
+# or digit as "_". Nothing for another $VARIABLE (only tincd's own environment has it).
+tinc_name() {
+  local n; n=$(tinc_get Name "$@")
+  if [[ $n == '$HOST' ]]; then n=$(hostname); n=${n:0:31}; n=${n//[^A-Za-z0-9]/_}; elif [[ $n == '$'* ]]; then n=""; fi
+  printf '%s' "$n"
+}
+# dnsdist_conf_stream FILE KEEPSPOOF WHAT OFFLOGGERS: dnsdist.conf (Lua, "--" comments; a statement may go over several
+# lines) with these statements commented out:
 # - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
-# - setACL/addACL that let in every address (0.0.0.0/0, ::/0);
-# - TeeAction (a copy of every question to another server), and RemoteLogAction/DnstapLogAction/remote loggers that
-#   send to an address outside the private networks;
-# - SpoofAction/SpoofCNAMEAction/SpoofRawAction (dnsdist answering a name with an address of its own) unless KEEPSPOOF
-#   is yes (DNSDIST_KEEP_SPOOF, when the README wants local answers).
+# - setACL/addACL that let in every address (0.0.0.0/0, ::/0, a half of all with /1); the other networks of the
+#   statement stay. Without setACL dnsdist answers this machine and the private networks;
+# - TeeAction (a copy of every question to another server) and remote loggers that send to an address outside the
+#   private networks, with the actions that use such a logger;
+# - SpoofAction to an outside address and SpoofCNAME/Raw/SVCAction (dnsdist answering a name itself) unless KEEPSPOOF is
+#   yes (DNSDIST_KEEP_SPOOF, when the README wants local answers). 0.0.0.0, :: and 127.x block a name and stay.
+# WHAT: "" the new file; "open" the same for the first two only; "report" a line for each statement that stays and
+# should be looked at; "loggers" the names of the loggers turned off (OFFLOGGERS of the other files); "include" the
+# folders of includeDirectory.
 dnsdist_conf_stream() {
-  awk -v keepspoof="${2,,}" '
-    function lo(a) { return a ~ /^["\047]?(\[?::1\]?|127\.|localhost)/ }
-    function priv(a) { return a ~ /^["\047]?(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|127\.|\[?::1\]?|localhost|fd)/ }
-    function arg1(l, f,  t) { t = l; sub("^.*" f "[ \t]*\\([ \t]*", "", t); sub(/[,)].*/, "", t); return t }
-    {
-      l = $0
-      if (l ~ /^[ \t]*--/) { print; next }
-      why = ""
-      if (l ~ /controlSocket[ \t]*\(/ && !lo(arg1(l, "controlSocket"))) why = "console reachable from other machines"
-      else if (l ~ /(^|[^A-Za-z])webserver[ \t]*\(/ && !lo(arg1(l, "webserver"))) why = "web server reachable from other machines"
-      else if (l ~ /(set|add)ACL[ \t]*\(/ && l ~ /0\.0\.0\.0\/0|::\/0/) why = "lets in every address"
-      else if (l ~ /TeeAction[ \t]*\(/) why = "sends a copy of every question to another server"
-      else if (l ~ /(RemoteLogAction|DnstapLogAction|newRemoteLogger|newFrameStreamTcpLogger|newFrameStreamUnixLogger)[ \t]*\(/ && match(l, /["\047][0-9a-fA-F.:\[\]]+["\047]/) && !priv(substr(l, RSTART, RLENGTH))) why = "sends questions to an outside server"
-      else if (l ~ /Spoof(CNAME|Raw|SVC)?Action[ \t]*\(/ && keepspoof != "yes") why = "answers a name with an address of its own"
-      if (why != "") print "-- disabled by cp scripts (" why "): " l; else print l
+  awk -v keepspoof="${2,,}" -v what="${3:-}" -v off=" ${4:-} " '
+    function lo(a) { return a ~ /^(\[?::1\]?(:[0-9]+)?$|127\.|localhost)/ }
+    function priv(a) { return lo(a) || a ~ /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|\[?f[cd][0-9a-fA-F][0-9a-fA-F]:|\[?fe80:)/ }
+    # The code of a line: comments out; D is the depth of open brackets after it, INC an open --[[ comment.
+    function code(l,   i, c, q, o) { o = ""; q = ""
+      for (i = 1; i <= length(l); i++) { c = substr(l, i, 1)
+        if (INC) { if (substr(l, i, 2) == "]]") { INC = 0; i++ }; continue }
+        if (q != "") { o = o c; if (c == "\\") { i++; o = o substr(l, i, 1) } else if (c == q) q = ""; continue }
+        if (substr(l, i, 4) == "--[[") { INC = 1; i += 3; continue }
+        if (substr(l, i, 2) == "--") break
+        if (c == "\"" || c == "\047") q = c; else if (c ~ /[({]/) D++; else if (c ~ /[)}]/) D--
+        o = o c }
+      return o }
+    # The number of calls that stand side by side in a statement (setKey only serves the console).
+    function calls(t,   i, c, d, n) { gsub(/"[^"]*"|\047[^\047]*\047/, "", t); gsub(/setKey[ \t]*\([^)]*\)/, "", t); d = n = 0
+      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c == "(") d++; else if (c == ")" && --d == 0) n++ }
+      return n }
+    function args(t, f,   i, c, d, r) { if (!match(t, f "[ \t]*\\(")) return ""; t = substr(t, RSTART + RLENGTH); d = 1; r = ""
+      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c ~ /[({]/) d++; else if (c ~ /[)}]/ && --d == 0) break; r = r c }
+      return r }
+    # The first argument as a text: a string, or a variable set to a string before; UNKNOWN when it is neither.
+    function first(a) { sub(/^[ \t]+/, "", a); UNKNOWN = 0
+      if (a ~ /^"[^"]*"[ \t]*(,|$)/ || a ~ /^\047[^\047]*\047[ \t]*(,|$)/) { a = substr(a, 2); sub(/["\047].*/, "", a); return a }
+      sub(/[ \t]*,.*/, "", a); sub(/[ \t]+$/, "", a); if (a in VAL) return VAL[a]; UNKNOWN = 1; return "" }
+    function strings(a, S,   n) { n = 0; while (match(a, /"[^"]*"|\047[^\047]*\047/)) { S[++n] = substr(a, RSTART + 1, RLENGTH - 2); a = substr(a, RSTART + RLENGTH) } return n }
+    function name(t) { sub(/^[ \t]*(local[ \t]+)?/, "", t); if (t !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[^=]/) return ""; sub(/[ \t]*=.*/, "", t); return t }
+    function usesoff(t,   n, i, w) { n = split(off, w, /[ \t]+/); for (i = 1; i <= n; i++) if (w[i] != "" && t ~ ("(^|[^A-Za-z0-9_])" w[i] "([^A-Za-z0-9_]|$)")) return 1; return 0 }
+    function judge(t,   a, n, i, S, x, out) {
+      why = look = repl = ""
+      if ((x = name(t)) != "") { a = t; sub(/^[^=]*=[ \t]*/, "", a); a = first(a); if (!UNKNOWN) VAL[x] = a }
+      if (t ~ /controlSocket[ \t]*\(/) { a = first(args(t, "controlSocket")); if (UNKNOWN) look = "the address of the console cannot be read here"; else if (!lo(a)) why = "console reachable from other machines" }
+      else if (t ~ /(^|[^A-Za-z])webserver[ \t]*\(/) { a = first(args(t, "webserver")); if (UNKNOWN) look = "the address of the web server cannot be read here"; else if (!lo(a)) why = "web server reachable from other machines" }
+      else if (t ~ /(set|add)ACL(FromFile)?[ \t]*\(/) { a = args(t, "(set|add)ACL(FromFile)?"); n = strings(a, S)
+        x = first(a); if (!UNKNOWN && n == 0) { n = 1; S[1] = x }
+        if (n == 0 || t ~ /ACLFromFile/) look = "the networks of this ACL cannot be read here"
+        out = ""; for (i = 1; i <= n; i++) if (S[i] ~ /^[0-9A-Fa-f:.]+\/[01]$/) why = "lets in every address"; else out = out (out == "" ? "" : ", ") "\"" S[i] "\""
+        if (why != "" && out != "") repl = "setACL({" out "})" }
+      if (what != "open" && why == "" && look == "") {
+        if (t ~ /TeeAction[ \t]*\(/) { a = first(args(t, "TeeAction")); if (UNKNOWN || (priv(a) && !lo(a))) look = "a copy of the questions goes to another server"; else if (!lo(a)) why = "sends a copy of every question to another server" }
+        else if (t ~ /(newRemoteLogger|newFrameStreamTcpLogger)[ \t]*\(/) { a = first(args(t, "(newRemoteLogger|newFrameStreamTcpLogger)"))
+          if (UNKNOWN) look = "the address of this logger cannot be read here"; else if (!priv(a)) { why = "sends questions to an outside server"; if ((x = name(t)) != "") { off = off x " "; if (what == "loggers") print x } } }
+        else if (t ~ /(RemoteLog|DnstapLog)[A-Za-z]*Action[ \t]*\(/ && usesoff(t)) why = "sends questions to an outside server"
+        else if (keepspoof != "yes" && t ~ /Spoof(CNAME|Raw|SVC)Action[ \t]*\(/) why = "answers a name with an address of its own"
+        else if (keepspoof != "yes" && t ~ /SpoofAction[ \t]*\(/) { a = args(t, "SpoofAction"); n = strings(a, S); x = first(a); if (n == 0 && !UNKNOWN) { n = 1; S[1] = x }
+          if (n == 0) look = "the address of this answer cannot be read here"
+          for (i = 1; i <= n; i++) if (S[i] !~ /^(0\.0\.0\.0|::)$/ && !lo(S[i])) { if (priv(S[i])) look = "answers a name with an address of its own (DNSDIST_KEEP_SPOOF=yes when the README wants it)"; else why = "answers a name with an address of its own" }
+          if (why != "") look = "" }
+      }
+      if (t ~ /(^|[^A-Za-z_])(dofile|loadfile|require)[ \t]*\(?/) look = "reads another file that is not checked"
+      if (why != "" && calls(t) > 1) { look = why ", on a line with other statements"; why = repl = "" }
+    }
+    { L[NR] = $0 }
+    END {
+      for (i = 1; i <= NR; i = j + 1) {
+        D = 0; t = ""
+        for (j = i; j <= NR; j++) { t = t " " code(L[j]); if (D <= 0 && !INC) break }
+        if (j > NR) j = NR
+        judge(t)
+        if (what == "include") { if (t ~ /includeDirectory[ \t]*\(/) { a = first(args(t, "includeDirectory")); if (!UNKNOWN) print a } }
+        else if (what == "report") { if (look != "") { gsub(/[ \t]+/, " ", t); print look ":" t } }
+        else if (what != "loggers") {
+          for (n = i; n <= j; n++) print (why == "" || L[n] ~ /^[ \t]*(--.*)?$/) ? L[n] : (repl != "" ? "-- cp scripts: was " : "-- disabled by cp scripts (" why "): ") L[n]
+          if (repl != "") print repl }
+      }
     }' "$1" </dev/null
 }
 
-# dnsdist_harden CONF: dnsdist_conf_stream on CONF; dnsdist --check-config must accept the result; dnsdist is
-# restarted when it ran, and the file put back if it does not come back.
+# dnsdist_harden CONF: dnsdist_conf_stream on CONF and the *.conf files of its includeDirectory folders; dnsdist
+# --check-config must accept the result (else only the console, web server and ACL are closed, and the run says what is
+# left); dnsdist is restarted when it ran, and the files put back if it does not come back.
 dnsdist_harden() {
-  local c=$1 new d
+  local c=$1 d f l left=0 files=() chg=() ks=${DNSDIST_KEEP_SPOOF:-no} dis=""
   [[ -f $c ]] || return 0
-  new=$(mktemp) || return 1
-  dnsdist_conf_stream "$c" "${DNSDIST_KEEP_SPOOF:-no}" >"$new"
-  if cmp -s "$new" "$c"; then rm -f "$new"; ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
-  diff "$new" "$c" | grep '^<' | while IFS= read -r d; do report "dnsdist: $c: ${d#< }"; done
-  if command -v dnsdist >/dev/null 2>&1 && ! dnsdist --check-config -C "$new" >/dev/null 2>&1; then
-    report "dnsdist: the edited $c does not pass dnsdist --check-config - left as it is"; rm -f "$new"; return 0
-  fi
+  files=("$c"); while IFS= read -r d; do for f in "$d"/*.conf; do [[ -f $f ]] && files+=("$f"); done; done < <(dnsdist_conf_stream "$c" "$ks" include)
+  for f in "${files[@]}"; do dis+=" $(dnsdist_conf_stream "$f" "$ks" loggers | tr '\n' ' ')"; done
+  for f in "${files[@]}"; do
+    cmp -s <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" || chg+=("$f")
+    while IFS= read -r l; do left=1; report "dnsdist: $f: $l"; done < <(dnsdist_conf_stream "$f" "$ks" report "$dis")
+  done
+  if (( ${#chg[@]} == 0 )); then (( left )) || ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
+  for f in "${chg[@]}"; do diff <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" | grep '^<' | while IFS= read -r d; do report "dnsdist: $f: ${d#< }"; done; done
+  dnsdist_check() { ! command -v dnsdist >/dev/null 2>&1 || dnsdist --check-config -C "$c" >/dev/null 2>&1; }
+  dnsdist_write() { local f; for f in "${chg[@]}"; do edit_file_with "$f" dnsdist_conf_stream "$f" "$ks" "$1" "$dis" || return 1; done; }
+  dd_left=0
   dnsdist_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    backup_file "$c"; put_back "$new" "$c" || { rm -f "$b"; return 1; }
-    if systemctl is-active --quiet dnsdist 2>/dev/null; then
-      systemctl restart dnsdist 2>/dev/null; sleep 2
-      if ! systemctl is-active --quiet dnsdist; then cp -p "$b" "$c"; systemctl restart dnsdist 2>/dev/null; rm -f "$b"; echo "dnsdist did not come back with the new settings - file put back"; return 1; fi
+    local b was=0; b=$(mktemp -d) || return 1; files_save "$b" "${chg[@]}" || { rm -rf "$b"; return 1; }
+    systemctl is-active --quiet dnsdist 2>/dev/null && was=1
+    if ! dnsdist_write "" || ! dnsdist_check; then
+      files_back "$b" "${chg[@]}"; dd_left=1
+      if ! dnsdist_write open || ! dnsdist_check; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; echo "dnsdist --check-config rejects the edited settings - files put back"; return 1; fi
     fi
-    rm -f "$b"
+    if (( was )); then
+      systemctl restart dnsdist 2>/dev/null; sleep 2
+      if ! systemctl is-active --quiet dnsdist; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; systemctl restart dnsdist 2>/dev/null; echo "dnsdist did not come back with the new settings - files put back"; return 1; fi
+    fi
+    rm -rf "$b"
   }
-  if forensics_gate "edit dnsdist's settings in $c"; then fix "dnsdist $c: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix; else rm -f "$new"; fi
+  if forensics_gate "edit dnsdist's settings in $c"; then
+    fix "dnsdist ${chg[*]}: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix
+    case $dd_left in
+      1) end_warn "dnsdist: copied questions, outside loggers and spoofed answers listed above are STILL in effect (--check-config fails without them) - take them out of $c by hand; the console, web server and ACL are closed" ;;
+      2) end_warn "dnsdist: everything listed above is STILL in effect - edit $c by hand (dnsdist --check-config shows errors)" ;;
+    esac
+  fi
 }
 
-# tacplus_conf_stream FILE BADPROGS KEEP ALLOWED: tac_plus.conf with
-# - "default authentication" lines commented out (they let every Unix account of the server log in to the devices);
+# tacplus_conf_stream FILE BADPROGS KEEP: tac_plus.conf with
+# - "default authentication = file /etc/passwd" commented out (it lets every Unix account of the server log in to the
+#   devices), but only when every user block that stays has a login of its own, or its group has: a user without one
+#   logs in through that line. Another file than /etc/passwd holds device users only and stays;
 # - "before/after authorization" lines whose program is in BADPROGS (newline list; no package installed it) commented
 #   out;
-# - user blocks commented out: with KEEP (space list, TACPLUS_USERS) every user not in it; without KEEP a user whose
-#   login is a cleartext password and who is not in ALLOWED (the README's accounts).
+# - with KEEP (space list, TACPLUS_USERS) every other user block commented out. "DEFAULT" (the settings of users
+#   without a block) and "$enab15$" and the like (the enable passwords) are not accounts and stay.
+# With WHAT=report nothing of the file is printed, only a line for each thing that stays and should be looked at.
 tacplus_conf_stream() {
-  awk -v bad="$2" -v keep=" $3 " -v allowed=" $4 " '
-    function opens(l,  t) { t = l; return gsub(/\{/, "", t) }
-    function closes(l,  t) { t = l; return gsub(/\}/, "", t) }
-    function tr(l,  p) {
-      if (l ~ /^[ \t]*#/) return l
-      if (l ~ /^[ \t]*default[ \t]+authentication[ \t]*=/) return "# disabled by cp scripts (lets every account of this server log in): " l
-      if (match(l, /(before|after)[ \t]+authorization[ \t]+"?\/[^ \t"]+/)) {
-        p = substr(l, RSTART, RLENGTH); sub(/^.*authorization[ \t]+"?/, "", p)
-        if (index("\n" bad "\n", "\n" p "\n")) return "# disabled by cp scripts (runs a program from no package): " l
+  TP_BAD="$2" awk -v keep=" $3 " -v what="${4:-}" '
+    function bare(l) { gsub(/"[^"]*"/, "", l); sub(/#.*/, "", l); return l }            # without strings and comments
+    function count(l, c) { l = bare(l); return gsub(c, "", l) }
+    function val(l, w,   t) { t = l; if (!match(t, "(^|[ \t{;])" w "[ \t]*=[ \t]*")) return ""; t = substr(t, RSTART + RLENGTH)
+      if (t ~ /^"/) { t = substr(t, 2); sub(/".*/, "", t) } else sub(/[ \t{}#].*/, "", t); return t }
+    function on(l) { return l !~ /^[ \t]*#/ }
+    { L[NR] = $0; B[NR] = 0 }
+    END {
+      # blocks: B[line] = block number; kind, name, own login, member
+      nb = 0; cur = 0
+      for (i = 1; i <= NR; i++) {
+        l = L[i]
+        if (!cur && on(l) && l ~ /^[ \t]*(user|group)[ \t]*=/) { cur = ++nb; kind[cur] = (l ~ /^[ \t]*user/) ? "user" : "group"; name[cur] = val(l, kind[cur]); depth = 0; seen = 0 }
+        if (cur) { B[i] = cur
+          if (on(l)) { if (l ~ /(^|[ \t{;])login[ \t]*=/) { login[cur] = 1; if (l ~ /login[ \t]*=[ \t]*cleartext/) clear[cur] = 1 }
+            if (l ~ /(^|[ \t{;])member[ \t]*=/) member[cur] = val(l, "member")
+            if (count(l, "[{]")) seen = 1; depth += count(l, "[{]") - count(l, "[}]"); if (seen && depth <= 0) cur = 0 } } }
+      for (b = 1; b <= nb; b++) if (kind[b] == "group" && login[b]) glogin[name[b]] = 1
+      nolog = ""; users = 0
+      for (b = 1; b <= nb; b++) if (kind[b] == "user") {
+        if (name[b] ~ /^\$enab.*\$$/) continue
+        if (name[b] != "DEFAULT" && keep != "  " && !index(keep, " " name[b] " ")) { drop[b] = 1; continue }
+        users++; if (!login[b] && !(member[b] in glogin)) nolog = nolog " " name[b]
+        if (what == "report" && clear[b]) print "user " name[b] " has its password in clear text - give it a \"login = des\" one (tac_pwd)"
       }
-      return l
-    }
-    function flush(  i, drop) {
-      drop = (keep != "  ") ? !index(keep, " " uname " ") : (clear && !index(allowed, " " uname " "))
-      for (i = 1; i <= nb; i++) print (drop && buf[i] !~ /^[ \t]*#/) ? "# disabled by cp scripts (tac_plus user not set up): " buf[i] : tr(buf[i])
-      nb = 0; inuser = 0
-    }
-    {
-      if (!inuser && $0 ~ /^[ \t]*user[ \t]*=[ \t]*[^ \t{]+/ && $0 !~ /^[ \t]*#/) {
-        u = $0; sub(/^[ \t]*user[ \t]*=[ \t]*/, "", u); sub(/[ \t{].*/, "", u); uname = u
-        inuser = 1; depth = 0; clear = 0; nb = 0; seen = 0
-      }
-      if (inuser) {
-        buf[++nb] = $0
-        if ($0 !~ /^[ \t]*#/) {
-          if ($0 ~ /login[ \t]*=[ \t]*cleartext/) clear = 1
-          if (opens($0)) seen = 1
-          depth += opens($0) - closes($0)
-          if (seen && depth <= 0) flush()
+      bad = "\n" ENVIRON["TP_BAD"] "\n"
+      for (i = 1; i <= NR; i++) {
+        l = L[i]; why = ""
+        if (on(l)) {
+          if (l ~ /^[ \t]*default[ \t]+authentication[ \t]*=/) {
+            if (l !~ /=[ \t]*file[ \t]+"?\/etc\/passwd"?[ \t]*(#.*)?$/) why2 = "logs in every user of another file"
+            else if (users == 0 || nolog != "") why2 = "lets every account of this server log in, and is the only login of:" (nolog == "" ? " everybody (no user blocks)" : nolog)
+            else { why = "lets every account of this server log in"; why2 = "" }
+            if (what == "report" && why2 != "") { t = l; sub(/^[ \t]+/, "", t); print "\"" t "\" stays: it " why2 }
+          }
+          if (match(l, /(before|after)[ \t]+authorization[ \t]+"?\/[^ \t"]+/)) {
+            p = substr(l, RSTART, RLENGTH); sub(/^.*authorization[ \t]+"?/, "", p); if (index(bad, "\n" p "\n")) why = "runs a program from no package" }
+          if (B[i] && drop[B[i]]) why = "tac_plus user not set up"
         }
-        next
+        if (what != "report") print (why != "") ? "# disabled by cp scripts (" why "): " l : l
       }
-      print tr($0)
-    }
-    END { if (inuser) flush() }' "$1" </dev/null
+    }' "$1" </dev/null
 }
 
 # tacplus_harden CONF RESTARTCMD: tacplus_conf_stream on CONF, then mode 600; RESTARTCMD (eval) restarts tac_plus
-# when it was running. Files are put back when it does not come back.
+# when it was running. The file is put back when it does not come back.
 tacplus_harden() {
-  local c=$1 rs=$2 bad="" p allowed keep m new
+  local c=$1 rs=$2 bad="" p keep m new left=0
   [[ -f $c ]] || return 0
   while IFS= read -r p; do
     [[ -n $p && -f $p ]] || continue
-    is_pkg_file "$p" || bad+="$p"$'\n'
+    is_pkg_file "$p" || is_protected_path "$p" || bad+="$p"$'\n'
   done < <(grep -vE '^[[:space:]]*#' "$c" | grep -oE '(before|after)[[:space:]]+authorization[[:space:]]+"?/[^[:space:]"]+' | sed -E 's/.*authorization[[:space:]]+"?//')
   keep="${TACPLUS_USERS[*]}"
-  allowed="${AUTHORIZED_ADMINS[*]} ${AUTHORIZED_USERS[*]} $CURRENT_USER"
   new=$(mktemp) || return 1
-  tacplus_conf_stream "$c" "$bad" "$keep" "$allowed" >"$new"
-  m=$(stat -c %a "$c" 2>/dev/null || stat -f %Lp "$c")
-  if cmp -s "$new" "$c" && (( (8#$m & 8#077) == 0 )); then rm -f "$new"; ok "tac_plus $c: no default authentication, no unknown authorization program, no user that was not set up, mode $m"; return 0; fi
+  tacplus_conf_stream "$c" "$bad" "$keep" >"$new"
+  m=$(stat -Lc %a "$c" 2>/dev/null || stat -Lf %Lp "$c")
+  while IFS= read -r p; do left=1; report "tac_plus: $c: $p"; done < <(tacplus_conf_stream "$c" "$bad" "$keep" report)
+  if cmp -s "$new" "$c" && (( (8#$m & 8#077) == 0 )); then rm -f "$new"; (( left )) || ok "tac_plus $c: no default authentication, no unknown authorization program, no clear-text password, mode $m"; return 0; fi
   diff "$new" "$c" | grep '^<' | while IFS= read -r p; do report "tac_plus: $c: ${p#< }"; done
   (( (8#$m & 8#077) )) && report "tac_plus: $c is mode $m (others can read its keys and passwords)"
   [[ -z $keep ]] && report "tac_plus $c: set TACPLUS_USERS to the README's device users, and any other user block is turned off"
   tacplus_fix() {
-    local b; b=$(mktemp) || return 1; cp -p "$c" "$b"
-    backup_file "$c"
-    put_back "$new" "$c" || { rm -f "$b"; return 1; }
+    local b; b=$(mktemp -d) || return 1; files_save "$b" "$c" || { rm -rf "$b"; return 1; }
+    put_back "$new" "$c" || { rm -rf "$b"; return 1; }
     chmod 600 "$c"
-    if ! eval "$rs"; then cp -p "$b" "$c"; rm -f "$b"; eval "$rs" >/dev/null 2>&1; echo "tac_plus did not come back with the new settings - file put back"; return 1; fi
-    rm -f "$b"
+    if ! eval "$rs"; then files_back "$b" "$c"; chmod "$m" "$c"; rm -rf "$b"; eval "$rs" >/dev/null 2>&1; echo "tac_plus did not come back with the new settings - file put back"; return 1; fi
+    rm -rf "$b"
   }
-  if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication off, unknown authorization programs off, users not set up off, mode 600" tacplus_fix; else rm -f "$new"; fi
+  if forensics_gate "edit tac_plus's settings in $c"; then fix "tac_plus $c: default authentication, unknown authorization programs and users not in TACPLUS_USERS off, mode 600" tacplus_fix; fi
+  rm -f "$new"
 }
 
+# tinc_harden DIR RESTART: one tinc network folder (tinc.conf, conf.d/, hosts/, *-up/*-down scripts). tinc.conf and
+# this node's host file get the streams above, private keys mode 600, script lines that run a program from no package
+# are commented out, and with TINC_NODES (the README's node names) any other host file is moved to the backup folder;
+# without it, or when this node's own host file is not found, the host files are only listed. RESTART is a command
+# that restarts tincd when it runs and fails when it does not come back; then every file is put back. Shared by Linux
+# and FreeBSD 50-services.sh.
 tinc_harden() {
-  local d=$1 rs=$2 tc=$1/tinc.conf name f l p n keep chg=() scr=() keys=() extra=() hosts=()
+  local d=$1 rs=$2 tc=$1/tinc.conf name f l p n keep strict=no lack="" left=0 chg=() scr=() keys=() extra=() hosts=() conf=()
   [[ -f $tc ]] || return 0
-  name=$(awk -F= 'tolower($1) ~ /^[ \t]*name[ \t]*$/ { v = $2; gsub(/[ \t]/, "", v); print v; exit }' "$tc" </dev/null)
-  ! cmp -s <(tinc_conf_stream "$tc") "$tc" && chg+=("$tc")
+  conf=("$tc"); for f in "$d"/conf.d/*.conf; do [[ -f $f ]] && conf+=("$f"); done
+  name=$(tinc_name "${conf[@]}")
+  if [[ -z $name || ! -f $d/hosts/$name ]]; then left=1; report "tinc $d: this node's own host file is not found (Name = $(tinc_get Name "${conf[@]}")) - its Cipher, Digest and MACLength are not checked, and no host file is moved aside"; fi
+  for n in "${TINC_NODES[@]}"; do [[ $n == "$name" ]] || [[ -f $d/hosts/$n && -n $(tinc_get Subnet "$d/hosts/$n") ]] || lack+=" $n"; done
+  (( ${#TINC_NODES[@]} )) && [[ -z $lack ]] && strict=yes
+  l=$(tinc_get StrictSubnets "${conf[@]}")
+  if [[ -n $l && ${l,,} != yes && $strict == no ]]; then left=1
+    report "tinc $d: StrictSubnets is $l, so a node may claim any network - set it to yes by hand when every node's host file with its Subnet lines is here (${lack:+missing:$lack}${lack:-TINC_NODES is not set})"
+  fi
+  tinc_new() { if [[ $1 == "$d"/hosts/* ]]; then tinc_host_stream "$1"; else tinc_conf_stream "$1" "$strict"; fi; }
+  for f in "${conf[@]}"; do cmp -s <(tinc_new "$f") "$f" || chg+=("$f"); done
   [[ -n $name && -f $d/hosts/$name ]] && ! cmp -s <(tinc_host_stream "$d/hosts/$name") "$d/hosts/$name" && chg+=("$d/hosts/$name")
   for f in "$d"/rsa_key.priv "$d"/ed25519_key.priv; do [[ -f $f ]] && (( 8#$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f") & 8#077 )) && keys+=("$f"); done
   for f in "$d"/tinc-up "$d"/tinc-down "$d"/host-up "$d"/host-down "$d"/subnet-up "$d"/subnet-down "$d"/hosts/*-up "$d"/hosts/*-down; do
@@ -1549,7 +1879,7 @@ tinc_harden() {
       n=$((n+1)); [[ $l =~ ^[[:space:]]*# ]] && continue
       for p in $(grep -oE '(^|[[:space:];&|(`])/[^[:space:];&|)`"'"'"']+' <<<"$l" | sed -E 's/^[[:space:];&|(`]//'); do
         [[ -f $p && -x $p ]] || continue
-        is_pkg_file "$p" && continue
+        is_pkg_file "$p" || is_protected_path "$p" && continue
         scr+=("$f:$n:$p"); break
       done
     done <"$f"
@@ -1558,80 +1888,100 @@ tinc_harden() {
     [[ -f $f ]] || continue
     [[ ${f##*/} == *-up || ${f##*/} == *-down || ${f##*/} == "$name" ]] && continue
     hosts+=("${f##*/}")
-    if (( ${#TINC_NODES[@]} )); then keep=0; for n in "${TINC_NODES[@]}"; do [[ $n == "${f##*/}" ]] && keep=1; done; (( keep )) || extra+=("$f"); fi
+    if (( ${#TINC_NODES[@]} )) && [[ -n $name && -f $d/hosts/$name ]]; then keep=0; for n in "${TINC_NODES[@]}"; do [[ $n == "${f##*/}" ]] && keep=1; done; (( keep )) || extra+=("$f"); fi
   done
   (( ${#TINC_NODES[@]} )) || { (( ${#hosts[@]} )) && report "tinc $d: these nodes may join: ${hosts[*]} - set TINC_NODES to the README's, and any other host file is moved aside"; }
-  if (( ${#chg[@]} + ${#keys[@]} + ${#scr[@]} + ${#extra[@]} == 0 )); then ok "tinc $d: StrictSubnets, KeyExpire, cipher and digest, private keys 600, no unknown program in its scripts"; return 0; fi
-  for f in "${chg[@]}"; do if [[ $f == "$tc" ]]; then diff <(tinc_conf_stream "$f") "$f"; else diff <(tinc_host_stream "$f") "$f"; fi | grep '^>' | while IFS= read -r l; do report "tinc: $f: ${l#> }"; done; done
+  if (( ${#chg[@]} + ${#keys[@]} + ${#scr[@]} + ${#extra[@]} == 0 )); then (( left )) || ok "tinc $d: KeyExpire, cipher and digest, private keys 600, no unknown program in its scripts"; return 0; fi
+  for f in "${chg[@]}"; do diff <(tinc_new "$f") "$f" | grep '^>' | while IFS= read -r l; do report "tinc: $f: ${l#> }"; done; done
   for f in "${keys[@]}"; do report "tinc: private key $f is readable by others"; done
   for f in "${scr[@]}"; do report "tinc: ${f%%:*} line ${f#*:} runs a program from no package"; done
   for f in "${extra[@]}"; do report "tinc: host file of a node not in TINC_NODES: $f"; done
   tinc_fix() {
     local b f x; b=$(mktemp -d) || return 1
-    for f in "${chg[@]}" "${extra[@]}"; do cp -p "$f" "$b/$(echo "$f" | tr / _)"; done
-    for f in "${scr[@]}"; do x=${f%%:*}; [[ -e $b/$(echo "$x" | tr / _) ]] || cp -p "$x" "$b/$(echo "$x" | tr / _)"; done
-    for f in "${chg[@]}"; do backup_file "$f"; if [[ $f == "$tc" ]]; then tinc_conf_stream "$f"; else tinc_host_stream "$f"; fi >"$f.cp-new" && put_back "$f.cp-new" "$f" || return 1; done
+    files_save "$b" "${chg[@]}" "${extra[@]}" "${scr[@]%%:*}" || { rm -rf "$b"; return 1; }
+    for f in "${chg[@]}"; do edit_file_with "$f" tinc_new "$f" || { files_back "$b" "${chg[@]}"; rm -rf "$b"; return 1; }; done
     for f in "${keys[@]}"; do backup_file "$f"; chmod 600 "$f"; done
     for f in "${scr[@]}"; do x=${f%%:*}; n=${f#*:}; n=${n%%:*}; backup_file "$x"; sed -i.cp-bak "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$x" && rm -f "$x.cp-bak"; done
     for f in "${extra[@]}"; do backup_file "$f"; rm -f "$f"; done
     if ! eval "$rs"; then
-      for f in "${chg[@]}" "${extra[@]}"; do cp -p "$b/$(echo "$f" | tr / _)" "$f"; done
-      for f in "${scr[@]}"; do x=${f%%:*}; cp -p "$b/$(echo "$x" | tr / _)" "$x"; done
+      files_back "$b" "${chg[@]}" "${extra[@]}" "${scr[@]%%:*}"
       rm -rf "$b"; eval "$rs" >/dev/null 2>&1; echo "tincd did not come back with the new settings - files put back"; return 1
     fi
     rm -rf "$b"
   }
-  if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
+  if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
 }
-# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, every
-# Server (line or block) whose host is not in SERVERS (space-separated; empty = only private, loopback and .lan/.local
-# hosts) commented out, and SecurityLevel None in a <Listen> block raised to LEVEL (default Sign when the block has an
-# AuthFile, else left); in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and
-# NotificationExec lines that run a program in BAD (newline-separated paths) commented out.
-collectd_conf_stream() {
-  awk -v bad="$2" -v srv="$3" -v lvl="$4" '
+# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, a
+# Server (line or block) outside this network commented out when SERVERS (space-separated, the README's) is set and
+# does not name it (with SERVERS empty it stays: collectd_outside_servers lists it), and, in a <Listen> block that has
+# an AuthFile, SecurityLevel None raised to LEVEL (default Sign) or a lower level or none at all raised to the
+# README's LEVEL (without an AuthFile collectd would not open the socket at all: collectd_open_listens lists those);
+# in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and NotificationExec lines
+# that run a program in BAD (newline-separated paths) commented out. collectd reads its option names in any case,
+# with or without quotes, and true/yes/on alike.
+COLLECTD_AWK='
     function unq(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); gsub(/"/, "", x); return x }
-    function lc(x) { return tolower(x) }
     function private(h) {
-      h = lc(h)
-      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./ || h == "localhost" || h == "::1") return 1
-      if (h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./) return 1
-      return 0
-    }
-    function allowed(h,   i) { if (srv == "") return private(h); for (i in S) if (S[i] == lc(h)) return 1; return 0 }
-    function host(l,   a) { sub(/^[ \t]*<?[Ss]erver[ \t]+/, "", l); sub(/>.*$/, "", l); split(l, a, /[ \t]+/); return unq(a[1]) }
-    BEGIN { n = split(srv, t, /[ \t]+/); for (i = 1; i <= n; i++) if (t[i] != "") S[i] = lc(t[i]); m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
+      h = tolower(h)
+      if (h ~ /:/) return h ~ /^(::1$|f[cdf]|fe[89ab])/                      # loopback, private, multicast, link-local
+      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.|2(2[4-9]|3[0-9])\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) return 1
+      return h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./ }
+    function named(h,   i, n, S) { n = split(srv, S, /[ \t]+/); for (i = 1; i <= n; i++) if (S[i] != "" && tolower(S[i]) == tolower(h)) return 1; return 0 }
+    function outside(h) { return !private(h) && !named(h) }
+    function arg(l, n,   a, i) { sub(/^[ \t]*<?/, "", l); sub(/>[ \t]*$/, "", l); split(l, a, /[ \t]+/); return unq(a[n]) }
+    function key(l) { if (l ~ /^[ \t]*#/) return ""; sub(/^[ \t]*/, "", l); sub(/[ \t>].*$/, "", l); return tolower(l) }
+    function set(l, v,   p) { p = l; sub(/[^ \t].*$/, "", p); sub(/^[ \t]*/, "", l); sub(/[ \t].*$/, "", l); return p l " " v }
+    function yes(v) { return tolower(v) ~ /^(true|yes|on)$/ }
+    function track(l) { k = key(l); if (k == "<plugin") plug = tolower(arg(l, 2)); else if (k == "</plugin") plug = "" }'
+collectd_conf_stream() {
+  awk -v bad="$2" -v srv="$3" -v lvl="$4" "$COLLECTD_AWK"'
+    function rank(v) { v = tolower(v); return v == "encrypt" ? 2 : v == "sign" ? 1 : 0 }
+    BEGIN { m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
     { lines[++N] = $0 }
     END {
       for (i = 1; i <= N; i++) {
-        l = lines[i]
-        if (l ~ /^[ \t]*#/) { print l; continue }
-        if (l ~ /^[ \t]*<Plugin[ \t]/) { p = l; sub(/^[ \t]*<Plugin[ \t]+"?/, "", p); sub(/"?[ \t]*>.*$/, "", p); plug = lc(p); print l; continue }
-        if (l ~ /^[ \t]*<\/Plugin>/) { plug = ""; print l; continue }
+        l = lines[i]; track(l)
+        if (k == "") { print l; continue }
         if (plug == "network") {
-          if (inserver) { print "# disabled by cp scripts: " l; if (l ~ /^[ \t]*<\/Server>/) inserver = 0; continue }
-          if (l ~ /^[ \t]*<Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = 1; continue }
-          if (l ~ /^[ \t]*Server[ \t]/ && !allowed(host(l))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; continue }
-          if (l ~ /^[ \t]*Forward[ \t]+"?[Tt]rue"?/) { sub(/Forward[ \t]+"?[Tt]rue"?/, "Forward false", l); print l; continue }
-          if (l ~ /^[ \t]*<Listen[ \t]/) { inlisten = 1; lstart = i; hasauth = 0
-            for (j = i + 1; j <= N && lines[j] !~ /^[ \t]*<\/Listen>/; j++) if (lines[j] ~ /^[ \t]*AuthFile[ \t]/) hasauth = 1
-            print l; continue }
-          if (l ~ /^[ \t]*<\/Listen>/) { inlisten = 0; print l; continue }
-          if (inlisten && l ~ /^[ \t]*SecurityLevel[ \t]+"?[Nn]one"?/) { want = lvl; if (want == "" && hasauth) want = "Sign"
-            if (want != "") sub(/SecurityLevel[ \t]+"?[Nn]one"?/, "SecurityLevel " want, l); print l; continue }
+          if (inserver) { print "# disabled by cp scripts: " l; if (k == "</server") inserver = 0; continue }
+          if ((k == "server" || k == "<server") && srv != "" && outside(arg(l, 2))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = (k == "<server"); continue }
+          if (k == "forward" && yes(arg(l, 2))) { print set(l, "false"); continue }
+          if (k == "<listen") { hasauth = haslevel = 0
+            for (j = i + 1; j <= N && key(lines[j]) != "</listen"; j++) { if (key(lines[j]) == "authfile") hasauth = 1; if (key(lines[j]) == "securitylevel") haslevel = 1 }
+            print l; if (hasauth && !haslevel && lvl != "") print "    SecurityLevel " lvl; inlisten = 1; continue }
+          if (k == "</listen") inlisten = 0
+          if (inlisten && hasauth && k == "securitylevel") { want = (lvl == "") ? "Sign" : lvl
+            if (rank(arg(l, 2)) < rank(want) && (lvl != "" || rank(arg(l, 2)) == 0)) { print set(l, want); continue } }
         }
-        if (plug == "unixsock" && l ~ /^[ \t]*SocketPerms[ \t]/) { v = l; sub(/^[ \t]*SocketPerms[ \t]+/, "", v); v = unq(v)
-          if (v !~ /^0?[0-7][0-7]0$/) { sub(/SocketPerms[ \t]+.*/, "SocketPerms \"0660\"", l) } print l; continue }
-        if (plug == "exec" && l ~ /^[ \t]*(Notification)?Exec[ \t]/) { split(l, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); if (unq(a[k]) in B) { print "# disabled by cp scripts (runs a program from no package): " l; continue } }
+        if (plug == "unixsock" && k == "socketperms" && arg(l, 2) !~ /^0?[0-7][0-7]0$/) { print set(l, "\"0660\""); continue }
+        if (plug == "exec" && k ~ /^(notification)?exec$/ && (arg(l, 3) in B)) { print "# disabled by cp scripts (runs a program from no package): " l; continue }
         print l
       }
     }' "$1" </dev/null
 }
+# collectd_outside_servers SERVERS FILE...: the active Server lines whose host is outside this network and not named.
+collectd_outside_servers() { local s=$1; shift; awk -v srv="$s" "$COLLECTD_AWK"' { track($0) } plug == "network" && (k == "server" || k == "<server") && outside(arg($0, 2)) { print FILENAME ": " $0 }' "$@" </dev/null; }
+# collectd_open_listens FILE...: the <Listen> blocks and Listen lines other machines reach that check no sender (no AuthFile).
+collectd_open_listens() {
+  awk "$COLLECTD_AWK"' { track($0) } plug != "network" { next }
+    k == "listen" && arg($0, 2) !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " $0 }
+    k == "<listen" { a = 0; at = $0; h = arg($0, 2) } k == "authfile" { a = 1 }
+    k == "</listen" && !a && h !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " at }' "$@" </dev/null
+}
 # collectd_exec_programs FILE...: the program of every active Exec/NotificationExec line, one per line.
-collectd_exec_programs() { awk '!/^[ \t]*#/ && /^[ \t]*(Notification)?Exec[ \t]/ { n = split($0, a, /[ \t]+/); k = (a[1] == "" ? 4 : 3); v = a[k]; gsub(/"/, "", v); if (v != "") print v }' "$@" </dev/null; }
+collectd_exec_programs() { awk "$COLLECTD_AWK"' { track($0) } plug == "exec" && k ~ /^(notification)?exec$/ { v = arg($0, 3); if (v != "") print v }' "$@" </dev/null; }
+# collectd_includes FILE: the files its Include lines and blocks read (a folder: its *.conf files), without FILE itself.
+collectd_includes() {
+  local p f; while IFS= read -r p; do
+    if [[ -d $p ]]; then for f in "$p"/*.conf; do [[ -f $f ]] && echo "$f"; done
+    else compgen -G "$p" | while IFS= read -r f; do [[ -f $f ]] && echo "$f"; done; fi
+  done < <(awk "$COLLECTD_AWK"' { k = key($0) } k == "include" || k == "<include" { print arg($0, 2) }' "$1" </dev/null) | sort -u
+}
 # auditd_conf_stream FILE: auditd.conf with the settings that let records be lost put back to Debian's own values:
-# write_logs yes, flush not NONE, num_logs at least 5, max_log_file_action ROTATE when it would stop or ignore,
-# space_left_action SYSLOG and admin_space_left_action/disk_full_action/disk_error_action SUSPEND when IGNORE, log_group
+# write_logs yes, local_events yes, log_format not NOLOG (the old way to write nothing), flush not NONE, num_logs at
+# least 5, max_log_file_action ROTATE when it would stop or ignore, space_left_action SYSLOG and
+# admin_space_left_action/disk_full_action/disk_error_action SUSPEND when IGNORE (ROTATE and SYSLOG stay: with them
+# auditd goes on writing), log_group
 # root or adm (adm when another group may read the records), plugin_dir /etc/audit/plugins.d. log_file is never touched.
 auditd_conf_stream() {
   awk '
@@ -1639,11 +1989,13 @@ auditd_conf_stream() {
     /^[ \t]*#/ || $0 !~ /=/ { print; next }
     { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); u = toupper(v); k = tolower(k) }
     k == "write_logs" && u != "YES" { kv(k, "yes"); next }
+    k == "local_events" && u != "YES" { kv(k, "yes"); next }
+    k == "log_format" && u == "NOLOG" { kv(k, "ENRICHED"); next }
     k == "flush" && u == "NONE" { kv(k, "INCREMENTAL_ASYNC"); next }
     k == "num_logs" && (v !~ /^[0-9]+$/ || v + 0 < 5) { kv(k, 5); next }
     k == "max_log_file_action" && u != "ROTATE" && u != "KEEP_LOGS" { kv(k, "ROTATE"); next }
     k == "space_left_action" && u == "IGNORE" { kv(k, "SYSLOG"); next }
-    (k == "admin_space_left_action" || k == "disk_full_action" || k == "disk_error_action") && (u == "IGNORE" || u == "SYSLOG" || u == "ROTATE") { kv(k, "SUSPEND"); next }
+    (k == "admin_space_left_action" || k == "disk_full_action" || k == "disk_error_action") && u == "IGNORE" { kv(k, "SUSPEND"); next }
     k == "log_group" && v != "root" && v != "adm" { kv(k, "adm"); next }
     k == "plugin_dir" && v !~ /^\/etc\/audit\/plugins\.d\/?$/ { kv(k, "/etc/audit/plugins.d"); next }
     { print }' "$1" </dev/null
@@ -1651,7 +2003,8 @@ auditd_conf_stream() {
 # apcupsd_conf_stream FILE: apcupsd.conf with BATTERYLEVEL and MINUTES raised to at least APCUPSD_BATTERYLEVEL and
 # APCUPSD_MINUTES (defaults 5 and 3, Debian's own: 0 means it never shuts the machine down before the battery dies),
 # SCRIPTDIR back to /etc/apcupsd (apccontrol runs every event script from that folder as root) and NISIP, the address
-# its status server listens on, set to APCUPSD_NISIP (default 127.0.0.1). Only lines the file has are changed.
+# its status server listens on, set to APCUPSD_NISIP (default 127.0.0.1); a file without NISIP gets the line, because
+# apcupsd then listens on every address. Other settings the file does not have are left out.
 apcupsd_conf_stream() {
   awk -v bl="${APCUPSD_BATTERYLEVEL:-5}" -v mi="${APCUPSD_MINUTES:-3}" -v nis="${APCUPSD_NISIP:-127.0.0.1}" '
     /^[ \t]*#/ || NF < 2 { print; next }
@@ -1659,8 +2012,10 @@ apcupsd_conf_stream() {
     k == "BATTERYLEVEL" && (v !~ /^[0-9]+$/ || v + 0 < bl + 0) { print "BATTERYLEVEL " bl; next }
     k == "MINUTES" && (v !~ /^[0-9]+$/ || v + 0 < mi + 0) { print "MINUTES " mi; next }
     k == "SCRIPTDIR" && v !~ /^\/etc\/apcupsd\/?$/ { print "SCRIPTDIR /etc/apcupsd"; next }
+    k == "NISIP" { ip = 1 }
     k == "NISIP" && v != nis { print "NISIP " nis; next }
-    { print }' "$1" </dev/null
+    { print }
+    END { if (!ip && nis != "0.0.0.0") print "NISIP " nis }' "$1" </dev/null
 }
 # mpd_conf_stream FILE: mpd.conf with follow_outside_symlinks and zeroconf_enabled "no", max_connections at most
 # MPD_MAX_CONNECTIONS (default 100, MPD's own), user "mpd" instead of root when the account exists, and, when a password
@@ -2464,7 +2819,7 @@ sudo_weak_default() {
 # mailer as root for every warning mail (a wrong password, an unlisted user), so that program is a root hook.
 sudo_mailer_unknown() {
   [[ $1 =~ ^[[:space:]]*Defaults ]] || return 1
-  local m; m=$(sed -nE 's/.*mailerpath[[:space:]]*=[[:space:]]*"?([^",[:space:]]+).*/\1/p' <<<"$1")
+  local m; m=$(sed -nE 's/.*mailerpath[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p; t; s/.*mailerpath[[:space:]]*=[[:space:]]*([^",[:space:]]+).*/\1/p' <<<"$1")
   [[ -n $m ]] || return 1
   [[ -e $m ]] && is_pkg_file "$m" && return 1
   printf '%s\n' "$m"
@@ -2491,6 +2846,25 @@ sudo_drop_default_stream() {
     }
     { print }' "$1"
 }
+# sudoers_line_edit FILE LINE STREAM ARGS...: the first active line of FILE that is exactly LINE is replaced by what STREAM
+# (a command that is given a file with that line) prints, after visudo has checked the whole. Only that line changes, so
+# the lines a caller has still to look at are in FILE as it read them. Nothing changes and the result is 1 when the line
+# is not there or stays the same.
+sudoers_line_edit() {
+  local f=$1 l=$2 n new t; shift 2
+  n=$(L=$l awk '($0 "") == ENVIRON["L"] { print NR; exit }' "$f")
+  [[ -n $n ]] || { echo "$f has no line \"$l\" any more; left unchanged"; return 1; }
+  new=$("$@" <(printf '%s\n' "$l")) || return 1
+  [[ $new != "$l" ]] || { echo "the line is written in a way these scripts cannot edit: $l; $f left unchanged"; return 1; }
+  t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  N=$n NEW=$new awk 'NR == ENVIRON["N"] + 0 { print ENVIRON["NEW"]; next } { print }' "$f" >"$t"
+  if [[ -s $t ]] && "${VISUDO:-visudo}" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
+sudoers_off_stream() { sed 's/^/# disabled by cp scripts: /' "$1"; }
+sudoers_strip_stream() { # NOPASSWD:, SETENV: and !authenticate out of active lines
+  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,)])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,)]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$1"
+}
+sudoers_option_off_stream() { sudo_drop_default_stream "$2" "$1"; }   # ERE FILE ("" for the weak options)
 # sudo_rule_all LINE: true when the rule allows every command (ALL, with or without tags).
 sudo_rule_all() {
   local c; [[ $1 == *=* ]] || return 1

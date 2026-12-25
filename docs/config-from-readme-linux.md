@@ -138,6 +138,27 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |
 | `VSFTPD_ANON_UPLOAD` | `"no"` | README keeps an anonymous upload drop box: `"yes"` |
 | `VSFTPD_USER_ROOTS` | `()` | README names an FTP account's folder: `("dropuser=/srv/ftp/incoming")` |
+| `UWSGI_FIX` | `"yes"` | README wants uWSGI's settings left alone: `"no"`. Not as root, raw sockets and the stats server only on this machine, logging on; a socket another machine may need and an unknown worker program are only reported |
+| `SPAMASSASSIN_FIX` | `"yes"` | README keeps its own spam settings (a score above 6, `whitelist_from` senders, user rules): `"no"` |
+| `SPAMD_ALLOWED_IPS` | `()` | README names the mail gateways that use this spamd: `(10.0.0.25)`; empty: an open `--allowed-ips` is only reported |
+| `AUDITD_CONF_FIX` | `"yes"` | README wants auditd.conf left alone, or an audit plugin that is from no package: `"no"` |
+| `APCUPSD_FIX` | `"yes"` | README wants the UPS settings left alone: `"no"` |
+| `APCUPSD_BATTERYLEVEL` / `APCUPSD_MINUTES` | `"5"` / `"3"` | README says at how many per cent battery, or with how many minutes left, the machine shuts down |
+| `APCUPSD_NISIP` | `"127.0.0.1"` | README says other machines read this UPS's status: `"0.0.0.0"` |
+| `COLLECTD_FIX` | `"yes"` | README needs collectd to run a script from no package (`Exec`), or to forward readings: `"no"` |
+| `COLLECTD_SERVERS` | `()` | README names where collectd sends its readings: list every one; any other server outside this network is turned off (empty: only reported) |
+| `COLLECTD_SECURITY_LEVEL` | `""` | README says received readings must be signed or encrypted: `"Sign"` or `"Encrypt"` (works only with an AuthFile) |
+| `TINC_FIX` | `"yes"` | README wants the tinc VPN left alone, or its scripts run a program from no package: `"no"` |
+| `TINC_NODES` | `()` | README lists the VPN's nodes: ALL of their tinc names; any other host file is moved aside (empty: only listed) |
+| `TACPLUS_FIX` | `"yes"` | README wants tac_plus.conf left alone: `"no"` |
+| `TACPLUS_USERS` | `()` | README lists who may log in to the network devices: ALL of them; any other user block is turned off (empty: none is) |
+| `DNSDIST_FIX` | `"yes"` | README says other machines use dnsdist's console or web server, or that it answers public clients: `"no"` |
+| `DNSDIST_KEEP_SPOOF` | `"no"` | README wants dnsdist to answer some names itself: `"yes"` |
+| `F2B_FIX` | `"yes"` | README wants fail2ban's ban times and limits left alone: `"no"` |
+| `F2B_IGNOREIP` | `()` | README lists the addresses fail2ban must never ban: ALL of them, `127.0.0.1/8` and `::1` too (empty: outside addresses are only reported) |
+| `F2B_DESTEMAIL` | `""` | README names the address that gets fail2ban's reports (empty: an outside address is only reported) |
+| `HITCH_FIX` | `"yes"` | README says old clients need TLS 1.0 or 1.1 through hitch: `"no"` |
+| `HOOK_FIX` | `"yes"` | README says a service needs a preloaded library (`LD_PRELOAD` in its unit) or a script from no package at boot, login or a power event: `"no"` |
 
 ### FreeBSD (`freebsd/config.conf`)
 
@@ -182,6 +203,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `COCKPIT_PROXY` | `"no"` | `"yes"` when the README says Cockpit sits behind a proxy that sets the forwarded headers |
 | `COCKPIT_IDLE` | `15` | the README's idle logout limit in minutes |
 | `NSD_FIX` | `"yes"` | nsd: `username: root` back to nsd, hide-version, hide-identity and refuse-any `yes` (added when unset), provide-xfr and allow-notify for every address with NOKEY commented out (keyed or single-address lines stay), files with a `secret:` root:nsd 640; nsd-checkconf must accept the result |
+| `TINC_FIX` | `"yes"` | README wants the tinc VPN left alone, or its scripts run a program from no package: `"no"` |
+| `TINC_NODES` | `()` | README lists the VPN's nodes: ALL of their tinc names; any other host file is moved aside (empty: only listed) |
+| `TACPLUS_FIX` | `"yes"` | README wants tac_plus.conf left alone: `"no"` |
+| `TACPLUS_USERS` | `()` | README lists who may log in to the network devices: ALL of them; any other user block is turned off (empty: none is) |
 | `MUNIN_FIX` | `"yes"` | munin-node: an allow line or cidr_allow for every address commented out (host, port and the other allow lines stay), `user root` in a plugin-conf.d `[*]` section commented out, plugins in /etc/munin/plugins from no package removed (backed up), plugin-conf.d root:munin 640; restarted and put back if it does not start |
 | `EXIM_FIX` | `"yes"` | Exim (exim4): dc_relay_nets without 0.0.0.0/0, dc_relay_domains without `*`, CFILEMODE 644, no AUTH_SERVER_ALLOW_NOTLS_PASSWORDS, no MAIN_LOG_SELECTOR -all, no SYSTEM_FILTER from no package, passwd.client 640; `exim4 -bV` must accept the result or it is put back. The internet set-up and dc_other_hostnames stay |
 | `NETDATA_FIX` | `"yes"` | netdata: runs as netdata, the dashboard not open to every address, management and the settings page for this machine only, only the stock plugin folders, no API key that accepts streamed metrics, no alert program from no package; restarted and put back if it does not start |
@@ -223,7 +248,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SYSCTL_FIX`, `SYSCTL_EXTRA`, `LOADER_FIX`, `RC_HARDEN` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | README says the machine routes |
 | `CRON_FIX`, `RCLOCAL_FIX`, `RCD_FIX`, `SHELL_RC_FIX`, `LISTENER_KILL` | `"yes"` | - |
-| `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge dtraceall dtrace fbt systrace)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_*`), or DTrace |
+| `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_tap`, `if_tuntap`, `if_bridge`), a VPN or tunnel (drop `if_wg` for WireGuard, `if_gre`, `if_gif`, and `if_tuntap` for OpenVPN or tinc), traffic shaping (drop `dummynet`), or DTrace |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `APACHE_HARDEN`, `NGINX_HARDEN`, `PHP_HARDEN`, `VSFTPD_HARDEN`, `SAMBA_HARDEN`, `MYSQL_HARDEN` | `"yes"` | only act on required services; `MYSQL_HARDEN="no"` if the README says remote database clients connect |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |

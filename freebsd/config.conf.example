@@ -139,10 +139,10 @@ CRON_FIX="yes"                   # remove crontab lines that start nc/socat/shel
 RCLOCAL_FIX="yes"                # remove listener lines from /etc/rc.local (stock FreeBSD has no rc.local)
 RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener: disable and remove
 SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
-TINC_FIX="yes"                   # tinc: StrictSubnets yes, KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
-TINC_NODES=()                    # the README's tinc node names; any other host file in hosts/ is moved aside (empty: only listed)
-TACPLUS_FIX="yes"                # tac_plus: no default authentication, no unknown authorization program, no user that was not set up, conf 600
-TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: only cleartext users not on the README)
+TINC_FIX="yes"                   # tinc: KeyExpire <= 3600, StrictSubnets no to yes when TINC_NODES all have their host file here, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
+TINC_NODES=()                    # ALL tinc node names of the README; any other host file in hosts/ is moved aside (empty: only listed)
+TACPLUS_FIX="yes"                # tac_plus: no default authentication from /etc/passwd (unless a device user has no other login), no unknown authorization program, conf 600
+TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: none is, clear-text passwords are reported)
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
 PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
 PUREFTPD_ANONYMOUS="no"          # "yes" when the README keeps anonymous FTP

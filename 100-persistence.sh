@@ -159,18 +159,8 @@ done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/lo
 # it opens a listener or a shell, downloads and runs something, has a hidden name, lives in /tmp, /var/tmp or
 # /dev/shm, or others can write to it. A required service, PERSIST_UNIT_FIX=no or a packaged program leaves them.
 path_prog_why() { # program ExecStart-line: prints why the program looks like a backdoor, nothing when it does not
-  local p=$1 l=$2 m
-  [[ -e $p ]] || { echo "the program no longer exists"; return; }
-  case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return ;; esac
-  # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
-  [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return; }
-  m=$(stat -L -c %a "$p" 2>/dev/null); [[ -n $m ]] && (( 8#$m & 8#002 )) && { echo "others can write to it"; return; }
-  if grep -Eq "$LISTEN_RE" <<<"$l" || { [[ -f $p ]] && (( $(stat -L -c %s "$p" 2>/dev/null || echo 0) < 1048576 )) && grep -Iq . "$p" 2>/dev/null && grep -Eq "$LISTEN_RE" "$p"; }; then
-    echo "it opens a listener or a shell"; return
-  fi
-  # the shell after the pipe must end there: "| sha256sum" or "| shuf" is no shell
-  local dl='(base64[[:space:]]+(-d|--decode)|(curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([[:space:];|&)]|$)'
-  if grep -Eq "$dl" <<<"$l" || { [[ -f $p ]] && grep -Iq . "$p" 2>/dev/null && grep -Eq "$dl" "$p"; }; then echo "it downloads and runs something"; fi
+  [[ -e $1 ]] || { echo "the program no longer exists"; return; }
+  prog_bad_why "$1" "$2"
 }
 # path_exec_prog UNIT-FILE: the program of the first ExecStart= line (prefix characters -@:+! dropped, a quoted path
 # unquoted). Prints nothing and returns 1 when the path cannot be read safely: an unclosed quote or a % specifier.
@@ -317,12 +307,12 @@ missing_prog() {
 unowned_prog() { # line -> first absolute path in it that is not from a package
   # A file that is not executable and looks like data (a pid file read with cat, a log, a lock, a socket: in /run,
   # /var/run, /var/log, /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is not a program
-  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE").
+  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE"). With ETC_TEXT=1 the same holds for /etc.
   local p q; while read -r p; do
     [[ -n $p ]] || continue
     if [[ -f $p ]]; then
       owned "$p" && continue
-      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
+      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || ( ${ETC_TEXT:-0} == 1 && $p == /etc/* ) || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
         q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
         grep -Eq "(^|[[:space:];&|(\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
       fi
@@ -477,16 +467,26 @@ for f in /etc/logrotate.conf /etc/logrotate.d/*; do
   elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
 # apcupsd's apccontrol runs /etc/apcupsd/<event> as root at every power event (onbattery, mainsback, doshutdown...).
-# A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX.
+# A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX. An
+# event script in another language (Python, Perl) is only reported: nothing here can tell whether it still runs.
 for f in /etc/apcupsd/*; do
   [[ -f $f && -x $f ]] || continue
   [[ ${f##*/} == apccontrol ]] && continue
   is_protected_path "$f" && continue
   lns=(); bad=()
-  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
+  # a message or address file in /etc that a line only reads ("wall FILE", "cat FILE") is no program
+  while IFS=: read -r n l; do p=$(ETC_TEXT=1 unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
   (( ${#lns[@]} )) || continue
   report "apcupsd event script $f runs a program from no package: ${bad[*]}"
   [[ ${HOOK_FIX,,} == no ]] && continue
+  if [[ $(head -1 "$f") == '#!'* && ! $(head -1 "$f") =~ ^#!.*[/[:space:]](ba|da|k|z)?sh([[:space:]]|$) ]]; then
+    report "$f is no shell script - left; edit it by hand"; continue
+  fi
+  # An "if" or a loop over several lines falls apart when only some of them go: the result is checked first.
+  sh=bash; [[ $(head -1 "$f") =~ ^#!.*/(sh|dash)([[:space:]]|$) ]] && sh=sh
+  if "$sh" -n "$f" 2>/dev/null && ! "$sh" -n <(awk -v L=" ${lns[*]} " 'index(L, " " NR " ") { print "#"; next } { print }' "$f") 2>/dev/null; then
+    report "$f: without line(s) ${lns[*]} the script would no longer run (an if or a loop over several lines) - left; edit it by hand"; continue
+  fi
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
   elif forensics_gate "edit $f"; then fix "$f: comment out the event script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
@@ -560,30 +560,79 @@ for f in /etc/security/pam_env.conf /etc/environment /home/*/.pam_environment /r
   [[ ${HOOK_FIX,,} == no ]] && continue
   forensics_gate "edit $f" && fix "$f: loader variable commented out" ldenv_comment "$f" && HOOKS_CHANGED=1
 done
-# A unit or drop-in under /etc/systemd/system that no package installed and that sets LD_PRELOAD, LD_LIBRARY_PATH or
-# LD_AUDIT in Environment= makes the service load that library first, every time it starts (a stock system sets
-# none): the line is commented out (HOOK_FIX), systemd reloaded, and the service restarted when it ran; the file is
-# put back if the service does not come back.
-UNIT_LD_RE='^[[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)='
+# A unit or drop-in under /etc/systemd/system that no package installed and that sets LD_PRELOAD or LD_AUDIT in
+# Environment= makes the service load that library first, every time it starts: that one assignment is taken out
+# (HOOK_FIX), the line's others stay; systemd is reloaded, the service restarted when it ran, and the file put back if
+# it does not come back. Only reported: LD_LIBRARY_PATH (business software often keeps its libraries in its own
+# folder), a library from a package, a required service, and a line that goes on in the next one. The scoring engine's
+# units are never touched.
+# unit_ld_stream FILE [list]: FILE without those assignments; with "list" the assignments themselves, one per line.
+unit_ld_stream() {
+  awk -v list="${2:-}" '
+    cont || !/^[ \t]*Environment[ \t]*=/ || /\\$/ { cont = ($0 ~ /\\$/); if (list == "") print; next }
+    { s = $0; sub(/^[^=]*=/, "", s); keep = drop = t = q = ""; n = length(s)
+      for (i = 1; i <= n + 1; i++) { c = substr(s, i, 1)
+        if (i > n || (q == "" && c ~ /[ \t]/)) {
+          if (t != "") { u = t; gsub(/["\047]/, "", u); if (u ~ /^LD_(PRELOAD|AUDIT)=/) { drop = drop " " t; if (list != "") print u } else keep = keep (keep == "" ? "" : " ") t }
+          t = ""; continue }
+        if (c == "\\") { t = t c substr(s, ++i, 1); continue }
+        if (q == "" && (c == "\"" || c == "\047")) q = c; else if (c == q) q = ""
+        t = t c }
+      if (list != "") next
+      if (drop == "") { print; next }
+      print "# disabled by cp scripts (loads a library into the service): " $0
+      if (keep != "") print "Environment=" keep }' "$1"
+}
+# unit_no_restart UNIT: restarting it ends the desktop session these scripts may run in (the login screen, dbus,
+# systemd-logind, a user's own services, a console log-in), so the change waits for the next start of the machine.
+unit_no_restart() {
+  local n=${1%.service} dm
+  case ${n%%@*} in display-manager|lightdm|gdm|gdm3|sddm|lxdm|xdm|slim|wdm|nodm|greetd|ly|dbus|dbus-broker|dbus-daemon|dbus-org*|systemd-logind|user|user-runtime-dir|getty|autovt|serial-getty|console-getty) return 0 ;; esac
+  dm=$(cat /etc/X11/default-display-manager 2>/dev/null); [[ -n $dm && $n == "${dm##*/}" ]] && return 0
+  dm=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null); [[ $n == "$(basename "${dm:-none}" .service)" ]]
+}
 unit_ld_fix() { # file unit
-  local f=$1 u=$2 b; b=$(mktemp) || return 1; cp -p "$f" "$b"
-  backup_file "$f"
-  safe_sed "$f" true "s/^([[:space:]]*Environment[[:space:]]*=([^#]*[[:space:]\"])?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=.*)$/# disabled by cp scripts (loads a library into the service): \1/" || { rm -f "$b"; return 1; }
+  local f=$1 u=$2 b; b=$(mktemp -d) || return 1; files_save "$b" "$f" || { rm -rf "$b"; return 1; }
+  edit_file_with "$f" unit_ld_stream "$f" || { files_back "$b" "$f"; rm -rf "$b"; return 1; }
   systemctl daemon-reload 2>/dev/null
+  if [[ $u == service ]] || unit_no_restart "$u"; then rm -rf "$b"; return 0; fi
   if systemctl is-active --quiet "$u" 2>/dev/null; then
     systemctl restart "$u" 2>/dev/null; sleep 2
-    if ! systemctl is-active --quiet "$u"; then cp -p "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -f "$b"; echo "$u did not come back - $f put back"; return 1; fi
+    if ! systemctl is-active --quiet "$u"; then files_back "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -rf "$b"; echo "$u did not come back - $f put back"; return 1; fi
   fi
-  rm -f "$b"
+  rm -rf "$b"
 }
-for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf; do
+# service.d/*.conf holds for every service of the machine.
+for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf /etc/systemd/system/service.d/*.conf; do
   [[ -f $f ]] || continue; is_pkg_file "$f" && continue
-  grep -Eq "$UNIT_LD_RE" "$f" || continue
-  if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; else u=${f##*/}; fi
-  report "$f makes $u load a library first: $(grep -Em1 "$UNIT_LD_RE" "$f")"
+  l=$(sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' "$f" | grep -E '^[[:space:]]*Environment[[:space:]]*=' | grep -oE "(^|[[:space:]\"'=])LD_(PRELOAD|LIBRARY_PATH|AUDIT)=[^\"']*" | sed -E "s/^[[:space:]\"'=]//" | tr '\n' ' ')
+  [[ -n $l ]] || continue
+  if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; elif [[ $f == */service.d/* ]]; then u=service; else u=${f##*/}; fi
+  # the scoring engine: its unit, or a unit that runs or names one of its files
+  is_protected_path "$f" && continue
+  grep -hE '^[[:space:]]*(Exec|Environment|WorkingDirectory)' "$f" "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u" "/lib/systemd/system/$u" 2>/dev/null | grep -qiE '/(cyberpatriot|ccs)|ccsclient|scoring.*report|uniqueid|bluefire' && continue
+  n=$u; [[ $u == service ]] && n="every service"
+  report "$f makes $n load libraries from a place of its own: $l"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "$f: comment out the loader variable"
-  elif forensics_gate "edit $f"; then fix "$f: loader variable commented out ($u restarted when it ran)" unit_ld_fix "$f" "$u"; fi
+  n=${u%.service}
+  if is_protected_service "${n%%@*}"; then info "$u is a required service - its unit stays; take the line out by hand if the README does not explain it"; continue; fi
+  [[ -n $(unit_ld_stream "$f" list) ]] || continue
+  bad=0; while IFS= read -r p; do is_pkg_file "$p" || bad=1; done < <(unit_ld_stream "$f" list | sed 's/^[^=]*=//' | tr ' :' '\n\n' | sed '/^$/d')
+  (( bad )) || { info "$u: that library is from a package - left"; continue; }
+  l="$u restarted when it ran"; if [[ $u == service ]] || unit_no_restart "$u"; then l="not restarted: it holds from the next start of the machine"; fi
+  if ! is_apply; then would "$f: take LD_PRELOAD/LD_AUDIT out of its Environment= line"
+  elif forensics_gate "edit $f"; then fix "$f: LD_PRELOAD/LD_AUDIT taken out of its Environment= line ($l)" unit_ld_fix "$f" "$u"; fi
+done
+# The other two ways into a service's environment are only reported: a file that EnvironmentFile= names (a packaged
+# service's /etc/default file too) and "env LD_PRELOAD=... PROGRAM" in an Exec line.
+while IFS=: read -r f l; do
+  is_protected_path "$f" && continue
+  l=${l#*=}; l=${l#-}; l=${l//\"/}; [[ -f $l ]] || continue
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=' "$l" && report "$l makes the service of $f load libraries from a place of its own: $(grep -Em1 '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=' "$l") - read it, then take the line out"
+done < <(grep -HsE '^[[:space:]]*EnvironmentFile[[:space:]]*=' /etc/systemd/system/*.service /etc/systemd/system/*service.d/*.conf /usr/lib/systemd/system/*.service | sed -E 's/=[[:space:]]+/=/')
+for f in /etc/systemd/system/*.service /etc/systemd/system/*service.d/*.conf; do
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
+  l=$(grep -Em1 '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=.*[[:space:]"]LD_(PRELOAD|AUDIT)=' "$f") && report "$f starts its program with a library loaded first: $l"
 done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
