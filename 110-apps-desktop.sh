@@ -725,7 +725,10 @@ if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
     elif grep -Eq '^[[:space:]]*#[[:space:]]*server_tokens[[:space:]]+off;' $m; then sed -E -i '0,/^([[:space:]]*)#[[:space:]]*server_tokens[[:space:]]+off;/s//\1server_tokens off;/' $m
     else sed -E -i '0,/^[[:space:]]*http[[:space:]]*\{/s//&\n\tserver_tokens off;/' $m; fi
     if nginx -t >/dev/null 2>&1; then rm -rf "$bak"; systemctl reload nginx 2>/dev/null || true; return 0; fi
-    echo "nginx -t failed after the edit - files restored"; cp -a "$bak"/. /; rm -rf "$bak"; return 1
+    # file by file: copying the whole backup folder onto / would give / the mode of that folder (700), and nobody but
+    # root could log in or serve a page any more
+    for f in "${NGX_FILES[@]}"; do f=$(readlink -f "$f"); [[ -f $bak$f ]] && cp -p "$bak$f" "$f"; done
+    echo "nginx -t failed after the edit - files restored"; rm -rf "$bak"; return 1
   }
   need=0
   grep -Eq '^[[:space:]]*server_tokens[[:space:]]+off[[:space:]]*;' /etc/nginx/nginx.conf || need=1
