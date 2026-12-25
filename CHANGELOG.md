@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Permissions: a udev rule from no package that gives every user a device (MODE="0666" on the serial ports, for example) loses the "other" bits of its MODE (0666 -> 0660, the GROUP it names keeps access); udev reloads and applies its rules again. Option UDEV_MODE_FIX ("no": report only).
 - Software (Linux and FreeBSD): the packet forging and rewriting tools netsed, sendip, nemesis and packit are in the hacking-tool list.
 - Evidence view: a damaged compressed file (bad gzip, bzip2 or xz data, with or without the extension) shows its raw bytes instead of stopping the run with an error (zlib.error was not caught).
 - sudo (Linux and FreeBSD): an unknown mailerpath= is taken out of its Defaults line alone; the line's other options (logfile=, mail_badpass) stay. SETENV: right after the runas list ("(ALL)SETENV:ALL") is taken out too.

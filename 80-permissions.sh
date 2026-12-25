@@ -235,4 +235,43 @@ for h in /home/*; do
   elif ! is_apply; then would "chmod g-w,o-rwx $h (was $m)"
   else fix "chmod g-w,o-rwx $h (was $m)" chmod g-w,o-rwx "$h"; fi
 done
+# A udev rule from no package that gives every user a device (MODE="0666" on the serial ports, a disk, /dev/mem)
+# lets anyone read or drive it. The "other" bits come out of the MODE (0666 -> 0660; the GROUP the rule names keeps
+# its access), then udev reloads its rules and applies them again to that subsystem. Option UDEV_MODE_FIX.
+section "Device modes in udev rules"
+udev_mode_stream() { # file: the active MODE= values with the "other" bits taken out
+  awk '/^[ \t]*#/ { print; next }
+    { out = ""; rest = $0
+      while (match(rest, /MODE[ \t]*:?=[ \t]*"0?[0-7][0-7][0-7]"/)) {
+        m = substr(rest, RSTART, RLENGTH); sub(/[0-7]"$/, "0\"", m)
+        out = out substr(rest, 1, RSTART - 1) m; rest = substr(rest, RSTART + RLENGTH) }
+      print out rest }' "$1"
+}
+udev_mode_fix() { # file
+  local f=$1 t sub; t=$(mktemp) || return 1
+  udev_mode_stream "$f" >"$t"
+  if [[ ! -s $t ]] || cmp -s "$t" "$f"; then rm -f "$t"; return 1; fi
+  backup_file "$f"; put_back "$t" "$f" || return 1
+  if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules 2>/dev/null
+    for sub in $(grep -v '^[[:space:]]*#' "$f" | grep -oE 'SUBSYSTEM[[:space:]]*==[[:space:]]*"[a-z0-9_-]+"' | grep -oE '"[a-z0-9_-]+"' | tr -d '"' | sort -u); do
+      udevadm trigger --action=change --subsystem-match="$sub" 2>/dev/null
+    done
+    grep -v '^[[:space:]]*#' "$f" | grep -qE 'KERNEL[[:space:]]*==[[:space:]]*"tty' && udevadm trigger --action=change --subsystem-match=tty 2>/dev/null
+  fi
+  return 0
+}
+n=0
+for f in /etc/udev/rules.d/*.rules /lib/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules; do
+  [[ -f $f && ! -L $f ]] || continue
+  is_pkg_file "$f" && continue
+  is_protected_path "$f" && continue
+  bad=$(grep -v '^[[:space:]]*#' "$f" | grep -E 'MODE[[:space:]]*:?=[[:space:]]*"0?[0-7][0-7][1-7]"' | head -3)
+  [[ -n $bad ]] || continue
+  n=$((n + 1))
+  if [[ ${UDEV_MODE_FIX,,} == no ]]; then report "$f gives every user a device (other bits in MODE): $bad"
+  else fix "$f: take the other bits out of MODE (every user could use the device): $bad" udev_mode_fix "$f"; fi
+done
+(( n == 0 )) && ok "no udev rule from a package-less file gives every user a device"
+
 cp_done

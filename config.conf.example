@@ -109,6 +109,8 @@ PWQUALITY_INSTALL="yes"
 WEAK_FIX="yes"
 # Home directories: group-write and every "other" bit removed (750 or stricter). "no" if the README shares a home.
 HOME_PERM_FIX="yes"
+# udev rules from no package: the "other" bits come out of MODE (0666 -> 0660). "no": report only.
+UDEV_MODE_FIX="yes"
 # CUPS printer sharing (Browsing): "no" when the README says printers must not be advertised, "yes" when it says
 # printer sharing must stay on, "" to leave it as it is.
 CUPS_BROWSING=""
