@@ -410,7 +410,7 @@ def example_shape_spaced(q):
             rx.append("[A-Z][a-z]+" if w[0].isupper() and w[1:].islower() else "[A-Za-z]+")
         else:
             rx.append(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[" + "".join(kinds) + "]+")
-    return re.compile(r"(?<![A-Za-z0-9.:])" + r"\s+".join(rx) + r"(?![A-Za-z0-9])")
+    return re.compile(r"(?<![A-Za-z0-9.:,])" + r"\s+".join(rx) + r"(?![A-Za-z0-9])")
 
 
 # ---- what a question asks for
@@ -473,6 +473,51 @@ def asks(a, heads, mods=(), of=(), back=""):
         return bool(back) and a["word"] in ("which", "what", "name", "give", "state") and not a["of"] and \
             bool(re.search(back, a["before"], re.I)) and bool(re.search(r"\b(it|one)\b", a["clause"], re.I))
     return a["head"] in heads and all(w in mods for w in a["mods"]) and all(w in of for w in a["of"])
+
+
+# words that change nothing in what is asked for
+ASK_PLAIN = ASK_SKIP | {"which", "what", "whose", "who", "name", "give", "state", "find", "tell", "please", "it", "one", "of", "in", "be", "been", "being",
+                        "did", "does", "do", "she", "he", "they", "and", "exactly"}
+
+
+def only_words(a, allowed):
+    """Every word of the question's own sentence is a neutral one or in allowed. A solver that knows one value may only
+    answer then: "for the console line", "sent to", "before March" or "at our site" ask for another one."""
+    ws = re.findall(r"[a-z0-9][\w.@+-]*", re.sub(r"'s\b", "", a["clause"].lower()))
+    return all(w.rstrip(".") in ASK_PLAIN or w.rstrip(".") in allowed for w in ws)
+
+
+def spaced_value(q, msg, rx):
+    """The one value like the EXAMPLE ("AB12 CDE", "20 kg", "21 May") in msg, when nothing else in it can be meant: no
+    other digits ("1,200 kg", "9th June"), the EXAMPLE's own unit or a month name behind a number, a plate right behind
+    the word asked for unless it is built exactly like the EXAMPLE, and "to" in front of it when the question asks "to
+    which". None otherwise."""
+    a = asked_for(q)
+    ms = list(rx.finditer(msg))
+    if not a or not ms or len({re.sub(r"\s+", " ", m.group(0)) for m in ms}) != 1 or re.search(r"\d", rx.sub(" ", msg)):
+        return None
+    val, front = re.sub(r"\s+", " ", ms[0].group(0)), msg[:ms[0].start()]
+    if val in q:
+        return None
+    ex = re.search(r"EXAMPLE:\s*([^)]+?)\s*\)?\s*$", q, re.I).group(1).split()
+    months = r"(?i)(jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(uary|ruary|ch|il|ust|ember|ober)?"
+    # "Which van left at night?": any word of the noun asked for
+    head = any(re.search(r"\b" + re.escape(w) + r"\s+$", front, re.I) for w in [*a["mods"], a["head"]] if w)
+    end = re.search(r"\b(to|from)\W*$", a["clause"], re.I)
+    way = a["prep"] if a["prep"] in ("to", "from") else end.group(1).lower() if end else ""
+    if way and not re.search(r"\b" + ("(to|until|till)" if way == "to" else "from") + r"\s+$", front, re.I):
+        return None
+    if not way and re.search(r"\b(from|not|than|before)\s+$", front, re.I):
+        return None
+    if any(w.isdigit() for w in ex) and any(w.isalpha() for w in ex):
+        for e, v in zip(ex, val.split()):
+            if e.isalpha() and not (e.lower().rstrip("s") == v.lower().rstrip("s") or (re.fullmatch(months, e) and re.fullmatch(months, v))):
+                return None
+    else:
+        built = lambda s: re.sub(r"\d", "9", re.sub(r"[a-z]", "a", re.sub(r"[A-Z]", "A", s)))
+        if not (head or way or built(val) == built(" ".join(ex))):
+            return None
+    return val
 
 
 def example_shape_loose(q):
@@ -2523,11 +2568,10 @@ def s_syslog_tag(q):
             return ips, f"tagged {tag}: {msgs[:3]}"
     spaced = example_shape_spaced(q)
     if spaced:
-        # "For which lorry ...? ( EXAMPLE: AB12 CDE )" -> the whole plate, spaces included; only when all the messages
-        # under the tag hold one such value. Which of two is meant ("from 45 kg to 120 kg") is left for a human.
-        cand = sorted({re.sub(r"\s+", " ", mm.group(0)) for t in msgs for mm in spaced.finditer(t)})
-        cand = [c for c in cand if c not in q]
-        return (cand if len(cand) == 1 else []), f"tagged {tag}: value(s) like the EXAMPLE: {cand[:6]}"
+        # "For which lorry ...? ( EXAMPLE: AB12 CDE )" -> the whole plate, spaces included; only when there is one message
+        # under the tag and one value in it that fits. Which of two is meant ("from 45 kg to 120 kg") is left for a human.
+        val = spaced_value(q, msgs[0], spaced) if len(set(msgs)) == 1 else None
+        return ([val] if val else []), f"tagged {tag}: {msgs[:3]}" + ("" if val else " - left for a human")
     vals = sorted({host_if_asked(q, x) for x in (pick_from_sentence(q, t) for t in msgs) if x})
     if not vals and re.search(r"\b(which|what)\s+\w+\s*\??\s*(\(|$)", q.strip(), re.I):
         # "Which boat?" when the line names it without the noun ("single scull Kestrel signed out"): the one
@@ -6439,7 +6483,7 @@ def s_cisco_type7(q):
     """The password kept in Cisco 'type 7' form in a saved device configuration, decoded. Only when the question
     asks for that password, and for no other account's; one distinct value, else blank."""
     a = asked_for(q)
-    plain = ("type", "7", "type-7", "login", "enable", "line", "decoded", "clear", "plain", "text", "plaintext", "cleartext", "real", "original", "actual", "saved", "stored", "reversible", "hidden")
+    plain = ("type", "7", "type-7", "login", "decoded", "clear", "plain", "text", "plaintext", "cleartext", "real", "original", "actual", "saved", "stored", "reversible", "hidden")
     dirs = named_homes(q) or home_dirs()
     found, accounts = [], set()
     for f in files_under(dirs):
@@ -6449,19 +6493,22 @@ def s_cisco_type7(q):
             u = re.match(r"\s*username\s+(\S+)", l)
             if u:
                 accounts.add(u.group(1))
-            for m in re.finditer(r"\b(?:password|secret|key)\s+7\s+([0-9]{2}[0-9A-Fa-f]{4,})\b", l):
-                t = cisco7_decode(m.group(1))
-                if t and (t, u and u.group(1), m.group(1)) not in found:
-                    found.append((t, u and u.group(1), m.group(1)))
+            for m in re.finditer(r"\b(password|secret|key)\s+7\s+([0-9]{2}[0-9A-Fa-f]{4,})\b", l):
+                x = (cisco7_decode(m.group(2)), u and u.group(1), m.group(2), m.group(1))
+                if x[0] and x not in found:
+                    found.append(x)
     if not a or not (a["word"] == "decode" or re.search(r"\bpassword\b.*\bdecodes? to\b", a["clause"], re.I)
                      or asks(a, ("password", "secret"), plain, ("user", "account", "username", *accounts), back=r"\b(password|secret)\b")) \
-            or re.search(r"\b(hash|length|characters|how many|encoded (string|form|value)|not)\b", a["clause"], re.I):
+            or not only_words(a, {"password", "secret", "decode", "decodes", "to", "for", "user", "account", "username", *plain, *(u.lower() for u in accounts)}) \
+            or re.search(r"\b(enable|console|vty|aux|tacacs|radius|snmp|neighbou?r|key)\b", q, re.I):
         return [], "type 7: the question does not ask for the decoded password"
     named = {u for u in accounts if names_word(q, u)}
     if named:   # "the password of the account ops": that account's line, never another's
         found = [x for x in found if x[1] in named]
     quoted = [x for x in found if x[2] in q]
     vals = list(dict.fromkeys(x[0] for x in quoted or found))
+    if all(x[3] == "key" for x in quoted or found):   # a shared key is no password
+        return [], "type 7: only a shared key is kept that way"
     return (vals if len(vals) == 1 else []), f"type 7 strings decoded in {len(dirs)} home(s): {len(vals)}"
 
 
@@ -6511,7 +6558,15 @@ def s_tacplus(q):
                     if len(c) >= 5:
                         rows.append(c)
         known = {c[2].strip() for c in rows} | set(blocks) | {os.path.basename(h) for h in home_dirs()}
-        if not asks(a, ("address", "rem_addr", "ip"), net, ("user", "account", "engineer", "session", *known), back=r"\b(remote|IP|outside) address\b"):
+        if not asks(a, ("address", "rem_addr", "ip"), net, ("user", "account", "engineer", "session", *known), back=r"\b(remote|outside) address\b"):
+            return no
+        # the records hold two addresses: the caller's (rem_addr) and the switch's. Only the caller's is known here.
+        asked = {w[:5] for w in re.findall(r"[a-z]{4,}", " ".join(x for c in rows for x in c[5:] if x.startswith("cmd")).lower())}
+        words = {"address", "from", "connected", "connect", "come", "came", "log", "logged", "user", "account", "engineer", "session", *net, *(u.lower() for u in known)} | \
+                {w for w in re.findall(r"[a-z]{4,}", q.lower()) if w[:5] in asked}
+        if re.search(r"\bfrom\b", a["clause"], re.I):
+            words |= {"command", "run", "issued", "sent", "typed", "entered", "given", "made", "done", "started"}
+        if not only_words(a, words) or not (re.search(r"\b(from|connected)\b", a["clause"], re.I) or re.search(r"\b(remote|outside|source|client|caller|rem_addr)\b", q, re.I)):
             return no
         named = [u for u in known if u and names_word(q, u)]
         if len(named) > 1:
@@ -6531,7 +6586,9 @@ def s_tacplus(q):
     if re.search(r"\b(plain ?text|cleartext|clear text)\b", q, re.I):
         clear = {u: m.group(1) or m.group(2) for u, b in blocks.items()
                  for m in [re.search(r"\blogin\s*=\s*cleartext\s+(?:\"([^\"]+)\"|([^\s\"}]+))", b)] if m}
-        if re.search(r"\b(not|without|except|other)\b", q, re.I):
+        if re.search(r"\b(not|without|except|other|enable|pap|chap|arap|opap)\b", q, re.I) or \
+                not only_words(a, {"password", "user", "account", "username", "login", "clear", "plain", "text", "cleartext", "plaintext", "stored", "kept", "saved", "written",
+                                   "has", "have", "tac_plus", "tacacs", "tacacs+", *(u.lower() for u in blocks)}):
             return no
         if (a["word"] == "whose" and a["head"] == "password") or asks(a, ("user", "account", "username", "login"), ("tac_plus", "tacacs", "tacacs+", "user", "device", "login")):
             return one(list(clear), f"tac_plus users with a cleartext login: {len(clear)}")
@@ -6567,11 +6624,15 @@ def s_forward_outside(q):
     ok = a and subject and a["prep"] in ("", "to") and (
         asks(a, ("address", "mailbox"), ("outside", "external", "e-mail", "email", "mail", "other", "second", "extra"), back=r"\b(outside|external|other|second|another|an?) (e-?mail )?(address|mailbox)\W*$")
         or (a["word"] == "where" and re.search(r"\b" + sent, a["clause"], re.I)))
-    if not ok or re.search(r"\b(when|what time|subject|how many|not|before)\b", a["clause"], re.I):
+    names = {os.path.basename(h).lower() for h in named_homes(q)}
+    if not ok or not re.search(r"\b(sent|sends?|forwarded|passed|copied|goes|go)\b[^.?!]{0,40}\bto\b", q, re.I) \
+            or not only_words(a, {"address", "mailbox", "outside", "external", "e-mail", "email", "mail", "incoming", "other", "second", "extra", "where", "also", "too",
+                                  "to", "on", "sent", "forwarded", "passed", "copied", "goes", "go", "gets", "receives", "copy", "copies", *names}) \
+            or re.search(r"\b(message|letter|notice|sender)\b|\ban? (e-?)?mail\b|\b(from|by) (an?|some|the|which|what|another)\b", q, re.I):
         return [], ".forward: the question does not ask for the address mail is sent on to"
     homes = named_homes(q)
     out = []
-    for h in homes:
+    for h in homes:   # one user's own file
         f = os.path.join(h, ".forward")
         if os.path.isfile(f):
             for l in read_maybe_gz(f).splitlines():
@@ -6588,7 +6649,11 @@ def s_dot_unplanned(q):
     about = re.search(r"\b(tunnel|unplanned|unexpected|unknown|new|extra|dashed|elsewhere|outside)\b", q, re.I)
     if not about or not asks(a, ("host", "machine", "server", "address", "site"), ("outside", "remote", "far", "other", "new", "unplanned", "unknown", "external"),
                              ("tunnel", "link", "far", "other", "end"), back=r"\b(host|machine|server|address|site)\b[^.]*$") \
-            or a["prep"] == "from" or re.search(r"\b(label\w*|starts?|inside|near|own|core)\b", a["clause"], re.I):
+            or not only_words(a, {"host", "machine", "server", "address", "site", "outside", "remote", "far", "other", "new", "unplanned", "unknown", "external", "elsewhere",
+                                  "tunnel", "link", "end", "side", "at", "on", "to", "go", "goes", "lead", "leads", "reach", "reaches", "connect", "connects"}) \
+            or (re.search(r"\b(at|on|end|side)\b", a["clause"], re.I) and not re.search(r"\b(far|other|remote|outside|external)\b", a["clause"], re.I)) \
+            or (re.search(r"\b(connects?|link|go|goes|leads?)\b", a["clause"], re.I) and not re.search(r"\bto\b|\b(far|other|remote|outside|external)\b", a["clause"], re.I)) \
+            or not (re.search(r"\bto\b", a["clause"], re.I) or re.search(r"\b(elsewhere|outside|external|remote|unknown|far|other end)\b", q, re.I)):
         return [], "Graphviz: the question does not ask for the host at the far end of the marked link"
     dirs = named_homes(q) or home_dirs()
     out = []
