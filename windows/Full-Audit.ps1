@@ -99,6 +99,11 @@ if ($IsDC -and (Get-Command Get-ADUser)) {
     foreach ($g in 'Key Admins', 'Enterprise Key Admins') {
         foreach ($u in @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | Where-Object objectClass -eq 'user')) { F "$g contains $($u.SamAccountName) (empty in a stock domain; can add shadow credentials to other accounts)" }
     }
+    # These Builtin groups are also empty in a stock domain, and each one grants a right of its own (remote management, DCOM
+    # launch, network settings, reading the event logs or performance data, crypto settings): a user in one is a finding.
+    foreach ($g in 'Remote Management Users', 'Distributed COM Users', 'Network Configuration Operators', 'Event Log Readers', 'Performance Log Users', 'Cryptographic Operators') {
+        foreach ($u in @(Get-ADGroupMember $g -Recursive -ErrorAction SilentlyContinue | Where-Object objectClass -eq 'user')) { F "$g contains $($u.SamAccountName) (empty in a stock domain)" }
+    }
     $pre = Get-ADGroup 'Pre-Windows 2000 Compatible Access' -Properties Members
     if ($pre.Members -match 'S-1-1-0|S-1-5-7|Everyone|Anonymous') { F "Pre-Windows 2000 Compatible Access contains Everyone/Anonymous" }
     Sec 'AD COMPUTERS, DOMAIN, TRUSTS, OBJECT ACLS'

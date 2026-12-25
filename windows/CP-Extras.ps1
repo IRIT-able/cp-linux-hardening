@@ -189,16 +189,21 @@ $Extras = [ordered]@{
     PrivGroups = @{
         Label  = 'Members of privileged groups other than Administrators (fix removes everyone the README Groups does not list)'
         Detect = { foreach ($sid in $PrivGroupSids.Keys) {
-                $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
-                $m = @(Get-ExtraGroupMembers $g.Name)
+                $g = Get-ExtraPrivGroup $sid; if (-not $g) { continue }
+                $m = @(Get-ExtraPrivGroupMembers $g)
                 if ($m) { "$($g.Name): $($m -join ', ')" } } }
         Fix    = { foreach ($sid in $PrivGroupSids.Keys) {
-                $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue; if (-not $g) { continue }
+                $g = Get-ExtraPrivGroup $sid; if (-not $g) { continue }
                 $keep = @($Cfg.Groups[$g.Name])
-                foreach ($n in Get-ExtraGroupMembers $g.Name) {
+                foreach ($n in Get-ExtraPrivGroupMembers $g) {
                     if ($n -in $keep) { continue }
-                    net localgroup "$($g.Name)" "$n" /delete 2>&1 | Out-Null
-                    if ($LASTEXITCODE -eq 0) { Ok "Removed $n from $($g.Name)" } else { Warn "Could not remove $n from $($g.Name) - do it in lusrmgr.msc" }
+                    if ($g.Domain) {
+                        try { Remove-ADGroupMember -Identity $g.Name -Members $n -Confirm:$false -ErrorAction Stop; Ok "Removed $n from $($g.Name)" }
+                        catch { Warn "Could not remove $n from $($g.Name) - do it in Active Directory Users and Computers" }
+                    } else {
+                        net localgroup "$($g.Name)" "$n" /delete 2>&1 | Out-Null
+                        if ($LASTEXITCODE -eq 0) { Ok "Removed $n from $($g.Name)" } else { Warn "Could not remove $n from $($g.Name) - do it in lusrmgr.msc" }
+                    }
                 } } }
     }
     PasswordRequired = @{
@@ -880,6 +885,20 @@ function Get-ExtraReplicationAces {
             $r = if ($rights.ContainsKey("$($_.ObjectType)")) { $rights["$($_.ObjectType)"] }
                  elseif ("$($_.ActiveDirectoryRights)" -match 'GenericAll|WriteDacl|WriteOwner') { "$($_.ActiveDirectoryRights)" }
             if ($r) { [pscustomobject]@{ Who = "$($_.IdentityReference)"; Right = $r; Ace = $_ } } }
+}
+# The built-in groups in $PrivGroupSids: local groups on a workstation or member server; on a domain controller there are no
+# local groups (Get-LocalGroup finds nothing), so the same SIDs are the domain's Builtin groups and are read through AD.
+function Get-ExtraPrivGroup($sid) {
+    $g = Get-LocalGroup -SID $sid -ErrorAction SilentlyContinue
+    if ($g) { return [pscustomobject]@{ Name = $g.Name; Domain = $false } }
+    if ($IsDC) {
+        $a = try { Get-ADGroup -Identity $sid -ErrorAction Stop } catch { $null }
+        if ($a) { return [pscustomobject]@{ Name = $a.Name; Domain = $true } }
+    }
+}
+function Get-ExtraPrivGroupMembers($g) {
+    if ($g.Domain) { @(Get-ADGroupMember -Identity $g.Name -ErrorAction SilentlyContinue | ForEach-Object SamAccountName) }
+    else { @(Get-ExtraGroupMembers $g.Name) }
 }
 function Get-ExtraGroupMembers($g) {
     try { @(([ADSI]"WinNT://$env:COMPUTERNAME/$g,group").psbase.Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) }) } catch { @() }
