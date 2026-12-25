@@ -307,12 +307,12 @@ missing_prog() {
 unowned_prog() { # line -> first absolute path in it that is not from a package
   # A file that is not executable and looks like data (a pid file read with cat, a log, a lock, a socket: in /run,
   # /var/run, /var/log, /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is not a program
-  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE").
+  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE"). With ETC_TEXT=1 the same holds for /etc.
   local p q; while read -r p; do
     [[ -n $p ]] || continue
     if [[ -f $p ]]; then
       owned "$p" && continue
-      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
+      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || ( ${ETC_TEXT:-0} == 1 && $p == /etc/* ) || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
         q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
         grep -Eq "(^|[[:space:];&|(\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
       fi
@@ -467,16 +467,21 @@ for f in /etc/logrotate.conf /etc/logrotate.d/*; do
   elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
 # apcupsd's apccontrol runs /etc/apcupsd/<event> as root at every power event (onbattery, mainsback, doshutdown...).
-# A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX.
+# A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX. An
+# event script in another language (Python, Perl) is only reported: nothing here can tell whether it still runs.
 for f in /etc/apcupsd/*; do
   [[ -f $f && -x $f ]] || continue
   [[ ${f##*/} == apccontrol ]] && continue
   is_protected_path "$f" && continue
   lns=(); bad=()
-  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
+  # a message or address file in /etc that a line only reads ("wall FILE", "cat FILE") is no program
+  while IFS=: read -r n l; do p=$(ETC_TEXT=1 unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
   (( ${#lns[@]} )) || continue
   report "apcupsd event script $f runs a program from no package: ${bad[*]}"
   [[ ${HOOK_FIX,,} == no ]] && continue
+  if [[ $(head -1 "$f") == '#!'* && ! $(head -1 "$f") =~ ^#!.*[/[:space:]](ba|da|k|z)?sh([[:space:]]|$) ]]; then
+    report "$f is no shell script - left; edit it by hand"; continue
+  fi
   # An "if" or a loop over several lines falls apart when only some of them go: the result is checked first.
   sh=bash; [[ $(head -1 "$f") =~ ^#!.*/(sh|dash)([[:space:]]|$) ]] && sh=sh
   if "$sh" -n "$f" 2>/dev/null && ! "$sh" -n <(awk -v L=" ${lns[*]} " 'index(L, " " NR " ") { print "#"; next } { print }' "$f") 2>/dev/null; then
