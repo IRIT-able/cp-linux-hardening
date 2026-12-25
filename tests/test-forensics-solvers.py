@@ -211,9 +211,26 @@ open(d + "/varlog2/messages", "w").write(
     "Mar  4 06:40:12 depot gatectl[77]: van KX21 MPD checked out by the yard, odometer 48211\n"
     "Mar  4 07:02:51 depot gatectl[77]: van PL70 RHZ fuel card used at an unknown pump, entry typed in by hand\n")
 redirect("/var/log/", d + "/varlog2/")
-eq("tag message, an EXAMPLE with a space keeps the whole value", ("s_syslog_tag", ["PL70 RHZ"]), solve(
+eq("tag message: two vans under the tag -> left for a human", (None, []), solve(
     "Messages tagged gatectl come from the depot barrier. Name the van whose fuel entry was keyed manually. ( EXAMPLE: AB12 CDE )"))
 restore()
+def tagged(*lines):
+    open(d + "/varlog2/messages", "w").write("".join(f"Mar  4 07:0{i}:12 depot {l}\n" for i, l in enumerate(lines)))
+    redirect("/var/log/", d + "/varlog2/")
+def tag_ans(name, want, qq, *lines):
+    tagged(*lines); got = solve(qq)[1]; restore(); eq(name, want, got)
+tag_ans("tag message, an EXAMPLE with a space keeps the whole value", ["PL70 RHZ"],
+        "Messages tagged gatectl come from the depot barrier. Name the van whose fuel entry was keyed manually. ( EXAMPLE: AB12 CDE )",
+        "gatectl[77]: van PL70 RHZ fuel card used at an unknown pump, entry typed in by hand", "gatectl[77]: barrier test ok")
+tag_ans("... the plate may have other lengths than the EXAMPLE", ["B7 RHZ"],
+        "Messages tagged gatectl come from the depot barrier. Which van left at night? ( EXAMPLE: AB12 CDE )", "gatectl[7]: van B7 RHZ exit raised by hand")
+tag_ans("... a second plate of another length is seen too -> blank", [],
+        "Messages tagged gatectl come from the depot barrier. Which van was let out at night without a booking? ( EXAMPLE: AB12 CDE )",
+        "gatectl[7]: van KX21 MPD let in at the barrier, booking 4411", "gatectl[7]: van B7 RHZ exit raised by hand, nobody on the list")
+tag_ans("... moved from one date to another -> blank", [],
+        "Messages tagged halldiary come from the hall. To which date was the booking moved? ( EXAMPLE: 21 May )", "halldiary[9]: hall booking moved from 14 May to 9 June")
+tag_ans("... two postcodes -> blank, not half of one", [],
+        "Messages tagged sortdesk come from the sorting desk. To which postcode was parcel 88 sent on? ( EXAMPLE: LS1 4AP )", "sortdesk[9]: parcel 88 sent on from SW1A 1AA to M1 1AE")
 os.makedirs(d + "/varlog3")
 open(d + "/varlog3/messages", "w").write(
     "Mar  4 06:40:12 depot scalectl[77]: lorry load weighed from 45 kg to 120 kg\n")
@@ -2211,6 +2228,29 @@ eq("cisco7_decode rejects junk", "", fa.cisco7_decode("ZZ12"))
 def ans(qq):
     r = solve(qq)
     return r[1] if r else []
+open(f"{_n}/home/ffion/Documents/edge-sw.cfg", "a").write("security passwords min-length 6\nusername ops privilege 5 secret 5 $1$abcd$efgh\n")
+for _nm, _qq in (
+        ("type 7: minimum length", "ffion's saved switch configuration holds type 7 passwords. What is the minimum password length it sets? ( EXAMPLE: 8 )"),
+        ("type 7: another account's hash", "ffion's saved switch configuration has one type 7 password. What is the password hash of the other account, ops?"),
+        ("type 7: another account's password", "ffion's saved switch configuration has a type 7 password. What is the password of the account ops?"),
+        ("type 7: the encoded string", "What is the type 7 encoded string in the configuration in ffion's Documents?"),
+        ("tac_plus: the user with a program", "Which user has a program run before authorization in tac_plus.conf? ( EXAMPLE: jsmith )"),
+        ("tac_plus: the group of the clear text user", "Name the group of the tac_plus user whose password is stored in clear text. ( EXAMPLE: admins )"),
+        ("tac_plus: a program after authorization, only one before", "Which program does tac_plus run after authorization? Give its full path."),
+        ("tac_plus: the server's port", "On which TCP port does the TACACS+ service listen? ( EXAMPLE: 1234 )"),
+        ("tac_plus: two accounts named", "tac_plus's accounting log: alys says a reload was done by probe. From which remote address (rem_addr) was she connected?"),
+        (".forward: the domain only", "garth's mail is forwarded to an outside address. What is the domain of that address? ( EXAMPLE: example.com )"),
+        (".forward: a message's sender", "An e-mail in garth's mailbox was forwarded by a colleague. What is the outside address of the original sender?"),
+        (".forward: where a message came from", "A message in garth's mail was forwarded to him. From which outside address?"),
+        ("graphviz: the near end", "A Graphviz map in garth's Documents shows an unplanned tunnel. Which inside host does it start from?"),
+        ("graphviz: the interface", "A Graphviz map in garth's Documents shows an unplanned tunnel. What is the name of the interface it uses? ( EXAMPLE: tun0 )"),
+        ("graphviz: another host of the map", "A Graphviz map in garth's Documents shows a new tunnel. Which host is labelled as the core switch?")):
+    eq(_nm + " -> blank", [], ans(_qq))
+eq("type 7: the password of the account it belongs to", ["Wren&Bell9"], ans("ffion's saved switch configuration has a type 7 password. What is the password of the account tech?"))
+eq("tac_plus: a user named at the end of a sentence -> that user's address", ["10.5.1.9"],
+   ans("The tac_plus accounting log has a reload that was blamed on alys. From which address was she connected?"))
+open(f"{_n}/home/garth/Documents/links.dot", "a").write('graph more {\n  "core.shop.test" -- "edge.shop.test" [label="fibre"];\n  "core.shop.test" -- "printer.shop.test" [label="new"];\n}\n')
+eq("graphviz: a new printer inside is not the outside host", ["relay.elsewhere.test"], ans("A Graphviz map in garth's Documents shows an unplanned tunnel to a host elsewhere. Name the host."))
 eq("type 7: asked for the user name -> blank", [], ans("The router backup in ffion's Documents keeps a type 7 password. For which username?"))
 eq("type 7: asked for the file -> blank", [], ans("A type 7 password is stored in ffion's Documents. Which file holds it?"))
 eq("tac_plus: shared key question -> blank", [], ans("tac_plus is set up with a shared key for the switches. Which key is it?"))
