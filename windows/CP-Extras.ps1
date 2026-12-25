@@ -1060,6 +1060,20 @@ function Get-ExtraDefaultProfile($Root) {
         $v = (Get-ItemProperty "$Root\$($w[0])" -ErrorAction SilentlyContinue).($w[1])
         if ($null -ne $v -and "$v" -match $w[2]) { [pscustomobject]@{ Key = $w[0]; Name = $w[1]; Value = "$v"; Kind = 'setting' } }
     }
+    # the Startup folder moved out of the account's own profile: everything dropped in that folder starts in every new account
+    foreach ($b in @(Get-ExtraStartupRedirect $Root)) { $b }
+}
+# User Shell Folders\Startup (and the legacy Shell Folders\Startup) of a profile hive, read without expanding %USERPROFILE%.
+# Windows keeps it inside the profile; anywhere else (a shared folder under ProgramData, another user) is planted.
+$StartupFolderDefault = '%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup'
+function Get-ExtraStartupRedirect($Root) {
+    foreach ($k in 'User Shell Folders', 'Shell Folders') {
+        $key = Get-Item "$Root\Software\Microsoft\Windows\CurrentVersion\Explorer\$k" -ErrorAction SilentlyContinue; if (-not $key) { continue }
+        $v = "$($key.GetValue('Startup', $null, 'DoNotExpandEnvironmentNames'))"
+        if ($v -and $v -notmatch '(?i)^(%USERPROFILE%|%APPDATA%)\\' -and $v -notmatch '(?i)^[A-Z]:\\Users\\[^\\]+\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup$') {
+            [pscustomobject]@{ Key = "Software\Microsoft\Windows\CurrentVersion\Explorer\$k"; Name = 'Startup'; Value = $v; Kind = 'setting'
+                Safe = $(if ($k -eq 'User Shell Folders') { $StartupFolderDefault } else { $null }) } }
+    }
 }
 # The program a command line starts: the quoted part, or everything up to the first program extension.
 function Get-ExtraCommandFile([string]$Cmd) {
