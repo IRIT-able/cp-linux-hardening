@@ -36,7 +36,22 @@ if (( EUID == 0 )); then
   rm -rf "$FP/4242"
   (cd "$W" && yes | CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out3" 2>&1)
   eq "nobody holds it: the rule is fixed" 'KERNEL=="zero", MODE="0660"' "$(cat "$R")"
-  rm -rf "$FP"
+  # A USB device: its nodes are under /dev/bus/usb (CP_DEV stands in for /dev).
+  FD=$(mktemp -d); mkdir -p "$FD/bus/usb/001" "$FP/4243/fd"; : >"$FD/bus/usb/001/004"; ln -s "$FD/bus/usb/001/004" "$FP/4243/fd/5"; echo usbhid-ups >"$FP/4243/comm"; chown -R nobody "$FP/4243"
+  U='SUBSYSTEM=="usb", ATTR{idVendor}=="1234", MODE="0666"'; echo "$U" >"$R"
+  (cd "$W" && yes | CP_DEV=$FD CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out4" 2>&1)
+  eq "a USB device held by a service's user: the rule is unchanged" "$U" "$(cat "$R")"
+  eq "... and reported" 1 "$(grep -c "a service may reach it only that way.*is held open by usbhid-ups" "$W/out4")"
+  rm -rf "$FP/4243"
+  # A required service with its own user: while it runs and does not hold the node, the rule is fixed; stopped, it is only reported.
+  mkdir -p "$W/bin"; printf '#!/bin/bash\ncase "$*" in *"-p User"*qad*) echo nobody ;; is-active*qad*) [[ -e %s/up ]] ;; is-active*) exit 3 ;; esac\n' "$W" >"$W/bin/systemctl"; chmod 755 "$W/bin/systemctl"
+  echo 'REQUIRED_SERVICES=(qad)' >>"$W/config.conf"; cp "$W/bin/systemctl" /usr/local/sbin/systemctl
+  chown root:root "$FD/bus/usb/001/004"; chmod 666 "$FD/bus/usb/001/004"
+  echo "$U" >"$R"; rm -f "$W/up"; (cd "$W" && yes | CP_DEV=$FD CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out5" 2>&1)
+  eq "a stopped required service with its own user: unchanged, reported" "$U 1" "$(cat "$R") $(grep -c "the required service qad runs as nobody" "$W/out5")"
+  : >"$W/up"; (cd "$W" && yes | CP_DEV=$FD CP_PROC=$FP bash ./80-permissions.sh --apply >"$W/out6" 2>&1)
+  eq "it runs without the device: the rule is fixed" 'SUBSYSTEM=="usb", ATTR{idVendor}=="1234", MODE="0660"' "$(cat "$R")"
+  rm -f /usr/local/sbin/systemctl; rm -rf "$FD" "$FP"
   rm -f "$R"; rm -rf "$W"
 fi
 rm -rf "$T"

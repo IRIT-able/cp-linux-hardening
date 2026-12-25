@@ -540,8 +540,8 @@ done
 # lets anyone read or drive it. The "other" bits come out of the MODE (0666 -> 0660; the GROUP the rule names keeps
 # its access), then udev reloads its rules and applies them again to that subsystem. Option UDEV_MODE_FIX.
 # A MODE like that can be the only way a service with its own user reaches its device (a UPS on USB, a serial line):
-# when a process that is not root holds one of the nodes the rule matches, or a required service's user is neither
-# the node's owner nor in its group, the rule is only reported.
+# when a process that is not root holds one of the nodes the rule matches, or a required service that is not running now
+# (so nobody can see what it opens) has a user that is neither the node's owner nor in its group, the rule is only reported.
 section "Device modes in udev rules"
 udev_mode_stream() { # file: the active MODE= values with the "other" bits taken out
   awk '/^[ \t]*#/ { print; next }
@@ -566,7 +566,7 @@ udev_mode_fix() { # file
   return 0
 }
 udev_rule_nodes() { # rule file: the device nodes in /dev its active lines with an open MODE can match
-  local line k s pats p n d
+  local line k s pats p n d D=${CP_DEV:-/dev}   # CP_DEV: a test's stand-in for /dev
   while IFS= read -r line; do
     [[ $line =~ MODE[[:space:]]*:?=[[:space:]]*\"0?[0-7][0-7][1-7]\" ]] || continue
     k=$(grep -oE 'KERNEL[[:space:]]*==[[:space:]]*"[^"]+"' <<<"$line" | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
@@ -579,6 +579,8 @@ udev_rule_nodes() { # rule file: the device nodes in /dev its active lines with 
     else
       s=$(grep -oE 'SUBSYSTEM[[:space:]]*==[[:space:]]*"[a-z0-9_-]+"' <<<"$line" | head -1 | sed -E 's/.*"([^"]+)"$/\1/')
       [[ -n $s ]] || continue
+      # A USB device (a UPS) is a node under /dev/bus/usb; "usb" is a bus, not a class.
+      [[ $s == usb ]] && for d in "$D"/bus/usb/*/*; do [[ -e $d ]] && echo "$d"; done
       for d in /sys/class/"$s"/*; do [[ -e /dev/${d##*/} ]] && echo "/dev/${d##*/}"; done
     fi
   done < <(grep -v '^[[:space:]]*#' "$1") | sort -u
@@ -596,6 +598,7 @@ udev_node_needs() { # node...: why taking the other bits out could cut off a ser
   for su in "${REQUIRED_SERVICES[@]}"; do
     u=$(systemctl show -p User --value "$(svc_key "$su").service" 2>/dev/null)
     [[ -z $u || $u == root ]] && continue
+    systemctl is-active --quiet "$(svc_key "$su").service" 2>/dev/null && continue   # it runs: what it holds was looked at above
     id "$u" >/dev/null 2>&1 || continue
     g=" $(id -nG "$u" 2>/dev/null) "
     for n in "$@"; do
