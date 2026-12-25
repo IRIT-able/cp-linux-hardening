@@ -15,7 +15,7 @@ printf 'server time.qa-unknown.example iburst\npool 3.debian.pool.ntp.org iburst
 had_keys=0; [[ -f /etc/chrony/chrony.keys ]] && { had_keys=1; cp -a /etc/chrony/chrony.keys /etc/chrony/chrony.keys.qa; }
 printf '1 SHA256 HEX:00112233\n' >/etc/chrony/chrony.keys; chmod 644 /etc/chrony/chrony.keys
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
-printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(chrony)\nCHRONY_ALLOW=("192.0.2.0/25")\nCHRONY_SERVERS=("192.0.2.40")\n' >>"$W/config.conf"
+printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(chrony)\nCHRONY_ALLOW=("192.0.2.0/25")\nCHRONY_SERVERS=("192.0.2.40" "192.0.2.41")\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
@@ -27,6 +27,7 @@ eq "outside cmdallow gone" 0 "$(has $C 'cmdallow 198.51.100.0/24')"
 eq "bindcmdaddress 0.0.0.0 gone" 0 "$(has $C 'bindcmdaddress 0.0.0.0')"
 eq "local line gone" 0 "$(has $C 'local stratum 2')"
 eq "named server kept" 1 "$(has $C 'server 192.0.2.40 iburst prefer')"
+eq "the README's server that no file had is added" 1 "$(cat /etc/chrony/chrony.conf | grep -c '^server 192.0.2.41 iburst$')"
 eq "unnamed server gone" 0 "$(has $X 'server time.qa-unknown.example iburst')"
 eq "pool.ntp.org kept" 1 "$(has $X 'pool 3.debian.pool.ntp.org iburst')"
 eq "logdir kept" 1 "$(has $C 'logdir /var/log/chrony')"
@@ -36,5 +37,6 @@ eq "keys file not readable by others" 640 "$(stat -c %a /etc/chrony/chrony.keys)
 # A second run changes nothing.
 CP_TS=qa2; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "second run finds nothing to change" 1 "$(grep -c 'chrony: own account' "$W/out2")"
+eq "and does not add it twice" 1 "$(grep -c '^server 192.0.2.41' /etc/chrony/chrony.conf)"; sed -i '/192.0.2.41/d' /etc/chrony/chrony.conf
 rm -f $C $X; if (( had_keys )); then mv /etc/chrony/chrony.keys.qa /etc/chrony/chrony.keys; else rm -f /etc/chrony/chrony.keys; fi
 echo "chrony: $pass passed, $fail failed"; (( fail == 0 ))

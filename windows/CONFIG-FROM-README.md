@@ -23,7 +23,7 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
    ```
    Base64 of the exact file bytes (`base64 -w0 file`). No separate `-Audit` round trip: the report's SYSTEM SUMMARY already lists what the run acts on. Use `-Audit` only when something is unclear.
 3. With `ForensicsAnswers` filled in, set `ForensicsDone = $true`: the run writes the answers before it fixes anything.
-4. Afterwards the person sends the score and `CP-Errors-*.txt`. Missing points: `.\CP-Run.ps1 -Verify` (read-only) re-checks everything the run set and prints the fix command for anything reverted.
+4. Afterwards the person sends the score and `CP-Errors-*.txt`. Missing points: `.\CP-Run.ps1 -Verify` (read-only) re-checks the registry values and services the run set, WMI, firewall, Defender and the README accounts (on a domain controller also the privileged groups and the password policy) and prints the fix command for anything reverted. User rights and the audit policy are not re-checked.
 
 ## Mapping
 
@@ -31,7 +31,7 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 |---|---|---|
 | Authorized Administrators | `Admins` | Names only. Drop "(you)" and all `password:` lines. |
 | Authorized Users | `Users` | All of them, plus any new account the README asks you to create. A name must not be in both lists. Anyone on the machine but in neither list is deleted. |
-| A service the README says must stay available ("must remain operational", "staff connect with Remote Desktop", "file and printer sharing must keep working", "spooler must keep running") | `CriticalServices` | Keywords: `RDP`, `IIS`, `SMB`, `FTP`, `DNS`, `SSH`, `Print`, `WinRM`, `SNMP`, `Telnet`, `SMTP`; otherwise the exact service name. Leave out what the README does not need: an unneeded Print Spooler or Remote Registry is a scored removal. `FTP` also turns anonymous FTP logon off (named accounts only). |
+| A service the README says must stay available ("must remain operational", "staff connect with Remote Desktop", "file and printer sharing must keep working", "spooler must keep running") | `CriticalServices` | Keywords: `RDP`, `IIS`, `SMB`, `FTP`, `DNS`, `SSH`, `Print`, `WinRM`, `SNMP`, `Telnet`, `SMTP`, `NFS`, `LPD`, `TFTP`, `BranchCache`; otherwise the exact service name or its display name. Leave out what the README does not need: an unneeded Print Spooler or Remote Registry is a scored removal. `FTP` also turns anonymous FTP logon off (named accounts only). |
 | Remote Desktop must work / must be disabled | `RemoteDesktop = 'required'` / `'off'` | `'leave'` when the README is silent. |
 | The README says nothing is shared from this machine ("does not use file sharing", "nobody should be able to browse its folders from another PC") | `FileSharing = 'off'` | Stops and disables the Server service. `'leave'` when the README is silent or anything must stay shared. |
 | Software employees need / that must stay installed | `RequiredApps` | Part of the display name: `'VLC'`, `'Firefox'`, `'7-Zip'`, `'Notepad++'`. Include authorized tools that look like hacking tools, so they are kept. |
@@ -41,9 +41,11 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 | Default browser | `DefaultBrowser` | `'Chrome'`, `'Firefox'` or `'Edge'`. |
 | "Create group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` | |
 | A folder the README says must stay shared | `Shares = @( @{ Name = 'ShareName'; Path = 'C:\Path' } )` | Also add `'SMB'`. A share with Everyone: Full Control that the README does not name stays OUT of `Shares`: removing it is the scored fix. |
+| Another share that must stay, without a path in the README | `KeepShares = @('Name')` | Shares in `Shares` are kept anyway. |
 | Business files that must not be removed ("everything under C:\X is business data, including audio and video") | `KeepPaths` | Full folder paths. Media under them is kept. |
 | An admin or user listed with "password: ..." | `KeepPasswords` | Names only, never the password. Everyone else gets a new strong password. |
 | "Make sure X has to choose a new password next time they log in" | `ChangeAtLogon = @('X')` | |
+| Domain controller: a logon script the README gives a single account | `KeepLogonScripts = @('name.bat')` | Exactly as in the account's script path. |
 | Forensics answers worked out from the report | `ForensicsAnswers = @{ 1 = '...'; 2 = '...' }` | Number = the number in the file name. Several `ANSWER:` lines: `3 = @('a', 'b')`. Leave out questions the run solves itself (see below). |
 | "Extra findings" lines in the report summary (`[Winlogon] ...`) | `Fix = @('Winlogon', ...)` | See "Extra findings". |
 | "Do not install feature updates" | `InstallWindowsUpdates = $false` | `$true` installs security updates only. |
@@ -66,12 +68,13 @@ Never put README passwords in the file.
 
 ## Extra findings (`Fix`)
 
-The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`, `BitsJobs`, `PolicyFile`, `ExploitProtection`, `ChromeSettings`, `PowerSettings`, `DefaultProfile`, `ComTasks`, `MozillaPrefs`, `LibreOfficeMacros`. A forced extension is never needed unless the README names it.
+The report's SYSTEM SUMMARY and `-Audit` list extra findings by name: `PrivGroups`, `PasswordRequired`, `Winlogon`, `AppInit`, `SilentExit`, `PortProxy`, `PsProfile`, `PortRules`, `RootCerts`, `Proxy`, `Firefox`, `EventLogs`, `LegalNotice`, `StoreGames`, `DcAdmins`, `DcUsers`, `DnsZones`, `DcDirectory`, `LsaPackages`, `NetshHelpers`, `AppCertDlls`, `UnquotedPaths`, `ServicePerms`, `ForcedExtensions`, `OfficeMacros`, `BitsJobs`, `PolicyFile`, `ExploitProtection`, `ChromeSettings`, `PowerSettings`, `DefaultProfile`, `ComTasks`, `MozillaPrefs`, `LibreOfficeMacros`, `ProfilerEnv`, `NetProviders`, `GpScripts`, `AccessibilityAT`, `AdProfilePath`, `AdDescription`, `TimeProvider`, `DsrmLogon`, `DnsBlockList`, `ServiceFailure`, `PrintMonitor`, `SignInHooks`, `CmdAutoRun`, `ActiveSetup`, `RogueWsus`, `GppHistory`, `AdminSshKey`, `PsPolicy`, `AeDebug`, `PrintProcessors`, `TermServiceDll`, `BootExecute`, `Shims`, `OpenCommand`, `StartupFolder`, `OfficeTest`, `AmsiOff`, `VerifierDlls`. A forced extension is never needed unless the README names it.
 
 - Add a name to `Fix` only when the summary shows that finding and the README does not need it. No finding, no name.
 - `PrivGroups` keeps anyone the README's `Groups` lists in that group.
 - `RootCerts` removes only thumbprints you list in `RemoveRootCerts`; list one only when it is clearly not a public CA (self-made names, the attacker's name, recent and unexplained).
-- `PortRules`: do not add when the open port belongs to a README critical service.
+- `PortRules` keeps the port of a README critical service, required program or share open; read its warnings for the rules it kept.
+- `RogueWsus`: do not add when the README says the company has its own update server. `Shims`: do not add when an old program needs one.
 - `PolicyFile` covers the computer and the user `Registry.pol` (and on a domain controller every domain policy); the run also removes the weakened security entries on its own, but list it whenever the summary shows it.
 - `MozillaPrefs` and `LibreOfficeMacros` close Firefox / Thunderbird / LibreOffice before writing; they keep a required program working.
 - `DcUsers` disables, never deletes. Use `DcAdmins`/`DcUsers`/`DcDirectory` only on a domain controller.

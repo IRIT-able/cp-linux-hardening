@@ -11,13 +11,16 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0
 eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi; }
 for t in rsa ecdsa ed25519; do ssh-keygen -q -t $t -N '' -f "$T/host_$t" </dev/null; done
-eval "$(sed -n '/^put_back() {/,/^}/p; /^nl_end() {/p' "$HERE/../../lib/common.sh")"
-SECTION=$(sed -n '/^section "AuthorizedKeysCommand"/,/^section "Other values/p' "$HERE/../30-ssh.sh" | sed '$d')
+CP_STATE_DIR=$T/state; export CP_STATE_DIR
+. "$HERE/../lib/common.sh"; . "$HERE/../lib/pam.sh"
+eval "$(sed -n '/^ssh_edit() {/,/^}/p' "$HERE/../30-ssh.sh")"
+SECTION=$(sed -n '/^section "AuthorizedKeysCommand"/,/^# AcceptEnv: names/p' "$HERE/../30-ssh.sh")
 run() { # $1 sshd_config contents; $2 is_pkg_file answer (0 packaged, 1 not)
   CFG=$T/etc/sshd_config; CP_BACKUP=$T/backup; rm -rf "$T/etc" "$T/backup"; mkdir -p "$T/etc" "$T/backup"
   printf '%s\n' "HostKey $T/host_rsa" "HostKey $T/host_ecdsa" "HostKey $T/host_ed25519" "$1" >"$CFG"
   PKG=$2 RELOAD=0 OUT=""
   effective() { "$SSHD" -T -f "$CFG" -C user=root,host=x,addr=127.0.0.1 2>/dev/null | awk -v k="${1,,}" '$1==k {print $2; exit}'; }
+  effective_all() { effective "$1"; }; SSHF=("$CFG")
   is_pkg_file() { return "$PKG"; }; pkg_owner() { echo testpkg; }
   backup_file() { mkdir -p "$CP_BACKUP$(dirname "$1")"; cp -p "$1" "$CP_BACKUP$1"; }
   ok() { OUT+="ok:$1;"; }; report() { OUT+="report:$1;"; }; is_apply() { return 0; }

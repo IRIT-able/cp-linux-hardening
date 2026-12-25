@@ -69,7 +69,7 @@ p_parse_sh() { need python3 || return
   count "$n files"; return $bad; }
 p_shellcheck() { need shellcheck || return
   local -a s; mapfile -t s < <(sources | grep '\.sh$'); count "${#s[@]} files"
-  printf '%s\0' "${s[@]}" | xargs -0 -P 2 -n 6 shellcheck -S error -e SC1087; }   # SC1087 takes "$k[[:space:]]" for an array index: a false positive
+  printf '%s\0' "${s[@]}" | xargs -0 -P 2 -n 6 shellcheck -S error; }
 p_line_endings() { local bad; bad=$(sources | grep -E '\.(sh|bash|bats|conf|example|py)$' | tr '\n' '\0' | xargs -0 grep -lI $'\r'); [[ -z $bad ]] || { echo "Windows line endings: $bad"; return 1; }
   bad=$(git ls-files -s 2>/dev/null | awk '$1 ~ /^1006(66|77)/'); [[ -z $bad ]] || { echo "$bad"; return 1; }; }
 bats_in() { engine || return; need bats || return; image "$1" || return 1; inside 'bats --print-output-on-failure tests/bats' >"$T/out" 2>&1; local rc=$?; cat "$T/out"

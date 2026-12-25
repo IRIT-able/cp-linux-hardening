@@ -34,4 +34,8 @@ if [[ -f /etc/firebird/3.0/firebird.conf ]]; then
   eq "stock firebird.conf: only DatabaseAccess changes" "1" "$(diff <(firebird_conf_stream /etc/firebird/3.0/firebird.conf /x) /etc/firebird/3.0/firebird.conf | grep -c '^<')"
   eq "stock databases.conf unchanged" 1 "$(cmp -s <(firebird_dbconf_stream /etc/firebird/3.0/databases.conf) /etc/firebird/3.0/databases.conf && echo 1)"
 fi
+if (( EUID == 0 )) && [[ -f /.dockerenv || -f /run/.containerenv || ${CP_TEST_SANDBOX:-} == 1 ]]; then
+  mkdir -p /qa-data/shop; : >/qa-data/shop/till.fdb; : >/qa-top.fdb
+  eq "a database outside /srv and /opt counts, one in / opens nothing" "1 0" "$(firebird_db_dirs "$T/none" | tr ';' '\n' | grep -cx /qa-data/shop) $(firebird_db_dirs "$T/none" | tr ';' '\n' | grep -cx /)"; rm -rf /qa-data /qa-top.fdb
+fi
 echo "firebird: $pass passed, $fail failed"; (( fail == 0 ))

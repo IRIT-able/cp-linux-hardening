@@ -9,6 +9,7 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 (( EUID == 0 )) && command -v visudo >/dev/null || { echo "sudoers-lines: needs root and sudo (container), skipped"; exit 0; }
 [[ -f /.dockerenv || -f /run/.containerenv || ${CP_TEST_SANDBOX:-} == 1 || $REPO == /src || $REPO == /cp ]] || { echo "sudoers-lines: only in a container"; exit 0; }
 for u in qalead qaguest; do id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u; done
+echo 'qalead:Str0ng-Harbor-41!' | chpasswd   # with a locked password the student's NOPASSWD stays (test-sudoers-rules.sh)
 W=$(mktemp -d /root/qa.XXXXXX); cp -r "$REPO/." "$W/"
 conf='FORENSICS_DONE="yes"\nCURRENT_USER="qalead"\nAUTHORIZED_ADMINS=(qalead)\nAUTHORIZED_USERS=(qaguest)\n'
 { cat "$REPO/config.conf.example"; printf "$conf"; } >"$W/config.conf"; { cat "$REPO/freebsd/config.conf.example"; printf "$conf"; } >"$W/freebsd/config.conf"

@@ -3,13 +3,13 @@
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
 $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 'Get-StartupItems', 'Get-WmiPersistence',
-       'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
-       'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
+       'Get-RootFiles', 'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-KeptPath', 'Get-SensitiveHits', 'Test-AutoQuarantineSensitive', 'Set-Reg', 'Test-Desired', 'Save-Desired', 'Read-Desired',
+       'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-ServiceNeeded', 'Test-KeptFile', 'Test-RequiredPath', 'Test-StartsFile', 'Get-Launchers', 'Test-HostLaunch', 'Test-KeptCommand', 'Get-OtherUserRunEntries', 'Use-UserHive', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
        'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots', 'Test-SharingNeeded',
        'Get-ScoredStart', 'Read-PolFile', 'Get-BadPolEntries', 'Remove-BadPolEntries', 'Get-ExploitProtectionOff', 'Get-BootNx', 'Set-ExploitProtection', 'Test-CredentialLines'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
-        'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
+        'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SecretLine', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache', 'CredLineRe'
 foreach ($a in $ast.EndBlock.Statements) {
     if ($a -is [System.Management.Automation.Language.AssignmentStatementAst] -and $a.Left.VariablePath.UserPath -in $vars) { . ([scriptblock]::Create($a.Extent.Text)) }
@@ -168,7 +168,7 @@ if ($script:fixed -ne 1) { throw "extras: expected only the found + named fix to
 $Extras.Remove('TestX'); $Extras.Remove('TestY'); $Extras.Remove('TestZ')
 $ff = Join-Path $env:TEMP 'cp-prefs-test.js'
 Set-Content $ff "user_pref(`"browser.safebrowsing.malware.enabled`", false);`nuser_pref(`"other.pref`", 1);" -NoNewline
-Set-FirefoxPrefs $ff; $t = Get-Content $ff -Raw; Remove-Item $ff
+Set-FirefoxPrefs $ff; $t = Get-Content $ff -Raw; Remove-Item $ff, "$ff.cp-backup" -ErrorAction SilentlyContinue
 if ($t -notmatch 'browser\.safebrowsing\.malware\.enabled", true\)' -or $t -match 'malware\.enabled", false' -or $t -notmatch 'other\.pref' -or $t -notmatch 'https_only_mode", true') { throw "firefox prefs not rewritten: $t" }
 $fd = Join-Path $env:TEMP 'cp-fq-solve'; New-Item -ItemType Directory -Force $fd | Out-Null
 Set-Content "$fd\r.txt" 'frperg zrffntr' -NoNewline; Set-Content "$fd\u.txt" 'secret%20message%21' -NoNewline; Set-Content "$fd\o.txt" 'x'
@@ -227,7 +227,7 @@ $q = 1..3 | ForEach-Object { Get-Content "$fq\Forensics Question $_.txt" -Raw }
 if ($q[0] -notmatch '(?m)^ANSWER: 5925\r?$' -or ([regex]::Matches($q[0], '(?m)^ANSWER: <Type Answer Here>\r?$')).Count -ne 1) { throw "real layout Q1: the example's blank ANSWER line was filled or the real one was not: $($q[0])" }
 if ($script:warned -match 'Question 2') { throw "real layout Q2: an answer typed by hand was reported as not answered: $script:warned" }
 if ($q[2] -notmatch '(?m)^ANSWER: swilson\r?\nANSWER: bbanner\r?$' -or $q[2] -notmatch '(?m)^ANSWER: Silver\r?\nANSWER: Dusty\r?$') { throw "real layout Q3: multi-part answers not filled below the ruler: $($q[2])" }
-if ($script:warned -match 'ANSWER lines but one answer') { throw "real layout: example lines counted as extra answers: $script:warned" }
+if ($script:warned -match 'more ANSWER line') { throw "real layout: example lines counted as extra answers: $script:warned" }
 Remove-Item $fq -Recurse -Force
 "forensics: real CyberPatriot layout - example block above the ruler is never filled or counted"
 

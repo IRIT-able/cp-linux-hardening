@@ -19,14 +19,17 @@ extend  battery  /usr/local/lib/quay/battery-check --short
 extend  uptime  /usr/bin/uptime
 pass .1.3.6.1.4.1.99 /opt/quay/oid-pass
 #extend  nope  /usr/local/lib/quay/nope
+RWUser  relief
+Extend  tide  /opt/quay/tide
 C
 out=$(snmp_rw_to_ro_stream "$T/snmpd.conf")
 eq "rwcommunity read-only" 1 "$(grep -c '^ rocommunity  quayside  default$' <<<"$out")"
 eq "rwcommunity6 read-only" 1 "$(grep -cx 'rocommunity6 quayside6 default' <<<"$out")"
 eq "rwuser read-only" 1 "$(grep -cx 'rouser  pilot' <<<"$out")"
+eq "capitals, as snmpd reads them" 1 "$(grep -cx 'roUser  relief' <<<"$out")"
 eq "commented rw line untouched" 1 "$(grep -cx '# rwcommunity  old  default' <<<"$out")"
 eq "agentaddress untouched" 1 "$(grep -cx 'agentaddress udp:161' <<<"$out")"
-eq "program lines" "8 /usr/local/lib/quay/battery-check|9 /usr/bin/uptime|10 /opt/quay/oid-pass" "$(snmp_prog_lines "$T/snmpd.conf" | tr '\t' ' ' | paste -sd'|')"
+eq "program lines" "8 /usr/local/lib/quay/battery-check|9 /usr/bin/uptime|10 /opt/quay/oid-pass|13 /opt/quay/tide" "$(snmp_prog_lines "$T/snmpd.conf" | tr '\t' ' ' | paste -sd'|')"
 out=$(lines_comment_stream "$T/snmpd.conf" 8 10)
 eq "lines 8 and 10 commented" 2 "$(grep -c '^# disabled by cp scripts: \(extend  battery\|pass \)' <<<"$out")"
 eq "line 9 kept" 1 "$(grep -cx 'extend  uptime  /usr/bin/uptime' <<<"$out")"

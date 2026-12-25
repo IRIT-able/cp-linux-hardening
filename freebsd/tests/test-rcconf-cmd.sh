@@ -11,7 +11,8 @@ eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf
 BLOCK=$(awk '/^  rc_bad=\(\)$/ {p=1} p {print} p && /^  fi$/ {exit}' "$HERE/../100-persistence.sh")
 eq "the block is there" 1 "$([[ -n $BLOCK ]] && echo 1)"
 mkdir -p "$T/opt/qa" "$T/pkg"; printf '#!/bin/sh\n' >"$T/opt/qa/sync-up"; cp "$T/opt/qa/sync-up" "$T/pkg/helper"; chmod 755 "$T/opt/qa/sync-up" "$T/pkg/helper"
-BACKDOOR_RE='nc -l'
+LISTEN_RE='nc -l'; _NCL='nc -l'; . "$HERE/../lib/persist.sh"
+unflag() { :; }; is_protected_path() { return 1; }; is_protected_service() { return 1; }; svc_script() { return 1; }
 is_pkg_file() { [[ $1 == "$T/pkg/"* ]]; }; backup_file() { :; }; put_back() { cat "$1" >"$2"; rm -f "$1"; }; report() { :; }; would() { :; }
 is_apply() { return 0; }; forensics_gate() { return 0; }; fix() { shift; "$@"; }
 run() { f=$T/rc.conf.local; printf '%s\n' "$@" >"$f"; eval "$BLOCK"; cat "$f"; }

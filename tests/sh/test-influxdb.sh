@@ -39,4 +39,17 @@ influx_conf_stream "$T/o" >"$T/o3"; eq "a hardened file is unchanged" 1 "$(cmp -
 if command -v influxd >/dev/null; then
   eq "influxd reads the result" 0 "$(influxd config -config "$T/o" >/dev/null 2>&1; echo $?)"
 fi
+# The section with a stand-in "influx": authentication only goes on when there is an admin user.
+if (( EUID == 0 )) && [[ ! -e /etc/influxdb ]]; then
+  W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"; printf 'FORENSICS_DONE="yes"\nAUDITD_INSTALL="no"\n' >>"$W/config.conf"
+  export CP_STATE_DIR="$W/state" CP_ASSUME_YES=1; mkdir -p "$CP_STATE_DIR" "$W/stub" /etc/influxdb; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"
+  printf '#!/bin/sh\ncat %s/users\n' "$W" >"$W/stub/influx"; chmod +x "$W/stub/"*; export PATH="$W/stub:$PATH"
+  go() { cat "$T/influxd.conf" >/etc/influxdb/influxdb.conf; printf "$1" >"$W/users"; (cd "$W" && CP_TS=$2 bash ./50-services.sh --apply >"$W/out" 2>&1 </dev/null); get http auth-enabled /etc/influxdb/influxdb.conf; }
+  eq "no users: authentication stays off, the rest is fixed" "false false" "$(go 'user admin\n---- -----\n' i1) $(get http pprof-enabled /etc/influxdb/influxdb.conf)"
+  eq "... and the end summary says so" 1 "$(grep -c 'no admin user' "$CP_STATE_DIR/cp-warn-i1.txt")"
+  eq "a user without admin rights is not enough" false "$(go 'user admin\n---- -----\nana false\n' i2)"
+  eq "no answer: left" false "$(go 'Failed to connect: connection refused\n' i3)"
+  eq "an admin user: authentication on" true "$(go 'user admin\n---- -----\nana false\nroot true\n' i4)"
+  rm -rf /etc/influxdb
+fi
 echo "influxdb: $pass passed, $fail failed"; (( fail == 0 ))

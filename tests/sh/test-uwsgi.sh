@@ -58,6 +58,8 @@ cron = 0 2 -1 -1 -1 /opt/night.sh
 exec-as-root = sh /opt/start.sh
 I
 eq "the program of every option's own syntax" "/usr/bin/memcached /usr/bin/sleep /usr/bin/true /srv/shop/worker.py /opt/night.sh /opt/start.sh " "$(uwsgi_programs "$T/p.ini" | cut -f1 | tr '\n' ' ')"
+printf '[uwsgi]\ncron2 = minute=-5,unique=1 /opt/five.sh\nattach-daemon = /usr/bin/python3 /var/tmp/x.py\nsmart-attach-daemon2 = /run/app.pid /usr/bin/redis-server --port 0\n' >"$T/q.ini"
+eq "cron2, an interpreter, smart-attach-daemon2" "/opt/five.sh /var/tmp/x.py /usr/bin/redis-server " "$(uwsgi_programs "$T/q.ini" | cut -f1 | tr '\n' ' ')"
 printf '[uwsgi]\nsocket = 0.0.0.0:3041\n' >"$T/b.ini"
 eq "the only socket is kept" "socket = 0.0.0.0:3041" "$(uwsgi_ini_stream "$T/b.ini" www-data "" "" | sed -n 2p)"
 if (( EUID == 0 )) && command -v uwsgi >/dev/null; then
@@ -71,6 +73,7 @@ if (( EUID == 0 )) && command -v uwsgi >/dev/null; then
   printf '#!/bin/sh\ntouch /tmp/qa-worker-ran\nsleep 600\n' >/srv/qa/app/worker.sh; chmod 755 /srv/qa/app/worker.sh
   sed 's|attach-daemon = /usr/bin/true|attach-daemon = /srv/qa/app/worker.sh|' "$T/a.ini" >/etc/uwsgi/apps-available/qa.ini
   printf 'socket = 127.0.0.1:3031\nwsgi-file = /srv/qa/app/orders.py\n' >>/etc/uwsgi/apps-available/qa.ini
+  printf 'uwsgi:\n  uid: root\n  stats: 0.0.0.0:9191\n' >/etc/uwsgi/apps-enabled/qa-y.yaml
   c=/etc/uwsgi/apps-available/qa.ini; cp $c "$T/weak.ini"
   ln -sf ../apps-available/qa.ini /etc/uwsgi/apps-enabled/qa.ini
   chmod 777 /etc/uwsgi/apps-enabled; chown root:www-data /srv/qa/app; chmod 2777 /srv/qa/app; chmod 1777 /var/tmp/.pylib
@@ -96,6 +99,7 @@ S
   cat "$T/weak.ini" >$c; chmod 777 /etc/uwsgi/apps-enabled; chmod 2777 /srv/qa/app
   systemctl restart uwsgi; : >"$W/on"
   (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
+  eq "an app file in another format is reported" 1 "$(grep -c 'qa-y.yaml is not checked.*uid: root' "$W/out")"; rm -f /etc/uwsgi/apps-enabled/qa-y.yaml
   eq "the symlink is still a symlink" 1 "$([[ -L /etc/uwsgi/apps-enabled/qa.ini ]] && echo 1)"
   eq "uid in the real file" 1 "$(grep -cx 'uid = www-data' $c)"
   eq "the writable attach-daemon commented in the real file" 1 "$(grep -c '^# disabled by cp scripts: attach-daemon = /usr/local/lib/qa/sync' $c)"

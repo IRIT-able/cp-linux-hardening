@@ -45,17 +45,16 @@ gone() { ! id "$1" >/dev/null 2>&1; }
 @test "a config with a syntax error stops the run before anything is changed" {
   printf 'CURRENT_USER="alice"\nAUTHORIZED_ADMINS=(alice\nFORENSICS_DONE="yes"\n' >"$CP_CONFIG"; chmod 600 "$CP_CONFIG"
   run "$REPO/10-users.sh" --apply --config "$CP_CONFIG"
-  # bash 5.1 (Ubuntu 22.04, Linux Mint 21: the images this is for) lets "bash -n" pass an unclosed array assignment, the
-  # later "." fails, and load_config goes on with an EMPTY config: F-LIN-CFGSYNTAX in tests/FINDINGS.md.
-  if [[ ${BASH_VERSINFO[0]}${BASH_VERSINFO[1]} -lt 52 && $status -eq 0 ]]; then known_bug F-LIN-CFGSYNTAX "bash ${BASH_VERSION}: a config with an unclosed ( is run as if it were empty, exit status 0" yes; fi
+  # bash 5.1 (Ubuntu 22.04, Linux Mint 21: the images this is for) lets "bash -n" pass an unclosed array assignment:
+  # load_config adds a last line of its own and stops when that was not reached.
   [ "$status" -ne 0 ]; [[ $output == *"syntax error"* ]]; id mallory >/dev/null
 }
-@test "a config saved with Windows line endings stops the run, it is not half applied" {
+@test "a config saved with Windows line endings is read whole, and the guard against a wrong list still holds" {
   printf 'CURRENT_USER="alice"\r\nAUTHORIZED_ADMINS=(alice)\r\nFORENSICS_DONE="yes"\r\n' >"$CP_CONFIG"; chmod 600 "$CP_CONFIG"
   run "$REPO/10-users.sh" --apply --config "$CP_CONFIG"
-  id mallory >/dev/null || { echo "mallory was deleted by a CRLF config"; return 1; }
+  [ "$status" -eq 0 ]; [[ $output == *"Windows line endings"* && $output == *"would delete 1 accounts and keep 1"* ]]; id mallory >/dev/null
 }
-@test "a user name with a capital letter or a space is refused with a message, nothing is deleted" {
+@test "a user name with a space is refused with a message, nothing is deleted" {
   printf 'CURRENT_USER="alice"\nAUTHORIZED_ADMINS=(alice)\nAUTHORIZED_USERS=("Mary Smith")\nFORENSICS_DONE="yes"\n' >"$CP_CONFIG"; chmod 600 "$CP_CONFIG"
   run "$REPO/10-users.sh" --apply --config "$CP_CONFIG"
   [ "$status" -ne 0 ]; [[ $output == *"not a valid user name"* ]]; id mallory >/dev/null

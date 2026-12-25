@@ -37,5 +37,20 @@ CP_TS=qa4; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out4" 2>&1)
 eq "second pass: one DisableViaHeader" 1 "$(act | grep -c '^DisableViaHeader')"
 eq "second pass: ConnectPort once each" "443 563" "$(act | awk '$1=="ConnectPort"{print $2}' | sort | tr '\n' ' ' | sed 's/ $//')"
 eq "second pass: tinyproxy starts" 0 "$(timeout 2 tinyproxy -d -c $T >/dev/null 2>&1; r=$?; [[ $r == 124 ]] && echo 0 || echo $r)"
+# No list in the config: a wide Allow, or no Allow line at all, leaves this machine and, for a required proxy, the
+# private networks; an Upstream for one domain and an account of its own stay.
+. "$REPO/lib/common.sh"; TINYPROXY_ALLOW=(); al() { tinyproxy_stream "$W/t" "${1:-no}" | awk '$1 == "Allow" { print $2 }' | paste -sd' ' -; }
+echo 'Allow 0.0.0.0/0' >"$W/t"; eq "only a wide Allow: this machine" "127.0.0.1 ::1" "$(al)"
+eq "required: the private networks too" "127.0.0.1 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16" "$(al yes)"
+echo 'Port 8888' >"$W/t"; eq "no Allow line is every address" "127.0.0.1 ::1" "$(al)"
+printf 'Allow 127.0.0.1\nAllow ::0/0\nAllow 10.47.0.0/16\n' >"$W/t"; eq "::0/0 is every address, a network stays" "127.0.0.1 10.47.0.0/16 ::1" "$(al)"
+printf 'Upstream http 127.0.0.1:8000 ".intranet"\nUpstream http 203.0.113.8:3128\nUpstream http 203.0.113.8:3128 "*"\nUser nobody\nGroup nogroup\n' >"$W/t"
+eq "an Upstream for one domain stays, an outside one goes; the account stays" "1 0 1" "$(tinyproxy_stream "$W/t" | grep -c '^Upstream http 127') $(tinyproxy_stream "$W/t" | grep -c '^Upstream http 203') $(tinyproxy_stream "$W/t" | grep -cx 'User nobody')"
+cp -a $B $T; mkdir -p /var/log/qa-proxy; touch /var/log/qa-proxy/t.log; chmod 750 /var/log/qa-proxy
+sed -i -E -e 's/^(User|Group) .*/\1 root/' -e 's|^LogFile .*|LogFile "/var/log/qa-proxy/t.log"|' -e '/^Allow/d' $T; echo 'Allow 0.0.0.0/0' >>$T; sed -i '/^TINYPROXY_ALLOW/d' "$W/config.conf"
+(cd "$W" && CP_TS=qa5 bash -c 'yes | bash ./50-services.sh --apply' >"$W/out5" 2>&1)
+eq "root's log goes to the new account" 0 "$(runuser -u tinyproxy -- sh -c 'echo x >>/var/log/qa-proxy/t.log'; echo $?)"
+eq "the end summary names TINYPROXY_ALLOW" 1 "$(grep -c 'set TINYPROXY_ALLOW' "$CP_STATE_DIR/cp-warn-qa5.txt")"
+rm -rf /var/log/qa-proxy
 mv $B $T
 echo "tinyproxy: $pass passed, $fail failed"; (( fail == 0 ))

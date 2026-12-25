@@ -36,12 +36,8 @@ Describe 'Use-CpConfig' {
     }
     It 'keeps a README name with an accented letter when the config is UTF-8 without a BOM (W-R2, W-S1)' {
         $name = 'Zo' + [char]0x00EB
-        $body = {
-            Use-CpConfig (New-ConfigFile @{ Admins = @('alice'); Users = @($name) })
-            $Cfg.Users | Should -Be @($name)
-        }
-        # Windows PowerShell 5.1 (the toolkit's target) reads a BOM-less file as ANSI, so the name no longer matches the account
-        if ($PSVersionTable.PSVersion.Major -lt 6) { Assert-Known 'F-WIN-PSD1-ENC' 'Import-PowerShellDataFile on 5.1 reads UTF-8 without BOM as ANSI: an accented README user is misspelt, then removed and re-created' $body } else { & $body }
+        Use-CpConfig (New-ConfigFile @{ Admins = @('alice'); Users = @($name) })
+        $Cfg.Users | Should -Be @($name)
     }
     It 'warns about an unknown key instead of silently ignoring it (W-R7)' {
         Use-CpConfig (New-ConfigFile @{ Admins = @('alice'); Admnis = @('typo') })

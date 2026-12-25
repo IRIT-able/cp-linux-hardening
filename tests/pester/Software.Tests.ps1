@@ -91,7 +91,7 @@ Describe 'Uninstall command (W-R2)' {
         @{ Case = 'NSIS, quoted path with spaces'; Cmd = '"C:\Program Files\FileZilla Server\uninstall.exe"'; Want = '/S' }
         @{ Case = 'NSIS, unquoted path with spaces (WinRAR style)'; Cmd = 'C:\Program Files\WinRAR\uninstall.exe'; Want = '"C:\Program Files\WinRAR\uninstall.exe" /S' }
         @{ Case = 'Inno Setup'; Cmd = '"C:\Program Files (x86)\Foo Bar\unins000.exe"'; Want = '/VERYSILENT' }
-        @{ Case = 'MSI product code'; Cmd = 'MsiExec.exe /I{12345678-90AB-CDEF-1234-567890ABCDEF}'; Want = '/X{12345678-90AB-CDEF-1234-567890ABCDEF} /qb /norestart' }
+        @{ Case = 'MSI product code'; Cmd = 'MsiExec.exe /I{12345678-90AB-CDEF-1234-567890ABCDEF}'; Want = '/X{12345678-90AB-CDEF-1234-567890ABCDEF} /qn /norestart' }
         @{ Case = 'MSI with the lower-case switch'; Cmd = 'msiexec.exe /i {12345678-90AB-CDEF-1234-567890ABCDEF}'; Want = '/X {12345678-90AB-CDEF-1234-567890ABCDEF}' }) {
         Uninstall-App ([pscustomobject]@{ DisplayName = 'T'; UninstallString = $Cmd; QuietUninstallString = $null })
         ($script:Started -join ' | ') | Should -BeLike "*$Want*"

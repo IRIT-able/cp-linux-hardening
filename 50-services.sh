@@ -5,22 +5,130 @@
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 cp_init "SERVICES" "$@"
 
+# Lists an older config.conf does not have must not stop a section (set -u).
+SPAMD_ALLOWED_IPS=("${SPAMD_ALLOWED_IPS[@]}"); NBD_READONLY_EXPORTS=("${NBD_READONLY_EXPORTS[@]}")
+
+# ---------- editing a server's settings with a way back ----------
+# conf_begin "UNIT..." FILE...: before the edit, a copy of each file's text, owner and mode (read through symlinks),
+# and which of the units run now. conf_back [MESSAGE]: all of it put back; returns 1. conf_end SECONDS: the units that
+# ran are restarted; when one does not come back, or the CHECK command fails, the files are put back and it is started again. A unit that was
+# stopped (by the admin, or in DISABLE_SERVICES) keeps the new file and stays stopped. conf_keep PATH...: other files
+# or folders whose owner or mode the edit changes; conf_back puts those back too.
+CF_DIR=""; CF_FILES=(); CF_RAN=(); CF_OWN=()
+conf_begin() {
+  local u; CF_RAN=(); CF_OWN=(); CF_FILES=("${@:2}"); CF_DIR=$(mktemp -d) || return 1
+  for u in $1; do systemctl is-active --quiet "$u" 2>/dev/null && CF_RAN+=("$u"); done
+  files_save "$CF_DIR" "${CF_FILES[@]}" || { rm -rf "$CF_DIR"; echo "no copy of the old settings could be made - nothing changed"; return 1; }
+}
+conf_keep() { local p; for p; do [[ " ${CF_OWN[*]} " == *" $p "* ]] || CF_OWN+=("$(stat -Lc '%u:%g %a' "$p") $p"); done; }   # the first state counts
+conf_back() {
+  local f c; files_back "$CF_DIR" "${CF_FILES[@]}"
+  for f in "${CF_FILES[@]}"; do c=$CF_DIR/$(tr / _ <<<"$f"); [[ -f $c && -e $f ]] && { chown --reference="$c" "$f"; chmod --reference="$c" "$f"; }; done
+  local o m p; for f in "${CF_OWN[@]}"; do read -r o m p <<<"$f"; chown "$o" "$p"; chmod "$m" "$p"; done
+  rm -rf "$CF_DIR"; [[ -n ${1:-} ]] && echo "$1"; return 1
+}
+conf_end() { # SECONDS [CHECK...]
+  local u down="" units=0; [[ " ${CF_FILES[*]}" == *" /etc/systemd/"* ]] && units=1
+  if (( ${#CF_RAN[@]} )); then
+    (( units )) && systemctl daemon-reload 2>/dev/null
+    systemctl restart "${CF_RAN[@]}" 2>/dev/null; sleep "$1"; shift
+    for u in "${CF_RAN[@]}"; do systemctl is-active --quiet "$u" || down+=" $u"; done
+    [[ -z $down && -n ${1:-} ]] && ! "$@" && down=" ${CF_RAN[*]} (it runs, but does not answer as before)"
+    if [[ -n $down ]]; then
+      conf_back; (( units )) && systemctl daemon-reload 2>/dev/null
+      systemctl reset-failed "${CF_RAN[@]}" 2>/dev/null   # after a few failed starts in a row systemd refuses the next one
+      systemctl restart "${CF_RAN[@]}" 2>/dev/null
+      echo "did not start with the new settings:$down - old settings put back"; return 1
+    fi
+  fi
+  rm -rf "$CF_DIR"
+}
+
+# give_read ACCOUNT PATH: ACCOUNT may read PATH and get to it, through its group (or an ACL when another group has the
+# file); nothing is taken from anyone. 1 when it still cannot.
+give_read() {
+  local u=$1 p=$2 d g x; command -v runuser >/dev/null || return 0
+  runuser -u "$u" -- test -r "$p" && return 0
+  g=$(id -gn "$u") || return 1; x=$(readlink -f "$p") || return 1
+  local -a up=("$x"); d=$(dirname "$x"); while [[ $d != / ]]; do up=("$d" "${up[@]}"); d=$(dirname "$d"); done
+  for d in "${up[@]}"; do
+    if [[ -d $d ]]; then runuser -u "$u" -- test -x "$d" && continue; else runuser -u "$u" -- test -r "$d" && continue; fi
+    case $d in /etc|/usr|/var|/var/lib|/srv|/home|/root|/opt|/tmp) return 1 ;; esac   # a system folder is never opened up
+    conf_keep "$d"
+    if [[ $(stat -c %G "$d") == root || $(stat -c %G "$d") == "$g" ]]; then chgrp "$g" "$d"; chmod g+rX "$d"
+    else command -v setfacl >/dev/null && setfacl -m "u:$u:rX" "$d"; fi
+  done
+  runuser -u "$u" -- test -r "$p"
+}
+
 # ---------- required services ----------
+# Which unit a name means, and whether the README needs it.
+UNIT_DIRS=(/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system)
+unit_real() { # NAME -> the unit's own name when NAME is an alias (nfs-kernel-server, redis, bind9), else NAME
+  local n=${1%.service} id d t
+  id=$(systemctl show -p Id --value "$n.service" 2>/dev/null); id=${id%.service}
+  if [[ -z $id || $id == "$n" ]]; then
+    id=$n
+    for d in "${UNIT_DIRS[@]}"; do
+      [[ -e $d/$n.service || -L $d/$n.service ]] || continue
+      t=$(readlink -f "$d/$n.service"); [[ $t == */systemd/system/*.service ]] && { t=${t##*/}; id=${t%.service}; }
+      break
+    done
+  fi
+  echo "$id"
+}
+is_unit_name() { [[ $1 =~ \.(service|socket|timer|path|target|mount)$ ]]; }   # not every dot is a suffix: php8.1-fpm
+unit_pkg() { # NAME -> the package that installed its unit file (an instance NAME@X: of NAME@.service), or nothing
+  local n=$1 d; is_unit_name "$n" || n+=.service
+  for d in /usr/lib/systemd/system /lib/systemd/system; do [[ -f $d/$n ]] && { pkg_owner "$d/$n"; return; }; done
+  [[ $n == *@?*.* ]] && unit_pkg "${n%%@*}@.${n##*.}"
+}
+unit_wanted_by() { # NAME -> why it is kept without being in REQUIRED_SERVICES itself, or nothing
+  local n=$1 e r pk q next lvl
+  for r in $REQ_UNITS; do
+    case $r:$n in nfs-server:rpcbind|smbd:nmbd|smbd:winbind|samba-ad-dc:*mbd|nmbd:smbd|*inetd:*inetd) echo "it belongs to the required service $r"; return ;; esac
+  done
+  pk=$(unit_pkg "$n")
+  if [[ -n $pk ]] && is_protected_pkg "$pk"; then echo "the README asks for its package $pk"; return; fi
+  for e in "${REQUIRED_PACKAGES[@]}" "${INSTALL_PACKAGES[@]}"; do
+    [[ $(svc_key "$e") == "$(svc_key "$n")" ]] && { echo "the README asks for the package $e"; return; }
+    [[ -n $pk ]] || continue
+    # A package like postgresql or mariadb-server only pulls in the one that has the unit.
+    q=$e
+    for lvl in 1 2 3; do
+      # shellcheck disable=SC2086
+      next=$(dpkg-query -W -f='${Depends}\n' $q 2>/dev/null | tr ',|' '\n\n' | awk -v s="${pk%%-*}" '{ sub(/:.*/, "", $1) } index($1, s) == 1 || $1 ~ /^(mysql|mariadb)-server/ { print $1 }' | sort -u)
+      [[ -n $next ]] || break
+      grep -qx -- "$pk" <<<"$next" && { echo "the README asks for the package $e"; return; }
+      q=$next
+    done
+  done
+}
 section "Required services (config: ${REQUIRED_SERVICES[*]:-none listed})"
 (( ${#REQUIRED_SERVICES[@]} )) || report "REQUIRED_SERVICES is empty - if the README lists critical services, add them before applying"
+svc_wanted() { local n; for n; do is_protected_service "$n" || is_protected_pkg "$n" || [[ " $REQ_UNITS" == *" $n "* ]] && return 0; done; return 1; }
+REQ_UNITS=""
 for s in "${REQUIRED_SERVICES[@]}"; do
-  u=$(resolve_unit "$s")
+  u=$(resolve_unit "$s"); [[ $u == *.socket || $u == *.timer ]] && REQ_UNITS+="${u%.*} "
   if [[ -z $u ]]; then report "required service '$s' has no systemd unit - install its package (INSTALL_PACKAGES) or check the name"; continue; fi
+  [[ $u == *.socket || $u == *.timer ]] || u=$(unit_real "$u")
+  REQ_UNITS+="$u "
   act=$(systemctl is-active "$u" 2>/dev/null); en=$(systemctl is-enabled "$u" 2>/dev/null)
   if [[ $u == ssh ]] && systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
-    ok "ssh is socket-activated (ssh.socket enabled) - this is the Ubuntu 24.04 default"; continue
+    if req_ssh_ok; then
+      ok "ssh is socket-activated (ssh.socket enabled) - this is the Ubuntu 24.04 default"
+    else fix "start required ssh (ssh.socket is enabled, but nothing answers: ssh.service $act/$en)" req_ssh_on; fi
+    continue
   fi
-  if [[ $act == active && ( $en == enabled || $en == alias || $en == static ) ]]; then ok "$u is active and enabled"
+  if [[ $act == active && ( $en == enabled || $en == alias || $en == static ) ]]; then
+    if [[ $u == tor ]] && req_tor_down; then fix "start tor@default (tor is active, but the Tor program is not running)" svc_start tor@default
+    else ok "$u is active and enabled"; fi
   else
     [[ $act == active ]] || unit_journal "$u" "it was $act before this step"
-    fix "enable and start required service $u (was: $act/$en)" systemctl enable --now "$u"
+    fix "enable and start required service $u (was: $act/$en)" svc_up "$u"
     is_apply && ! systemctl is-active --quiet "$u" 2>/dev/null && unit_journal "$u" "still not running after the start"
   fi
+  [[ $u == postgresql ]] && req_pg
 done
 
 # ---------- software the README asks for ----------
@@ -44,6 +152,11 @@ KNOWN=(nginx apache2 lighttpd tomcat9 vsftpd proftpd pure-ftpd tftpd-hpa atftpd 
        tightvncserver vncserver tor minidlna transmission-daemon ircd-hybrid inspircd znc pptpd ssh)
 KNOWN+=(avahi-daemon autofs isc-dhcp-server kea-dhcp4-server ngircd tinyproxy privoxy haproxy varnish cockpit webmin rwhod distcc
         uftpd bftpd deluged qbittorrent-nox syncthing teamviewerd anydesk rustdesk radvd ser2net danted ntopng rsh rlogin talk finger)
+KNOWN+=(mumble-server prosody radicale snapserver motion netdata bitlbee nbd-server mpd netatalk nsd
+        icecast2 inetutils-inetd saned.socket asterisk minetest-server openarena-server)
+# Other services often stand on these (a web app, the mail server, name look-ups, monitoring): reported, never asked.
+REPORT_ONLY=(uwsgi gitea rabbitmq-server freeradius unbound spamd munin-node nagios-nrpe-server bacula-fd winbind samba-ad-dc docker openvpn
+             influxdb pdns-recursor apt-cacher-ng mosquitto)
 disable_unit() {
   systemctl disable --now "$1" || return 1
   if unit_exists "$1.socket"; then
@@ -59,54 +172,75 @@ disable_unit() {
   fi
   return 0
 }
+disable_plain() { systemctl disable --now "$1"; ! systemctl is-active --quiet "$1"; }   # a socket or timer named by itself
+# DISABLE_SERVICES may name a unit by an alias (bind9), with .service, or be a socket or timer: the real names are added.
+for s in "${DISABLE_SERVICES[@]}"; do
+  case $s in
+    *.socket|*.timer|*.path|*.target|*.mount) unit_exists "$s" || report "DISABLE_SERVICES: there is no unit $s - check the name"; continue ;;
+  esac
+  u=$(resolve_unit "$s")
+  if [[ -n $u ]]; then DISABLE_SERVICES+=("$(unit_real "$u")"); [[ ${s%.service} == samba ]] && DISABLE_SERVICES+=(nmbd)
+  elif unit_exists "${s%.service}.socket"; then DISABLE_SERVICES+=("${s%.service}.socket")
+  else report "DISABLE_SERVICES: there is no unit $s - not installed, or check the name"; fi
+done
+pkg_cache_load   # unit_wanted_by asks for the package of each unit
 seen=" "
-for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
+for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}" "${REPORT_ONLY[@]}"; do
   s=${s%.service}
   [[ $seen == *" $s "* ]] && continue; seen+="$s "
-  unit_exists "$s.service" || continue
+  base=$s; off=disable_unit
+  if is_unit_name "$s"; then
+    unit_exists "$s" || continue
+    base=${s%.*}; off=disable_plain
+  else
+    unit_exists "$s.service" || continue
+    u=$(unit_real "$s"); if [[ $u != "$s" ]]; then [[ $seen == *" $u "* ]] && continue; s=$u; base=$u; seen+="$s "; fi
+  fi
   act=$(systemctl is-active "$s" 2>/dev/null); en=$(systemctl is-enabled "$s" 2>/dev/null)
-  sock=""; unit_exists "$s.socket" && sock=$(systemctl is-active "$s.socket" 2>/dev/null)
+  sock=""; ! is_unit_name "$s" && unit_exists "$s.socket" && sock=$(systemctl is-active "$s.socket" 2>/dev/null)
   [[ $act == active || $en == enabled || $sock == active ]] || continue
-  [[ $en == alias ]] && continue
-  if is_protected_service "$s"; then
+  if is_protected_service "$base" || [[ " $REQ_UNITS" == *" $base "* ]]; then
     in_list "$s" "${DISABLE_SERVICES[@]}" && err "$s is in both REQUIRED_SERVICES and DISABLE_SERVICES - left running"
     continue
   fi
   if in_list "$s" "${DISABLE_SERVICES[@]}"; then
-    fix "disable and stop $s (listed in DISABLE_SERVICES)" disable_unit "$s"
+    fix "disable and stop $s (listed in DISABLE_SERVICES)" "$off" "$s"; continue
+  fi
+  why=$(unit_wanted_by "$base")
+  if [[ -n $why ]]; then info "$s is $act/$en and stays: $why (to turn it off, name it in DISABLE_SERVICES)"
+  elif in_list "$s" "${REPORT_ONLY[@]}"; then report "$s is $act/$en and not required. If nothing the README needs uses it, add it to DISABLE_SERVICES"
   elif ! is_apply; then
     report "$s is $act/$en and not required. If the README does not need it, add it to DISABLE_SERVICES (or answer yes in --apply)"
   elif confirm "Disable and stop $s? (README does not list it as required)"; then
-    fix "disable and stop $s" disable_unit "$s"
+    fix "disable and stop $s" "$off" "$s"
   fi
 done
 
-# rsyslog actions that feed messages to a program: legacy "^/path" and single-line omprog. A program no package
-# installed is commented out (FreeBSD practice images planted the syslog.conf equivalent). rsyslogd -N1 checks the
-# result; the files are put back if it fails. Option SYSLOG_PIPE_FIX.
+# rsyslog actions that feed messages to a program (rsyslog_programs in lib/common.sh: "^/path", omprog in any layout). A
+# program no package installed is taken out (FreeBSD practice images planted the syslog.conf equivalent). rsyslogd -N1
+# checks the result; the files are put back if it fails. Option SYSLOG_PIPE_FIX.
 section "rsyslog actions that run a program"
-rs_bad=()
+rs_bad=(); rs_cmds=""
 for f in /etc/rsyslog.conf /etc/rsyslog.d/*.conf; do
   [[ -f $f ]] || continue
-  while IFS=: read -r n l; do
-    prog=$(sed -nE 's/.*binary="([^" ]+).*/\1/p; s/^[^#]*[[:space:]]\^([^;[:space:]]+).*/\1/p' <<<"$l" | head -1)
-    [[ -n $prog ]] || continue
-    if is_pkg_file "$prog" || is_protected_path "$prog"; then info "$f:$n runs $prog for log messages (packaged or protected)"; continue; fi
-    rs_bad+=("$f:$n"); report "$f:$n feeds log messages to $prog, which no package installed"
-  done < <(grep -nE '^[^#]*(omprog[^)]*binary=|[[:space:]]\^/)' "$f")
+  bad=0
+  while IFS=$'\t' read -r n l; do
+    prog=$(cmd_program "$l")
+    if [[ $prog != /* ]]; then report "$f:$n feeds log messages to: $l - look at it"; continue; fi
+    if is_pkg_file "$prog" || is_protected_path "$l"; then info "$f:$n runs $prog for log messages (packaged or protected)"; continue; fi
+    bad=1; rs_cmds+="$l"$'\n'; report "$f:$n feeds log messages to $prog, which no package installed"
+  done < <(rsyslog_programs "$f")
+  (( bad )) && rs_bad+=("$f")
 done
 if (( ${#rs_bad[@]} )); then
   rs_fix() {
-    local e f n bak; bak=$(mktemp -d) || return 1
-    for e in "${rs_bad[@]}"; do f=${e%:*}; [[ -e $bak/$(basename "$f") ]] || cp -a "$f" "$bak/"; done
-    for e in "${rs_bad[@]}"; do f=${e%:*}; n=${e##*:}; backup_file "$f"; sed -i "${n}s/^/# disabled by cp scripts (feeds logs to an unknown program): /" "$f"; done
-    if command -v rsyslogd >/dev/null && ! rsyslogd -N1 >/dev/null 2>&1; then
-      for e in "${rs_bad[@]}"; do f=${e%:*}; cp -a "$bak/$(basename "$f")" "$f"; done; rm -rf "$bak"; echo "rsyslogd -N1 failed after the edit - files restored"; return 1
-    fi
-    rm -rf "$bak"; systemctl try-restart rsyslog 2>/dev/null || true
+    local f; conf_begin rsyslog "${rs_bad[@]}" || return 1
+    for f in "${rs_bad[@]}"; do edit_file_with "$f" rsyslog_programs_off "$f" "$rs_cmds" || { conf_back; return 1; }; done
+    if command -v rsyslogd >/dev/null && ! rsyslogd -N1 >/dev/null 2>&1; then conf_back "rsyslogd -N1 failed after the edit - files restored"; return 1; fi
+    conf_end 1
   }
-  if [[ ${SYSLOG_PIPE_FIX:-yes} == [Nn][Oo] ]]; then report "${#rs_bad[@]} rsyslog program action(s) left (SYSLOG_PIPE_FIX=no)"
-  else fix "comment out ${#rs_bad[@]} rsyslog action(s) that feed logs to unknown programs (rsyslogd -N1 checked)" rs_fix; fi
+  if [[ ${SYSLOG_PIPE_FIX:-yes} == [Nn][Oo] ]]; then report "rsyslog program action(s) in ${rs_bad[*]} left (SYSLOG_PIPE_FIX=no)"
+  else fix "take out the rsyslog action(s) that feed logs to unknown programs in ${rs_bad[*]} (rsyslogd -N1 checked)" rs_fix; fi
 else ok "no rsyslog action feeds messages to a program outside the packages"; fi
 
 # Logging: a switched-off log hides what an attacker does. Option LOG_FIX; AUDITD_INSTALL for the audit daemon.
@@ -123,6 +257,31 @@ svc_wanted_on() { # unit why
 }
 if pkg_installed rsyslog; then svc_wanted_on rsyslog "nothing is written to /var/log/syslog and auth.log"
 elif [[ $OS_ID != debian ]]; then report "rsyslog is not installed - Ubuntu and Mint ship it for /var/log/syslog and auth.log (apt install rsyslog)"; fi
+# Log-ins (auth, authpriv) must reach a file: the stock line put back when it is commented out, and rules that throw
+# them away before it (stop, ~, /dev/null for sshd, sudo and the like) commented out.
+if [[ -f /etc/rsyslog.conf ]] && command -v rsyslogd >/dev/null; then
+  rl_drop=(); rl_ok=0
+  while IFS=$'\t' read -r k f n; do if [[ $k == WRITTEN ]]; then rl_ok=1; else rl_drop+=("$f:$n"); report "$f:$n throws log-in messages away: $(sed -n "${n}p" "$f")"; fi; done < <(rsyslog_lines /etc/rsyslog.conf | rsyslog_logins)
+  if (( rl_ok && ${#rl_drop[@]} == 0 )); then ok "rsyslog writes log-ins (auth, authpriv)"
+  elif [[ ${LOG_FIX,,} == no ]]; then report "rsyslog does not write every log-in to a file (LOG_FIX=no)"
+  else
+    rl_stock=""; for f in /etc/rsyslog.d/*.conf /etc/rsyslog.conf; do [[ -f $f ]] && grep -Eq '^#+[[:space:]]*auth,authpriv\.\*[[:space:]]+-?/var/log/[A-Za-z0-9._-]+[[:space:]]*$' "$f" && { rl_stock=$f; break; }; done
+    rl_new=/etc/rsyslog.d/50-cp-logins.conf; rsyslog_lines /etc/rsyslog.conf | awk -F'\t' '{ print $1 }' | grep -q '^/etc/rsyslog.d/' || grep -Eiq '^[[:space:]]*(\$IncludeConfig|include\().*/etc/rsyslog\.d/' /etc/rsyslog.conf || rl_new=/etc/rsyslog.conf
+    rl_fix() {
+      local e f made=0; local -a fs=(); for e in "${rl_drop[@]}"; do fs+=("${e%:*}"); done; (( rl_ok )) || fs+=("${rl_stock:-$rl_new}")
+      [[ ! -e $rl_new && -z $rl_stock ]] && (( ! rl_ok )) && made=1
+      conf_begin rsyslog "${fs[@]}" || return 1
+      for e in "${rl_drop[@]}"; do f=${e%:*}; edit_file_with "$f" lines_comment_stream "$f" "${e##*:}" || { conf_back; return 1; }; done
+      if (( rl_ok )); then :
+      elif [[ -n $rl_stock ]]; then edit_file_with "$rl_stock" sed -E 's/^#+[[:space:]]*(auth,authpriv\.\*[[:space:]]+-?\/var\/log\/[A-Za-z0-9._-]+[[:space:]]*)$/\1/' "$rl_stock" || { conf_back; return 1; }
+      else backup_file "$rl_new"; [[ -f $rl_new ]] && nl_end "$rl_new"; echo 'auth,authpriv.*  /var/log/auth.log' >>"$rl_new"; chmod 644 "$rl_new"; fi
+      if ! rsyslogd -N1 >/dev/null 2>&1; then (( made )) && rm -f "$rl_new"; conf_back "rsyslogd -N1 failed after the edit - files restored"; return 1; fi
+      conf_end 1 || { (( made )) && rm -f "$rl_new"; return 1; }
+      rsyslog_lines /etc/rsyslog.conf | rsyslog_logins | grep -qx WRITTEN
+    }
+    forensics_gate "edit rsyslog's rules" && fix "rsyslog writes log-ins to a file again${rl_drop[*]:+; rules that threw them away off: ${rl_drop[*]}} (rsyslogd -N1 checked)" rl_fix
+  fi
+fi
 # auditd records who changed accounts, sudo rules, log-in settings and start-up files (CIS, DISA STIG).
 if in_list auditd "${DISABLE_SERVICES[@]}"; then info "auditd left alone (DISABLE_SERVICES)"
 else
@@ -213,27 +372,41 @@ section "tinyproxy settings (TINYPROXY_FIX)"
 # seconds from a copy on a spare port; only a file it starts with replaces the old one, then the service is restarted.
 tpf=/etc/tinyproxy/tinyproxy.conf; [[ -f $tpf ]] || tpf=/etc/tinyproxy.conf
 if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
-  tp_new=$(mktemp); tinyproxy_stream "$tpf" >"$tp_new"
+  tp_lan=no; svc_wanted tinyproxy && tp_lan=yes
+  tp_new=$(mktemp); tinyproxy_stream "$tpf" "$tp_lan" >"$tp_new"
+  tp_wide=0; (( ${#TINYPROXY_ALLOW[@]} == 0 )) && { grep -Eiq '^[[:space:]]*Allow[[:space:]]+[^[:space:]]+/0+[[:space:]]*$' "$tpf" || ! grep -Eiq '^[[:space:]]*(Allow|Deny)[[:space:]]' "$tpf"; } && tp_wide=1
   tp_try() { # file: 0 when tinyproxy starts with it
     local d c rc; d=$(mktemp -d); c=$d/t.conf
     sed -E -e "s|^[[:space:]]*Port[[:space:]].*|Port $((20000 + RANDOM % 20000))|" -e '/^[[:space:]]*(PidFile|LogFile|Syslog|Listen|Bind)[[:space:]]/d' "$1" >"$c"
     printf 'PidFile "%s/t.pid"\nLogFile "%s/t.log"\n' "$d" "$d" >>"$c"; chmod 755 "$d"; chmod 644 "$c"; touch "$d/t.log"; chmod 666 "$d/t.log"
     timeout 2 tinyproxy -d -c "$c" >/dev/null 2>&1; rc=$?; rm -rf "$d"; (( rc == 124 ))
   }
-  if cmp -s "$tp_new" "$tpf"; then ok "tinyproxy: no upstream proxy, CONNECT to 443/563 only, no XTinyproxy or Via header, runs as tinyproxy"
+  while IFS= read -r l; do report "tinyproxy hands requests on: $l - stays; take it out unless the README's network has that proxy"; done < <(tinyproxy_upstreams "$tpf")
+  if cmp -s "$tp_new" "$tpf"; then ok "tinyproxy: no outside upstream proxy, not open to every address, CONNECT to 443/563 only, no XTinyproxy or Via header, not root"
   else
     diff <(grep -Ev '^[[:space:]]*(#|$)' "$tpf") <(grep -Ev '^[[:space:]]*(#|$)' "$tp_new") | grep -E '^[<>]' | while IFS= read -r l; do report "tinyproxy: $l"; done
-    [[ ${#TINYPROXY_ALLOW[@]} -eq 0 ]] && info "TINYPROXY_ALLOW is not set - if the README names the networks the proxy serves, set it (Allow lines)"
+    grep -Eiq '^# disabled by cp scripts: [[:space:]]*Upstream' "$tp_new" && report "tinyproxy: an outside Upstream proxy is taken out - if the README names it, set TINYPROXY_UPSTREAM_KEEP=\"yes\""
+    if (( tp_wide )); then
+      if [[ $tp_lan == yes ]]; then end_warn "tinyproxy let every address in; now this machine and the private networks (10/8, 172.16/12, 192.168/16) - set TINYPROXY_ALLOW to the README's networks"
+      else report "tinyproxy let every address in; now only this machine - set TINYPROXY_ALLOW if the README names the networks it serves"; fi
+    elif (( ${#TINYPROXY_ALLOW[@]} == 0 )); then info "TINYPROXY_ALLOW is not set - if the README names the networks the proxy serves, set it (Allow lines)"; fi
     tp_fix() {
       tp_try "$tp_new" || { echo "tinyproxy does not start with the new settings - file left"; return 1; }
-      edit_file_with "$tpf" cat "$tp_new" || return 1
-      systemctl try-restart tinyproxy 2>/dev/null || true
+      conf_begin tinyproxy "$tpf" || return 1
+      edit_file_with "$tpf" cat "$tp_new" || { conf_back; return 1; }
+      # tinyproxy opens its log with its own account: a log root's tinyproxy made must be handed over
+      local lf lu; lf=$(awk 'tolower($1) == "logfile" { gsub(/"/, "", $2); print $2 }' "$tpf" | tail -1); lu=$(awk 'tolower($1) == "user" { print $2; exit }' "$tpf")
+      if [[ -f $lf && $lu == tinyproxy ]] && id tinyproxy >/dev/null 2>&1 && [[ $(stat -Lc %U "$lf") == root ]]; then
+        conf_keep "$lf"; chown tinyproxy "$lf"
+        lf=$(dirname "$lf"); [[ $lf != /var/log && $lf != /tmp && $(stat -Lc %U "$lf") == root ]] && { conf_keep "$lf"; chown tinyproxy "$lf"; }
+      fi
+      conf_end 2
     }
     if [[ ${TINYPROXY_FIX:-yes} == [Nn][Oo] ]]; then report "tinyproxy settings left (TINYPROXY_FIX=no)"
     elif forensics_gate "edit $tpf"; then fix "tinyproxy settings in $tpf (tried on a spare port first; restarted)" tp_fix; fi
   fi
   rm -f "$tp_new"
-  m=$(stat -c %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
+  m=$(stat -Lc %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
 fi
 
 section "Radicale settings (RADICALE_FIX)"
@@ -241,27 +414,53 @@ section "Radicale settings (RADICALE_FIX)"
 # Radicale is restarted; if it does not come back, the old config is put back.
 rcf=/etc/radicale/config
 if [[ -f $rcf ]]; then
-  rusers=$(awk -F= 'tolower($1) ~ /^[ \t]*htpasswd_filename[ \t]*$/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$rcf")
+  rusers=$(radicale_get "$rcf" auth htpasswd_filename); [[ -n $rusers ]] && rusers=$(awk -F'[=:]' 'tolower($1) ~ /^[ \t]*htpasswd_filename[ \t]*$/ {v=$0; sub(/^[^=:]*[=:][ \t]*/, "", v); gsub(/[ \t]+$/, "", v); print v; exit}' "$rcf")
   [[ -z $rusers && -f /etc/radicale/users ]] && rusers=/etc/radicale/users
-  [[ -n $rusers && ! -f $rusers ]] && rusers=""
-  if cmp -s <(radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}") "$rcf"; then ok "radicale: passwords asked, per-owner rights, no hook, passwords masked, no cross-site header"
+  [[ -n $rusers && ! -s $rusers ]] && rusers=""
+  rkind=""; [[ -n $rusers ]] && rkind=$(radicale_users_kind "$rusers")
+  # Rights "authenticated" (everyone who logs in shares everything) stays when there are calendars that are nobody's own.
+  rshare=""; rdir=$(awk -F'[=:]' 'tolower($1) ~ /^[ \t]*filesystem_folder[ \t]*$/ {v=$0; sub(/^[^=:]*[=:][ \t]*/, "", v); gsub(/[ \t]+$/, "", v); print v; exit}' "$rcf"); rdir=${rdir:-/var/lib/radicale/collections}
+  if [[ $(radicale_get "$rcf" rights type) == authenticated && -n $rusers ]]; then
+    for d in "$rdir"/collection-root/*/; do [[ -d $d ]] || continue; d=${d%/}; cut -d: -f1 "$rusers" | grep -qxF -- "${d##*/}" || { rshare=yes; break; }; done
+  fi
+  rad_stream() { radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}" "$rkind" "$rshare"; }
+  # An auth type Radicale believes without a password check: none (its default before 3.5), or a header anyone can send.
+  rad_open() { # CONFIG -> why anyone can read the calendars, or nothing
+    local t h; t=$(radicale_get "$1" auth type); h=$(radicale_get "$1" server hosts); h=${h:-localhost:5232}
+    if [[ -z $t ]]; then t=none; [[ $(radicale --version 2>/dev/null) =~ ^3\.([5-9]|[1-9][0-9]) || $(radicale --version 2>/dev/null) =~ ^([4-9]|[1-9][0-9])\. ]] && t=denyall; fi
+    case $t in none) echo "no password is asked (auth type none)" ;;
+      remote_user|http_x_remote_user) tr ',' '\n' <<<"$h" | grep -qvE '^[[:space:]]*(127\.|localhost:|\[::1\])' && echo "auth type $t believes any sender, and it listens on $h - bind it to 127.0.0.1 behind the web server that checks the passwords" ;; esac; }
+  [[ -n $rshare ]] && report "radicale: rights type authenticated stays, there are shared calendars in $rdir - if the README wants private ones only, set type = owner_only by hand (RADICALE_RIGHTS)"
+  if cmp -s <(rad_stream) "$rcf"; then
+    why=$(rad_open "$rcf")
+    if [[ -n $why ]]; then report "radicale: $why"; else ok "radicale: passwords asked, no hook, passwords masked, no cross-site header"; fi
   else
-    diff <(grep -Ev '^[[:space:]]*(#|$)' "$rcf") <(radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "radicale: ${l#< }"; done
-    rad_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$rcf" "$b"
-      edit_file_with "$rcf" radicale_stream "$rcf" "$rusers" "${RADICALE_RIGHTS:-}" || { rm -f "$b"; return 1; }
-      systemctl try-restart radicale 2>/dev/null || true; sleep 2
-      if systemctl is-enabled radicale >/dev/null 2>&1 && ! systemctl is-active --quiet radicale; then
-        cp -a "$b" "$rcf"; rm -f "$b"; systemctl restart radicale 2>/dev/null
-        echo "radicale did not start with the new settings - old config put back"; return 1
-      fi
-      rm -f "$b"
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$rcf") <(rad_stream | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "radicale: ${l#< }"; done
+    # A wrong login must be refused, not end in an error (a users file Radicale cannot read answers every request with 500).
+    rad_answers() {
+      python3 -I - "$(radicale_get "$rcf" server hosts)" "$(radicale_get "$rcf" server ssl)" <<'PY'
+import ssl, sys, urllib.request, urllib.error
+h = (sys.argv[1] or "localhost:5232").split(",")[0].strip().replace("0.0.0.0", "127.0.0.1").replace("[::]", "[::1]")
+s = sys.argv[2] in ("true", "yes", "1", "on")
+r = urllib.request.Request(("https://" if s else "http://") + h + "/cp-check/", method="PROPFIND", headers={"Authorization": "Basic Y3AtY2hlY2s6Y3AtY2hlY2s="})
+c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+try: urllib.request.urlopen(r, timeout=8, context=c if s else None)
+except urllib.error.HTTPError as e: sys.exit(1 if e.code >= 500 else 0)
+except Exception: pass
+PY
     }
+    rad_fix() {
+      conf_begin radicale "$rcf" || return 1
+      edit_file_with "$rcf" rad_stream || { conf_back; return 1; }
+      if [[ -n $rusers ]]; then give_read radicale "$rusers" || true; fi
+      conf_end 2 rad_answers
+    }
+    rad_new=$(mktemp); rad_stream >"$rad_new"; why=$(rad_open "$rad_new"); rm -f "$rad_new"; [[ -n $why ]] && report "radicale: $why"
     if [[ ${RADICALE_FIX:-yes} == [Nn][Oo] ]]; then report "radicale settings left (RADICALE_FIX=no)"
-    elif forensics_gate "edit $rcf"; then fix "radicale settings in $rcf (restarted; put back if it does not start)" rad_fix; fi
+    elif forensics_gate "edit $rcf"; then fix "radicale settings in $rcf (restarted; put back if it does not start or answer)" rad_fix; fi
   fi
   if [[ -n $rusers ]]; then
-    m=$(stat -c %a "$rusers")
+    m=$(stat -Lc %a "$rusers")
     if (( 8#$m & 8#037 )); then
       grp=root; getent group radicale >/dev/null && grp=radicale
       rad_users_mode() { chown "root:$2" "$1" && chmod 640 "$1"; }
@@ -283,23 +482,23 @@ mdf=/etc/minidlna.conf
 if [[ -f $mdf ]]; then
   [[ ${#MINIDLNA_MEDIA_DIRS[@]} -eq 0 ]] && grep -Eq '^[[:space:]]*media_dir[[:space:]]*=' "$mdf" &&
     info "MINIDLNA_MEDIA_DIRS is not set - if the README names the folders MiniDLNA may serve, set it: $(grep -E '^[[:space:]]*media_dir' "$mdf" | tr '\n' ' ')"
-  if cmp -s <(minidlna_stream "$mdf") "$mdf"; then ok "minidlna: no wide_links, not root, media folders as the README says"
+  if (( ${#MINIDLNA_MEDIA_DIRS[@]} )) && grep -Eq '^[[:space:]]*media_dir[[:space:]]*=' "$mdf" &&
+     ! grep -E '^[[:space:]]*media_dir[[:space:]]*=' "$mdf" | sed -E 's/^[^=]*=[[:space:]]*([AVPavp]+,)?//; s,/+[[:space:]]*$,,' | while IFS= read -r d; do
+       for k in "${MINIDLNA_MEDIA_DIRS[@]}"; do k=${k%/}; [[ $d == "$k" || $d == "$k"/* ]] && echo y; done; done | grep -q y; then
+    md_none=1; end_warn "minidlna: no media_dir in $mdf is one of MINIDLNA_MEDIA_DIRS (${MINIDLNA_MEDIA_DIRS[*]}), so all were left - check both: $(grep -E '^[[:space:]]*media_dir' "$mdf" | tr '\n' ' ')"
+  else md_none=0; fi
+  if cmp -s <(minidlna_stream "$mdf") "$mdf"; then (( md_none )) || ok "minidlna: no wide_links, not root, media folders as the README says"
   else
     diff <(grep -Ev '^[[:space:]]*(#|$)' "$mdf") <(minidlna_stream "$mdf" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | while IFS= read -r l; do report "minidlna: ${l#< }"; done
     md_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$mdf" "$b"
-      edit_file_with "$mdf" minidlna_stream "$mdf" || { rm -f "$b"; return 1; }
-      systemctl try-restart minidlna 2>/dev/null || true; sleep 2
-      if systemctl is-enabled minidlna >/dev/null 2>&1 && ! systemctl is-active --quiet minidlna; then
-        cp -a "$b" "$mdf"; rm -f "$b"; systemctl restart minidlna 2>/dev/null
-        echo "minidlna did not start with the new settings - old file put back"; return 1
-      fi
-      rm -f "$b"
+      conf_begin minidlna "$mdf" || return 1
+      edit_file_with "$mdf" minidlna_stream "$mdf" || { conf_back; return 1; }
+      conf_end 2
     }
     if [[ ${MINIDLNA_FIX:-yes} == [Nn][Oo] ]]; then report "minidlna settings left (MINIDLNA_FIX=no)"
     elif forensics_gate "edit $mdf"; then fix "minidlna settings in $mdf (restarted; put back if it does not start)" md_fix; fi
   fi
-  m=$(stat -c %a "$mdf"); (( 8#$m & 8#022 )) && fix "chmod go-w $mdf (was $m)" chmod go-w "$mdf"
+  m=$(stat -Lc %a "$mdf"); (( 8#$m & 8#022 )) && fix "chmod go-w $mdf (was $m)" chmod go-w "$mdf"
   [[ -f /etc/default/minidlna ]] && grep -Eq '^[[:space:]]*USER="?root"?[[:space:]]*$' /etc/default/minidlna &&
     fix "/etc/default/minidlna: USER=minidlna (was root)" sed -E -i 's/^([[:space:]]*USER=)"?root"?[[:space:]]*$/\1"minidlna"/' /etc/default/minidlna
 fi
@@ -313,15 +512,13 @@ if [[ -f $tf ]]; then
   else
     diff <(torrc_stream "$tf") "$tf" | grep -E '^[<>]' | while IFS= read -r l; do report "tor: $l"; done
     tor_fix() {
-      local b t; b=$(mktemp) && t=$(mktemp) || return 1; cp -a "$tf" "$b"; torrc_stream "$tf" >"$t"
+      local t; t=$(mktemp) || return 1; torrc_stream "$tf" >"$t"
       if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then
-        rm -f "$b" "$t"; echo "tor --verify-config refused the new settings - left as it was"; return 1; fi
-      rm -f "$t"; edit_file_with "$tf" torrc_stream "$tf" || { rm -f "$b"; return 1; }
-      systemctl try-restart tor 2>/dev/null || true; sleep 2
-      if systemctl is-enabled tor >/dev/null 2>&1 && ! systemctl is-active --quiet tor; then
-        cp -a "$b" "$tf"; rm -f "$b"; systemctl restart tor 2>/dev/null; echo "tor did not start with the new settings - old file put back"; return 1
-      fi
-      rm -f "$b"
+        rm -f "$t"; echo "tor --verify-config refused the new settings - left as it was"; return 1; fi
+      # tor.service only groups the real units: it is "active" with Tor down
+      rm -f "$t"; conf_begin "$(unit_exists tor@default.service && echo tor@default || echo tor)" "$tf" || return 1
+      edit_file_with "$tf" torrc_stream "$tf" || { conf_back; return 1; }
+      conf_end 2
     }
     if [[ ${TOR_FIX,,} == no ]]; then report "tor settings left (TOR_FIX=no)"
     elif forensics_gate "edit $tf"; then fix "tor settings in $tf (verified, restarted; put back if it does not start)" tor_fix; fi
@@ -329,7 +526,7 @@ if [[ -f $tf ]]; then
   grep -Eq '^[[:space:]]*SocksPort[[:space:]]+([0-9]{1,3}\.){3}[0-9]{1,3}:' "$tf" && [[ ${#TOR_SOCKS_ALLOW[@]} -eq 0 ]] &&
     ! grep -Eq '^[[:space:]]*SocksPolicy[[:space:]].*reject[[:space:]]+\*' "$tf" &&
     info "tor: the SocksPort listens on the network and no SocksPolicy rejects the rest - set TOR_SOCKS_ALLOW to the README's networks"
-  m=$(stat -c %a "$tf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tf (was $m)" chmod go-w "$tf"
+  m=$(stat -Lc %a "$tf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tf (was $m)" chmod go-w "$tf"
 fi
 
 section "Snapcast server settings (SNAPSERVER_FIX)"
@@ -340,19 +537,16 @@ if [[ -f $snf ]]; then
   else
     diff <(snapserver_conf_stream "$snf") "$snf" | grep -E '^>' | while IFS= read -r l; do report "snapserver: ${l#> }"; done
     sn_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$snf" "$b"
-      edit_file_with "$snf" snapserver_conf_stream "$snf" || { rm -f "$b"; return 1; }
-      systemctl try-restart snapserver 2>/dev/null || true; sleep 2
-      if systemctl is-enabled snapserver >/dev/null 2>&1 && ! systemctl is-active --quiet snapserver; then
-        cp -a "$b" "$snf"; rm -f "$b"; systemctl restart snapserver 2>/dev/null
-        echo "snapserver did not start with the new settings - old file put back"; return 1
-      fi
-      rm -f "$b"
+      conf_begin snapserver "$snf" || return 1
+      edit_file_with "$snf" snapserver_conf_stream "$snf" || { conf_back; return 1; }
+      conf_end 2
     }
     if [[ ${SNAPSERVER_FIX,,} == no ]]; then report "snapserver settings left (SNAPSERVER_FIX=no)"
     elif forensics_gate "edit $snf"; then fix "snapserver settings in $snf (restarted; put back if it does not start)" sn_fix; fi
   fi
-  m=$(stat -c %a "$snf"); (( 8#$m & 8#022 )) && fix "chmod go-w $snf (was $m)" chmod go-w "$snf"
+  awk '/^[ \t]*\[/ { s = tolower($0) } s ~ /^[ \t]*\[http\]/ && /^[ \t]*(enabled|bind_to_address)[ \t]*=/ { v = tolower($0); sub(/^[^=]*=[ \t]*/, "", v); if (v ~ /^(false|0|no|127\.|::1|localhost)/) off = 1 } END { exit off }' "$snf" && [[ ${SNAPSERVER_CONTROL_ANY,,} != yes ]] &&
+    info "snapserver: its web player (port 1780) carries the same control interface for every address - set bind_to_address in [http] by hand if nobody uses the web player from other machines"
+  m=$(stat -Lc %a "$snf"); (( 8#$m & 8#022 )) && fix "chmod go-w $snf (was $m)" chmod go-w "$snf"
 fi
 
 section "SANE scanner sharing settings (SANE_FIX)"
@@ -378,7 +572,7 @@ if [[ -d /etc/sane.d ]]; then
     elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (SANE backend list from no package; copy in the backup folder)" rm -f -- "$f"; fi
   done
   f=/etc/sane.d/saned.conf
-  [[ -f $f ]] && { m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; }
+  [[ -f $f ]] && { m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; }
 fi
 
 section "FreeRADIUS settings (RADIUS_FIX)"
@@ -386,114 +580,137 @@ section "FreeRADIUS settings (RADIUS_FIX)"
 # shared secrets) goes to root:freerad 640. freeradius -C must accept the result, or every file is put back.
 RD=; for d in /etc/freeradius/3.0 /etc/freeradius /etc/raddb; do [[ -f $d/radiusd.conf ]] && { RD=$d; break; }; done
 if [[ -n $RD ]]; then
-  rd_files=(); rd_perm=()
-  cmp -s <(radiusd_conf_stream "$RD/radiusd.conf") "$RD/radiusd.conf" || rd_files+=("$RD/radiusd.conf")
-  for f in "$RD/mods-enabled/eap" "$RD/mods-available/eap"; do
-    [[ -f $f && ! -L $f ]] && ! cmp -s <(radius_eap_stream "$f") "$f" && rd_files+=("$f")
+  rd_files=(); rd_fn=(); rd_perm=()
+  cmp -s <(radiusd_conf_stream "$RD/radiusd.conf") "$RD/radiusd.conf" || { rd_files+=("$RD/radiusd.conf"); rd_fn+=(radiusd_conf_stream); }
+  while IFS= read -r f; do
+    cmp -s <(radius_eap_stream "$f") "$f" || { rd_files+=("$f"); rd_fn+=(radius_eap_stream); }
+  done < <(for f in "$RD/mods-enabled/eap" "$RD/mods-available/eap"; do [[ -f $f ]] && readlink -f "$f"; done | sort -u)
+  mapfile -t rd_users < <(for f in "$RD/users" "$RD/mods-config/files/authorize"; do [[ -f $f ]] && radius_users_files "$f"; done | sort -u)
+  for f in "${rd_users[@]}"; do
+    cmp -s <(radius_users_stream "$f") "$f" || { rd_files+=("$f"); rd_fn+=(radius_users_stream); }
   done
-  for f in "$RD/users" "$RD/mods-config/files/authorize"; do
-    [[ -f $f && ! -L $f ]] && ! cmp -s <(radius_users_stream "$f") "$f" && rd_files+=("$f")
-  done
-  [[ -f $RD/clients.conf ]] && (( 8#$(stat -c %a "$RD/clients.conf") & 8#027 )) && rd_perm+=("$RD/clients.conf")
-  mapfile -t rd_users < <(for f in "$RD/users" "$RD/mods-config/files/authorize"; do [[ -f $f ]] && readlink -f "$f"; done | sort -u)
+  while IFS= read -r l; do report "FreeRADIUS lets these in without a password: $l - it stays; check the condition against the README"; done < <(radius_users_open "${rd_users[@]}")
+  [[ -f $RD/clients.conf ]] && (( 8#$(stat -Lc %a "$RD/clients.conf") & 8#027 )) && rd_perm+=("$RD/clients.conf")
   (( ${#rd_users[@]} )) && grep -sHE '^[^#[:space:]][^[:space:]]*[[:space:]].*Cleartext-Password' "${rd_users[@]}" | sed -E 's/(Password[[:space:]]*:?=[[:space:]]*).*/\1(hidden)/' |
     while IFS= read -r l; do report "FreeRADIUS account with a password in the users list (check it against the README): $l"; done
-  for f in "${rd_files[@]}"; do
-    case $f in */radiusd.conf) st=radiusd_conf_stream ;; */eap) st=radius_eap_stream ;; *) st=radius_users_stream ;; esac
-    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($st "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+  for i in "${!rd_files[@]}"; do f=${rd_files[i]}
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(${rd_fn[i]} "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
       while IFS= read -r l; do report "FreeRADIUS $f: $l"; done
   done
   if (( ${#rd_files[@]} + ${#rd_perm[@]} == 0 )); then ok "FreeRADIUS: no passwords logged, attempts logged, reject delay, attribute limit, TLS 1.2, nobody let in by default, clients.conf 640"
   elif [[ ${RADIUS_FIX:-yes} == [Nn][Oo] ]]; then report "FreeRADIUS settings left (RADIUS_FIX=no)"
   else
     rd_fix() {
-      local f st b i=0; b=$(mktemp -d) || return 1
-      for f in "${rd_files[@]}"; do cp -a "$f" "$b/$((i++))"; done
-      for f in "${rd_files[@]}"; do
-        case $f in */radiusd.conf) st=radiusd_conf_stream ;; */eap) st=radius_eap_stream ;; *) st=radius_users_stream ;; esac
-        edit_file_with "$f" "$st" "$f" || return 1
-      done
+      local f i bin; conf_begin freeradius "${rd_files[@]}" "${rd_perm[@]}" || return 1
+      for i in "${!rd_files[@]}"; do edit_file_with "${rd_files[i]}" "${rd_fn[i]}" "${rd_files[i]}" || { conf_back; return 1; }; done
       for f in "${rd_perm[@]}"; do chown root:freerad "$f" 2>/dev/null || true; chmod 640 "$f"; done
-      local bin; bin=$(command -v freeradius || command -v radiusd)
-      if [[ -n $bin ]] && ! "$bin" -C >/dev/null 2>&1; then
-        i=0; for f in "${rd_files[@]}"; do cp -a "$b/$((i++))" "$f"; done; rm -rf "$b"
-        echo "freeradius -C did not accept the new settings - old files put back"; return 1
-      fi
-      rm -rf "$b"; systemctl try-restart freeradius 2>/dev/null || true
+      bin=$(command -v freeradius || command -v radiusd)
+      if [[ -n $bin ]] && ! "$bin" -C >/dev/null 2>&1; then conf_back "freeradius -C did not accept the new settings - old files put back"; return 1; fi
+      conf_end 2
     }
     if forensics_gate "edit the FreeRADIUS settings"; then fix "FreeRADIUS: ${rd_files[*]}${rd_perm[*]:+ 640 ${rd_perm[*]}} (freeradius -C must accept them)" rd_fix; fi
   fi
 fi
 
 section "Cockpit settings (COCKPIT_FIX)"
-# cockpit_conf_stream and cockpit_socket_stream in lib/common.sh: HTTPS only, no extra Origins or trusted proxy
-# headers (unless COCKPIT_PROXY), no LoginTo, an idle limit, no port but 9090. A pam_exec line in /etc/pam.d/cockpit
-# that runs a program from no package is handled in 100-persistence.sh with the other PAM files.
-ck_files=(); ck_sock=()
-if [[ -f /etc/cockpit/cockpit.conf ]]; then cmp -s <(cockpit_conf_stream /etc/cockpit/cockpit.conf) /etc/cockpit/cockpit.conf || ck_files+=(/etc/cockpit/cockpit.conf); fi
+# cockpit_conf_stream and cockpit_socket_stream in lib/common.sh: HTTPS only, no Origins for every site, no proxy
+# headers trusted from anyone (unless COCKPIT_PROXY, or a web server here hands requests on to it), no LoginTo, an idle
+# limit. Another port than COCKPIT_PORT (empty: 9090) is changed back, but with Cockpit required and COCKPIT_PORT empty
+# only reported. The socket is restarted when it ran, and the files put back if it does not come back. A pam_exec line in
+# /etc/pam.d/cockpit that runs a program from no package is handled in 100-persistence.sh with the other PAM files.
+ck_files=(); ck_sock=(); ck_port=${COCKPIT_PORT:-9090}; ck_left=0
+ck_ports=$(sed -nE 's/^[[:space:]]*ListenStream[[:space:]]*=[[:space:]]*(.*:)?([0-9]+)[[:space:]]*$/\2/p' /etc/systemd/system/cockpit.socket.d/*.conf 2>/dev/null | sort -u | paste -sd'|' -)
+ck_near=no; grep -rhsqE "(127\\.0\\.0\\.1|localhost|\\[::1\\]):(9090${ck_ports:+|$ck_ports})([^0-9]|\$)" /etc/nginx /etc/apache2 /etc/haproxy /etc/caddy /etc/lighttpd && ck_near=yes
+if [[ -f /etc/cockpit/cockpit.conf ]]; then
+  cmp -s <(cockpit_conf_stream /etc/cockpit/cockpit.conf "$ck_near") /etc/cockpit/cockpit.conf || ck_files+=(/etc/cockpit/cockpit.conf)
+  while IFS= read -r l; do ck_left=1; report "Cockpit accepts requests from these web addresses: $l - they stay; take out what the README does not name (COCKPIT_PROXY)"
+  done < <(cockpit_conf_stream /etc/cockpit/cockpit.conf "$ck_near" | grep -Ei '^[[:space:]]*Origins[[:space:]]*=[[:space:]]*[^[:space:]]' | grep -vF '*')
+fi
 for f in /etc/systemd/system/cockpit.socket.d/*.conf; do
-  [[ -f $f ]] && ! cmp -s <(cockpit_socket_stream "$f") "$f" && ck_sock+=("$f")
+  [[ -f $f ]] && ! cmp -s <(cockpit_socket_stream "$f" "$ck_port") "$f" || continue
+  if [[ -z ${COCKPIT_PORT:-} ]] && svc_wanted cockpit cockpit.socket; then
+    ck_left=1; report "Cockpit answers on port ${ck_ports//|/, }, not 9090 ($f) - left, Cockpit is required; set COCKPIT_PORT to the port the README names"
+  elif [[ "|$ck_ports|" != *"|$ck_port|"* ]] && ss -Hltn "sport = :$ck_port" 2>/dev/null | grep -q .; then
+    ck_left=1; report "Cockpit answers on port ${ck_ports//|/, } ($f), and another program has port $ck_port - left; if Cockpit belongs there, free the port first"
+  else ck_sock+=("$f"); fi
 done
 for f in "${ck_files[@]}" "${ck_sock[@]}"; do
-  st=cockpit_conf_stream; [[ $f == */cockpit.socket.d/* ]] && st=cockpit_socket_stream
-  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($st "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+  st=cockpit_conf_stream; a=$ck_near; [[ $f == */cockpit.socket.d/* ]] && { st=cockpit_socket_stream; a=$ck_port; }
+  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($st "$f" "$a" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
     while IFS= read -r l; do report "Cockpit $f: $l"; done
 done
 if (( ${#ck_files[@]} + ${#ck_sock[@]} == 0 )); then
-  [[ -d /etc/cockpit ]] && ok "Cockpit: HTTPS only, no extra origins or trusted headers, no LoginTo, idle limit, port 9090 only"
+  [[ -d /etc/cockpit ]] && (( ! ck_left )) && ok "Cockpit: HTTPS only, no extra origins or trusted headers, no LoginTo, idle limit, port $ck_port only"
 elif [[ ${COCKPIT_FIX:-yes} == [Nn][Oo] ]]; then report "Cockpit settings left (COCKPIT_FIX=no)"
 else
   ck_fix() {
-    local f
-    for f in "${ck_files[@]}"; do edit_file_with "$f" cockpit_conf_stream "$f" || return 1; done
-    for f in "${ck_sock[@]}"; do edit_file_with "$f" cockpit_socket_stream "$f" || return 1; done
-    if (( ${#ck_sock[@]} )); then systemctl daemon-reload 2>/dev/null || true; systemctl try-restart cockpit.socket 2>/dev/null || true; fi
-    systemctl try-restart cockpit.service 2>/dev/null || true
+    local f; conf_begin "cockpit.socket cockpit.service" "${ck_files[@]}" "${ck_sock[@]}" || return 1
+    for f in "${ck_files[@]}"; do edit_file_with "$f" cockpit_conf_stream "$f" "$ck_near" || { conf_back; return 1; }; done
+    for f in "${ck_sock[@]}"; do edit_file_with "$f" cockpit_socket_stream "$f" "$ck_port" || { conf_back; return 1; }; done
+    # the socket cannot be restarted under the running service, and starts it again itself
+    if (( ${#CF_RAN[@]} == 2 )); then systemctl stop cockpit.service 2>/dev/null; CF_RAN=(cockpit.socket); fi
+    conf_end 1
   }
-  if forensics_gate "edit the Cockpit settings"; then fix "Cockpit: ${ck_files[*]} ${ck_sock[*]}" ck_fix; fi
+  if forensics_gate "edit the Cockpit settings"; then fix "Cockpit: ${ck_files[*]} ${ck_sock[*]} (restarted when it ran; put back if it does not come back)" ck_fix; fi
 fi
 
 section "nsd settings (NSD_FIX)"
 # nsd_conf_stream in lib/common.sh: its own account, no version or identity given out, no ANY answers, no zone transfer
 # or notify for every address without a key. A file holding a TSIG secret is root:nsd 640. hide-version, hide-identity
 # and refuse-any are added to the server: section when no file sets them. nsd-checkconf must accept the result, or the
-# old files are put back; nsd is restarted only when it runs.
-nd2_files=(); nd2_perm=(); nd2_add=()
+# old files are put back; nsd is restarted only when it runs, and must come back.
+nd2_files=(); nd2_perm=(); nd2_add=(); nd2_all=(); nd2_srv=""; nd2_root=0
 if [[ -f /etc/nsd/nsd.conf ]]; then
-  for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do
-    [[ -f $f ]] || continue
+  mapfile -t nd2_all < <(nsd_conf_files /etc/nsd/nsd.conf)
+  for f in "${nd2_all[@]}"; do
     cmp -s <(nsd_conf_stream "$f") "$f" || nd2_files+=("$f")
-    grep -Eq '^[[:space:]]*secret[[:space:]]*:' "$f" && (( 8#$(stat -c %a "$f") & 8#037 )) && nd2_perm+=("$f")
+    grep -Eq '^[[:space:]]*secret[[:space:]]*:' "$f" && (( 8#$(stat -Lc %a "$f") & 8#037 )) && nd2_perm+=("$f")
+    [[ -z $nd2_srv ]] && grep -Eq '^[[:space:]]*server[[:space:]]*:' "$f" && nd2_srv=$f
+    grep -Eq '^[[:space:]]*username[[:space:]]*:[[:space:]]*"?root' "$f" && nd2_root=1
   done
   for k in hide-version hide-identity refuse-any; do
-    grep -Eqs "^[[:space:]]*$k[[:space:]]*:" /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf || nd2_add+=("$k")
+    grep -Eqs "^[[:space:]]*(server[[:space:]]*:[[:space:]]*)?${k}[[:space:]]*:" "${nd2_all[@]}" || nd2_add+=("$k")
   done
+  if (( ${#nd2_add[@]} )) && [[ -z $nd2_srv ]]; then
+    report "nsd: ${nd2_add[*]} not set, and no server: section to put them in - add one to /etc/nsd/nsd.conf"; nd2_add=(); fi
 fi
 for f in "${nd2_files[@]}"; do
   diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(nsd_conf_stream "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
     while IFS= read -r l; do report "nsd $f: $l"; done
 done
 if [[ ! -f /etc/nsd/nsd.conf ]]; then :
-elif (( ${#nd2_files[@]} + ${#nd2_perm[@]} + ${#nd2_add[@]} == 0 )); then ok "nsd: own account, version and identity hidden, ANY refused, no open zone transfer or notify, keys 640"
+elif (( ${#nd2_files[@]} + ${#nd2_perm[@]} + ${#nd2_add[@]} == 0 )); then
+  [[ -n $nd2_srv ]] && ok "nsd: own account, version and identity hidden, ANY refused, no open zone transfer or notify, keys 640"
 elif [[ ${NSD_FIX:-yes} == [Nn][Oo] ]]; then report "nsd settings left (NSD_FIX=no)"
 else
+  # nsd as root made its database and state files as root, and may be the only one who can read the zones: with its own
+  # account it would not start, or answer SERVFAIL.
+  nd2_account() {
+    local v z zd; id nsd >/dev/null 2>&1 || return 1
+    for v in database xfrdfile zonelistfile logfile; do
+      v=$(nsd-checkconf -o "$v" /etc/nsd/nsd.conf 2>/dev/null); [[ $v == /?* ]] || continue
+      [[ $(dirname "$v") == /var/lib/nsd ]] && { conf_keep /var/lib/nsd; chown nsd:nsd /var/lib/nsd; }
+      [[ -f $v ]] && { conf_keep "$v"; chown nsd:nsd "$v"; }
+    done
+    zd=$(nsd-checkconf -o zonesdir /etc/nsd/nsd.conf 2>/dev/null)
+    while IFS= read -r z; do
+      [[ $z == /* ]] || z=$zd/$z
+      if [[ -f $z ]]; then give_read nsd "$z" || { echo "the account nsd cannot read the zone file $z"; return 1; }; fi
+    done < <(nsd_zone_files "${nd2_all[@]}")
+  }
   nd2_fix() {
-    local f b i=0 tgt; b=$(mktemp -d) || return 1
-    for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do [[ -f $f ]] && cp -a "$f" "$b/$((i++))"; done
-    for f in "${nd2_files[@]}"; do edit_file_with "$f" nsd_conf_stream "$f" || return 1; done
-    if (( ${#nd2_add[@]} )); then
-      tgt=$(grep -lE '^[[:space:]]*server[[:space:]]*:' /etc/nsd/nsd.conf.d/*.conf /etc/nsd/nsd.conf 2>/dev/null | head -1)
-      [[ -n $tgt ]] && { backup_file "$tgt"; for k in "${nd2_add[@]}"; do sed -i -E "0,/^[[:space:]]*server[[:space:]]*:/s//&\n\t$k: yes/" "$tgt"; done; }
-    fi
+    local f; conf_begin nsd "${nd2_all[@]}" || return 1
+    for f in "${nd2_files[@]}"; do edit_file_with "$f" nsd_conf_stream "$f" || { conf_back; return 1; }; done
+    if (( ${#nd2_add[@]} )); then edit_file_with "$nd2_srv" nsd_add_stream "$nd2_srv" "${nd2_add[@]}" || { conf_back; return 1; }; fi
     for f in "${nd2_perm[@]}"; do chown root:nsd "$f" 2>/dev/null || true; chmod 640 "$f"; done
     if command -v nsd-checkconf >/dev/null && ! nsd-checkconf /etc/nsd/nsd.conf >/dev/null 2>&1; then
-      i=0; for f in /etc/nsd/nsd.conf /etc/nsd/nsd.conf.d/*.conf; do [[ -f $b/$i ]] && cp -a "$b/$i" "$f"; i=$((i+1)); done; rm -rf "$b"
-      echo "nsd-checkconf did not accept the new settings - old files put back"; return 1
+      conf_back "nsd-checkconf did not accept the new settings - old files put back"; return 1
     fi
-    rm -rf "$b"; systemctl try-restart nsd 2>/dev/null || true
+    if (( nd2_root )) && ! nd2_account; then conf_back "nsd would lose its zones with its own account - old files put back"; return 1; fi
+    conf_end 2
   }
   if forensics_gate "edit the nsd settings"; then
-    fix "nsd: ${nd2_files[*]:-}${nd2_add[*]:+ add ${nd2_add[*]}}${nd2_perm[*]:+ 640 ${nd2_perm[*]}} (nsd-checkconf must accept them)" nd2_fix
+    fix "nsd: ${nd2_files[*]:-}${nd2_add[*]:+ add ${nd2_add[*]}}${nd2_perm[*]:+ 640 ${nd2_perm[*]}} (nsd-checkconf must accept them; restarted when it ran)" nd2_fix
   fi
 fi
 
@@ -509,7 +726,7 @@ if [[ -d /etc/munin ]]; then
   for f in /etc/munin/plugin-conf.d/*; do
     [[ -f $f ]] || continue
     cmp -s <(munin_plugin_conf_stream "$f") "$f" || { mn_files+=("$f"); mn_fn+=(munin_plugin_conf_stream); }
-    (( 8#$(stat -c %a "$f") & 8#037 )) && mn_perm+=("$f")
+    (( 8#$(stat -Lc %a "$f") & 8#037 )) && mn_perm+=("$f")
   done
   for f in /etc/munin/plugins/*; do
     [[ -e $f || -L $f ]] || continue
@@ -529,14 +746,13 @@ elif [[ ${MUNIN_FIX:-yes} == [Nn][Oo] ]]; then report "munin-node settings left 
 else
   mn_fix() {
     local i f b; b=$(mktemp -d) || return 1
-    for i in "${!mn_files[@]}"; do cp -a "${mn_files[i]}" "$b/$i"; edit_file_with "${mn_files[i]}" "${mn_fn[i]}" "${mn_files[i]}" || return 1; done
+    conf_begin munin-node "${mn_files[@]}" "${mn_perm[@]}" || { rm -rf "$b"; return 1; }
+    for i in "${!mn_files[@]}"; do edit_file_with "${mn_files[i]}" "${mn_fn[i]}" "${mn_files[i]}" || { rm -rf "$b"; conf_back; return 1; }; done
     for f in "${mn_plug[@]}"; do backup_file "$f"; cp -a "$f" "$b/plug-${f##*/}"; rm -f -- "$f"; done
     for f in "${mn_perm[@]}"; do chown root:munin "$f" 2>/dev/null || true; chmod 640 "$f"; done
-    systemctl try-restart munin-node 2>/dev/null || true; sleep 2
-    if systemctl is-enabled munin-node >/dev/null 2>&1 && ! systemctl is-active --quiet munin-node; then
-      for i in "${!mn_files[@]}"; do cp -a "$b/$i" "${mn_files[i]}"; done
-      for f in "${mn_plug[@]}"; do cp -a "$b/plug-${f##*/}" "$f"; done; rm -rf "$b"; systemctl restart munin-node 2>/dev/null
-      echo "munin-node did not start with the new settings - old files put back"; return 1
+    if ! conf_end 2; then
+      for f in "${mn_plug[@]}"; do cp -a "$b/plug-${f##*/}" "$f"; done
+      systemctl restart "${CF_RAN[@]}" 2>/dev/null; rm -rf "$b"; return 1
     fi
     rm -rf "$b"
   }
@@ -561,21 +777,21 @@ for i in "${!ex_files[@]}"; do
   diff <(grep -Ev '^[[:space:]]*(#|$)' "${ex_files[i]}") <(${ex_fn[i]} "${ex_files[i]}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
     sed -E 's/^< //' | while IFS= read -r l; do report "exim ${ex_files[i]}: $l"; done
 done
+ex_own=0; [[ -f /etc/exim4/exim4.conf ]] && { ex_own=1; report "Exim reads /etc/exim4/exim4.conf and nothing else in /etc/exim4 - check its relay rules by hand (hostlist relay_from_hosts, domainlist relay_to_domains)"; }
 ex_pw=/etc/exim4/passwd.client; ex_pw_bad=0
-[[ -f $ex_pw ]] && (( 8#$(stat -c %a "$ex_pw") & 8#037 )) && ex_pw_bad=1
+[[ -f $ex_pw ]] && (( 8#$(stat -Lc %a "$ex_pw") & 8#037 )) && ex_pw_bad=1
 if [[ ! -d /etc/exim4 ]]; then :
-elif (( ${#ex_files[@]} == 0 && ! ex_pw_bad )); then ok "Exim: no open relay, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640"
+elif (( ${#ex_files[@]} == 0 && ! ex_pw_bad )); then (( ex_own )) || ok "Exim: no open relay, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640"
 elif [[ ${EXIM_FIX:-yes} == [Nn][Oo] ]]; then report "Exim settings left (EXIM_FIX=no)"
 else
   ex_fix() {
-    local i b; b=$(mktemp -d) || return 1
-    for i in "${!ex_files[@]}"; do cp -a "${ex_files[i]}" "$b/$i"; edit_file_with "${ex_files[i]}" "${ex_fn[i]}" "${ex_files[i]}" || return 1; done
+    local i; conf_begin exim4 "${ex_files[@]}" || return 1
+    for i in "${!ex_files[@]}"; do edit_file_with "${ex_files[i]}" "${ex_fn[i]}" "${ex_files[i]}" || { conf_back; return 1; }; done
     if (( ex_pw_bad )); then chown root:Debian-exim "$ex_pw" 2>/dev/null || chown root:root "$ex_pw"; chmod 640 "$ex_pw"; fi
     if command -v update-exim4.conf >/dev/null && ! { update-exim4.conf && exim4 -bV >/dev/null 2>&1; }; then
-      for i in "${!ex_files[@]}"; do cp -a "$b/$i" "${ex_files[i]}"; done; rm -rf "$b"; update-exim4.conf 2>/dev/null
-      echo "exim did not accept the new settings - old files put back"; return 1
+      conf_back "exim did not accept the new settings - old files put back"; update-exim4.conf 2>/dev/null; return 1
     fi
-    rm -rf "$b"; systemctl try-restart exim4 2>/dev/null || true
+    conf_end 2 || { command -v update-exim4.conf >/dev/null && update-exim4.conf 2>/dev/null; systemctl restart "${CF_RAN[@]}" 2>/dev/null; return 1; }
   }
   ex_what="${ex_files[*]:-}"; (( ex_pw_bad )) && ex_what+=" $ex_pw (640)"
   if forensics_gate "edit the Exim settings"; then fix "Exim settings:${ex_what} (exim4 -bV must accept them)" ex_fix; fi
@@ -599,14 +815,9 @@ if [[ ! -d /etc/netdata ]]; then :
 elif (( ${#nd_files[@]} == 0 )); then ok "netdata: own account, dashboard not open to every address, management local, stock plugins, no streamed-in metrics, no unknown alert program"
 else
   nd_fix() {
-    local i b; b=$(mktemp -d) || return 1
-    for i in "${!nd_files[@]}"; do cp -a "${nd_files[i]}" "$b/$i"; edit_file_with "${nd_files[i]}" "${nd_fn[i]}" "${nd_files[i]}" || return 1; done
-    systemctl try-restart netdata 2>/dev/null || true; sleep 3
-    if systemctl is-enabled netdata >/dev/null 2>&1 && ! systemctl is-active --quiet netdata; then
-      for i in "${!nd_files[@]}"; do cp -a "$b/$i" "${nd_files[i]}"; done; rm -rf "$b"; systemctl restart netdata 2>/dev/null
-      echo "netdata did not start with the new settings - old files put back"; return 1
-    fi
-    rm -rf "$b"
+    local i; conf_begin netdata "${nd_files[@]}" || return 1
+    for i in "${!nd_files[@]}"; do edit_file_with "${nd_files[i]}" "${nd_fn[i]}" "${nd_files[i]}" || { conf_back; return 1; }; done
+    conf_end 3
   }
   if [[ ${NETDATA_FIX:-yes} == [Nn][Oo] ]]; then report "netdata settings left (NETDATA_FIX=no)"
   elif forensics_gate "edit the netdata settings"; then fix "netdata settings in ${nd_files[*]} (restarted; put back if it does not start)" nd_fix; fi
@@ -630,20 +841,15 @@ if [[ -f $mof ]]; then
         sed -E 's/^< //; s/^(stream_authentication[[:space:]]+[^:]*:).*/\1(hidden)/' | while IFS= read -r l; do report "motion $f: $l"; done
     done
     mo_fix() {
-      local f b; b=$(mktemp -d) || return 1
-      for f in "${mo_bad[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; edit_file_with "$f" motion_stream "$f" || return 1; done
-      systemctl try-restart motion 2>/dev/null || true; sleep 2
-      if systemctl is-enabled motion >/dev/null 2>&1 && ! systemctl is-active --quiet motion; then
-        for f in "${mo_bad[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"; systemctl restart motion 2>/dev/null
-        echo "motion did not start with the new settings - old files put back"; return 1
-      fi
-      rm -rf "$b"
+      local f; conf_begin motion "${mo_bad[@]}" || return 1
+      for f in "${mo_bad[@]}"; do edit_file_with "$f" motion_stream "$f" || { conf_back; return 1; }; done
+      conf_end 2
     }
     if [[ ${MOTION_FIX:-yes} == [Nn][Oo] ]]; then report "motion settings left (MOTION_FIX=no)"
     elif forensics_gate "edit the motion settings"; then fix "motion settings in ${mo_bad[*]} (restarted; put back if it does not start)" mo_fix; fi
   fi
   for f in "${mofs[@]}"; do
-    m=$(stat -c %a "$f"); (( 8#$m & 8#037 )) || continue
+    m=$(stat -Lc %a "$f"); (( 8#$m & 8#037 )) || continue
     if getent group motion >/dev/null; then fix "$f: root:motion 640 (was $m; it holds the stream login)" eval 'chown root:motion "$f" && chmod 640 "$f"'
     else fix "chmod 640 $f (was $m)" chmod 640 "$f"; fi
   done
@@ -662,19 +868,14 @@ if [[ -f $mmf ]]; then
     diff <(grep -Ev '^[[:space:]]*([#;]|$)' "$mmf") <(murmur_stream "$mmf" "$mmsec" | grep -Ev '^[[:space:]]*([#;]|$)') | grep -E '^<' |
       sed -E 's/^< //; s/^(icesecret[a-z]*=).*/\1(hidden)/I' | while IFS= read -r l; do report "murmur: $l"; done
     mm_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$mmf" "$b"
-      edit_file_with "$mmf" murmur_stream "$mmf" "$mmsec" || { rm -f "$b"; return 1; }
-      systemctl try-restart mumble-server 2>/dev/null || true; sleep 2
-      if systemctl is-enabled mumble-server >/dev/null 2>&1 && ! systemctl is-active --quiet mumble-server; then
-        cp -a "$b" "$mmf"; rm -f "$b"; systemctl restart mumble-server 2>/dev/null
-        echo "mumble-server did not start with the new settings - old file put back"; return 1
-      fi
-      rm -f "$b"
+      conf_begin mumble-server "$mmf" || return 1
+      edit_file_with "$mmf" murmur_stream "$mmf" "$mmsec" || { conf_back; return 1; }
+      conf_end 2
     }
     if [[ ${MURMUR_FIX:-yes} == [Nn][Oo] ]]; then report "murmur settings left (MURMUR_FIX=no)"
     elif forensics_gate "edit $mmf"; then fix "murmur settings in $mmf (restarted; put back if it does not start)" mm_fix; fi
   fi
-  m=$(stat -c %a "$mmf")
+  m=$(stat -Lc %a "$mmf")
   if (( 8#$m & 8#037 )); then
     if getent group mumble-server >/dev/null; then fix "$mmf: root:mumble-server 640 (was $m; it holds the server password)" eval 'chown root:mumble-server "$mmf" && chmod 640 "$mmf"'
     else fix "chmod 640 $mmf (was $m)" chmod 640 "$mmf"; fi
@@ -695,18 +896,12 @@ if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
   if (( ${#pr_chg[@]} == 0 )); then ok "prosody: no client registration, encrypted links, no plain-text passwords"
   else
     pr_fix() {
-      local b f m; b=$(mktemp -d) || return 1
-      tar -C / -cf "$b/old.tar" "${pr_chg[@]#/}" 2>/dev/null || { rm -rf "$b"; return 1; }
-      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" || { rm -rf "$b"; return 1; }; done
+      local f m; conf_begin prosody "${pr_chg[@]}" || return 1
+      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" || { conf_back; return 1; }; done
       if command -v prosodyctl >/dev/null && prosodyctl check config 2>&1 | grep -qi "couldn't load\|syntax error\|unexpected symbol\|error loading"; then
-        tar -C / -xf "$b/old.tar"; rm -rf "$b"; echo "prosodyctl did not accept the new settings - old files put back"; return 1
+        conf_back "prosodyctl did not accept the new settings - old files put back"; return 1
       fi
-      systemctl try-restart prosody 2>/dev/null || true; sleep 2
-      if systemctl is-enabled prosody >/dev/null 2>&1 && ! systemctl is-active --quiet prosody; then
-        tar -C / -xf "$b/old.tar"; rm -rf "$b"; systemctl restart prosody 2>/dev/null
-        echo "prosody did not start with the new settings - old files put back"; return 1
-      fi
-      rm -rf "$b"
+      conf_end 2
     }
     if [[ ${PROSODY_FIX:-yes} == [Nn][Oo] ]]; then report "prosody settings left (PROSODY_FIX=no)"
     elif forensics_gate "edit prosody config"; then fix "prosody settings in ${pr_chg[*]} (checked with prosodyctl, restarted; put back if it does not start)" pr_fix; fi
@@ -718,7 +913,7 @@ if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
   }
   while IFS= read -r k; do
     [[ -f $k ]] || continue
-    m=$(stat -c %a "$k"); g=$(stat -c %G "$k")
+    m=$(stat -Lc %a "$k"); g=$(stat -Lc %G "$k")
     if (( 8#$m & 8#137 )) || [[ $g != prosody && $g != root && $g != ssl-cert ]]; then
       if [[ $g == ssl-cert ]]; then fix "prosody key $k: root:ssl-cert 640, the group other services read it through (was $m)" pr_key_mode "$k" ssl-cert
       else fix "prosody key $k: root:prosody 640 (was $m, group $g)" pr_key_mode "$k"; fi
@@ -739,31 +934,24 @@ if [[ -d /etc/apt-cacher-ng ]] && { command -v apt-cacher-ng >/dev/null 2>&1 || 
   acb=/etc/apt-cacher-ng/backends_debian
   [[ -f $acb ]] && ! cmp -s <(acng_backends_stream "$acb") "$acb" && { ac_chg+=("$acb"); report "apt-cacher-ng: $acb names a mirror outside debian.org (ACNG_MIRRORS_KEEP)"; }
   ac_fix() {
-    local f bak; bak=$(mktemp -d) || return 1
+    local f; conf_begin apt-cacher-ng "${ac_chg[@]}" || return 1
     for f in "${ac_chg[@]}"; do
-      cp -a "$f" "$bak/${f//\//_}"
-      if [[ $f == "$acb" ]]; then edit_file_with "$f" acng_backends_stream "$f" || return 1
-      else edit_file_with "$f" acng_stream "$f" || return 1; fi
+      if [[ $f == "$acb" ]]; then edit_file_with "$f" acng_backends_stream "$f" || { conf_back; return 1; }
+      else edit_file_with "$f" acng_stream "$f" || { conf_back; return 1; }; fi
     done
-    systemctl try-restart apt-cacher-ng 2>/dev/null || true; sleep 2
-    if systemctl is-enabled apt-cacher-ng >/dev/null 2>&1 && ! systemctl is-active --quiet apt-cacher-ng; then
-      for f in "${ac_chg[@]}"; do cp -a "$bak/${f//\//_}" "$f"; done
-      systemctl restart apt-cacher-ng 2>/dev/null; rm -rf -- "$bak"
-      echo "apt-cacher-ng did not start with the new settings - old files put back"; return 1
-    fi
-    rm -rf -- "$bak"
+    conf_end 2
   }
   if (( ${#ac_chg[@]} == 0 )); then ok "apt-cacher-ng: no tunnels, only its own documentation published, Debian mirrors only"
   elif [[ ${ACNG_FIX:-yes} == [Nn][Oo] ]]; then report "apt-cacher-ng settings left (ACNG_FIX=no)"
   elif forensics_gate "edit apt-cacher-ng settings"; then fix "apt-cacher-ng settings in ${ac_chg[*]} (restarted; put back if it does not start)" ac_fix; fi
   acs=/etc/apt-cacher-ng/security.conf
   if [[ -f $acs ]]; then
-    m=$(stat -c %a "$acs"); o=$(stat -c %U "$acs")
+    m=$(stat -Lc %a "$acs"); o=$(stat -Lc %U "$acs")
     if (( 8#$m & 8#077 )) || [[ $o != apt-cacher-ng && $o != root ]]; then
       fix "security.conf readable only by apt-cacher-ng and root (was $o, mode $m)" sh -c "chown apt-cacher-ng:apt-cacher-ng '$acs' 2>/dev/null || chown root:root '$acs'; chmod 600 '$acs'"
     else ok "security.conf mode $m owner $o"; fi
   fi
-  for f in /etc/apt-cacher-ng/*.conf; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#002 )) && fix "chmod o-w $f (was $m)" chmod o-w "$f"; done
+  for f in /etc/apt-cacher-ng/*.conf; do [[ -f $f ]] || continue; m=$(stat -Lc %a "$f"); (( 8#$m & 8#002 )) && fix "chmod o-w $f (was $m)" chmod o-w "$f"; done
 fi
 
 section "journald keeps its logs (Storage=none)"
@@ -796,19 +984,16 @@ if (( ${#rsf[@]} )) && command -v rsyslogd >/dev/null; then
     report "rsyslog receives logs from the network and no \$AllowedSender limits who may send - set RSYSLOG_ALLOWED_SENDERS from the README"
   fi
   rsc_fix() {
-    local f bak; bak=$(mktemp -d) || return 1
-    for f in "${rs_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${rs_chg[@]}"; do edit_file_with "$f" rsyslog_stream "$f" || return 1; done
-    if ! rsyslogd -N1 >/dev/null 2>&1; then
-      for f in "${rs_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"; echo "rsyslogd -N1 failed after the edit - files restored"; return 1
-    fi
-    rm -rf "$bak"; systemctl try-restart rsyslog 2>/dev/null || true
+    local f; conf_begin rsyslog "${rs_chg[@]}" || return 1
+    for f in "${rs_chg[@]}"; do edit_file_with "$f" rsyslog_stream "$f" || { conf_back; return 1; }; done
+    if ! rsyslogd -N1 >/dev/null 2>&1; then conf_back "rsyslogd -N1 failed after the edit - files restored"; return 1; fi
+    conf_end 1
   }
   if (( ${#rs_chg[@]} )); then
     if [[ ${RSYSLOG_FIX:-yes} == [Nn][Oo] ]]; then report "rsyslog settings left (RSYSLOG_FIX=no)"
     elif forensics_gate "edit rsyslog settings"; then fix "rsyslog settings in ${rs_chg[*]} (rsyslogd -N1 checked)" rsc_fix; fi
   else ok "rsyslog: create modes, control characters and AllowedSender as they should be"; fi
-  for f in "${rsf[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for f in "${rsf[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
 fi
 
 section "xrdp settings (XRDP_FIX)"
@@ -818,9 +1003,11 @@ section "xrdp settings (XRDP_FIX)"
 # (TerminalServerUsers, AlwaysGroupCheck=true). xrdp is restarted, and the files come back if it does not start.
 if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
   xi=/etc/xrdp/xrdp.ini; si=/etc/xrdp/sesman.ini; xs=(); ss=()
-  iget() { awk -F= -v sec="$2" -v k="$3" '/^[ \t]*\[/ { c=$0; gsub(/^[ \t]*\[|\][ \t]*$/,"",c); next } c==sec && $1==k { v=$2 } END { print v }' "$1" 2>/dev/null; }
+  # xrdp reads section and key names in any case, and true, yes, on or a number but 0 as yes.
+  iget() { ini_get_ci "$1" "$2" "$3"; }
+  xon() { [[ ${1,,} =~ ^(true|yes|on|0*[1-9][0-9]*)$ ]]; }
   if [[ -f $xi ]]; then
-    if [[ $(iget $xi Globals security_layer) == rdp ]]; then
+    if [[ $(iget $xi Globals security_layer | tr 'A-Z' 'a-z') == rdp ]]; then
       # tls only works when xrdp can read its certificate's key (key_file, default /etc/xrdp/key.pem, often a link to
       # the snakeoil key that the ssl-cert group reads): otherwise every connection would be refused.
       xk=$(iget $xi Globals key_file); xk=${xk:-/etc/xrdp/key.pem}; xk=$(readlink -f "$xk" 2>/dev/null || echo "$xk")
@@ -832,37 +1019,32 @@ if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
         report "xrdp: account $xu cannot read the TLS key $xk, so security_layer becomes negotiate (TLS when the client offers it), not tls"
       fi
     fi
-    case $(iget $xi Globals crypt_level) in none|low|medium|client) xs+=("Globals|crypt_level|high") ;; esac
-    sp=$(iget $xi Globals ssl_protocols); [[ -n $sp && $sp =~ TLSv1(,|$|[[:space:]]|\.1) ]] && xs+=("Globals|ssl_protocols|TLSv1.2, TLSv1.3")
+    case $(iget $xi Globals crypt_level | tr 'A-Z' 'a-z') in none|low|medium|client) xs+=("Globals|crypt_level|high") ;; esac
+    sp=$(iget $xi Globals ssl_protocols); [[ -n $sp && $sp =~ (SSLv[23]|TLSv1(,|$|[[:space:]]|\.1)) ]] && xs+=("Globals|ssl_protocols|TLSv1.2, TLSv1.3")
   fi
   if [[ -f $si ]]; then
     la=$(iget $si Globals ListenAddress); [[ -n $la && ! $la =~ ^(127\.0\.0\.1|::1|localhost)$ ]] && ss+=("Globals|ListenAddress|127.0.0.1")
-    [[ $(iget $si Security AllowRootLogin) =~ ^([Tt]rue|1|[Yy]es)$ ]] && ss+=("Security|AllowRootLogin|false")
+    xon "$(iget $si Security AllowRootLogin)" && ss+=("Security|AllowRootLogin|false")
     mr=$(iget $si Security MaxLoginRetry); [[ $mr =~ ^[0-9]+$ ]] && (( mr == 0 || mr > 3 )) && ss+=("Security|MaxLoginRetry|3")
     if [[ -n $XRDP_GROUP ]]; then
       [[ $(iget $si Security TerminalServerUsers) == "$XRDP_GROUP" ]] || ss+=("Security|TerminalServerUsers|$XRDP_GROUP")
-      [[ $(iget $si Security AlwaysGroupCheck) =~ ^([Tt]rue|1)$ ]] || ss+=("Security|AlwaysGroupCheck|true")
+      xon "$(iget $si Security AlwaysGroupCheck)" || ss+=("Security|AlwaysGroupCheck|true")
       getent group "$XRDP_GROUP" >/dev/null || report "XRDP_GROUP $XRDP_GROUP does not exist yet (GROUPS_CREATE makes it in 10-users.sh)"
     fi
     dt=$(iget $si Sessions DisconnectedTimeLimit); [[ $dt =~ ^[0-9]+$ ]] && (( dt == 0 || dt > 3600 )) && ss+=("Sessions|DisconnectedTimeLimit|3600")
   fi
+  env_ci() { local CP_INI_CI=1; "$@"; }
   xr_fix() {
-    local bak; bak=$(mktemp -d) || return 1
-    [[ -f $xi ]] && cp -a "$xi" "$bak/"; [[ -f $si ]] && cp -a "$si" "$bak/"
-    (( ${#xs[@]} )) && { edit_file_with "$xi" ini_set_stream "$xi" "${xs[@]}" || return 1; }
-    (( ${#ss[@]} )) && { edit_file_with "$si" ini_set_stream "$si" "${ss[@]}" || return 1; }
-    systemctl restart xrdp-sesman xrdp 2>/dev/null; sleep 1
-    if systemctl is-enabled --quiet xrdp 2>/dev/null && ! systemctl is-active --quiet xrdp; then
-      [[ -f $bak/xrdp.ini ]] && cp -a "$bak/xrdp.ini" "$xi"; [[ -f $bak/sesman.ini ]] && cp -a "$bak/sesman.ini" "$si"
-      systemctl restart xrdp-sesman xrdp 2>/dev/null; rm -rf "$bak"; echo "xrdp did not start with the new settings - files restored"; return 1
-    fi
-    rm -rf "$bak"
+    conf_begin "xrdp-sesman xrdp" "$xi" "$si" || return 1
+    (( ${#xs[@]} )) && { edit_file_with "$xi" env_ci ini_set_stream "$xi" "${xs[@]}" || { conf_back; return 1; }; }
+    (( ${#ss[@]} )) && { edit_file_with "$si" env_ci ini_set_stream "$si" "${ss[@]}" || { conf_back; return 1; }; }
+    conf_end 1
   }
   if (( ${#xs[@]} + ${#ss[@]} )); then
     if [[ ${XRDP_FIX:-yes} == [Nn][Oo] ]]; then report "xrdp settings left (XRDP_FIX=no): ${xs[*]} ${ss[*]}"
     else fix "xrdp: ${xs[*]} ${ss[*]} (xrdp restarted)" xr_fix; fi
   else ok "xrdp: TLS, high encryption, TLS 1.2+, sesman on loopback, no root, at most 3 tries"; fi
-  for f in "$xi" "$si"; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for f in "$xi" "$si"; do [[ -f $f ]] || continue; m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
   [[ -z $XRDP_GROUP ]] && info "XRDP_GROUP is not set - if the README names who may start remote desktop sessions, set it (TerminalServerUsers)"
 fi
 
@@ -876,20 +1058,16 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
   awk '!/^[ \t]*#/ && tolower($1)=="internalhosts" && $2 ~ /^(0\.0\.0\.0\/0|::\/0|0\/0|any)$/' "$od" | grep -q . && [[ -z ${OPENDKIM_INTERNAL:-} ]] &&
     report "$od: InternalHosts lets every address have its mail signed - set OPENDKIM_INTERNAL to the README's network"
   od_fix() {
-    local bak; bak=$(mktemp) || return 1; cp -a "$od" "$bak"
-    edit_file_with "$od" opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" || { rm -f "$bak"; return 1; }
-    if ! opendkim -n -x "$od" >/dev/null 2>&1; then cp -a "$bak" "$od"; rm -f "$bak"; echo "opendkim -n refused the new settings - file restored"; return 1; fi
-    systemctl restart opendkim 2>/dev/null; sleep 1
-    if systemctl is-enabled --quiet opendkim 2>/dev/null && ! systemctl is-active --quiet opendkim; then
-      cp -a "$bak" "$od"; systemctl restart opendkim 2>/dev/null; rm -f "$bak"; echo "opendkim did not start with the new settings - file restored"; return 1
-    fi
-    rm -f "$bak"
+    conf_begin opendkim "$od" || return 1
+    edit_file_with "$od" opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" || { conf_back; return 1; }
+    if ! opendkim -n -x "$od" >/dev/null 2>&1; then conf_back "opendkim -n refused the new settings - file restored"; return 1; fi
+    conf_end 1
   }
   if ! diff -q <(opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}") "$od" >/dev/null; then
     if [[ ${OPENDKIM_FIX:-yes} == [Nn][Oo] ]]; then report "OpenDKIM settings left (OPENDKIM_FIX=no)"
     else fix "OpenDKIM: account, UMask, rsa-sha256, key size, safe keys, version header, InternalHosts in $od (checked, restarted)" od_fix; fi
   else ok "OpenDKIM: own account, UMask, rsa-sha256, 1024-bit keys, safe keys, no version header"; fi
-  m=$(stat -c %a "$od"); (( 8#$m & 8#022 )) && fix "chmod go-w $od (was $m)" chmod go-w "$od"
+  m=$(stat -Lc %a "$od"); (( 8#$m & 8#022 )) && fix "chmod go-w $od (was $m)" chmod go-w "$od"
   od_keys=(); while read -r k; do [[ -f $k ]] && od_keys+=("$k"); done < <(
     awk '!/^[ \t]*#/ && tolower($1)=="keyfile" { print $2 }' "$od"
     kt=$(awk '!/^[ \t]*#/ && tolower($1)=="keytable" { v=$2; sub(/^(refile|file):/, "", v); print v }' "$od")
@@ -906,52 +1084,54 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
   # takes the key from the daemon is put back.
   od_perm() {
     local f=$1 kind=$2 m g o gmask want before=0
-    m=$(stat -c %a "$f"); g=$(stat -c %G "$f"); o=$(stat -c %U "$f")
+    m=$(stat -Lc %a "$f"); g=$(stat -Lc %G "$f"); o=$(stat -Lc %U "$f")
     od_reads "$f" && before=1
     # The daemon reads it neither as owner nor through its group (only through "others", or not at all): make it the owner.
     if [[ -n $od_u && $od_u != root && $o != "$od_u" && $g != "$od_g" ]]; then chown "$od_u" "$f"; before=1; fi
     # Group read stays only when the daemon reads through its group: a file the daemon owns needs no group access.
-    o=$(stat -c %U "$f"); gmask=0; [[ -n $od_g && $g == "$od_g" && $o != "$od_u" ]] && { [[ $kind == DIR ]] && gmask=5 || gmask=4; }
+    o=$(stat -Lc %U "$f"); gmask=0; [[ -n $od_g && $g == "$od_g" && $o != "$od_u" ]] && { [[ $kind == DIR ]] && gmask=5 || gmask=4; }
     want=$(printf '%o' $(( (8#$m & 8#700) | (8#$m & (gmask << 3)) )))
     [[ $want == "$m" ]] || chmod "$want" "$f"
     if (( before )) && ! od_reads "$f"; then chmod "$m" "$f"; chown "$o:$g" "$f"; echo "$od_u could no longer read $f - mode and owner put back"; return 1; fi
   }
   od_need() { # PATH DIR|KEY: is there anything for od_perm to do?
-    local m g o gmask; m=$(stat -c %a "$1"); g=$(stat -c %G "$1"); o=$(stat -c %U "$1"); od_reads "$1" || return 0
+    local m g o gmask; m=$(stat -Lc %a "$1"); g=$(stat -Lc %G "$1"); o=$(stat -Lc %U "$1"); od_reads "$1" || return 0
     gmask=0; [[ -n $od_g && $g == "$od_g" && $o != "$od_u" ]] && { [[ $2 == DIR ]] && gmask=5 || gmask=4; }
     (( 8#$m & 8#077 & ~(gmask << 3) ))
   }
   for d in /etc/dkimkeys /etc/opendkim/keys; do [[ -d $d ]] || continue
-    od_need "$d" DIR && fix "DKIM key folder $d: no access for others, group only the daemon's (was $(stat -c '%a %U:%G' "$d"))" od_perm "$d" DIR; done
+    od_need "$d" DIR && fix "DKIM key folder $d: no access for others, group only the daemon's (was $(stat -Lc '%a %U:%G' "$d"))" od_perm "$d" DIR; done
   for k in $(printf '%s\n' "${od_keys[@]}" | sort -u); do
     [[ $k == *.txt ]] && continue   # the public half (DNS record) may be read
-    od_need "$k" KEY && fix "DKIM private key $k: readable only by its owner and the daemon's group (was $(stat -c '%a %U:%G' "$k"))" od_perm "$k" KEY; done
+    od_need "$k" KEY && fix "DKIM private key $k: readable only by its owner and the daemon's group (was $(stat -Lc '%a %U:%G' "$k"))" od_perm "$k" KEY; done
 fi
 
 section "RabbitMQ settings (RABBITMQ_FIX)"
 # rabbitmq.conf: the guest account only from this machine, the management page only on the loopback address unless
 # RABBITMQ_MGMT_REMOTE=yes, no cross-site (CORS) origins for the management API, no definitions file from no package
 # loaded at start, connections logged. rabbitmq-server is restarted, and the file comes back if it does not start.
-rq=/etc/rabbitmq/rabbitmq.conf
-if [[ -f $rq ]]; then
-  rq_bad=""
+# The files of conf.d and the old rabbitmq.config / advanced.config are read too.
+rq_files=(); for f in /etc/rabbitmq/rabbitmq.conf /etc/rabbitmq/conf.d/*.conf /etc/rabbitmq/rabbitmq.config /etc/rabbitmq/advanced.config; do [[ -f $f ]] && rq_files+=("$f"); done
+if (( ${#rq_files[@]} )); then
+  rq_bad=""; rq_chg=(); rq_left=0
   while read -r p; do [[ -n $p ]] || continue; [[ -e $p ]] && is_pkg_file "$p" && continue; rq_bad+="$p"$'\n'
     report "RabbitMQ loads definitions (users, permissions) from $p at start - from no package; check it"; done < <(
-    awk -F= '!/^[ \t]*#/ { k=$1; gsub(/[ \t]/, "", k); if (k == "load_definitions") { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v } }' "$rq")
+    awk -F= '!/^[ \t]*#/ { k=$1; gsub(/[ \t]/, "", k); if (k == "load_definitions") { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v } }' "${rq_files[@]}" </dev/null)
+  rq_stream() { if [[ $1 == *.config ]]; then rabbitmq_erl_stream "$1"; else rabbitmq_stream "$1" "${RABBITMQ_MGMT_REMOTE:-no}" "$rq_bad"; fi; }
+  for f in "${rq_files[@]}"; do
+    cmp -s <(rq_stream "$f") "$f" || { rq_chg+=("$f"); diff <(rq_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "RabbitMQ: $f: ${l#> }"; done; }
+    [[ $f == *.config ]] && tr -d ' \t\n' <"$f" | grep -q '{loopback_users,\[\]}' && cmp -s <(rq_stream "$f") "$f" && { rq_left=1; report "RabbitMQ: $f lets guest in from anywhere (loopback_users is empty) - put <<\"guest\">> in the list by hand"; }
+  done
   rq_fix() {
-    local bak; bak=$(mktemp) || return 1; cp -a "$rq" "$bak"
-    edit_file_with "$rq" rabbitmq_stream "$rq" "${RABBITMQ_MGMT_REMOTE:-no}" "$rq_bad" || { rm -f "$bak"; return 1; }
-    systemctl restart rabbitmq-server 2>/dev/null; sleep 3
-    if systemctl is-enabled --quiet rabbitmq-server 2>/dev/null && ! systemctl is-active --quiet rabbitmq-server; then
-      cp -a "$bak" "$rq"; systemctl restart rabbitmq-server 2>/dev/null; rm -f "$bak"; echo "rabbitmq-server did not start with the new settings - file restored"; return 1
-    fi
-    rm -f "$bak"
+    local f; conf_begin rabbitmq-server "${rq_chg[@]}" || return 1
+    for f in "${rq_chg[@]}"; do edit_file_with "$f" rq_stream "$f" || { conf_back; return 1; }; done
+    conf_end 3
   }
-  if ! diff -q <(rabbitmq_stream "$rq" "${RABBITMQ_MGMT_REMOTE:-no}" "$rq_bad") "$rq" >/dev/null; then
+  if (( ${#rq_chg[@]} )); then
     if [[ ${RABBITMQ_FIX:-yes} == [Nn][Oo] ]]; then report "RabbitMQ settings left (RABBITMQ_FIX=no)"
-    else fix "RabbitMQ: guest only from this machine, management on loopback, no CORS, unknown definitions, connection log in $rq (restarted)" rq_fix; fi
-  else ok "RabbitMQ: guest only local, management not on every address, no CORS, connections logged"; fi
-  m=$(stat -c %a "$rq"); (( 8#$m & 8#022 )) && fix "chmod go-w $rq (was $m)" chmod go-w "$rq"
+    else fix "RabbitMQ: guest only from this machine, management on loopback, no CORS, unknown definitions, connection log in ${rq_chg[*]} (restarted)" rq_fix; fi
+  elif (( ! rq_left )); then ok "RabbitMQ: guest only local, management not on every address, no CORS, connections logged"; fi
+  for f in "${rq_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
 fi
 
 section "BitlBee settings (BITLBEE_FIX)"
@@ -965,22 +1145,18 @@ if [[ -f $bb ]]; then
   awk '/^[ \t]*\[/ { c=tolower($0) } c ~ /settings/ && tolower($0) ~ /^[ \t]*authmode[ \t]*=[ \t]*open/' "$bb" | grep -q . && [[ -z ${BITLBEE_AUTHMODE:-} ]] &&
     report "$bb: AuthMode = Open lets anyone use the gateway - set BITLBEE_AUTHMODE (Registered or Closed) from the README"
   bb_fix() {
-    local bak; bak=$(mktemp) || return 1; cp -a "$bb" "$bak"
-    edit_file_with "$bb" bitlbee_stream "$bb" "$bb_svc" "${BITLBEE_AUTHMODE:-}" "${BITLBEE_PROXY:-no}" || { rm -f "$bak"; return 1; }
-    systemctl restart bitlbee 2>/dev/null; sleep 1
-    if systemctl is-enabled --quiet bitlbee 2>/dev/null && ! systemctl is-active --quiet bitlbee; then
-      cp -a "$bak" "$bb"; systemctl restart bitlbee 2>/dev/null; rm -f "$bak"; echo "bitlbee did not start with the new settings - file restored"; return 1
-    fi
-    rm -f "$bak"
+    conf_begin bitlbee "$bb" || return 1
+    edit_file_with "$bb" bitlbee_stream "$bb" "$bb_svc" "${BITLBEE_AUTHMODE:-}" "${BITLBEE_PROXY:-no}" || { conf_back; return 1; }
+    conf_end 1
   }
   if ! diff -q <(bitlbee_stream "$bb" "$bb_svc" "${BITLBEE_AUTHMODE:-}" "${BITLBEE_PROXY:-no}") "$bb" >/dev/null; then
     if [[ ${BITLBEE_FIX:-yes} == [Nn][Oo] ]]; then report "BitlBee settings left (BITLBEE_FIX=no)"
     else fix "BitlBee: own account, no plain OperPassword, no Proxy, AuthMode in $bb (restarted)" bb_fix; fi
   else ok "BitlBee: own account, no plain OperPassword, no Proxy"; fi
-  m=$(stat -c %a "$bb"); (( 8#$m & 8#027 )) && fix "chmod 640 $bb (was $m; it holds passwords)" chmod 640 "$bb"
+  m=$(stat -Lc %a "$bb"); (( 8#$m & 8#027 )) && fix "chmod 640 $bb (was $m; it holds passwords)" chmod 640 "$bb"
   if [[ -d /var/lib/bitlbee ]]; then
     m=$(stat -c %a /var/lib/bitlbee); (( 8#$m & 8#077 )) && fix "chmod 700 /var/lib/bitlbee (saved chat accounts, was $m)" chmod 700 /var/lib/bitlbee
-    for f in /var/lib/bitlbee/*; do [[ -f $f ]] || continue; m=$(stat -c %a "$f"); (( 8#$m & 8#077 )) && fix "chmod 600 $f (was $m)" chmod 600 "$f"; done
+    for f in /var/lib/bitlbee/*; do [[ -f $f ]] || continue; m=$(stat -Lc %a "$f"); (( 8#$m & 8#077 )) && fix "chmod 600 $f (was $m)" chmod 600 "$f"; done
   fi
 fi
 
@@ -991,13 +1167,9 @@ mcf=/etc/memcached.conf
 if [[ -f $mcf ]]; then
   if ! diff -q <(memcached_conf_stream "$mcf" "${MEMCACHED_REMOTE:-no}") "$mcf" >/dev/null; then
     mc_fix() {
-      local bak; bak=$(mktemp) || return 1; cp -a "$mcf" "$bak"
-      edit_file_with "$mcf" memcached_conf_stream "$mcf" "${MEMCACHED_REMOTE:-no}" || { rm -f "$bak"; return 1; }
-      systemctl restart memcached 2>/dev/null; sleep 1
-      if systemctl is-enabled --quiet memcached 2>/dev/null && ! systemctl is-active --quiet memcached; then
-        cp -a "$bak" "$mcf"; systemctl restart memcached 2>/dev/null; rm -f "$bak"; echo "memcached did not start with the new settings - file restored"; return 1
-      fi
-      rm -f "$bak"
+      conf_begin memcached "$mcf" || return 1
+      edit_file_with "$mcf" memcached_conf_stream "$mcf" "${MEMCACHED_REMOTE:-no}" || { conf_back; return 1; }
+      conf_end 1
     }
     if [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] ]]; then report "memcached settings left (MEMCACHED_FIX=no)"
     else fix "memcached: loopback only, no UDP, no shutdown command in $mcf (restarted)" mc_fix; fi
@@ -1014,9 +1186,19 @@ if [[ -f /etc/nbd-server/config ]]; then
   nb_inc=$(awk -F= '/^[ \t]*includedir[ \t]*=/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main")
   [[ -n $nb_inc && -d $nb_inc ]] && for f in "$nb_inc"/*; do [[ -f $f ]] && nb_files+=("$f"); done
   nb_svc=""; id nbd >/dev/null 2>&1 && nb_svc=nbd
+  nb_acc=$nb_svc
   nb_bad=""
-  while read -r p; do [[ -n $p ]] || continue; [[ -e $p ]] && is_pkg_file "$p" && continue; nb_bad+="$p"$'\n'
-    report "nbd-server runs $p (prerun/postrun) - from no package"; done < <(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*(pre|post)run[ \t]*$/ { v=$2; sub(/^[ \t]+/, "", v); sub(/[ \t].*/, "", v); print v }' "${nb_files[@]}")
+  while read -r l; do p=$(cmd_program "$l"); [[ $p == /* ]] || p=$(type -P -- "$p" || echo "$p")
+    if [[ -e $p ]] && is_pkg_file "$p" && [[ -z $(prog_bad_why "" "$l") ]]; then [[ $l == /* ]] || info "nbd-server runs: $l (prerun/postrun, a packaged program) - check it"; continue; fi; nb_bad+="$l"$'\n'
+    report "nbd-server runs: $l (prerun/postrun) - $p is from no package, or it opens a listener or downloads something"; done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(pre|post)run[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${nb_files[@]}")
+  # The exports that stay: with its own account the server must still reach them. A device belongs to a system group and
+  # its mode is set at every start, so with one the account stays and is reported.
+  nb_exports() { for f in "${nb_files[@]}"; do w=main; [[ $f == "$nb_main" ]] || w=part; nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}"; done |
+    awk '/^[ \t]*[#;]/ { next } /^[ \t]*\[/ { if (e != "") print ro "\t" e; e = ""; ro = "rw"; next } { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+      k == "exportname" { e = v } (k == "readonly" || k == "copyonwrite") && tolower(v) ~ /^(true|yes|1)$/ { ro = "ro" } END { if (e != "") print ro "\t" e }'; }
+  nb_root=0; grep -Eq '^[[:space:]]*user[[:space:]]*=[[:space:]]*root[[:space:]]*$' "$nb_main" && [[ -n $nb_svc ]] && nb_root=1
+  if (( nb_root )) && l=$(nb_exports | cut -f2 | while IFS= read -r e; do [[ -b $e ]] && echo "$e"; done | paste -sd' ' -) && [[ -n $l ]]; then
+    nb_svc=""; nb_root=0; report "nbd-server runs as root and stays so: it hands out the device(s) $l, which its own account cannot open - see user= in $nb_main"; fi
   nb_chg=(); for f in "${nb_files[@]}"; do
     w=main; [[ $f == "$nb_main" ]] || w=part
     diff -q <(nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}") "$f" >/dev/null || nb_chg+=("$f"); done
@@ -1024,27 +1206,33 @@ if [[ -f /etc/nbd-server/config ]]; then
   [[ -z $nb_auth && -f /etc/nbd-server/allow ]] && nb_auth=/etc/nbd-server/allow
   [[ -n $nb_auth && -f $nb_auth ]] && ! diff -q <(nbd_allow_stream "$nb_auth") "$nb_auth" >/dev/null && nb_chg+=("$nb_auth")
   nb_fix() {
-    local bak f; bak=$(mktemp -d) || return 1
-    for f in "${nb_chg[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
+    local f w; conf_begin nbd-server "${nb_chg[@]}" || return 1
     for f in "${nb_chg[@]}"; do
-      if [[ $f == "$nb_auth" ]]; then edit_file_with "$f" nbd_allow_stream "$f" || return 1
+      if [[ $f == "$nb_auth" ]]; then edit_file_with "$f" nbd_allow_stream "$f" || { conf_back; return 1; }
       else w=main; [[ $f == "$nb_main" ]] || w=part
-        edit_file_with "$f" nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" || return 1; fi
+        edit_file_with "$f" nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" || { conf_back; return 1; }; fi
     done
-    systemctl restart nbd-server 2>/dev/null; sleep 1
-    if systemctl is-enabled --quiet nbd-server 2>/dev/null && ! systemctl is-active --quiet nbd-server; then
-      for f in "${nb_chg[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done
-      systemctl restart nbd-server 2>/dev/null; rm -rf "$bak"; echo "nbd-server did not start with the new settings - files restored"; return 1
+    if (( nb_root )); then
+      while IFS=$'\t' read -r w e; do
+        [[ -f $e ]] || continue
+        give_read "$nb_svc" "$e" || { conf_back "the account $nb_svc cannot read the export $e - files restored"; return 1; }
+        [[ $w == ro ]] || ! command -v runuser >/dev/null || runuser -u "$nb_svc" -- test -w "$e" && continue
+        conf_keep "$e"; [[ $(stat -Lc %G "$e") == root ]] && chgrp "$(id -gn "$nb_svc")" "$e"; chmod g+w "$e"
+        runuser -u "$nb_svc" -- test -w "$e" || { conf_back "the account $nb_svc cannot write the export $e - files restored"; return 1; }
+      done < <(nb_exports)
     fi
-    rm -rf "$bak"
+    conf_end 1
   }
   if (( ${#nb_chg[@]} )); then
     if [[ ${NBD_FIX:-yes} == [Nn][Oo] ]]; then report "nbd-server settings left (NBD_FIX=no): ${nb_chg[*]}"
     else fix "nbd-server: root account, export list, unknown prerun/postrun, system exports, open authfile in ${nb_chg[*]} (restarted)" nb_fix; fi
   else ok "nbd-server: own account, no export list, no unknown prerun, no system export"; fi
-  while read -r e; do [[ -f $e ]] || continue; m=$(stat -c %a "$e"); (( 8#$m & 8#022 )) && fix "chmod go-w $e (nbd export, was $m)" chmod go-w "$e"
+  while read -r e; do [[ -f $e ]] || continue; m=$(stat -Lc %a "$e")
+    # the server's own account may need the group's write access
+    w=go; [[ -n $nb_acc && $(stat -Lc %G "$e") == "$(id -gn "$nb_acc")" ]] && w=o
+    [[ $w == go ]] && (( 8#$m & 8#022 )) || (( 8#$m & 8#002 )) && fix "chmod $w-w $e (nbd export, was $m)" chmod "$w-w" "$e"
   done < <(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*exportname[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "${nb_files[@]}")
-  for f in "${nb_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for f in "${nb_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
 fi
 
 section "chrony settings (CHRONY_FIX)"
@@ -1064,22 +1252,23 @@ if (( ${#cr_files[@]} )) && command -v chronyd >/dev/null; then
     fi
   done
   cr_fix() {
-    local f bak; bak=$(mktemp -d) || return 1
-    for f in "${cr_changed[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${cr_changed[@]}"; do edit_file_with "$f" chrony_stream "$f" "$cr_user" || return 1; done
-    if ! chronyd -p >/dev/null 2>&1; then
-      for f in "${cr_changed[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"
-      echo "chronyd -p failed after the edit - files restored"; return 1
-    fi
-    rm -rf "$bak"; systemctl try-restart chrony 2>/dev/null || systemctl try-restart chronyd 2>/dev/null || true
+    local f; conf_begin "$(unit_exists chrony.service && echo chrony || echo chronyd)" "${cr_changed[@]}" || return 1
+    for f in "${cr_changed[@]}"; do edit_file_with "$f" chrony_stream "$f" "$cr_user" || { conf_back; return 1; }; done
+    for f in "${cr_miss[@]}"; do nl_end "${cr_files[0]}"; echo "$([[ $f == *pool.ntp.org ]] && echo pool || echo server) $f iburst" >>"${cr_files[0]}"; done
+    if ! chronyd -p >/dev/null 2>&1; then conf_back "chronyd -p failed after the edit - files restored"; return 1; fi
+    conf_end 1
   }
+  # The README's own time servers that no file names yet: without them, commenting out the others would leave chrony no source.
+  cr_miss=(); for h in "${CHRONY_SERVERS[@]}"; do
+    awk -v h="$h" '($1=="server" || $1=="pool" || $1=="peer") && $2==h { f=1 } END { exit !f }' "${cr_files[@]}" || cr_miss+=("$h"); done
+  if (( ${#cr_miss[@]} )); then report "chrony does not use the README's time server(s) ${cr_miss[*]}"; in_list "${cr_files[0]}" "${cr_changed[@]}" || cr_changed+=("${cr_files[0]}"); fi
   if (( ${#cr_changed[@]} )); then
     if [[ ${CHRONY_FIX:-yes} == [Nn][Oo] ]]; then report "chrony settings left (CHRONY_FIX=no)"
     elif forensics_gate "edit chrony settings"; then fix "fix chrony settings in ${cr_changed[*]} (chronyd -p checked)" cr_fix; fi
   else ok "chrony: own account, chronyc only from here, no local clock, no allow-all, no unnamed server"; fi
-  for f in "${cr_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for f in "${cr_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
   for k in /etc/chrony/chrony.keys /etc/chrony.keys; do
-    [[ -f $k ]] || continue; m=$(stat -c %a "$k")
+    [[ -f $k ]] || continue; m=$(stat -Lc %a "$k")
     (( 8#$m & 8#027 )) && fix "chmod u=rw,g=r,o= $k (was $m; chrony's keys are secret)" chmod 640 "$k"
   done
 fi
@@ -1097,25 +1286,22 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
       report "$f serves TFTP from / (the whole disk) - set DNSMASQ_TFTP_ROOT to the README's folder"
   done
   dm_fix() {
-    local f bak; bak=$(mktemp -d) || return 1
-    for f in "${dm_changed[@]}"; do cp -a "$f" "$bak/$(basename "$f")"; done
+    local f bad; conf_begin dnsmasq "${dm_changed[@]}" || return 1
     for f in "${dm_changed[@]}"; do
       bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
-      edit_file_with "$f" dnsmasq_stream "$f" "$bad" "$own" || return 1
+      edit_file_with "$f" dnsmasq_stream "$f" "$bad" "$own" || { conf_back; return 1; }
     done
-    if ! dnsmasq --test >/dev/null 2>&1; then
-      for f in "${dm_changed[@]}"; do cp -a "$bak/$(basename "$f")" "$f"; done; rm -rf "$bak"; echo "dnsmasq --test failed after the edit - files restored"; return 1
-    fi
-    rm -rf "$bak"; systemctl try-restart dnsmasq 2>/dev/null || true
+    if ! dnsmasq --test >/dev/null 2>&1; then conf_back "dnsmasq --test failed after the edit - files restored"; return 1; fi
+    conf_end 1
   }
   if (( ${#dm_changed[@]} )); then
     if [[ ${DNSMASQ_FIX:-yes} == [Nn][Oo] ]]; then report "dnsmasq settings left (DNSMASQ_FIX=no)"
     elif forensics_gate "edit dnsmasq settings"; then fix "fix dnsmasq settings in ${dm_changed[*]} (dnsmasq --test checked)" dm_fix; fi
   else ok "dnsmasq: no root user, outside log, unknown script or outside answer"; fi
-  for f in "${dm_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  for f in "${dm_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
   tr=$(awk -F= '/^[ \t]*tftp-root[ \t]*=/ {v=$2; sub(/,.*/,"",v); gsub(/[ \t]/,"",v)} END {print v}' "${dm_files[@]}")
-  if [[ -n $tr && $tr != / && -d $tr ]] && (( 8#$(stat -c %a "$tr") & 8#022 )); then
-    fix "chmod go-w $tr (dnsmasq's TFTP folder, was $(stat -c %a "$tr"))" chmod go-w "$tr"
+  if [[ -n $tr && $tr != / && -d $tr ]] && (( 8#$(stat -Lc %a "$tr") & 8#022 )); then
+    fix "chmod go-w $tr (dnsmasq's TFTP folder, was $(stat -Lc %a "$tr"))" chmod go-w "$tr"
   fi
 fi
 
@@ -1126,21 +1312,16 @@ FBD=/etc/firebird/3.0; FBC=$FBD/firebird.conf; FBDB=$FBD/databases.conf
 if [[ -f $FBC && ${FIREBIRD_FIX,,} != no ]]; then
   fb_dirs=$(firebird_db_dirs "$FBDB"); fb_svc=$(systemctl list-unit-files 'firebird*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}')
   fb_same() { cmp -s <(firebird_conf_stream "$FBC" "$fb_dirs") "$FBC" && { [[ ! -f $FBDB ]] || cmp -s <(firebird_dbconf_stream "$FBDB") "$FBDB"; }; }
-  if fb_same && ! (( 8#$(stat -c %a "$FBC") & 8#022 )); then ok "firebird: no legacy logins, wire encryption, no outside libraries or files, databases only in $fb_dirs"
+  if fb_same && ! (( 8#$(stat -Lc %a "$FBC") & 8#022 )); then ok "firebird: no legacy logins, wire encryption, no outside libraries or files, databases only in $fb_dirs"
   else
     diff <(firebird_conf_stream "$FBC" "$fb_dirs") "$FBC" | grep '^>' | while IFS= read -r l; do report "firebird: $FBC: ${l#> }"; done
     [[ -f $FBDB ]] && diff <(firebird_dbconf_stream "$FBDB") "$FBDB" | grep '^>' | while IFS= read -r l; do report "firebird: $FBDB: ${l#> }"; done
     fb_fix() {
-      local b; b=$(mktemp -d) || return 1; cp -a "$FBC" "$b/c"; [[ -f $FBDB ]] && cp -a "$FBDB" "$b/d"
-      edit_file_with "$FBC" firebird_conf_stream "$FBC" "$fb_dirs" || return 1
-      [[ -f $FBDB ]] && { edit_file_with "$FBDB" firebird_dbconf_stream "$FBDB" || return 1; }
+      conf_begin "$fb_svc" "$FBC" "$FBDB" || return 1
+      edit_file_with "$FBC" firebird_conf_stream "$FBC" "$fb_dirs" || { conf_back; return 1; }
+      [[ -f $FBDB ]] && { edit_file_with "$FBDB" firebird_dbconf_stream "$FBDB" || { conf_back; return 1; }; }
       chmod go-w "$FBC"
-      [[ -n $fb_svc ]] && { systemctl try-restart "$fb_svc" 2>/dev/null || true; sleep 3; }
-      if [[ -n $fb_svc ]] && systemctl is-enabled "$fb_svc" >/dev/null 2>&1 && ! systemctl is-active --quiet "$fb_svc"; then
-        cp -a "$b/c" "$FBC"; [[ -f $b/d ]] && cp -a "$b/d" "$FBDB"; rm -rf "$b"; systemctl restart "$fb_svc" 2>/dev/null
-        echo "$fb_svc did not start with the new settings - files put back"; return 1
-      fi
-      rm -rf "$b"
+      conf_end 3
     }
     if forensics_gate "edit Firebird's settings"; then fix "Firebird settings in $FBD (restarted; put back if it does not start)" fb_fix; fi
   fi
@@ -1153,18 +1334,14 @@ section "MPD (MPD_FIX, MPD_MAX_CONNECTIONS, MPD_DEFAULT_PERMISSIONS)"
 # come back. Port, bind_to_address and password lines are never changed.
 MC=/etc/mpd.conf
 if [[ -f $MC && ${MPD_FIX,,} != no ]]; then
-  if cmp -s <(mpd_conf_stream "$MC") "$MC" && ! (( 8#$(stat -c %a "$MC") & 8#007 )); then ok "mpd: no outside links, no zeroconf, connection limit, own account, read-only guests, file not readable by others"
+  if cmp -s <(mpd_conf_stream "$MC") "$MC" && ! (( 8#$(stat -Lc %a "$MC") & 8#007 )); then ok "mpd: no outside links, no zeroconf, connection limit, own account, read-only guests, file not readable by others"
   else
     diff <(mpd_conf_stream "$MC") "$MC" | grep '^>' | while IFS= read -r l; do report "mpd: $MC: ${l#> }"; done
     mp_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$MC" "$b"
-      edit_file_with "$MC" mpd_conf_stream "$MC" || { rm -f "$b"; return 1; }
+      conf_begin mpd "$MC" || return 1
+      edit_file_with "$MC" mpd_conf_stream "$MC" || { conf_back; return 1; }
       chmod o-rwx "$MC"; id mpd >/dev/null 2>&1 && chgrp "$(id -gn mpd)" "$MC" 2>/dev/null; chmod g+r "$MC"
-      systemctl try-restart mpd 2>/dev/null || true; sleep 3
-      if systemctl is-enabled mpd >/dev/null 2>&1 && ! systemctl is-active --quiet mpd; then
-        cp -a "$b" "$MC"; rm -f "$b"; systemctl restart mpd 2>/dev/null; echo "mpd did not start with the new settings - file put back"; return 1
-      fi
-      rm -f "$b"
+      conf_end 3
     }
     if forensics_gate "edit MPD's settings"; then fix "MPD settings in $MC (restarted; put back if it does not start)" mp_fix; fi
   fi
@@ -1269,7 +1446,7 @@ section "apcupsd settings (APCUPSD_FIX, APCUPSD_BATTERYLEVEL, APCUPSD_MINUTES, A
 # and others. apcupsd is restarted when it was running, and the file put back if it does not come back.
 AC=/etc/apcupsd/apcupsd.conf
 if [[ -f $AC && ${APCUPSD_FIX,,} != no ]]; then
-  if cmp -s <(apcupsd_conf_stream "$AC") "$AC" && ! (( 8#$(stat -c %a "$AC") & 8#022 )); then ok "apcupsd: shutdown thresholds, event scripts from /etc/apcupsd, status server on ${APCUPSD_NISIP:-127.0.0.1}, file not writable by others"
+  if cmp -s <(apcupsd_conf_stream "$AC") "$AC" && ! (( 8#$(stat -Lc %a "$AC") & 8#022 )); then ok "apcupsd: shutdown thresholds, event scripts from /etc/apcupsd, status server on ${APCUPSD_NISIP:-127.0.0.1}, file not writable by others"
   else
     diff <(apcupsd_conf_stream "$AC") "$AC" | grep '^>' | while IFS= read -r l; do report "apcupsd: $AC: ${l#> }"; done
     ap_fix() {
@@ -1296,24 +1473,22 @@ section "NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS)"
 NC=/etc/nagios/nrpe.cfg
 if [[ -f $NC && ${NRPE_FIX,,} != no ]]; then
   nr_files=("$NC"); for f in /etc/nagios/nrpe.d/*.cfg /etc/nagios/nrpe_local.cfg; do [[ -f $f ]] && nr_files+=("$f"); done
-  nr_def=/etc/default/nagios-nrpe-server
+  nr_def=/etc/default/nagios-nrpe-server; nr_lan=no; svc_wanted nagios-nrpe-server nrpe && nr_lan=yes
   nr_stream() { if [[ $1 == "$nr_def" ]]; then sed -E '/^[[:space:]]*NRPE_OPTS=/{s/(["[:space:]=])-n([[:space:]"]|$)/\1\2/g; s/=" /="/}' "$1"
-                elif [[ $1 == "$NC" ]]; then nrpe_cfg_stream "$1" 1; else nrpe_cfg_stream "$1"; fi; }
+                elif [[ $1 == "$NC" ]]; then nrpe_cfg_stream "$1" 1 "$nr_lan"; else nrpe_cfg_stream "$1" 0 "$nr_lan"; fi; }
   [[ -f $nr_def ]] && nr_files+=("$nr_def")
-  nr_bad=(); for f in "${nr_files[@]}"; do { ! cmp -s <(nr_stream "$f") "$f" || (( 8#$(stat -c %a "$f") & 8#022 )); } && nr_bad+=("$f"); done
+  nr_bad=(); for f in "${nr_files[@]}"; do { ! cmp -s <(nr_stream "$f") "$f" || (( 8#$(stat -Lc %a "$f") & 8#022 )); } && nr_bad+=("$f"); done
+  if (( ${#NRPE_ALLOWED_HOSTS[@]} == 0 )) && [[ $nr_lan == yes ]] && grep -hsE '^[[:space:]]*allowed_hosts[[:space:]]*=' "${nr_files[@]}" | grep -qE '(=|,)[[:space:]]*(0\.0\.0\.0|::0?|\*)?(/0+)?[[:space:]]*(,|$)'; then
+    end_warn "nrpe answered every address; now this machine and the private networks (10/8, 172.16/12, 192.168/16) - set NRPE_ALLOWED_HOSTS to the README's monitoring server"
+  fi
   (( ${#NRPE_ALLOWED_HOSTS[@]} )) || report "nrpe: set NRPE_ALLOWED_HOSTS to the README's monitoring server(s); now only any-address entries are dropped"
   if (( ${#nr_bad[@]} == 0 )); then ok "nrpe: no caller arguments, no \$(...), TLS 1.2+, only listed hosts, files not writable by others"
   else
     for f in "${nr_bad[@]}"; do diff <(nr_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "nrpe: $f: ${l#> }"; done; done
     nr_fix() {
-      local b f; b=$(mktemp -d) || return 1; for f in "${nr_bad[@]}"; do cp -a "$f" "$b/$(echo "$f" | tr / _)"; done
-      for f in "${nr_bad[@]}"; do edit_file_with "$f" nr_stream "$f" || return 1; chmod go-w "$f"; done
-      systemctl try-restart nagios-nrpe-server 2>/dev/null || true; sleep 3
-      if systemctl is-enabled nagios-nrpe-server >/dev/null 2>&1 && ! systemctl is-active --quiet nagios-nrpe-server; then
-        for f in "${nr_bad[@]}"; do cp -a "$b/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$b"
-        systemctl restart nagios-nrpe-server 2>/dev/null; echo "nagios-nrpe-server did not start with the new settings - files put back"; return 1
-      fi
-      rm -rf "$b"
+      local f; conf_begin nagios-nrpe-server "${nr_bad[@]}" || return 1
+      for f in "${nr_bad[@]}"; do edit_file_with "$f" nr_stream "$f" || { conf_back; return 1; }; chmod go-w "$f"; done
+      conf_end 3
     }
     if forensics_gate "edit NRPE's settings"; then fix "NRPE settings in ${nr_bad[*]} (restarted; put back if it does not start)" nr_fix; fi
   fi
@@ -1327,21 +1502,15 @@ BF=/etc/bacula/bacula-fd.conf
 if [[ -f $BF && ${BACULA_FIX,,} != no ]]; then
   bf_dirs=$(awk 'tolower($0) ~ /^[ \t]*director[ \t]*\{/ {d=1} d && tolower($0) ~ /^[ \t]*name[ \t]*=/ {v=$0; sub(/^[^=]*=[ \t]*/,"",v); gsub(/[" \t]/,"",v); printf "%s ", v} /^[ \t]*\}/ {d=0}' "$BF")
   (( ${#BACULA_DIRECTORS[@]} )) || report "bacula-fd: directors allowed to connect: ${bf_dirs:-none}; set BACULA_DIRECTORS to the README's director(s) and monitor"
-  if cmp -s <(bacula_fd_stream "$BF") "$BF" && ! (( 8#$(stat -c %a "$BF") & 8#007 )); then ok "bacula-fd: only the listed directors (${bf_dirs:-none}), file not readable by others"
+  if cmp -s <(bacula_fd_stream "$BF") "$BF" && ! (( 8#$(stat -Lc %a "$BF") & 8#007 )); then ok "bacula-fd: only the listed directors (${bf_dirs:-none}), file not readable by others"
   else
     diff <(bacula_fd_stream "$BF") "$BF" | grep '^>' | while IFS= read -r l; do report "bacula-fd: $BF: ${l#> }"; done
     bf_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$BF" "$b"
-      edit_file_with "$BF" bacula_fd_stream "$BF" || { rm -f "$b"; return 1; }
+      conf_begin bacula-fd "$BF" || return 1
+      edit_file_with "$BF" bacula_fd_stream "$BF" || { conf_back; return 1; }
       chmod o-rwx "$BF"
-      if command -v bacula-fd >/dev/null && ! bacula-fd -t -c "$BF" >/dev/null 2>&1; then
-        cp -a "$b" "$BF"; rm -f "$b"; echo "bacula-fd -t refused the new file - put back"; return 1
-      fi
-      systemctl try-restart bacula-fd 2>/dev/null || true; sleep 3
-      if systemctl is-enabled bacula-fd >/dev/null 2>&1 && ! systemctl is-active --quiet bacula-fd; then
-        cp -a "$b" "$BF"; rm -f "$b"; systemctl restart bacula-fd 2>/dev/null; echo "bacula-fd did not start with the new settings - file put back"; return 1
-      fi
-      rm -f "$b"
+      if command -v bacula-fd >/dev/null && ! bacula-fd -t -c "$BF" >/dev/null 2>&1; then conf_back "bacula-fd -t refused the new file - put back"; return 1; fi
+      conf_end 3
     }
     if forensics_gate "edit bacula-fd's settings"; then fix "bacula-fd: only BACULA_DIRECTORS may connect, Monitor = yes for BACULA_MONITORS, $BF not readable by others (bacula-fd -t; restarted)" bf_fix; fi
   fi
@@ -1351,23 +1520,36 @@ section "InfluxDB settings (INFLUXDB_FIX)"
 # influx_conf_stream in lib/common.sh (see there); the file loses write access for group and others. influxdb is
 # restarted and the file put back if it does not come back.
 IX=/etc/influxdb/influxdb.conf
+# With authentication on and no admin user, InfluxDB refuses everyone, so it is only switched on when there is one.
+ix_admin() { # 0: an admin user exists; 1: none; 2: InfluxDB does not say
+  local o p; p=$(ini_get_ci "$IX" http bind-address | tr -d '"'); p=${p##*:}; p=${p:-8086}
+  if command -v influx >/dev/null; then o=$(timeout 15 influx -host 127.0.0.1 -port "$p" -execute 'SHOW USERS' 2>&1)
+  else o=$(python3 -I -c 'import json,sys,urllib.request
+r = json.load(urllib.request.urlopen("http://127.0.0.1:%s/query?q=SHOW%%20USERS" % sys.argv[1], timeout=10))["results"][0]
+print("user admin"); [print(*map(str, v)) for s in r.get("series", []) for v in s.get("values", [])]' "$p" 2>&1); fi
+  # an empty list is an empty answer or only the heading
+  grep -Eiq '^[^[:space:]]+[[:space:]]+true$' <<<"$o" && return 0
+  grep -Eiq 'error|refused|unable|failed|traceback|not found' <<<"$o" && return 2
+  return 1
+}
+if [[ -f $IX && ${INFLUXDB_FIX,,} != no && ${INFLUXDB_AUTH,,} != no && $(ini_get_ci "$IX" http auth-enabled | tr 'A-Z' 'a-z') != true* ]]; then
+  ix_admin; rc=$?
+  if (( rc )); then
+    INFLUXDB_AUTH=no
+    if (( rc == 1 )); then end_warn "influxdb lets everyone in, and has no admin user, so authentication stays off - make one (CREATE USER name WITH PASSWORD '...' WITH ALL PRIVILEGES), give the clients a login, and run again"
+    else end_warn "influxdb lets everyone in, and does not say whether it has an admin user (is it running?) - authentication stays off; run again when it runs"; fi
+  else report "influxdb: authentication goes on - clients without a login are refused from now on (INFLUXDB_AUTH)"; fi
+fi
 if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
-  if cmp -s <(influx_conf_stream "$IX") "$IX" && ! (( 8#$(stat -c %a "$IX") & 8#022 )); then ok "influxdb: authentication on, no profiler, no Flux, requests logged, certificates checked"
+  if cmp -s <(influx_conf_stream "$IX") "$IX" && ! (( 8#$(stat -Lc %a "$IX") & 8#022 )); then ok "influxdb: $([[ ${INFLUXDB_AUTH,,} == no ]] && echo "(authentication not judged)" || echo "authentication on"), no profiler, no Flux, requests logged, certificates checked"
   else
     diff <(influx_conf_stream "$IX") "$IX" | grep '^>' | while IFS= read -r l; do report "influxdb: $IX: ${l#> }"; done
     ix_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$IX" "$b"
-      edit_file_with "$IX" influx_conf_stream "$IX" || { rm -f "$b"; return 1; }
+      conf_begin influxdb "$IX" || return 1
+      edit_file_with "$IX" influx_conf_stream "$IX" || { conf_back; return 1; }
       chmod go-w "$IX"
-      # Stopped, it is not restarted (try-restart): influxd's own config check judges the file instead.
-      if ! systemctl is-active --quiet influxdb 2>/dev/null && command -v influxd >/dev/null && ! influxd config -config "$IX" >/dev/null 2>&1; then
-        cp -a "$b" "$IX"; rm -f "$b"; echo "influxd config refuses the new settings - file put back"; return 1
-      fi
-      systemctl try-restart influxdb 2>/dev/null || true; sleep 3
-      if systemctl is-enabled influxdb >/dev/null 2>&1 && ! systemctl is-active --quiet influxdb; then
-        cp -a "$b" "$IX"; rm -f "$b"; systemctl restart influxdb 2>/dev/null; echo "influxdb did not start with the new settings - file put back"; return 1
-      fi
-      rm -f "$b"
+      if command -v influxd >/dev/null && ! influxd config -config "$IX" >/dev/null 2>&1; then conf_back "influxd config refuses the new settings - file put back"; return 1; fi
+      conf_end 3
     }
     if forensics_gate "edit InfluxDB's settings"; then fix "InfluxDB settings in $IX (restarted; put back if it does not start)" ix_fix; fi
   fi
@@ -1385,15 +1567,10 @@ if [[ -n $GI && ${GITEA_FIX,,} != no ]]; then
     diff <(gitea_ini_stream "$GI") "$GI" | grep '^>' | while IFS= read -r l; do report "gitea: $GI: ${l#> }"; done
     for t in "${gt_tmpl[@]}"; do report "gitea: $t loads something from another server"; done
     gt_fix() {
-      local b t; b=$(mktemp -d) || return 1; for t in "$GI" "${gt_tmpl[@]}"; do cp -a "$t" "$b/$(echo "$t" | tr / _)"; done
-      edit_file_with "$GI" gitea_ini_stream "$GI" || return 1
-      for t in "${gt_tmpl[@]}"; do edit_file_with "$t" gitea_template_stream "$t" || return 1; done
-      systemctl try-restart gitea 2>/dev/null || true; sleep 3
-      if systemctl is-enabled gitea >/dev/null 2>&1 && ! systemctl is-active --quiet gitea; then
-        for t in "$GI" "${gt_tmpl[@]}"; do cp -a "$b/$(echo "$t" | tr / _)" "$t"; done; rm -rf "$b"
-        systemctl restart gitea 2>/dev/null; echo "gitea did not start with the new settings - files put back"; return 1
-      fi
-      rm -rf "$b"
+      local t; conf_begin gitea "$GI" "${gt_tmpl[@]}" || return 1
+      edit_file_with "$GI" gitea_ini_stream "$GI" || { conf_back; return 1; }
+      for t in "${gt_tmpl[@]}"; do edit_file_with "$t" gitea_template_stream "$t" || { conf_back; return 1; }; done
+      conf_end 3
     }
     if forensics_gate "edit Gitea's settings"; then fix "Gitea settings in $GI and its custom templates (restarted; put back if it does not start)" gt_fix; fi
   fi
@@ -1407,19 +1584,16 @@ if [[ -f $AF ]]; then
   else
     diff <(afp_conf_stream "$AF") "$AF" | grep '^>' | while IFS= read -r l; do report "netatalk: $AF: ${l#> }"; done
     afp_fix() {
-      local b; b=$(mktemp) || return 1; cp -a "$AF" "$b"; edit_file_with "$AF" afp_conf_stream "$AF" || { rm -f "$b"; return 1; }
-      systemctl try-restart netatalk 2>/dev/null || true; sleep 2
-      if systemctl is-enabled netatalk >/dev/null 2>&1 && ! systemctl is-active --quiet netatalk; then
-        cp -a "$b" "$AF"; rm -f "$b"; systemctl restart netatalk 2>/dev/null; echo "netatalk did not start with the new settings - old file put back"; return 1
-      fi
-      rm -f "$b"
+      conf_begin netatalk "$AF" || return 1
+      edit_file_with "$AF" afp_conf_stream "$AF" || { conf_back; return 1; }
+      conf_end 2
     }
     if [[ ${NETATALK_FIX,,} == no ]]; then report "netatalk settings left (NETATALK_FIX=no)"
     elif forensics_gate "edit $AF"; then fix "Netatalk settings in $AF (restarted; put back if it does not start)" afp_fix; fi
   fi
   grep -qiE '^[[:space:]]*hosts allow[[:space:]]*=' "$AF" || [[ -n $NETATALK_HOSTS_ALLOW ]] ||
     info "netatalk: no hosts allow - every address may connect; set NETATALK_HOSTS_ALLOW to the README's network"
-  m=$(stat -c %a "$AF"); (( 8#$m & 8#022 )) && fix "chmod go-w $AF (was $m)" chmod go-w "$AF"
+  m=$(stat -Lc %a "$AF"); (( 8#$m & 8#022 )) && fix "chmod go-w $AF (was $m)" chmod go-w "$AF"
 fi
 
 section "PowerDNS Recursor settings (PDNS_FIX)"
@@ -1434,23 +1608,21 @@ if [[ -f $PR ]] && command -v pdns_recursor >/dev/null; then
       diff <(pdns_recursor_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "pdns-recursor: $f: ${l#> }"; done; fi
   done
   pr_fix() {
-    local f bak u; bak=$(mktemp -d) || return 1
-    for f in "${pr_changed[@]}"; do cp -a "$f" "$bak/$(echo "$f" | tr / _)"; done
-    for f in "${pr_changed[@]}"; do edit_file_with "$f" pdns_recursor_stream "$f" || return 1; done
-    u=$(systemctl list-unit-files 'pdns-recursor*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); u=${u:-pdns-recursor.service}
-    systemctl try-restart "$u" 2>/dev/null || true; sleep 3
-    if systemctl is-enabled "$u" >/dev/null 2>&1 && ! systemctl is-active --quiet "$u"; then
-      for f in "${pr_changed[@]}"; do cp -a "$bak/$(echo "$f" | tr / _)" "$f"; done; rm -rf "$bak"
-      systemctl restart "$u" 2>/dev/null; echo "the Recursor did not start with the new settings - files put back"; return 1
-    fi
-    rm -rf "$bak"
+    local f u; u=$(systemctl list-unit-files 'pdns-recursor*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); u=${u%.service}
+    conf_begin "${u:-pdns-recursor}" "${pr_changed[@]}" || return 1
+    for f in "${pr_changed[@]}"; do edit_file_with "$f" pdns_recursor_stream "$f" || { conf_back; return 1; }; done
+    conf_end 3
   }
+  # networks outside the private ranges that may still ask: the README decides
+  while IFS= read -r l; do end_warn "pdns-recursor: allow-from still lets $l ask - compare it with the README"; done < <(
+    for f in "${pr_files[@]}"; do pdns_recursor_stream "$f"; done | sed -nE 's/^[[:space:]]*allow-from[[:space:]]*\+?=//p' | tr ',' '\n' | tr -d ' \t' |
+      grep -Ev '^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|::1|[fF][cdCD]|[fF][eE]80:|$)' | { [[ -n ${PDNS_ALLOW_FROM:-} ]] && grep -vxF -f <(tr -d ' ' <<<"$PDNS_ALLOW_FROM" | tr ',' '\n') || cat; } | sort -u)
   if (( ${#pr_changed[@]} == 0 )); then ok "pdns-recursor: local networks only, DNSSEC, quiet, no version, web page off or local, no outside forward"
   elif [[ ${PDNS_FIX,,} == no ]]; then report "pdns-recursor settings left (PDNS_FIX=no)"
   elif forensics_gate "edit the PowerDNS Recursor settings"; then fix "PowerDNS Recursor settings in ${pr_changed[*]} (restarted; put back if it does not come back)" pr_fix; fi
-  for f in "${pr_files[@]}"; do m=$(stat -c %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
-  if [[ -n $prd && -d $prd ]] && (( 8#$(stat -c %a "$prd") & 8#022 )); then
-    fix "chmod go-w $prd (the Recursor reads every file in it, was $(stat -c %a "$prd"))" chmod go-w "$prd"
+  for f in "${pr_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  if [[ -n $prd && -d $prd ]] && (( 8#$(stat -Lc %a "$prd") & 8#022 )); then
+    fix "chmod go-w $prd (the Recursor reads every file in it, was $(stat -Lc %a "$prd"))" chmod go-w "$prd"
   fi
 fi
 
@@ -1465,6 +1637,11 @@ section "uWSGI settings (UWSGI_FIX)"
 # access for group and others; the app's own folder only for others (the app or its editors may write there by group).
 if [[ -d /etc/uwsgi/apps-enabled ]]; then
   uw_files=(); for f in /etc/uwsgi/apps-enabled/*.ini; do [[ -f $f ]] && uw_files+=("$f"); done
+  for f in /etc/uwsgi/apps-enabled/*.yaml /etc/uwsgi/apps-enabled/*.yml /etc/uwsgi/apps-enabled/*.xml /etc/uwsgi/apps-enabled/*.json; do
+    [[ -f $f ]] || continue
+    l=$(grep -EinH 'uid|gid|stats|socket|daemon|cron|exec|hook|mule|pythonpath' "$f" | cut -d: -f2- | tr -s ' \t' ' ' | paste -sd';' - | cut -c1-300)
+    report "uWSGI app file $f is not checked (only .ini files are) - look for uid root, an open stats server or socket, and programs it starts: $l"
+  done
   uw_runas=""; id www-data >/dev/null 2>&1 && uw_runas=www-data
   uw_bp=""; uw_bd=""; uw_kp=""; uw_left=0
   if (( ${#uw_files[@]} )); then
@@ -1582,7 +1759,8 @@ if [[ -d /etc/spamassassin ]]; then
     rm -rf "$bak"
   }
   # What SpamAssassin itself reads from all its files (only asked when no unknown plugin would be loaded for it).
-  sa_effective() { timeout 60 perl -MMail::SpamAssassin -e 'my $s = Mail::SpamAssassin->new({local_tests_only => 1, dont_copy_prefs => 1, userprefs_filename => "/dev/null"}); $s->init(1); print $s->{conf}{required_score}, " ", ($s->{conf}{allow_user_rules} ? 1 : 0), "\n"' 2>/dev/null; }
+  # The library makes ~/.spamassassin; a throwaway home keeps look-only mode from leaving anything behind.
+  sa_effective() { local h; h=$(mktemp -d) || return; HOME=$h timeout 60 perl -MMail::SpamAssassin -e 'my $s = Mail::SpamAssassin->new({local_tests_only => 1, dont_copy_prefs => 1, userprefs_filename => "/dev/null", userstate_dir => $ENV{HOME}, user_dir => $ENV{HOME}, home_dir_for_helpers => $ENV{HOME}}); $s->init(1); print $s->{conf}{required_score}, " ", ($s->{conf}{allow_user_rules} ? 1 : 0), "\n"' 2>/dev/null; rm -rf "$h"; }
   if (( ${#sa_chg[@]} )); then
     if [[ ${SPAMASSASSIN_FIX:-yes} == [Nn][Oo] ]]; then report "SpamAssassin settings left (SPAMASSASSIN_FIX=no): ${sa_chg[*]}"
     else
@@ -1633,16 +1811,13 @@ section "CUPS settings (CUPS_HARDEN, CUPS_WEB_INTERFACE, CUPS_BACKEND_FIX)"
 cups_set() { # FILE KEY VALUE
   edit_file_with "$1" cups_kv_stream "$1" "$2" "$3"
 }
-cups_restart_check() { # restart cups; roll every CUPS file back if it does not come back
-  systemctl try-restart cups.service 2>/dev/null
-  sleep 2
-  systemctl is-active -q cups.service 2>/dev/null && return 0
-  local f; for f in /etc/cups/cupsd.conf /etc/cups/cups-files.conf; do [[ -f $CP_BACKUP$f ]] && cat "$CP_BACKUP$f" >"$f"; done
-  systemctl restart cups.service 2>/dev/null
-  echo "cups did not come back after the edits; the CUPS files were rolled back"; return 1
+cups_restart_check() { # cupsd -t, and cups started again when it ran; every CUPS file back if either fails
+  if (( cups_tok )) && ! cupsd -t >/dev/null 2>&1; then conf_back "cupsd -t refuses the new settings - the CUPS files were put back"; return 1; fi
+  conf_end 2
 }
 if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
-  cups_changed=0
+  cups_changed=0; cups_tok=0; is_apply && cupsd -t >/dev/null 2>&1 && cups_tok=1   # settings refused before the edit say nothing about it
+  is_apply && conf_begin cups /etc/cups/cupsd.conf /etc/cups/cups-files.conf /etc/cups/*.convs /usr/share/cups/mime/*.convs
   for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "$CUPSD AccessLogLevel" \
             "/etc/cups/cups-files.conf FileDevice" "/etc/cups/cups-files.conf SystemGroup" "/etc/cups/cups-files.conf Sandboxing" \
             "/etc/cups/cups-files.conf LogFilePerm" "/etc/cups/cups-files.conf ConfigFilePerm"; do
@@ -1677,7 +1852,8 @@ if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
       fi
     done < <(cups_convs_bad "$cv")
   done
-  if (( cups_changed )) && is_apply; then fix "restart CUPS and check it comes back" cups_restart_check; fi
+  if (( cups_changed )) && is_apply; then fix "check the CUPS settings (cupsd -t), and restart it when it ran" cups_restart_check
+  elif [[ -n $CF_DIR ]]; then rm -rf "$CF_DIR"; fi
   CB=/etc/cups/cups-browsed.conf
   if [[ -f $CB ]]; then
     cur=$(cups_kv_get "$CB" BrowseRemoteProtocols); want=$(cups_want BrowseRemoteProtocols "$cur")
@@ -1699,5 +1875,12 @@ fi
 
 section "Everything listening on the network (read this list)"
 ss -tulnp 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"
+# Units behind those sockets that no list above asks about: packaged, reachable from other machines, not required.
+while read -r u; do
+  u=${u%.service}; [[ $u == *@* || $u == systemd-* || $seen == *" $u "* || " $REQ_UNITS" == *" $u "* ]] && continue
+  case $u in ssh|NetworkManager|networking|dhcpcd|chrony|ntpsec|ntp|cups-browsed|dbus) continue ;; esac
+  is_protected_service "$u" && continue
+  [[ -n $(unit_pkg "$u") && -z $(unit_wanted_by "$u") ]] && report "$u answers other machines and is not required. If the README does not need it, add it to DISABLE_SERVICES"
+done < <(ss -H -tulnp 2>/dev/null | awk '$5 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/' | grep -oE 'pid=[0-9]+' | sort -u | while IFS='=' read -r _ u; do ps -o unit= -p "$u" 2>/dev/null; done | grep '\.service$' | sort -u)
 info "for each line ask: does the README need this? Unknown program names are covered by 100-persistence.sh"
 cp_done

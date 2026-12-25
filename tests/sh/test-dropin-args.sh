@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Offline: systemd drop-ins in 100-persistence.sh (exec_unowned, hook_case). A settings file that a packaged program is given
+# Offline: systemd drop-ins in 100-persistence.sh (unowned_prog, unit_lines, hook_case). A settings file that a packaged program is given
 # is no program; an unknown program in an Exec line still goes; a required service keeps its command.
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 eval "$(awk '/^progs_in\(\)/ {on=1} on {print} on && /^hook_case\(\)/ {h=1} h && /^}/ {exit}' "$REPO/100-persistence.sh")"
-LOG=$T/log
+LOG=$T/log; is_protected_path() { false; }; is_ucf_file() { false; }
 owned() { [[ $1 == "$T/pkg/"* || $1 == /bin/* || $1 == /usr/bin/* ]]; }
 is_protected_service() { [[ $1 == gate || $1 == gate.service ]]; }
 report() { echo "REPORT $*" >>"$LOG"; }; would() { echo "WOULD $*" >>"$LOG"; }

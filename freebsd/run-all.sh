@@ -7,7 +7,8 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH; export 
 #   sudo ./run-all.sh                 interactive menu
 #   sudo ./run-all.sh --audit         audit with every module
 #   sudo ./run-all.sh --apply         apply with every module (asks you to type APPLY; reads it from stdin)
-#   sudo ./run-all.sh --audit 10 30   only modules 10 and 30
+#   sudo ./run-all.sh --audit 10 30   only modules 10 and 30 (10,30 works too)
+#   --config FILE                     another config file, with any of these (default: config.conf in this folder)
 # CP_ASSUME_YES=1 answers yes to the per-item questions (not to APPLY, and not to the strict ones).
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,8 +39,26 @@ describe() {
 }
 
 STATE_DIR=${CP_STATE_DIR:-/root}
+# The last FORENSICS_DONE= line of the config, with or without quotes, in any case, as the modules take it. The file is
+# read, not run: whether it belongs to root is checked by the modules.
+forensics_done() {
+  local v; v=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?FORENSICS_DONE=[\"']?([^\"'[:space:];#]*).*/\2/p" "${CP_CONFIG:-$HERE/config.conf}" 2>/dev/null | tail -n 1)
+  [[ ${v,,} == yes ]]
+}
+# pick_modules WORDS...: PICK = the module numbers in them; status 1 with a message for a word that is none. A mistyped
+# one matched no module: nothing ran, and it looked like a finished run.
+pick_modules() {
+  local w m bad=0; PICK=()
+  for w in $(tr ',' ' ' <<<"$*"); do
+    for m in "${MODULES[@]}"; do [[ ${m%%-*} == "$w" || $m == "$w" ]] && { PICK+=("${m%%-*}"); continue 2; }; done
+    echo "${RED}no module '$w'${R} - the numbers are: $(printf '%s\n' "${MODULES[@]}" | sed 's/-.*//' | tr '\n' ' ')"; bad=1
+  done
+  return $bad
+}
 run_modules() { # mode, module numbers... (none = all)
-  local mode=$1 m num; shift
+  local mode=$1 m num rc; shift
+  pick_modules "$@" || { echo "nothing was run"; return 2; }
+  set -- "${PICK[@]}"
   if [[ $mode == apply ]]; then
     cat <<EOF
 ${RED}${B}
@@ -49,31 +68,51 @@ ${RED}${B}
    3. Open a second terminal now and run:  sudo -i     Leave it open until login and sudo are tested.
 ${R}
 EOF
-    grep -q '^FORENSICS_DONE="yes"' "${CP_CONFIG:-$HERE/config.conf}" 2>/dev/null ||
-      echo "${YEL}  FORENSICS_DONE is not \"yes\": users, media, packages and listeners will NOT be removed this run.${R}"
+    if forensics_done; then echo "${YEL}  FORENSICS_DONE is \"yes\": users, media, packages and listeners the config does not allow WILL be removed.${R}"
+    else echo "${YEL}  FORENSICS_DONE is not \"yes\": users, media, packages and listeners will NOT be removed this run.${R}"; fi
     local a; read -r -p "  Type APPLY to continue: " a
     [[ $a == APPLY ]] || { echo "  cancelled"; return 1; }
   fi
   for m in "${MODULES[@]}"; do
     num=${m%%-*}
     if (( $# )) && ! printf '%s\n' "$@" | grep -qx "$num"; then continue; fi
-    bash "$HERE/$m" "--$mode" </dev/null || echo "${RED}module $m exited with an error${R}"
+    # A module that dies skips the rest of its fixes: an [ERROR] goes into the log too, so a log read later shows it.
+    bash "$HERE/$m" "--$mode" </dev/null || {
+      rc=$?
+      echo "${RED}module $m exited with an error (status $rc)${R}"
+      [[ -w $STATE_DIR/cp-log-$CP_TS.txt ]] && printf '%s [RUN-ALL] [ERROR] module %s exited with status %s: its later steps did not run\n' "$(date +%T)" "$m" "$rc" >>"$STATE_DIR/cp-log-$CP_TS.txt"
+    }
   done
+  # After every module (not for a chosen few): a required service still down gets one more start.
+  (( $# )) || bash "$HERE/required-last.sh" "--$mode" </dev/null || true
   echo
   echo "${B}Log: $STATE_DIR/cp-log-$CP_TS.txt${R}"
   [[ -d $STATE_DIR/cp-backup/$CP_TS ]] && echo "${B}Backups: $STATE_DIR/cp-backup/$CP_TS${R}"
   [[ -s $STATE_DIR/cp-state/generated-passwords.txt ]] && echo "${B}Generated passwords: $STATE_DIR/cp-state/generated-passwords.txt${R}"
   echo "Findings marked REPORT need a person:  grep REPORT $STATE_DIR/cp-log-$CP_TS.txt"
+  if [[ -s $STATE_DIR/cp-warn-$CP_TS.txt ]]; then
+    echo "${YEL}${B}Check these against the README (a service it needs may be affected):${R}"
+    sed 's/^/  /' "$STATE_DIR/cp-warn-$CP_TS.txt"
+  fi
 }
 
 # ---------- non-interactive ----------
-if (( $# )); then
+usage() { sed -n '6,11p' "$HERE/run-all.sh"; exit 2; }
+MODE=""; WORDS=()
+while (( $# )); do
   case $1 in
-    --audit) shift; run_modules audit "$@"; exit ;;
-    --apply) shift; run_modules apply "$@"; exit ;;
-    *) sed -n '2,7p' "$0"; exit 2 ;;
+    --audit|--apply) [[ -z $MODE || $MODE == "${1#--}" ]] || { echo "--audit or --apply, not both"; exit 2; }; MODE=${1#--} ;;
+    --config|--config=*)
+      if [[ $1 == --config ]]; then shift; CP_CONFIG=${1:-}; else CP_CONFIG=${1#--config=}; fi
+      [[ -f $CP_CONFIG ]] || { echo "${RED}--config: no file '$CP_CONFIG'${R}"; exit 2; }
+      CP_CONFIG=$(realpath "$CP_CONFIG"); export CP_CONFIG ;;
+    -*) usage ;;
+    *) WORDS+=("$1") ;;
   esac
-fi
+  (( $# )) && shift
+done
+if [[ -n $MODE ]]; then run_modules "$MODE" "${WORDS[@]}"; exit; fi
+(( ${#WORDS[@]} )) && usage
 
 # ---------- menu ----------
 while true; do

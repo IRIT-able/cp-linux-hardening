@@ -85,6 +85,12 @@ SSH_PORTS="22 2222"; eq "svc_ports ssh" $'22/tcp\n2222/tcp' "$(svc_ports ssh)"; 
 eq "svc_ports samba" $'139/tcp\n445/tcp\n137/udp\n138/udp' "$(svc_ports samba)"
 eq "svc_ports dovecot: IMAPS only" "993/tcp" "$(svc_ports dovecot)"
 eq "svc_ports smtpd (OpenSMTPD): SMTP" $'25/tcp\n587/tcp' "$(svc_ports smtpd)"
+eq "svc_ports telnet (from inetd), rsync" "23/tcp 873/tcp" "$(svc_ports telnet) $(svc_ports rsyncd)"
+np() { ( rc_get() { [[ $1 == "$K" ]] && echo "$V"; }; svc_ports nfs | paste -sd' ' - ); }
+eq "svc_ports nfs" "2049/tcp 111/tcp 111/udp" "$(K='' V='' np)"
+eq "svc_ports nfs with a fixed mountd port" "2049/tcp 111/tcp 111/udp 635/tcp 635/udp" "$(K=mountd_flags V='-r -S -p 635' np)"
+eq "svc_ports nfs, version 4 only" "2049/tcp" "$(K=nfsv4_server_only V=YES np)"
+eq "svc_listen: rsync answers for rsyncd" 1873 "$( listeners() { printf 'tcp4\t*:1873\trsync\t88\troot\ntcp4\t127.0.0.1:99\trsync\t88\troot\n'; }; svc_listen rsyncd)"
 eq "svc_packages smtpd keeps the opensmtpd package" "opensmtpd" "$(svc_packages smtpd)"
 
 # ---------- doas editor (function body taken from 10-users.sh) ----------

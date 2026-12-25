@@ -28,7 +28,7 @@ printf '#!/bin/sh\n' >/usr/local/lib/.qa-relay; chmod 755 /usr/local/lib/.qa-rel
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(netdata)\nNETDATA_ALLOW="localhost 10.77.*"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
-mkdir -p "$W/stub"; printf '#!/bin/sh\n[ "$1" = is-active ] && [ -n "$QA_DOWN" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
+mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
 v() { awk -v k="$1" -F'=' '{x=$1; gsub(/^[ \t]+|[ \t]+$/,"",x)} x==k {sub(/^[^=]*=[ \t]*/,""); print; exit}' "${2:-$N/netdata.conf}"; }
@@ -50,4 +50,8 @@ cp $N/netdata.conf $W/before.conf; printf '\tallow management from = *\n' >>$W/b
 (cd "$W" && CP_TS=qa2 QA_DOWN=1 yes | QA_DOWN=1 CP_TS=qa2 bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "files put back when the service does not start" 1 "$(cmp -s $N/netdata.conf $W/before && echo 1)"
 rm -rf $N; cp -a /root/qa-netdata $N
+. "$REPO/lib/common.sh"; NETDATA_ALLOW="localhost 10.77.*"
+printf '[global]\n\tbind socket to IP = 0.0.0.0\n' >"$W/n"; eq "open, with no allow lines: both are added" 2 "$(netdata_conf_stream "$W/n" | grep -cE 'allow (connections|dashboard) from = localhost 10.77')"
+netdata_conf_stream "$W/n" >"$W/n2"; eq "added once" "" "$(netdata_conf_stream "$W/n2" | diff - "$W/n2")"
+printf '[global]\n\tbind socket to IP = 127.0.0.1\n[web]\n\tmode = static-threaded\n' >"$W/n"; eq "only this machine: nothing is added" "" "$(netdata_conf_stream "$W/n" | diff - "$W/n")"
 echo "netdata: $pass passed, $fail failed"; (( fail == 0 ))

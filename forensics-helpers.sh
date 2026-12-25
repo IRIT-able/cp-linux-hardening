@@ -41,6 +41,20 @@ EOF
 need() { [[ -n ${1:-} ]] || { echo "missing argument"; usage; exit 2; }; }
 ffind() { find "$1" "${PRUNE[@]}" "${@:2}" 2>/dev/null; }
 
+# pkg_of PATH: "package: path" of an absolute path, status 1 for none. On a merged /usr dpkg knows a file as /bin/ls or
+# as /usr/bin/ls, not always by the name the link leads to: both spellings are asked for.
+pkg_of() {
+  local p out
+  for p in "$1" "$(readlink -f "$1")"; do
+    [[ $p == /* ]] || continue
+    for p in "$p" "${p#/usr}" "/usr$p"; do
+      out=$(dpkg -S "$p" 2>/dev/null | grep -v '^diversion by ')
+      [[ -n $out ]] && { echo "$out"; return 0; }
+    done
+  done
+  return 1
+}
+
 cmd=${1:-help}; shift || true
 case $cmd in
   questions)
@@ -88,7 +102,7 @@ case $cmd in
       [[ -n $pid ]] || { echo "    (run with sudo to see the program)"; continue; }
       exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null)
       echo "    command: $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
-      echo "    program: $exe   package: $(dpkg -S "$exe" 2>/dev/null | cut -d: -f1 || true)"
+      echo "    program: $exe   package: $(pkg_of "$exe" | head -1 | cut -d: -f1)"
       echo "    user: $(stat -c %U "/proc/$pid" 2>/dev/null)   working dir: $(readlink -f "/proc/$pid/cwd" 2>/dev/null)"
     done ;;
   proc)
@@ -113,7 +127,7 @@ case $cmd in
     h=$(getent passwd "$1" | cut -d: -f6); echo "--- $h"; ls -la "$h" 2>/dev/null | head -60 ;;
   pkg)
     need "${1:-}"
-    if [[ -e $1 ]]; then dpkg -S "$(readlink -f "$1")" 2>/dev/null || echo "$1 belongs to no package"
+    if [[ -e $1 ]]; then pkg_of "$1" || echo "$1 belongs to no package"
     else dpkg -l "$1" 2>/dev/null | tail -n +6 || echo "$1 is not a known package"; apt-cache policy "$1" 2>/dev/null | head -4
          zgrep -h " install $1\| remove $1\| purge $1" /var/log/dpkg.log* 2>/dev/null | sort | tail -5; fi ;;
   history) zgrep -hE ' (install|remove|purge) ' /var/log/dpkg.log* 2>/dev/null | sort | tail -80

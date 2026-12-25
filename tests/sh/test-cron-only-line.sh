@@ -10,7 +10,7 @@ for d in "" freebsd/; do
   eval "$(fn ${d}lib/common.sh cron_install)"; eval "$(fn ${d}100-persistence.sh remove_backdoor)"
   CRON_TABS=$T/none
   printf '#!/bin/sh\n' >"$T/evil.sh"; echo "* * * * * root $T/evil.sh" >"$T/one"; printf '%s\n' "* * * * * root $T/evil.sh" '5 4 * * * root /usr/bin/true' >"$T/two"
-  [[ -z $d ]] && eval "$(fn 100-persistence.sh drop_lines)"
+  if [[ -z $d ]]; then eval "$(fn 100-persistence.sh drop_lines)"; else . "$REPO/freebsd/lib/persist.sh"; remove_file() { rm -f -- "$1"; }; fi
   remove_backdoor 999999 "$T/evil.sh" "$T/one" "$T/two" >/dev/null 2>&1
   eq "${d:-linux/}remove_backdoor: the only line is gone" 0 "$(grep -c '^\*' "$T/one")"
   eq "${d:-linux/}remove_backdoor: a comment says why" 1 "$(grep -c '^# cp scripts' "$T/one")"

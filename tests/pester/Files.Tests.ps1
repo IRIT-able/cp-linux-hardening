@@ -73,11 +73,9 @@ Describe 'Prohibited files' -Tag NeedsWindows -Skip:($env:OS -ne 'Windows_NT') {
         foreach ($f in $keep, $keep2, $keep3) { Test-Path -LiteralPath $f | Should -BeTrue }
     }
     It 'a business document whose name merely contains a tool name is not deleted' {
-        Assert-Known 'F-WIN-FILEFP' 'ToolFilePattern is unanchored (john, crack, burp, ...), so Johnson-invoices.zip is deleted, not quarantined' {
-            $f = New-Probe 'Biz\Johnson-Controls-invoices.zip'
-            Find-BadFiles @($Scan)
-            Test-Path -LiteralPath $f | Should -BeTrue
-        }
+        $f = New-Probe 'Biz\Johnson-Controls-invoices.zip'
+        Find-BadFiles @($Scan)
+        Test-Path -LiteralPath $f | Should -BeTrue
     }
     It 'a second run finds nothing more to delete (W-I1)' {
         New-Probe 'Users\bob\Music\song.mp3' | Out-Null

@@ -19,7 +19,10 @@ printf 'wireguard_enable="YES"\n' >"$T/rc.conf"; eq "wireguard_enable" 1 "$(kld_
 printf 'cloned_interfaces="lo1 gre0"\n' >"$T/rc.conf"; eq "cloned gre0" 1 "$(kld_tunnel_in_use if_gre | grep -c cloned_interfaces)"
 eq "... but not gif" "" "$(kld_tunnel_in_use if_gif)"
 printf 'ifconfig_gif1="inet 10.9.0.1 10.9.0.2"\n' >"$T/rc.conf"; eq "ifconfig_gif1" 1 "$(kld_tunnel_in_use if_gif | grep -c 'sets up a gif')"
-eq "other modules are never kept by it" "" "$(kld_tunnel_in_use if_tap)"
+eq "a plain server: tap, tuntap and bridge go, whatever else is set" "" "$(kld_tunnel_in_use if_tap; kld_tunnel_in_use if_tuntap; kld_tunnel_in_use if_bridge; kld_tunnel_in_use linux64)"
+printf 'cloned_interfaces="bridge0 tap3"\n' >"$T/rc.conf"; eq "cloned bridge0 and tap3" "1 1 1" "$(kld_tunnel_in_use if_bridge | grep -c cloned) $(kld_tunnel_in_use if_tap | grep -c cloned) $(kld_tunnel_in_use if_tuntap | grep -c cloned)"
+: >"$T/rc.conf"; REQUIRED_SERVICES=(sshd jail); eq "required jails keep their bridges, but not the Linux ABI" "1 0" "$(kld_tunnel_in_use if_bridge | grep -c 'jail is required') $(kld_tunnel_in_use linux64 | grep -c .)"
+REQUIRED_SERVICES=(sshd)
 eq "the module loop asks kld_tunnel_in_use" 1 "$(grep -c 'kld_tunnel_in_use "$m"' "$REPO/freebsd/100-persistence.sh")"
 eq "a failed kldunload makes the fix fail" 1 "$(grep -c 'return \$unl' "$REPO/freebsd/100-persistence.sh")"
 rm -rf "$T"

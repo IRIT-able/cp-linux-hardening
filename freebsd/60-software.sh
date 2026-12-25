@@ -6,6 +6,8 @@
 # Every "pkg delete" is simulated first (pkg delete -n) and refused if it would take a protected package with it
 # (pkg delete also removes the packages that depend on the one named). "pkg autoremove" is never run.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$CP_BSD/lib/owned.sh"
+. "$CP_BSD/lib/services.sh"
 cp_init "SOFTWARE" "$@"
 
 # pkg globs. Names are the FreeBSD package names (pkg query -g).
@@ -37,6 +39,10 @@ for p in "${REQUIRED_PACKAGES[@]}" "${INSTALL_PACKAGES[@]}"; do
   elif in_list "$p" "${INSTALL_PACKAGES[@]}"; then info "$p is in INSTALL_PACKAGES and not installed yet - 50-services.sh installs it"
   else report "REQUIRED_PACKAGES entry '$p' is not an installed package - wrong name? Find it with: pkg info | grep -i $p"; fi
 done
+
+# The package of a required service often has another name (telnetd: freebsd-telnetd, transmission: transmission-daemon).
+required_expand; keep_service_pkgs
+pkg_files_ready || report "the package database cannot be read (another pkg running, or a damaged database): the lists below are not complete - run this module again"
 
 handle() { # label, package names...
   local label=$1 p; shift
@@ -142,7 +148,7 @@ for f in "${REMOVE_FILES[@]}"; do
   [[ $f == /* ]] || { err "REMOVE_FILES: '$f' is not an absolute path"; continue; }
   if is_protected_path "$f" || is_pkg_file "$f"; then err "REMOVE_FILES: $f is protected or belongs to a package - not removed"; continue; fi
   if in_base_tree "$f"; then err "REMOVE_FILES: $f is in a base system directory - remove it by hand if you are sure"; continue; fi
-  for k in "${MEDIA_KEEP_PATHS[@]}"; do [[ $f == "$k"/* ]] && { err "REMOVE_FILES: $f is under $k (kept path) - not removed"; continue 2; }; done
+  if under_folder "$f" "${MEDIA_KEEP_PATHS[@]}"; then err "REMOVE_FILES: $f is in a MEDIA_KEEP_PATHS folder (${MEDIA_KEEP_PATHS[*]}) - not removed"; continue; fi
   if [[ ! -e $f ]]; then ok "$f is already gone"; continue; fi
   [[ -f $f ]] || { err "REMOVE_FILES: $f is not a regular file - remove it by hand"; continue; }
   if ! is_apply; then would "delete $f (listed in REMOVE_FILES)"; continue; fi

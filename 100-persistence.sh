@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 100-persistence.sh - backdoors and persistence. Catalog: "Cron & persistence / backdoors".
-# Auto-fixes one thing only: cron lines that start a netcat listener (the Ubuntu Training 2 backdoor),
-# and, after asking, the netcat process itself. Everything else is reported for a human to judge.
+# Acts on what is clearly planted (listeners, reverse shells, hooks that run a program from no package, keys, trust files), each kind
+# behind its own option in config.conf; everything else is reported for a human to judge.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 cp_init "PERSISTENCE" "$@"
+pkg_cache_load   # here, so that every $(...) below has it
 
 SUS='(\bnc(\.traditional|\.openbsd)?[[:space:]]|\bncat\b|\bnetcat\b|\bsocat\b|/dev/tcp/|/dev/udp/|bash -i|sh -i|python[0-9.]* -c|perl -e|base64 (-d|--decode)|(curl|wget) [^|]*\|[[:space:]]*(ba)?sh|mkfifo|chmod \+s|chmod [0-7]*777|msfvenom|meterpreter|backdoor|keylog|LD_PRELOAD)'
 # The word has to be nc itself ("wget -nc -l 2" is a mirror job) and the option its own, not a later command's.
@@ -18,33 +19,543 @@ drop_lines() {
 }
 # remove_backdoor pid script cronfile... : the fix the Mint keys give (delete the script, kill it), plus its cron launcher.
 remove_backdoor() {
-  local pid=$1 script=$2 f t; shift 2
+  local pid=$1 script=$2 f t re a; shift 2
+  # the whole path only: /usr/local/bin/sync does not take the lines of /usr/local/bin/sync-backup with it
+  re="(^|[^A-Za-z0-9._/-])$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$script")(\$|[^A-Za-z0-9._/-])"
   for f in "$@"; do
     t=$(mktemp) || return 1
-    drop_lines -F "$script" "$f" >"$t" && cron_install "$f" "$t"; rm -f "$t"
+    drop_lines -E "$re" "$f" >"$t" && cron_install "$f" "$t"; rm -f "$t"
   done
   backup_file "$script"; rm -f -- "$script"
-  kill "$pid" 2>/dev/null; pkill -f -- "$script" 2>/dev/null
+  kill "$pid" 2>/dev/null
+  for f in /proc/[0-9]*/cmdline; do   # other processes that run this very file
+    mapfile -d '' -t a <"$f" 2>/dev/null || continue
+    pid=${f#/proc/}; pid=${pid%/cmdline}; [[ $pid != "$$" && $pid != "$BASHPID" ]] && in_list "$script" "${a[@]:0:4}" && kill "$pid" 2>/dev/null
+  done
   return 0
 }
 
-# comment_matching FILE ERE: comment out every active line matching ERE (backup first).
-comment_matching() {
-  local f=$1 re=$2 t; t=$(mktemp) || return 1
-  CP_RE=$re awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" &&
-    { backup_file "$f"; put_back "$t" "$f"; }
-}
 # Listener / reverse-shell lines in start-up files (rc.local, shell rc files). PERSIST_FIX; scored on practice images.
 # LISTEN_RE (lib/common.sh) says what counts as one.
+# unit_files TYPE...: the unit files of these types, NUL-separated: regular files, and links to a file outside the unit folders
+# ("systemctl enable /opt/x/x.service" makes one). Links in *.wants and *.requires and aliases of other units are left out.
+unit_files() {
+  local f r t names=(); for t; do names+=(-o -name "*.$t"); done
+  while IFS= read -r -d '' f; do
+    if [[ -L $f ]]; then
+      r=$(readlink -f "$f"); [[ -f $r && $f != */*.@(wants|requires|upholds)/* ]] || continue
+      case $r in /etc/systemd/*|/usr/lib/systemd/*|/lib/systemd/*|/usr/local/lib/systemd/*|/run/systemd/*|*/.config/systemd/*|*/.local/share/systemd/*) continue ;; esac
+    fi
+    printf '%s\0' "$f"
+  done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd \
+             -xdev \( -type f -o -type l \) \( "${names[@]:1}" \) -print0 2>/dev/null)
+}
 remove_unit() { # unit unit-file [timer-file]
   local u=$1 uf=$2 tf=${3:-}
+  [[ -L $uf ]] && backup_file "$(readlink -f "$uf")"   # the linked file itself stays where it is
   [[ -n $tf && -f $tf ]] && { systemctl disable --now "${u%.service}.timer"; backup_file "$tf"; rm -f "$tf"; }
   systemctl disable --now "$u"; backup_file "$uf"; rm -f "$uf"
-  rm -f "/etc/systemd/system/multi-user.target.wants/$u" "/etc/systemd/system/timers.target.wants/${u%.service}.timer"
+  rm -f /etc/systemd/system/*.wants/"$u" /etc/systemd/system/*.requires/"$u" /etc/systemd/system/*.wants/"${u%.service}.timer"
   systemctl daemon-reload; systemctl reset-failed "$u" 2>/dev/null; return 0
 }
 
+# ---------- which program a line runs, and commenting lines out ----------
+# progs_in LINE: every path in it, whatever its place (only used where the file behind the path is read and judged).
+progs_in() { grep -oE '(^|[]['"'"'[:space:]"`=+(;!,|&<>@{-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[^/]//' | sort -u; }   # "!" : vim's :!cmd
+# prog_words LINE: the paths a line runs, "KIND<tab>PATH<tab>the whole quoted text it began", in order. The line is read as a
+# shell reads it, after the way to a command of udev rules, units, apt, dpkg, modprobe, interfaces, anacron and vim. KIND:
+#   C  in the place of a command (line start, after ; & | ( then do sudo nohup ..., sh -c '...')
+#   S  a file handed to an interpreter (sh FILE, . FILE, python3 FILE, cat FILE | sh)
+#   L  a library in LD_PRELOAD and the like
+#   X  an argument or a value, which only counts when it is a program itself (a wrapper's argument, BEACON=/path)
+# Output files, the arguments of cp, tar, grep, echo, test and other tools that run nothing, and names the shell still has
+# to fill in ("/srv/www-$(date).tgz") are not programs.
+PROG_AWK='
+  function base(p) { sub(/^.*\//, "", p); return p }
+  function emit(t, p) {
+    sub(/[:,]+$/, "", p)
+    if (p !~ /^\/[^*?$%`(){}<>|;&"\047\\ \t]*[^*?$%`(){}<>|;&"\047\\ \t\/]$/ || p ~ /:\//) return
+    if (SOFT[D] && t == "C") t = "X"
+    print t "\t" p "\t" FULL[D]; FULL[D] = ""
+  }
+  function reset() { POS[D] = 1; CMD[D] = ""; WR[D] = ""; SCR[D] = 0; PREV[D] = ""; PSK[D] = 0; OSK[D] = 0; RED[D] = 0; HELD[D] = "" }
+  function held(t,   n, a, i) { n = split(HELD[D], a, " "); for (i = 1; i <= n; i++) emit(t, a[i]) }
+  # the end of one command: what it was given may be a program after all
+  function fin(pipe,   h, n, a) {
+    h = HELD[D]
+    if (CMD[D] ~ SH && !SCR[D] && PIPED[D] != "") { HELD[D] = PIPED[D]; held("S") }
+    else if (CMD[D] ~ /^(cp|mv|install|ln)$/) { n = split(h, a, " "); if (a[n] ~ /^\/(usr\/)?s?bin(\/|$)/) held("X") }
+    else if (CMD[D] == "chmod" && h ~ /(^| )([0-7]?[2-7][0-7][0-7][0-7]|[ugoa]*[+=][rwxt]*s[rwxst]*)( |$)/) held("X")
+    PIPED[D] = pipe ? h : ""; reset()
+  }
+  function lib(v,   n, a, i) { n = split(v, a, /[ \t:]+/); for (i = 1; i <= n; i++) emit("L", a[i]) }
+  function assign(w,   k, v) {
+    k = w; sub(/\+?=.*/, "", k); v = substr(w, index(w, "=") + 1)
+    if (k ~ /^LD_/) lib(v); else if (k ~ /^(BASH_ENV|ENV)$/) emit("S", v); else if (k == "PROMPT_COMMAND") emit("C", v); else emit("X", v)
+  }
+  function command(w) {      # w is in the place of a command
+    if (w ~ /^[!@+-]+\//) sub(/^[!@+-]+/, "", w)
+    emit("C", w); CMD[D] = base(w); PREV[D] = ""; FULL[D] = ""
+    if (CMD[D] in OPTV) { WR[D] = CMD[D]; PSK[D] = CMD[D] ~ /^(flock|timeout|chroot|chrt|taskset)$/ } else { WR[D] = ""; POS[D] = 0 }
+  }
+  function endw(w, lit,   p, v) {
+    if (w == "") return
+    if (RED[D]) { if (RED[D] == 2 && CMD[D] ~ SH) emit("S", w); RED[D] = 0; return }
+    if (match(w, /:[-=]\/[A-Za-z0-9._\/-]+\}/)) emit("X", substr(w, RSTART + 2, RLENGTH - 3))      # ${BEACON:=/path}
+    if (POS[D]) {
+      if (OSK[D]) { OSK[D] = 0; return }
+      if (w ~ /^(if|then|else|elif|fi|while|until|do|done|esac|!|\{|\}|time)$/) return
+      if (w ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=/) { assign(w); return }
+      if (WR[D] != "") {
+        if (WR[D] == "command" && w ~ /^-[vV]+$/) { CMD[D] = "test"; WR[D] = ""; POS[D] = 0; return }
+        if (w ~ /^-/) { OSK[D] = (w ~ /^-[a-zA-Z]$/ && index(OPTV[WR[D]], substr(w, 2))); return }
+        if (PSK[D]) { PSK[D] = 0; return }
+        if (w ~ /^[0-9.]+[smhd]?$/) return
+      }
+      command(w); return
+    }
+    p = PREV[D]; PREV[D] = w
+    if (w == "]]" && CMD[D] == "[[") { reset(); return }
+    if (p ~ /^--?(exec|execdir|ok|okdir|startas)$/ || (CMD[D] == "start-stop-daemon" && p ~ /^-[xa]$/) || (CMD[D] ~ /^(eval|trap|watch)$/ && p == "") || w ~ /^!+\// || (CMD[D] ~ SHC && p ~ /^-[a-zA-Z]*c$/)) { command(w); return }
+    if (w ~ /(exec|command|cmd)[=:]\//) { v = w; sub(/^.*(exec|command|cmd)[=:]/, "", v); emit("C", v); return }
+    if (CMD[D] ~ RUNS && !SCR[D]) {
+      if (w ~ /^[-+]/) { if (iscode(w)) SCR[D] = 1; return }
+      if (CMD[D] == "java" && p != "-jar") return
+      if ((CMD[D] ~ /^(python|perl|ruby)/ && p ~ /^-[WXIrC]$/) || (CMD[D] ~ /^php/ && p ~ /^-[cdtSz]$/) || (CMD[D] ~ SH && p ~ /^[-+][oO]$/) || (CMD[D] == "crontab" && p == "-u") || (CMD[D] ~ /^node/ && p ~ /^(-r|--require)$/)) return
+      SCR[D] = 1; emit("S", w); return
+    }
+    if (CMD[D] ~ TOOL) { HELD[D] = HELD[D] " " w; return }
+    if (w ~ /^[A-Za-z_][A-Za-z0-9_]*=/) assign(w); else if (lit) emit("X", w)
+  }
+  function iscode(w) {
+    if (CMD[D] ~ /^python/) return w ~ /^-[a-zA-Z]*[cm]$/
+    if (CMD[D] ~ /^(perl|ruby|lua)/) return w ~ /^-[a-zA-Z0-9]*[eE]$/
+    if (CMD[D] ~ /^php/) return w ~ /^-r$/
+    if (CMD[D] ~ /^node/) return w ~ /^(-e|-p|--eval|--print)$/
+    return CMD[D] ~ SH && w ~ /^-[a-zA-Z]*c$/
+  }
+  function close_q(s, i, c,   n) {      # the place of the quote that ends the one at i
+    for (n = length(s); ++i <= n;) { if (c != "\047" && substr(s, i, 1) == "\\") { i++; continue } if (substr(s, i, 1) == c) return i }
+    return 0
+  }
+  function close_p(s, i,   n, d, c) {   # the ) that ends the ( at i
+    for (n = length(s); i <= n; i++) { c = substr(s, i, 1)
+      if (c == "\\") i++; else if (c == "\047" || c == "\"") { d2 = close_q(s, i, c); if (d2) i = d2 }
+      else if (c == "(") d++; else if (c == ")" && --d == 0) return i }
+    return 0
+  }
+  function subst(s,   i, n, c, e) {     # the $(...) and `...` in a text
+    n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1)
+      if (c == "\\") i++
+      else if (c == "`") { e = close_q(s, i, c); if (!e) e = n + 1; scan(substr(s, i + 1, e - i - 1), 1, "", 0); i = e }
+      else if (c == "$" && substr(s, i + 1, 2) ~ /^\([^(]/) { e = close_p(s, i + 1); if (!e) e = n + 1; scan(substr(s, i + 2, e - i - 2), 1, "", 0); i = e } }
+  }
+  function quoted(r, c,   p, n, a, i) {       # a word that is one quoted text
+    if (RED[D] || (POS[D] && OSK[D])) { RED[D] = OSK[D] = 0; if (c == "\"") subst(r); return }
+    if (r !~ /[ \t;|&()<>]/) { if (c == "\"" && r ~ /[$`]/) endw("\001", 0); else endw(r, 1); return }
+    if (POS[D]) {
+      if (PSK[D]) { PSK[D] = 0; return }
+      scan(r, 1, "", 0); POS[D] = 0; WR[D] = ""; CMD[D] = "quoted"; return
+    }
+    p = PREV[D]; PREV[D] = "\001"
+    if (r ~ /^[ \t]*[|]/ || CMD[D] ~ /^(eval|trap|watch|at|batch)$/ || p ~ /^--?exec$/ || (CMD[D] ~ SHC && p ~ /^-[a-zA-Z]*c$/)) { SCR[D] = 1; scan(r, 1, "", 0); return }
+    if (CMD[D] ~ /^g?m?awk$/ || (CMD[D] ~ RUNS && iscode(p))) { SCR[D] = 1; scan(r, 0, "code", 0); return }
+    if (c == "\"") subst(r)
+    if (CMD[D] ~ TOOL) return
+    n = split(r, a, /[ \t]+/); for (i = 1; i <= n; i++) emit("X", a[i])
+  }
+  function scan(s, pos, cmd, soft,   i, n, c, w, lit, e, r, nx, k) {
+    D++; reset(); PIPED[D] = ""; POS[D] = pos; CMD[D] = cmd; SOFT[D] = soft; FULL[D] = (s ~ /^\/[^"\047;|&$]* / ? s : "")
+    n = length(s); w = ""; lit = 1
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1); nx = substr(s, i + 1, 1)
+      if (c == "\\") { w = w nx; i++; continue }
+      if (c == "\047" || c == "\"") {
+        e = close_q(s, i, c); if (!e) e = n + 1
+        r = substr(s, i + 1, e - i - 1); if (c == "\"") gsub(/\\"/, "\"", r)
+        i = e; nx = substr(s, i + 1, 1)
+        if (w ~ /^[\[{$]$/) w = ""
+        if (w == "" && (nx == "" || nx ~ /[ \t;&|)(,\]}<>]/)) { quoted(r, c); continue }
+        if (w ~ /=$/) {
+          k = w; sub(/\+?=$/, "", k)
+          if (k ~ /^LD_/) lib(r)
+          else if (k ~ /^(BASH_ENV|ENV)$/) emit("S", r)
+          else scan(r, 1, "", k !~ /^(PROMPT_COMMAND|-.*(exec|command|cmd))$/)
+          w = w "\001"; lit = 0; continue
+        }
+        if (c == "\"" && r ~ /[$`]/) { subst(r); lit = 0 }
+        if (r ~ /[ \t]/) lit = 0
+        w = w r; continue
+      }
+      if (c == "`") { e = close_q(s, i, c); if (!e) e = n + 1; scan(substr(s, i + 1, e - i - 1), 1, "", 0); w = w "\001"; lit = 0; i = e; continue }
+      if ((c == "$" || ((c == "<" || c == ">") && w == "")) && nx == "(") {
+        e = close_p(s, i + 1); if (!e) e = n + 1
+        r = substr(s, i + 2, e - i - 2); if (r !~ /^\(/) scan(r, 1, "", 0)
+        w = w "\001"; lit = 0; i = e; continue
+      }
+      if (c == " " || c == "\t") { endw(w, lit); w = ""; lit = 1; continue }
+      if (c == "#" && w == "") break
+      if (c == ">" || c == "<") {
+        if (w !~ /^[0-9]+$/) endw(w, lit)
+        w = ""; lit = 1; RED[D] = (c == "<" && nx != "<" ? 2 : 1)
+        while (substr(s, i + 1, 1) ~ /[<>&|-]/) i++
+        continue
+      }
+      if (c == "&" && nx == ">") { endw(w, lit); w = ""; lit = 1; continue }
+      if (c == ";" || c == "&" || c == "|" || c == ")") {
+        endw(w, lit); w = ""; lit = 1
+        if (CMD[D] == "[[" && !POS[D] && c != ";") continue
+        e = (c == "|" && nx != "|"); while (substr(s, i + 1, 1) ~ /[;&|]/ && !(substr(s, i + 1, 2) == "&>")) i++
+        fin(e); continue
+      }
+      if (c == "(") {
+        if (w == "") { fin(0); continue }
+        if (nx == ")") { w = ""; lit = 1; i++; fin(0); continue }
+        k = w; w = ""; lit = 1; fin(0)
+        if (k !~ /(^|[^A-Za-z0-9_])(system|systemlist|popen|Popen|run|call|check_call|check_output|getoutput|exec[lv]?p?e?|spawn[A-Za-z]*|job_start|jobstart|term_start|shell_exec|passthru|proc_open)$/) { POS[D] = 0; CMD[D] = k }
+        continue
+      }
+      if (w == "" && c == ",") continue
+      if (c == "$" || c == "*" || c == "?") lit = 0
+      w = w c
+    }
+    endw(w, lit); fin(0); D--
+  }
+  BEGIN {
+    SH = "^(ba|da|z|k|a)?sh$"; SHC = "^((ba|da|z|k|a)?sh|su|runuser|sg|script)$"
+    RUNS = "^((ba|da|z|k|a)?sh|source|[.]|(python|perl|ruby|php|lua)[0-9.]*|node|nodejs|java|tclsh|expect|insmod|crontab)$"
+    TOOL = "^(echo|print|printf|logger|wall|test|\\[|\\[\\[|ls|cat|zcat|gunzip|gzip|bzip2|xz|zstd|base64|openssl|xxd|cp|mv|rm|rmdir|mkdir|touch|chmod|chown|chgrp|chattr|stat|ln|install|mktemp|readlink|realpath|dirname|basename|[efz]?grep|sed|cut|sort|tail|head|less|more|wc|tr|tar|zip|unzip|rsync|scp|sftp|curl|wget|file|md5sum|sha1sum|sha256sum|cmp|diff|which|type|hash|cd|pushd|umask|du|df|mount|umount|mysqldump|pg_dump|setcap|getcap|open|for|case|select|return|exit|unset|alias)$"
+    n = split("sudo:ughpCrtDRUT doas:uC nice:n ionice:cnp timeout:ks flock:wE env:uC chroot: nohup: setsid: exec:a command: builtin: stdbuf:ioe taskset: chrt: xargs:nPILdEas strace:oeps watch:n pkexec: busybox: system: unshare: nsenter:tSG systemd-run:puM systemd-cat:tp dbus-run-session: dbus-launch: gosu: parallel:j", W, " ")
+    for (i = 1; i <= n; i++) { split(W[i], O, ":"); OPTV[O[1]] = O[2] "" }
+  }
+  {
+    s = $0; D = 0
+    if (tolower(s) ~ /(-invoke|post-invoke-success|pre-install-pkgs)/ && s ~ /"/ && s !~ /^[ \t]*(pre|post)-invoke[ \t]*=/) {      # apt
+      while ((i = index(s, "\"")) > 0) { e = close_q(s, i, "\""); if (!e) e = length(s) + 1; scan(substr(s, i + 1, e - i - 1), 1, "", 0); s = substr(s, e + 1) }
+      next
+    }
+    if (s ~ /(^|,[ \t]*|[ \t])(RUN|PROGRAM|IMPORT)(\{[a-z]+\})?[ \t]*[-+:=]?=[ \t]*e?"/) {      # udev
+      while (match(s, /(RUN|PROGRAM|IMPORT)(\{[a-z]+\})?[ \t]*[-+:=]?=[ \t]*e?"/)) {
+        k = substr(s, RSTART, RLENGTH); i = RSTART + RLENGTH - 1; e = close_q(s, i, "\""); if (!e) e = length(s) + 1
+        if (k !~ /\{(builtin|file|db|cmdline|parent)\}/) scan(substr(s, i + 1, e - i - 1), 1, "", 0)
+        s = substr(s, e + 1) }
+      next
+    }
+    if (s ~ /^[ \t]*(Exec[A-Za-z]*|[A-Za-z-]+-script|(pre|post)-invoke|[Ss][Ss][Hh][Cc][Oo][Mm][Mm][Aa][Nn][Dd])[ \t]*=/) { sub(/^[^=]*=[ \t]*/, "", s); sub(/^[-@:+!|]+/, "", s) }
+    else if (s ~ /^[ \t]*(install|remove)[ \t]+[A-Za-z0-9_]+[ \t]+/) sub(/^[ \t]*[a-z]+[ \t]+[^ \t]+[ \t]+/, "", s)      # modprobe
+    else if (s ~ /^[ \t]*((pre|post)-)?(up|down)[ \t]+/) sub(/^[ \t]*[a-z-]+[ \t]+/, "", s)      # interfaces
+    else if (s ~ /^[ \t]*([0-9]+|@[a-z]+)[ \t]+[0-9]+[ \t]+[^ \t\/]+[ \t]+/) sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", s)      # anacron
+    scan(s, 1, "", 0)
+  }'
+prog_words() { [[ $1 == */* ]] || return 0; awk "$PROG_AWK" <<<"$1"; }
+# A missing path still counts when it sits where a package would not leave a hole
+# (/usr/local, a hidden name, a home or temp directory). Stock start-up files name
+# optional docs under /usr/share that may simply be uninstalled.
+missing_prog() {
+  local p=$1
+  [[ -e $p ]] && return 1
+  case $p in
+    /usr/local/*|/opt/*|/tmp/*|/var/tmp/*|/dev/shm/*|/home/*|/root/*|/srv/*) return 0 ;;
+  esac
+  [[ $(basename "$p") == .* ]] && return 0
+  return 1
+}
+# Files the system or a package's install script writes: in no package's list, yet no one's plant to start or source.
+stock_file() {
+  case $1 in
+    */.*) return 1 ;;
+    /etc/profile|/etc/bash.bashrc|/etc/environment|/etc/hostname|/etc/hosts|/etc/passwd|/etc/group|/etc/shadow|/etc/fstab|/etc/mtab|/etc/resolv.conf|/etc/timezone|\
+    /etc/localtime|/etc/locale.conf|/etc/machine-id|/etc/default/*|/etc/profile.d/*|/etc/mysql/debian.cnf) return 0 ;;
+  esac
+  is_ucf_file "$1"
+}
+unowned_prog() { # line -> first program it runs (prog_words) that is not from a package; the scoring engine's never count
+  # A file that cannot be executed and looks like data (a pid file, a log, a lock, a socket: in /run, /var/run, /var/log,
+  # /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is no program unless an interpreter reads
+  # it. With SKIP_HOME set, programs inside a home folder (the user's own) are passed over; with STOCK_TEXT set, programs that
+  # do not exist (a packaged script may name an optional one, "[ -x /usr/local/lib/x/hook ] && ...").
+  local t p q
+  while IFS=$'\t' read -r t p q; do
+    [[ -n $q && -f $q ]] && p=$q
+    is_protected_path "$p" && continue
+    [[ -n ${SKIP_HOME:-} && $p == /@(home|root)/* ]] && continue
+    if [[ -f $p ]]; then
+      owned "$p" && continue
+      if [[ ! -x $p ]]; then
+        [[ $t == X ]] && continue
+        [[ $t == C ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || $p =~ \.(pid|lock|log|sock|state)$ ]] && continue
+      fi
+      [[ $t == C && -x $p ]] || ! stock_file "$p" || continue
+    elif [[ $t == X || -n ${STOCK_TEXT:-} ]] || ! missing_prog "$p"; then continue
+    fi
+    # a required service's own program is the business's, unless it looks like a backdoor (reported once, required_note)
+    # (one that others can write to is a mode to repair, not a plant)
+    if required_prog "$p" && { q=$(prog_bad_why "$p"); [[ -z $q ]] || [[ $q == "others can write to it" && $(script_kind "$p") != backdoor ]]; }; then [[ -z $REQ_NOTE ]] || echo "$p" >>"$REQ_NOTE"; continue; fi
+    echo "$p"; return 0
+  done < <(prog_words "$1"); return 1
+}
+# Programs of the services in REQUIRED_SERVICES whose unit is from no package (a business's own application), and their folder.
+REQ_PROGS=(); REQ_DIRS=(); REQ_NOTE=""
+required_prog() { # PATH
+  local e
+  for e in "${REQ_PROGS[@]}"; do [[ $1 == "$e" ]] && return 0; done
+  for e in "${REQ_DIRS[@]}"; do [[ $1 == "$e" || $1 == "$e"/* ]] && return 0; done
+  return 1
+}
+app_dir() { # PATH -> the folder an application has for itself; nothing for a shared one
+  case $1 in
+    /opt/*/*|/srv/*/*) cut -d/ -f1-3 <<<"$1" ;;
+    /var/www/*/*|/var/lib/*/*) cut -d/ -f1-4 <<<"$1" ;;
+    /usr/local/lib/*/*|/usr/local/libexec/*/*|/usr/local/share/*/*) cut -d/ -f1-5 <<<"$1" ;;
+  esac
+}
+# is_required_unit UNIT: as is_protected_service; "portal@one.service" and "portal@.service" also belong to the service "portal".
+is_required_unit() {
+  local n=${1%.service} e; is_protected_service "$n" && return 0
+  [[ $n == *@* ]] || return 1
+  is_protected_service "${n%%@*}" && return 0
+  [[ $n == *@ ]] || return 1
+  for e in "${REQUIRED_SERVICES[@]}"; do [[ $e == "$n"* ]] && return 0; done; return 1
+}
+required_progs_load() {
+  local e n d f t p
+  for e in "${REQUIRED_SERVICES[@]}"; do
+    n=${e%.service}; for n in "$n" "$(svc_key "$e")" "${n%%@*}@"; do
+      [[ -f /usr/lib/systemd/system/$n.service || -f /lib/systemd/system/$n.service ]] && is_pkg_file "/usr/lib/systemd/system/$n.service" && continue
+      for d in /etc/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system; do
+        f=$d/$n.service; [[ -f $f ]] && ! is_pkg_file "$f" || continue
+        while IFS=$'\t' read -r t p _; do
+          [[ $t == [CS] ]] && ! is_pkg_file "$p" || continue
+          REQ_PROGS+=("$p"); p=$(app_dir "$p"); [[ -n $p ]] && REQ_DIRS+=("$p")
+        done < <(CP_RE='^[ \t]*Exec[A-Za-z]*[ \t]*=' logical_lines "$f" | cut -f2- | while IFS= read -r p; do prog_words "$p"; done)
+      done
+    done
+  done
+}
+startup_progs_re() { # paths -> one ERE that matches them as whole paths (/usr/local/bin/sync is not /usr/local/bin/sync-backup)
+  printf '(^|[^A-Za-z0-9._/-])(%s)($|[^A-Za-z0-9._/-])' "$(printf '%s\n' "$@" | sed 's/[][\.*^$/+?(){}|]/\\&/g' | paste -sd'|')"
+}
+# Packaged hook scripts, udev rules and units whose content is no longer the package's (dpkg's own checksums): a line added to
+# /etc/cron.daily/dpkg runs as root like a script of its own. pkg_edited FILE; foreign FILE: from no package, or edited.
+declare -A EDITED=()
+edited_load() {
+  local f
+  while IFS= read -r f; do EDITED[/$f]=1; done < <(
+    { dpkg-query -W -f='${Conffiles}\n' 2>/dev/null | awk '$1 ~ /^\/etc\/(cron\.|init\.d\/|update-motd\.d\/|profile\.d\/|X11\/|gdm|kernel\/|initramfs-tools\/|network|NetworkManager\/|dhcp\/|udev\/|apm\/|ppp\/)/ && $2 ~ /^[0-9a-f]+$/ { print $2 "  " substr($1, 2) }'
+      grep -hE '  (usr/)?lib/(systemd/(system|user|system-generators|user-generators|system-sleep|system-shutdown)/|udev/rules\.d/|NetworkManager/dispatcher\.d/)' /var/lib/dpkg/info/*.md5sums 2>/dev/null
+    } | (cd / && LC_ALL=C md5sum -c --quiet 2>/dev/null) | sed -nE 's/^(.*): FAILED$/\1/p' | sort -u)
+}
+pkg_edited() { [[ -n ${EDITED[$1]:-}${EDITED[/usr$1]:-}${EDITED[${1#/usr}]:-} ]]; }
+foreign() { ! owned "$1" || pkg_edited "$1"; }
+# file_shell FILE: the shell that reads this file (sh, bash or zsh), when it is a shell file and that shell can parse it now.
+file_shell() {
+  local s l; l=$(head -c 200 "$1" 2>/dev/null | tr -d '\0' | head -1)
+  case $l in
+    '#!'*) [[ $l =~ ^#!.*(/|[[:space:]])(ba|da|z|k)?sh([[:space:]]|$) ]] || return 0; case $l in *bash*|*ksh*) set -- "$1" bash ;; *zsh*) set -- "$1" zsh ;; *) set -- "$1" sh ;; esac ;;
+    *) case $1 in
+         */.z*|*/zsh/z*) set -- "$1" zsh ;;
+         /etc/environment|/etc/environment.d/*|/etc/crontab|/etc/anacrontab|/etc/cron.d/*|/var/spool/cron/*|*.conf|*.service|*.rules|*.gitconfig|*/git/config|*.cfg|*vimrc*) return 0 ;;
+         /etc/profile*|/etc/bash*|*/.bash*|*/.profile|*/.xsession*|*/.xprofile|*/.xinitrc|/etc/xprofile|/etc/default/*|/etc/rc.local|/etc/X11/*|/etc/xrdp/*.sh|/etc/gdm*|*completion*|/etc/cron.*|/etc/logrotate.*) set -- "$1" sh bash ;;
+         *) return 0 ;;
+       esac ;;
+  esac
+  local f=$1; shift
+  for s in "$@"; do command -v "$s" >/dev/null 2>&1 && shell_text "$f" | "$s" -n 2>/dev/null && { echo "$s"; return 0; }; done
+  return 0
+}
+# shell_text FILE [CONTENT]: the shell code of FILE (of CONTENT, its new text): all of it, or a logrotate file's scripts.
+shell_text() {
+  case $1 in
+    /etc/logrotate.*) awk '/^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ { s = 1; next } /^[ \t]*endscript[ \t]*$/ { s = 0; next } s' "${2:-$1}" ;;
+    *) cat "${2:-$1}" ;;
+  esac
+}
+# logical_lines FILE: "FIRST LAST<tab>text" for each active line, a line that goes on in the next one (a backslash; in a shell
+# file && || | at its end too) joined with it. With CP_RE set only those that match it. The scoring engine's lines are left out.
+logical_lines() {
+  local j=1; case $1 in /etc/environment|/etc/crontab|/etc/anacrontab|/etc/cron.d/*|/var/spool/cron/*|*.desktop) j=0 ;; *) [[ -n $(file_shell "$1") ]] && j=2 ;; esac
+  awk -v join="$j" '
+    function flush() {
+      if (a && (ENVIRON["CP_RE"] == "" || t ~ ENVIRON["CP_RE"]) && tolower(t) !~ /\/cyberpatriot|\/ccs|ccsclient|scoring.*report|uniqueid|bluefire/) print a " " b "\t" t
+      a = 0; t = "" }
+    !a && /^[ \t]*(#|$)/ { next }
+    { if (!a) a = NR; b = NR; l = $0; more = 0
+      if (l ~ /^[ \t]*#/) next
+      if (join && l ~ /\\$/) { sub(/\\$/, " ", l); more = 1 } else if (join == 2 && l ~ /(&&|\|)[ \t]*$/) { l = l " "; more = 1 }
+      t = t l; if (!more) flush() }
+    END { flush() }' "$1"
+}
+# put_text NEW FILE: NEW becomes FILE (backup first). A user's crontab goes through crontab(1): the spool file itself cannot be
+# written (fs.protected_regular), and cron would go on with the old jobs.
+put_text() {
+  local rc; case $2 in
+    /var/spool/cron/crontabs/*) cron_install "$2" "$1"; rc=$?; rm -f -- "$1"; return $rc ;;
+    *) [[ -L $2 ]] && backup_file "$(readlink -f "$2")"   # the backup of a link is a link: its text is kept too
+       backup_file "$2"; put_back "$1" "$2" ;;
+  esac
+}
+# lines_off FILE NOTE LINE...: comment those lines out. A shell file that parsed before must parse after: when the line was the
+# only command of an if or a loop, a ":" takes its place; when that does not help either, the file stays as it is.
+# A "while true" loop that waited only in the line that goes (nc -l, the program itself) would now spin, or hang the log-in:
+# "break" takes its place there.
+lines_off() {
+  local f=$1 note=$2 sh c t; shift 2
+  local prog='
+  function hit(i) { return (i in H) || index(L, " " i " ") }
+  function heredocs(   i, j, w) {      # the text a command reads up to its end mark would run as commands without it
+    for (i = 1; i <= NR; i++) if (index(L, " " i " ") && match(T[i], /(^|[^<])<<-?[ \t]*["\047\\]?[A-Za-z_][A-Za-z0-9_]*/)) {
+      w = substr(T[i], RSTART, RLENGTH); sub(/^.*<<-?[ \t]*["\047\\]?/, "", w)
+      for (j = i + 1; j <= NR && T[j] !~ ("^\t*" w "$"); j++) ;
+      if (j <= NR) for (; j > i; j--) H[j] = 1 } }
+  function loops(   i, j, k, m, n, t, a, p, w, c, d) {
+    for (i = 1; i <= NR; i++) {
+      for (j = 1; j <= d; j++) { IN[i, j] = ID[j]; if (!hit(i) && T[i] !~ /^[ \t]*#/ && T[i] ~ /(^|[^A-Za-z0-9_])(sleep|read|wait|inotifywait|tail)([^A-Za-z0-9_]|$)/) WAITS[ID[j]] = 1 }
+      DEPTH[i] = d; t = T[i]; gsub(/\\./, "", t); gsub(/\047[^\047]*\047/, "q", t); gsub(/"[^"]*"/, "q", t); sub(/(^|[ \t;])#.*/, "", t)
+      gsub(/[;&|()]/, " ; ", t); n = split(t, a, /[ \t]+/); p = ";"
+      for (k = 1; k <= n; k++) { w = a[k]; if (w == "") continue
+        if (p ~ /^(;|do|then|else|\{|!)$/) {
+          if (w == "done" && d) d--
+          else if (w ~ /^(while|until|for|select)$/) {
+            c = ""; for (m = k + 1; m <= n && a[m] != ";" && a[m] != "do"; m++) c = c a[m] " "
+            ID[++d] = ++nloop
+            ENDLESS[nloop] = (w == "while" && c ~ /^((\/usr)?(\/bin\/)?true|:|\[\[? [0-9a-z]+ ((-eq|==?) [0-9a-z]+ )?\]\]?) $/) || (w == "until" && c ~ /^((\/usr)?(\/bin\/)?false) $/) || (w == "for" && c == "" && T[i] ~ /for[ \t]*\(\([^;]*;[ \t]*;/)
+          } }
+        p = w } } }
+  function brk(i,   j) { for (j = DEPTH[i]; j > 0; j--) if (ENDLESS[IN[i, j]]) return WAITS[IN[i, j]] ? 0 : DEPTH[i] - j + 1; return 0 }
+  { T[NR] = $0 }
+  END { if (sh != "") { heredocs(); loops() }
+    for (i = 1; i <= NR; i++) { if (!hit(i)) { print T[i]; continue }
+      print ENVIRON["NOTE"] T[i]; if (i in H) continue; b = brk(i); if (b) print "break" (b > 1 ? " " b : ""); else if (c != "") print c } }'
+  (( $# )) || { echo "no line of $f to comment out"; return 1; }
+  sh=$(file_shell "$f")
+  for c in "" ":"; do
+    t=$(mktemp) || return 1
+    NOTE=$note awk -v L=" $* " -v c="$c" -v sh="$sh" "$prog" "$f" >"$t" || { rm -f "$t"; return 1; }
+    if [[ -z $sh ]] || shell_text "$f" "$t" | "$sh" -n 2>/dev/null; then put_text "$t" "$f"; return; fi
+    rm -f "$t"
+  done
+  echo "without line(s) $* $f would no longer parse (an if or a loop over several lines) - left unchanged"; return 1
+}
+# has_line FILE ERE: an active line matches (one that is commented out already does not count).
+has_line() { [[ -n $(CP_RE=$2 logical_lines "$1") ]]; }
+# comment_matching FILE ERE: comment out every active line matching ERE.
+comment_matching() {
+  local l a b n lns=(); l=$(CP_RE=$2 logical_lines "$1") || return 1
+  while read -r a b _; do [[ -n $a ]] && for ((n = a; n <= b; n++)); do lns+=("$n"); done; done <<<"$l"
+  lines_off "$1" "# disabled by cp scripts: " "${lns[@]}"
+}
+# fix_lines WHAT FILE COMMAND...: fix, and a line for the player when FILE had to stay as it is.
+fix_lines() { local w=$1 f=$2; shift 2; fix "$w" "$@" || report "$f was left as it is - read it and take those lines out by hand"; }
+hook_remove() { remove_kept "$1"; }
+tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
+ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
+HOOKS_CHANGED=0; HOOK_HITS=0
+# startup_lines FILE: "FIRST LAST<tab>PROGRAM" for each active line of a shell start-up file that runs a program from no package,
+# in a system folder. A line that only asks for it ("if [ -x PROGRAM ]; then") is none.
+startup_lines() {
+  local n l p
+  while IFS=$'\t' read -r n l; do
+    p=$(SKIP_HOME=1 unowned_prog "$l") && printf '%s\t%s\n' "$n" "$p"
+  done < <(CP_RE='(^|[^A-Za-z0-9._-])/(usr/local|opt|srv|var|tmp|dev/shm|etc|usr/lib|usr/share)/' logical_lines "$1")
+}
+# A decoded (DECSH_RE in lib/common.sh) or downloaded script piped into a shell ("| sha256sum" and "| shuf" are none).
+DLSH_RE="$DECSH_RE|"'((curl|wget)[[:space:]])[^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da)?sh([]["'"'"'[:space:];|&)}]|$)'
+# A shell or program on the network in ONE line of a hook or cron table, for lines nobody reads by hand: LISTEN_RE without its last
+# sign, an interactive shell alone ("bash -i -c JOB" loads the user's settings), which counts next to a network program only.
+_NETP='((^|[^[:alnum:]_-])(nc(\.traditional|\.openbsd)?|ncat|netcat|socat|telnet|openssl)([^[:alnum:]_-]|$)|/dev/(tcp|udp)/)'
+NETSH_RE="$_NCL|$_NCX|$_SOX|$_SOL|$_DEVSH|$_SHI.*$_NETP|(mkfifo|$_NETP).*$_SHI"
+# hook_why LINE: what is wrong with a line of a hook: the program from no package it runs, or, with INLINE set, the line itself
+# when it hands a shell to the network or runs a downloaded script (bash, nc and python are packaged programs).
+hook_why() {
+  unowned_prog "$1" && return 0
+  [[ -n ${INLINE:-} && -n ${LISTEN_RE:-} ]] && ! is_protected_path "$1" && grep -Eq "$NETSH_RE|$DLSH_RE" <<<"$1" && echo "[$(cut -c1-90 <<<"$1")]"
+}
+# prog_lines FILE ERE: "FIRST LAST<tab>WHY" for each active line matching ERE that hook_why does not let pass.
+prog_lines() {
+  local n l p
+  while IFS=$'\t' read -r n l; do p=$(hook_why "$l") && printf '%s\t%s\n' "$n" "$p"; done < <(CP_RE=$2 logical_lines "$1")
+}
+# unit_lines FILE LINE...: the lines to take out of a unit or drop-in. An empty "ExecStart=" clears the package's command: it goes
+# too when no other ExecStart= is left in the file, or the service could not start again. Fails when the service is required and
+# would be left without any command (1; also when FILE is the unit itself), or with another program than the one it has now (2).
+# A line that only puts a program in front of the unit's own ("ExecStart=/x/wrap /usr/sbin/cron -f") goes: cron runs as before.
+unit_lines() {
+  local f=$1 u b n v out rc lns; shift; lns=" $* "
+  out=$(awk -v L=" $* " '/^[ \t]*Exec[A-Za-z]*[ \t]*=/ { k = v = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k); sub(/^[^=]*=[ \t]*/, "", v)
+      if (index(L, " " NR " ")) hit[k] = 1; else if (v == "") clear[k] = clear[k] " " NR; else keep[k] = 1 }
+    END { for (k in hit) if (!(k in keep)) L = L clear[k]; print L; exit (("ExecStart" in hit) && !("ExecStart" in keep) ? 3 : 0) }' "$f"); rc=$?
+  echo "$out"; (( rc == 3 )) || return $rc
+  [[ $f == *.d/*.conf ]] || return 1
+  u=${f%/*}; u=${u##*/}; u=${u%.d}
+  is_required_unit "$u" || return 0
+  [[ $u == *@*.service && ! -f /etc/systemd/system/$u ]] && u=${u%%@*}@.service      # portal@one.service runs portal@.service
+  for b in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+    [[ -f $b/$u ]] || continue
+    v=$(awk '/^[ \t]*ExecStart[ \t]*=[ \t]*[^ \t]/ { sub(/^[^=]*=[ \t]*[-@:+!|]*/, ""); print $1; exit }' "$b/$u"); [[ -n $v ]] || continue
+    while IFS=: read -r n b; do
+      [[ $lns != *" $n "* || " ${b#*=} " == *[^[:space:]]*[[:space:]]"${v//\"/}"[[:space:]]* ]] || return 2
+    done < <(grep -nE '^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[^[:space:]]' "$f")
+    return 0
+  done
+  return 1
+}
+hook_case() { # label file ERE
+  local label=$1 f=$2 re=$3 hits=() lns=() a b p n all INLINE=1 STOCK_TEXT=""
+  is_protected_path "$f" && return 0
+  LC_ALL=C grep -Iq . "$f" || return 0      # empty, or no text
+  owned "$f" && pkg_edited "$f" && STOCK_TEXT=1
+  [[ $label == run-parts* ]] && ! owned "$f" && INLINE=""   # judged as a whole script further down (bad_script)
+  while IFS=$'\t' read -r a p; do
+    read -r a b <<<"$a"; hits+=("$p"); for ((n = a; n <= b; n++)); do lns+=("$n"); done
+  done < <(prog_lines "$f" "$re")
+  (( ${#hits[@]} )) || return 0
+  HOOK_HITS=$((HOOK_HITS+1)); report "$label $f runs a program from no package, or a shell for the network: ${hits[*]}"
+  [[ ${HOOK_FIX,,} == no ]] && return 0
+  if [[ $label == "systemd drop-in" || $f == */systemd/*/*.@(conf|service) ]]; then
+    a=$(unit_lines "$f" "${lns[@]}"); n=$?
+    if (( n )); then
+      p=""; [[ $f == *.d/*.conf ]] && { p=${f%/*}; p=${p##*/}; p=${p%.d}; p="sets the command of the required service ${p%.service}"; }
+      (( n == 1 )) && p="holds the only command of its service${p:+ and $p}"
+      report "$f $p: left; check ${hits[*]} by hand against the README"; return 0
+    fi
+    read -ra lns <<<"$a"
+  fi
+  if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; return 0; fi
+  forensics_gate "disable $f" || return 0
+  # a site's own backup job looks just like this: the player has to compare it with the README
+  [[ $label == run-parts* ]] && end_warn "$f started ${hits[*]} (from no package) and is switched off - if the README names that job, set HOOK_FIX=\"no\" and copy it back from $CP_BACKUP$f"
+  # The whole file goes only when it is from no package and every line in it (a section name, an empty ExecStart= aside) is one of these.
+  all=$(CP_RE="" logical_lines "$f" | awk -F'\t' '$2 !~ /^[ \t]*(\[[A-Za-z0-9:.*@ _-]+\]|Exec[A-Za-z]*[ \t]*=)[ \t]*$/' | wc -l)
+  if ! owned "$f" && (( all == ${#hits[@]} )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
+  else fix_lines "$label: comment out the lines of $f that run ${hits[*]}" "$f" lines_off "$f" "# disabled by cp scripts: " "${lns[@]}"; fi
+  HOOKS_CHANGED=1
+}
+
+edited_load; required_progs_load; REQ_NOTE=$(mktemp)
+required_note() {
+  local l; l=$(sort -u "$REQ_NOTE" | tr '\n' ' '); rm -f "$REQ_NOTE"; REQ_NOTE=""
+  [[ -z $l ]] || report "programs of a required service are also started from start-up files or hooks; those lines stay - read them: $l"
+}
+
 # ---------- listeners ----------
+# listener_script PID NAME: the script file an interpreter was told to run ("python3 FILE", "java -jar FILE"), when it is
+# given with its whole path. Nothing for "python3 -m http.server --directory /", "sh -c ...", a Java class path.
+listener_script() {
+  local a=() i v s=""
+  mapfile -d '' -t a <"/proc/$1/cmdline" 2>/dev/null
+  for ((i = 1; i < ${#a[@]}; i++)); do
+    v=${a[i]}
+    case $2:$v in
+      java:-jar|php*:-f) s=${a[i+1]:-}; break ;;
+      java:*) ;;
+      python*:-[mc]*|python*:-[!-]*[mc]|perl*:-[eE]*|perl*:-[!-]*[eE]|ruby*:-e*|php*:-r*|node:-[ep]|node:--eval*|node:--print*|*sh:-c|*sh:-[!-]*c) return 1 ;;
+      python*:-[WX]|php*:-[cdtSz]|perl*:-I|ruby*:-[IrC]|node:-r|node:--require|*sh:[-+][oO]) i=$((i+1)) ;;
+      *:-*|*sh:+*) ;;
+      *) s=$v; break ;;
+    esac
+  done
+  [[ $s == /* && -f $s ]] && printf '%s\n' "$s"
+}
 section "Listening programs that are shells, interpreters or netcat"
 found=0
 while read -r line; do
@@ -66,7 +577,22 @@ while read -r line; do
   # Started by a systemd unit that no package installed (often with a timer of the same name that restarts it):
   # killing the process is not enough. The unit and its timer are stopped, disabled and deleted.
   ufile=""; [[ -n $unit ]] && ufile=$(systemctl show -p FragmentPath --value "$unit" 2>/dev/null)
-  if [[ -n $ufile && -f $ufile && ${PERSIST_UNIT_FIX,,} != no ]] && ! is_pkg_file "$ufile" && ! is_protected_path "$ufile" && ! is_protected_service "${unit%.service}"; then
+  svc=${unit%.service}; svc=${svc%%@*}
+  own=0; [[ -n $ufile && -f $ufile ]] && ! is_pkg_file "$ufile" && own=1
+  launcher=0; case $svc in ""|cron|anacron|atd|rc-local|ssh|sshd|user|getty|serial-getty|lightdm|gdm|gdm3|sddm|display-manager|xrdp-sesman) launcher=1 ;; esac
+  [[ $svc == snap.* ]] && { report "$name (pid $pid) is part of the snap ${svc#snap.} - left; compare with the README"; continue; }
+  is_protected_path "$ufile" && continue
+  if (( ! launcher )) && is_required_unit "$unit" && { (( own )) || [[ $name != @(nc|ncat|netcat|nc.*) ]]; }; then
+    report "$name (pid $pid) is part of $unit, a required service - left"; continue
+  fi
+  # Only this machine can reach it (an application behind the web server, an editor's helper): no way in, unless it hands out a shell.
+  if [[ $name != @(nc|ncat|netcat|nc.*) && $addr =~ ^(127\.|\[::1\]|\[::ffff:127\.) ]] && ! grep -Eq "$LISTEN_RE" <<<"$cmd"; then
+    script=$(listener_script "$pid" "$name")
+    if [[ -z $script || $(script_kind "$script") != backdoor ]]; then report "$name (pid $pid) answers only this machine itself - left; read ${script:-its command}"; continue; fi
+  fi
+  [[ -n $ufile && -f $ufile ]] || launcher=1      # its unit file is gone: nothing but the process and its script is left
+  (( own )) && [[ ${PERSIST_UNIT_FIX,,} == no ]] && { report "$unit starts $name on $addr; left (PERSIST_UNIT_FIX=no)"; continue; }
+  if (( own )) && ! is_required_unit "$unit"; then
     tfile=$(systemctl show -p FragmentPath --value "${unit%.service}.timer" 2>/dev/null)
     if ! is_apply; then would "remove the unit that starts this listener: $ufile ${tfile:+and its timer $tfile}"
     elif forensics_gate "remove unit $unit"; then
@@ -82,12 +608,15 @@ while read -r line; do
       owned "$exe" && info "$exe belongs to package $(pkg_owner "$exe") - 60-software.sh offers to purge netcat-traditional" \
                    || info "$exe belongs to no package - after killing it, remove the file by hand: rm $exe" ;;
     *)
-       script=$(awk '{for(i=2;i<=NF;i++) if($i ~ /^\//){print $i; exit}}' <<<"$cmd")
-       if [[ -n $script ]]; then
-         mapfile -t refs < <(grep -D skip -rIl -- "$script" /etc/cron* /var/spool/cron /etc/systemd /etc/rc.local /etc/init.d /etc/profile.d /home/*/.config/autostart 2>/dev/null)
+       script=$(listener_script "$pid" "$name")
+       if [[ -z $script ]]; then report "$name (pid $pid) runs no script file that could be removed - find what starts it and stop it by hand if the README does not explain it"
+       elif required_prog "$script"; then report "$script belongs to a required service - left"
+       else
+         mapfile -t refs < <(grep -D skip -rIlE -- "$(startup_progs_re "$script")" /etc/cron* /var/spool/cron /etc/systemd /etc/rc.local /etc/init.d /etc/profile.d /home/*/.config/autostart 2>/dev/null)
          cronrefs=(); otherrefs=()
          for r in "${refs[@]}"; do case $r in /etc/crontab|/etc/cron.d/*|/var/spool/cron/*) cronrefs+=("$r") ;; *) otherrefs+=("$r") ;; esac; done
          info "$script is launched from: ${refs[*]:-(nothing found)}"
+         if (( ! launcher && ! own )) && [[ " ${otherrefs[*]}" != *" /etc/systemd/"* ]]; then report "$script runs under $unit, a packaged service - left; read it"; continue; fi
          (( ${#otherrefs[@]} )) && report "also remove the launcher by hand in: ${otherrefs[*]}"
          if is_pkg_file "$script"; then
            info "$script belongs to a package, so it is not removed automatically"
@@ -115,11 +644,17 @@ for f in "${CRONFILES[@]}"; do
     elif forensics_gate "edit $f"; then fix "remove netcat listener line(s) from $f" strip_nc "$f"; fi
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -Ev '^[[:space:]]*#' "$f" | grep -Ev "$NC_CRON" | grep -E "$SUS")
-  # A cron line that decodes a blob and pipes it to a shell is a backdoor even when the decoded program is gone.
-  if grep -Eqv '^[[:space:]]*#' "$f" && grep -Ev '^[[:space:]]*#' "$f" | grep -Eq 'base64[[:space:]]+(-d|--decode)|base64[[:space:]]+-d[[:space:]]*\|'; then
+  # Any other listener or reverse shell written in a cron line itself (socat, ncat --listen, bash -i >& /dev/tcp), as in rc.local.
+  # A whole script in cron.daily and the like is judged by bad_script below.
+  if [[ $f != /etc/cron.@(hourly|daily|weekly|monthly)/* && ${PERSIST_FIX,,} != no ]] && [[ -n $(CP_RE=$NETSH_RE logical_lines "$f" | grep -Ev "$NC_CRON") ]]; then
+    if ! is_apply; then would "comment out the listener/shell line(s) in $f"
+    elif forensics_gate "edit $f"; then fix "comment out the listener/shell line(s) in $f" comment_matching "$f" "$NETSH_RE"; fi
+  fi
+  # A cron line that runs decoded text is a backdoor, whatever the decoder is. One that only decodes a file is reported above.
+  if [[ $f != /etc/cron.@(hourly|daily|weekly|monthly)/* ]] && has_line "$f" "$DECSH_RE"; then
     if [[ ${PERSIST_FIX,,} == no ]]; then :
     elif ! is_apply; then would "comment out the encoded shell line(s) in $f"
-    elif forensics_gate "edit $f"; then fix "comment out the encoded shell line(s) in $f" comment_matching "$f" 'base64[[:space:]]+(-d|--decode)'; fi
+    elif forensics_gate "edit $f"; then fix "comment out the encoded shell line(s) in $f" comment_matching "$f" "$DECSH_RE"; fi
   fi
   case $f in
     /var/spool/cron/crontabs/*)
@@ -129,7 +664,7 @@ for f in "${CRONFILES[@]}"; do
   esac
 done
 while IFS= read -r l; do report "/etc/crontab entry (stock Ubuntu has only run-parts lines): $l"; done < <(
-  grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=)' /etc/crontab 2>/dev/null | grep -v 'run-parts' | grep -Ev "$NC_CRON")
+  grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=)' /etc/crontab 2>/dev/null | grep -Ev '^[0-9*[:space:]]+root[[:space:]]+(test -x /usr/sbin/anacron \|\| )?[({ ]*cd / && run-parts --report /etc/cron\.(hourly|daily|weekly|monthly);?[ )}]*$' | grep -Ev "$NC_CRON")
 [[ -n $(ls -A /var/spool/cron/atjobs 2>/dev/null | grep -v '^\.SEQ$') ]] && report "there are queued 'at' jobs: list with atq, read with at -c N"
 
 # ---------- systemd ----------
@@ -142,16 +677,16 @@ while IFS= read -r -d '' f; do
   is_protected_path "$ex" && continue
   case $(basename "$f") in snap*|*.mount) continue ;; esac
   report "$f : $ex"
-  # A service from no package whose command starts a listener or a shell on the network (nc -l, socat, /dev/tcp)
-  # is removed with its timer, also when nothing listens right now (a timer or the next boot starts it again).
+  # A service from no package whose command starts a listener or a shell on the network (nc -l, socat, /dev/tcp) or runs
+  # decoded text (base64 -d | sh) is removed with its timer, also when nothing listens right now (a timer or the next boot starts it again).
   u=$(basename "$f")
-  if [[ $u == *.service && $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE" &&
-     [[ ${PERSIST_UNIT_FIX,,} != no ]] && ! is_protected_service "${u%.service}"; then
+  if [[ $u == *.service && $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE|$DECSH_RE" &&
+     [[ ${PERSIST_UNIT_FIX,,} != no ]] && ! is_required_unit "$u"; then
     tf=${f%.service}.timer; [[ -f $tf ]] || tf=""
-    if ! is_apply; then would "remove $f ${tf:+and its timer $tf}: it starts a network listener or shell"
-    elif forensics_gate "remove unit $u"; then fix "remove unit $u${tf:+ and its timer} (starts a network listener or shell)" remove_unit "$u" "$f" "$tf"; fi
+    if ! is_apply; then would "remove $f ${tf:+and its timer $tf}: it starts a network listener or shell, or runs decoded text"
+    elif forensics_gate "remove unit $u"; then fix "remove unit $u${tf:+ and its timer} (starts a network listener or shell, or runs decoded text)" remove_unit "$u" "$f" "$tf"; fi
   fi
-done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd -xdev -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.path' \) -print0 2>/dev/null)
+done < <(unit_files service timer socket path)
 
 # A .path unit (systemd.path(5)) from no package starts its service whenever a watched file or folder changes. A
 # business's own script (a scan inbox, an import folder) looks just like that, so a service running a program from
@@ -186,14 +721,15 @@ for f in /etc/systemd/system/*.path; do
   su=$(awk -F= '/^[ \t]*Unit[ \t]*=/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f"); [[ -n $su ]] || su=$(basename "${f%.path}").service
   sf=/etc/systemd/system/$su; [[ -f $sf ]] || continue
   owned "$sf" && continue; is_protected_path "$sf" && continue
-  is_protected_service "${su%.service}" && continue
+  is_required_unit "$su" && continue
   if ! prog=$(path_exec_prog "$sf"); then
     grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=' "$sf" && report "$f starts $su on file changes; its ExecStart line cannot be read safely (quote or % specifier) - read it; the units stay"
     continue
   fi
   [[ $prog == */* ]] || prog=$(command -v "$prog" 2>/dev/null) || continue
   is_protected_path "$prog" && continue
-  [[ -e $prog ]] && owned "$prog" && continue
+  # a packaged program, or an interpreter in front of the script (/bin/sh FILE)
+  [[ -e $prog ]] && owned "$prog" && { prog=$(unowned_prog "$(grep -m1 -E '^[[:space:]]*ExecStart[[:space:]]*=' "$sf")") || continue; }
   report "$f starts $su on file changes, which runs $prog (from no package)"
   why=$(path_prog_why "$prog" "$(grep -E '^[[:space:]]*ExecStart[[:space:]]*=' "$sf")")
   [[ -n $why ]] || { info "$prog may be the business's own script - read it; the units stay"; continue; }
@@ -206,9 +742,9 @@ done
 section "rc.local, init scripts, autostart (report only)"
 if [[ -f /etc/rc.local ]]; then
   while IFS= read -r l; do report "/etc/rc.local runs: $l"; done < <(grep -Ev '^[[:space:]]*(#|$|exit 0)' /etc/rc.local)
-  if grep -Eq "$LISTEN_RE" /etc/rc.local && [[ ${PERSIST_FIX,,} != no ]]; then
+  if has_line /etc/rc.local "$LISTEN_RE|$DECSH_RE" && [[ ${PERSIST_FIX,,} != no ]]; then
     if ! is_apply; then would "comment out the listener/shell lines in /etc/rc.local"
-    elif forensics_gate "edit /etc/rc.local"; then fix "comment out the listener/shell lines in /etc/rc.local" comment_matching /etc/rc.local "$LISTEN_RE"; fi
+    elif forensics_gate "edit /etc/rc.local"; then fix_lines "comment out the listener/shell lines in /etc/rc.local" /etc/rc.local comment_matching /etc/rc.local "$LISTEN_RE|$DECSH_RE"; fi
   fi
 fi
 for f in /etc/init.d/* /etc/xdg/autostart/* /etc/profile.d/* /etc/update-motd.d/*; do
@@ -226,14 +762,18 @@ done
 
 # Lines that switch shell history off (HISTFILE=/dev/null or empty, HISTSIZE/HISTFILESIZE 0, unset HISTFILE,
 # set +o history): commands typed afterwards leave no trace (CIS 5.4.5 keeps history; MITRE T1070.003).
-HISTOFF_RE='^[[:space:]]*((export|readonly|declare[[:space:]]+-[a-zA-Z]+)[[:space:]]+)?(HISTFILE=(/dev/null|""|'"''"')?([[:space:];]|$)|HIST(FILE)?SIZE=["'"'"']?0["'"'"']?([[:space:];]|$))|^[[:space:]]*unset[[:space:]]+(-v[[:space:]]+)?HIST(FILE|SIZE)|^[[:space:]]*set[[:space:]]+\+o[[:space:]]+history'
+HISTOFF_RE='^[[:space:]]*((export|readonly|declare[[:space:]]+-[a-zA-Z]+)[[:space:]]+)?(HISTFILE=(["'"'"']?/dev/null["'"'"']?|""|'"''"')?([[:space:];]|$)|HIST(FILE)?SIZE=["'"'"']?0["'"'"']?([[:space:];]|$))|^[[:space:]]*unset[[:space:]]+(-v[[:space:]]+)?HIST(FILE|SIZE)|^[[:space:]]*set[[:space:]]+\+o[[:space:]]+history'
 # A PROMPT_COMMAND or DEBUG trap runs before every prompt or command; one that hands the shell's history or command
 # line to a network program (curl, wget, nc, socat, ssh, logger -n, /dev/tcp) sends what users type off the machine
 # (MITRE T1056 / T1041).
 EXFIL_RE='^[[:space:]]*((export[[:space:]]+)?PROMPT_COMMAND=|trap[[:space:]]).*((^|[^A-Za-z0-9_.-])(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|telnet)([^A-Za-z0-9_.-]|$)|logger[[:space:]].*-(n|-server)|/dev/(tcp|udp)/)'
 section "Shell start-up files (report only, except listeners, hijacks, history switched off and typed-command senders)"
-RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout)
-for f in /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do [[ -f $f ]] && RC+=("$f"); done
+RC=(/etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout)
+SHRC=(.bashrc .bash_aliases .profile .bash_profile .bash_login .bash_logout .zshrc .zprofile .zshenv .zlogin .zlogout)   # Ubuntu's ~/.bashrc reads ~/.bash_aliases
+for f in /etc/profile.d/* /etc/zsh/z* /etc/skel/.[!.]*; do [[ -f $f ]] && RC+=("$f"); done
+for d in /root /home/*; do for f in "${SHRC[@]}"; do [[ -f $d/$f ]] && RC+=("$d/$f"); done; done
+# A folder anyone can write to counts in any place before /usr/bin and /bin: a program there runs instead of the system's.
+HIJACK_RE='^[[:space:]]*alias[[:space:]]+(sudo|su|passwd|ssh)=|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?((/usr/local/(s?bin|games)|/usr/(sbin|games)|/sbin|/snap/bin|/opt/[^:$]*|/home/[^:$]*|~[^:$]*|\$HOME[^:$]*):)+(/tmp|/var/tmp|/dev/shm|/(etc|usr|var|lib)/([^:$]*/)?\.[^/:]+|/(opt|srv)/\.[^/:]+)|^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)'
 for f in "${RC[@]}"; do
   [[ -f $f ]] || continue
   while IFS= read -r l; do report "$f: $l"; done < <(grep -En "$SUS" "$f" | grep -Ev '^[0-9]+:[[:space:]]*#')
@@ -242,7 +782,6 @@ for f in "${RC[@]}"; do
   while IFS= read -r l; do report "$f: PATH starts somewhere unusual: $l"; done < <(grep -En '^[[:space:]]*(export[[:space:]]+)?PATH=["'\'']?(/tmp|/var/tmp|/dev/shm|\.[:/])' "$f")
   [[ ${PERSIST_FIX,,} == no ]] && continue
   is_protected_path "$f" && continue
-  HIJACK_RE='^[[:space:]]*alias[[:space:]]+(sudo|su|passwd|ssh)=|^[[:space:]]*(export[[:space:]]+)?PATH=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)|^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)=["'"'"']?(/tmp|/var/tmp|/dev/shm|/[^:$]*/\.[^/:]+)'
   # A profile.d script from no package that hijacks sudo/su or puts a temp/hidden directory first in PATH:
   # removed whole (a copy is kept in the backup folder). Elsewhere only the offending lines are commented out.
   if [[ $f == /etc/profile.d/* ]] && ! owned "$f" && grep -Eq "$HIJACK_RE" "$f"; then
@@ -250,9 +789,9 @@ for f in "${RC[@]}"; do
     elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (from no package; hijacks sudo/su or PATH; copy in the backup folder)" rm -f -- "$f"; fi
     continue
   fi
-  if grep -Eq "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE" "$f"; then
-    if ! is_apply; then would "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines"
-    elif forensics_gate "edit $f"; then fix "$f: comment out listener / sudo-alias / PATH-hijack / history-off / command-sender lines" comment_matching "$f" "$LISTEN_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE"; fi
+  if has_line "$f" "$LISTEN_RE|$DECSH_SURE_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE"; then
+    if ! is_apply; then would "$f: comment out listener / decoded-shell / sudo-alias / PATH-hijack / history-off / command-sender lines"
+    elif forensics_gate "edit $f"; then fix_lines "$f: comment out listener / decoded-shell / sudo-alias / PATH-hijack / history-off / command-sender lines" "$f" comment_matching "$f" "$LISTEN_RE|$DECSH_SURE_RE|$HIJACK_RE|$HISTOFF_RE|$EXFIL_RE"; fi
   fi
 done
 
@@ -291,105 +830,14 @@ section "Programs run from system hooks"
 # an APT Post-Invoke hook, a drop-in adding ExecStartPre to a stock unit, an anacron job, and an ld.so.conf.d entry
 # pointing at a data directory. Each runs a program no package installed. Option HOOK_FIX: lines are commented out
 # (or the file removed when it is from no package and holds nothing else); backups first; waits for FORENSICS_DONE.
-progs_in() { grep -oE '(^|[[:space:]"=+(;!-])/[A-Za-z0-9._/-]+' <<<"$1" | sed -E 's/^[[:space:]"=+(;!-]//' | sort -u; }   # "!" : vim's :!cmd
-# A missing path still counts when it sits where a package would not leave a hole
-# (/usr/local, a hidden name, a home or temp directory). Stock start-up files name
-# optional docs under /usr/share that may simply be uninstalled.
-missing_prog() {
-  local p=$1
-  [[ -e $p ]] && return 1
-  case $p in
-    /usr/local/*|/opt/*|/tmp/*|/var/tmp/*|/dev/shm/*|/home/*|/root/*|/srv/*) return 0 ;;
-  esac
-  [[ $(basename "$p") == .* ]] && return 0
-  return 1
-}
-unowned_prog() { # line -> first absolute path in it that is not from a package
-  # A file that is not executable and looks like data (a pid file read with cat, a log, a lock, a socket: in /run,
-  # /var/run, /var/log, /var/lib, /var/cache, /var/spool or named *.pid/*.lock/*.log/*.sock/*.state) is not a program
-  # unless a shell or interpreter runs it ("sh FILE", "python3 FILE", ". FILE"). With ETC_TEXT=1 the same holds for /etc.
-  local p q; while read -r p; do
-    [[ -n $p ]] || continue
-    if [[ -f $p ]]; then
-      owned "$p" && continue
-      if [[ ! -x $p ]] && [[ $p == /run/* || $p == /var/run/* || $p == /var/log/* || $p == /var/lib/* || $p == /var/cache/* || $p == /var/spool/* || ( ${ETC_TEXT:-0} == 1 && $p == /etc/* ) || $p =~ \.(pid|lock|log|sock|state)$ ]]; then
-        q=$(sed 's/[][\.*^$/+?(){}|]/\\&/g' <<<"$p")
-        grep -Eq "(^|[[:space:];&|(=/\`])(sh|bash|dash|zsh|ksh|busybox sh|python[0-9.]*|perl|ruby|php|node|lua[0-9.]*|source|\.)[[:space:]]+(-[A-Za-z]+[[:space:]]+)*$q([[:space:];&|)]|$)" <<<"$1" || continue
-      fi
-      echo "$p"; return 0
-    elif missing_prog "$p"; then echo "$p"; return 0
-    fi
-  done < <(progs_in "$1"); return 1
-}
-# exec_unowned LINE: the same for an Exec...= line of a systemd unit. There the first word is the program and the rest are its
-# arguments: a settings, log or data file that a packaged program is given ("ocserv --config /etc/ocserv/site.conf") is
-# no program. An argument counts when it can be run itself ("timeout 5 /opt/x") or when the first word is a shell, an
-# interpreter or a program that starts another one.
-exec_unowned() {
-  local v=${1#*=} w a; while [[ $v == [[:space:]@:+!-]* ]]; do v=${v:1}; done
-  w=${v%%[[:space:]]*}; w=${w//[\"\']/}
-  case ${w##*/} in
-    sh|bash|dash|zsh|ksh|busybox|python*|perl*|ruby*|php*|node|nodejs|lua*|env|nohup|setsid|nice|ionice|timeout|sudo|su|runuser|setpriv|chrt|taskset|stdbuf|systemd-run|xargs|script|unshare|nsenter|flock)
-      ETC_TEXT=1 unowned_prog "$1"; return ;;
-  esac
-  if [[ $w == /* ]]; then
-    if [[ -e $w ]]; then owned "$w" || { echo "$w"; return 0; }
-    elif missing_prog "$w"; then echo "$w"; return 0; fi
-  fi
-  while read -r a; do [[ -n $a && $a != "$w" && -f $a && -x $a ]] && ! owned "$a" && { echo "$a"; return 0; }; done < <(progs_in "$v")
-  return 1
-}
-hook_comment() { # file ERE-for-lines [function that names the program]
-  local f=$1 re=$2 who=${3:-unowned_prog} t; t=$(mktemp) || return 1; backup_file "$f"
-  while IFS= read -r l; do
-    if [[ $l =~ $re ]] && [[ ! $l =~ ^[[:space:]]*# ]] && "$who" "$l" >/dev/null; then echo "# disabled by cp scripts: $l"; else echo "$l"; fi
-  done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
-}
-hook_remove() { remove_kept "$1"; }
-tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
-ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
-HOOKS_CHANGED=0
-# startup_progs FILE: programs from no package, in a system folder, that active lines of a shell start-up file run.
-startup_progs() {
-  local l p seen=" "
-  while IFS= read -r l; do
-    [[ $l =~ ^[[:space:]]*# ]] && continue
-    p=$(unowned_prog "$l") || continue
-    case $p in /home/*|/root/*) continue ;; esac
-    [[ $seen == *" $p "* ]] || { seen+="$p "; echo "$p"; }
-  done < <(grep -E '(^|[[:space:]"(;&|=])/(usr/local|opt|srv|var|tmp|dev/shm|etc|usr/lib|usr/share)/' "$1")
-}
-startup_progs_re() { printf '%s\n' "$@" | sed 's/[][\.*^$/+?(){}|]/\\&/g' | paste -sd'|'; }   # paths -> one ERE
-hook_case() { # label file ERE
-  local label=$1 f=$2 re=$3 hits=() l p who=unowned_prog main=0 keep=0 svc
-  [[ $label == "systemd drop-in" ]] && who=exec_unowned
-  while IFS= read -r l; do
-    [[ $l =~ ^[[:space:]]*# ]] && continue
-    p=$("$who" "$l") || { [[ $l =~ =[[:space:]]*$ ]] || keep=1; continue; }   # another command in the same file stays
-    hits+=("$p"); [[ $who == exec_unowned && $l =~ ^[[:space:]]*ExecStart[[:space:]]*= ]] && main=1
-  done < <(grep -E "$re" "$f" 2>/dev/null)
-  (( ${#hits[@]} )) || return 0
-  report "$label $f runs a program from no package: ${hits[*]}"
-  [[ ${HOOK_FIX,,} == no ]] && return 0
-  # the command of a required service itself: without it the service is another one, or none
-  svc=$(basename "$(dirname "$f")"); svc=${svc%.d}
-  if (( main )) && { is_protected_service "$svc" || is_protected_service "${svc%.service}"; }; then
-    report "$f sets the command of the required service ${svc%.service}: left; check ${hits[*]} by hand"; return 0
-  fi
-  if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; return 0; fi
-  forensics_gate "disable $f" || return 0
-  local other; other=$(grep -Ev '^[[:space:]]*(#|$|\[)' "$f" | grep -Evc "$re")
-  if ! owned "$f" && (( other == 0 && keep == 0 )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
-  else fix "$label: comment out the lines of $f that run ${hits[*]}" hook_comment "$f" "$re" "$who"
-    # "ExecStart=" alone clears the unit's own command: with the line after it gone, the service would have none
-    if (( main )) && is_apply && ! grep -Eq '^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[^[:space:]]' "$f"; then
-      safe_sed "$f" true 's/^([[:space:]]*ExecStart[[:space:]]*=[[:space:]]*)$/# disabled by cp scripts: \1/'; fi
-  fi
-  HOOKS_CHANGED=1
-}
-for d in /etc/systemd/system-generators /etc/systemd/user-generators /usr/local/lib/systemd/system-generators /run/systemd/system-generators; do
+for f in "${!EDITED[@]}"; do report "$f is no longer as its package installed it - read it"; done
+for f in /etc/init.d/* /usr/lib/systemd/system/*.service /usr/lib/systemd/user/*.service; do
+  [[ -f $f ]] && pkg_edited "$f" && hook_case "packaged start-up file" "$f" "$([[ $f == *.service ]] && echo '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=' || echo .)"
+done
+for d in {/etc,/usr/lib,/usr/local/lib,/run}/systemd/{system,user}-generators; do
   for f in "$d"/*; do
-    [[ -f $f ]] || continue; is_pkg_file "$f" && continue
+    [[ -f $f ]] || continue; is_protected_path "$f" && continue
+    is_pkg_file "$f" && { pkg_edited "$f" && hook_case "systemd generator" "$f" '.'; continue; }
     report "systemd generator from no package (runs as root at every boot and daemon-reload): $f"
     [[ ${HOOK_FIX,,} == no ]] && continue
     if ! is_apply; then would "remove systemd generator $f"
@@ -402,37 +850,103 @@ for f in "${RC[@]}"; do
   is_protected_path "$f" && continue
   # A line that starts a program no package installed, kept in a system folder (/usr/local, /opt, /var, /tmp...):
   # every login (or logout, for .bash_logout) runs it. Programs inside a home folder are the user's own and stay.
-  mapfile -t sp < <(startup_progs "$f")
+  sp=(); lns=()
+  while IFS=$'\t' read -r a p; do
+    in_list "$p" "${sp[@]}" || sp+=("$p"); read -r a b <<<"$a"; for ((n = a; n <= b; n++)); do lns+=("$n"); done
+  done < <(startup_lines "$f")
   if (( ${#sp[@]} )); then
-    re=$(startup_progs_re "${sp[@]}")
     report "$f starts a program from no package: ${sp[*]}"
     if [[ ${HOOK_FIX,,} == no ]]; then :
     elif ! is_apply; then would "$f: comment out the lines that start ${sp[*]}"
-    elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${sp[*]} (from no package)" comment_matching "$f" "$re"; fi
+    elif forensics_gate "edit $f"; then fix_lines "$f: comment out the lines that start ${sp[*]} (from no package)" "$f" lines_off "$f" "# disabled by cp scripts: " "${lns[@]}"; fi
   fi
 done
-for f in /etc/udev/rules.d/*.rules; do [[ -f $f ]] && hook_case "udev rule" "$f" '(RUN|PROGRAM|IMPORT\{program\})[[:space:]]*\+?='; done
-for f in /etc/apt/apt.conf.d/*; do [[ -f $f ]] && hook_case "APT hook" "$f" '(Pre|Post)-Invoke|Post-Invoke-Success|Pre-Install-Pkgs'; done
+for f in /etc/udev/rules.d/*.rules /run/udev/rules.d/*.rules /usr/local/lib/udev/rules.d/*.rules /usr/lib/udev/rules.d/*.rules; do
+  [[ -f $f ]] && { [[ $f != /usr/lib/* ]] || foreign "$f"; } && hook_case "udev rule" "$f" '(RUN(\{program\})?|PROGRAM|IMPORT(\{program\})?)[[:space:]]*[+:=]?='
+done
+# APT runs the commands of ...-Invoke and Pre-Install-Pkgs settings as root at every package operation. The names may be in any
+# case, the commands on lines of their own between { and }. apt_cmds FILE: "LINE<tab>COMMAND" for each.
+apt_cmds() {
+  awk '
+    cm { i = index($0, "*/"); if (!i) next; $0 = substr($0, i + 2); cm = 0 }
+    /^[ \t]*(#|\/\/)/ { next }
+    { l = $0
+      while (l != "") {
+        if (!hook) { if (!match(tolower(l), /(pre|post)-invoke[a-z-]*|pre-install-pkgs/)) break; l = substr(l, RSTART + RLENGTH); hook = 1; d = 0 }
+        if (!match(l, /["{};]|\/\/|\/\*/)) break
+        c = substr(l, RSTART, RLENGTH); l = substr(l, RSTART + RLENGTH)
+        if (c == "//") break
+        if (c == "/*") { i = index(l, "*/"); if (!i) { cm = 1; break } l = substr(l, i + 2) }
+        else if (c == "\"") { i = index(l, "\""); if (!i) break; print NR "\t" substr(l, 1, i - 1); l = substr(l, i + 1) }
+        else if (c == "{") d++
+        else { if (c == "}") d--; if (d <= 0 && (c == ";" || c == "}")) hook = 0 }
+      } }' "$1"
+}
+# apt_off_stream FILE: FILE with the commands of BAD ("LINE<tab>COMMAND" each) off. A line that holds nothing else is commented
+# out; when it opens or closes a { } or holds another command, "true" takes the place of the bad one, so apt can still read it.
+apt_off_stream() {
+  awk 'BEGIN { n = split(ENVIRON["BAD"], b, "\n"); for (i = 1; i <= n; i++) { t = index(b[i], "\t"); if (t) { k = substr(b[i], 1, t - 1); C[k, ++N[k]] = "\"" substr(b[i], t + 1) "\"" } } }
+    !(NR in N) { print; next }
+    { print "# disabled by cp scripts: " $0; l = $0
+      for (i = 1; i <= N[NR]; i++) if ((p = index(l, C[NR, i]))) l = substr(l, 1, p - 1) "\"true\"" substr(l, p + length(C[NR, i]))
+      t = l; gsub(/"true"/, "", t); q = t; gsub(/"[^"]*"/, "", q); o = gsub(/\{/, "", q); c = gsub(/\}/, "", q)
+      if (o != c || index(t, "\"")) print l }' "$1"
+}
+apt_off() { # FILE; BAD is set
+  local t o was=0; t=$(mktemp) || return 1; apt-config dump >/dev/null 2>&1 && was=1
+  apt_off_stream "$1" >"$t" || { rm -f "$t"; return 1; }
+  # nothing but the plant in a file from no package: the file goes
+  if ! owned "$1" && ! grep -Ev '^[[:space:]]*(#|//|$)' "$t" | tr -d '[:space:]' | sed -E 's/"true"//g; s/(DPkg|APT|Update|::|(Pre|Post)-Invoke(-Success)?|Pre-Install-Pkgs)//Ig; s/[{};]//g' | grep -q .; then rm -f "$t"; hook_remove "$1"; return; fi
+  o=$(mktemp) && cat "$1" >"$o" && put_text "$t" "$1" || { rm -f "$t" "$o"; return 1; }
+  (( ! was )) || apt-config dump >/dev/null 2>&1 || { cat "$o" >"$1"; rm -f "$o"; echo "apt cannot read the edited $1 - put back"; return 1; }
+  rm -f "$o"
+}
+for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  BAD=""; hits=""
+  while IFS=$'\t' read -r n l; do p=$(INLINE=1 hook_why "$l") && { BAD+="$n"$'\t'"$l"$'\n'; hits+="$p "; }; done < <(apt_cmds "$f")
+  [[ -n $BAD ]] || continue
+  report "APT hook $f runs a program from no package, or a shell for the network: $hits"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  if ! is_apply; then would "APT hook $f: disable it (runs $hits)"
+  elif forensics_gate "disable $f"; then BAD=$BAD fix "APT hook $f: disable the commands that run $hits(copy in the backup folder)" apt_off "$f"; fi
+done
 # dpkg.cfg(.d) "pre-invoke=" / "post-invoke=" lines run a command around every package operation, as root.
 for f in /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d/*; do [[ -f $f ]] && hook_case "dpkg hook" "$f" '^[[:space:]]*(pre|post)-invoke[[:space:]]*='; done
-for f in /etc/systemd/system/*.d/*.conf /etc/systemd/system/*.service /etc/systemd/system/*.timer; do
-  [[ -f $f ]] && [[ $f == */*.d/* ]] && hook_case "systemd drop-in" "$f" '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*='
+for f in {/etc,/run,/usr/local/lib}/systemd/{system,user}/*.d/*.conf /usr/lib/systemd/{system,user}/*.d/*.conf; do
+  [[ -f $f ]] && { [[ $f != /usr/lib/* ]] || foreign "$f"; } && hook_case "systemd drop-in" "$f" '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*='
+done
+# ifupdown runs the commands of up, pre-up, down ... lines as root when an interface comes or goes.
+for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
+  [[ -f $f ]] && hook_case "network interface command" "$f" '^[[:space:]]*((pre|post)-)?(up|down)[[:space:]]'
 done
 [[ -f /etc/anacrontab ]] && hook_case "anacron job" /etc/anacrontab '^[[:space:]]*[0-9@]'
-for f in /etc/ld.so.conf.d/*.conf; do
-  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
-  bad=$(grep -Ev '^[[:space:]]*(#|$|include)' "$f" | grep -E '^[[:space:]]*/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$)' | tr '\n' ' ')
+# A library folder in a data or temp place, in a file of ld.so.conf.d from no package or in /etc/ld.so.conf itself: its libraries
+# are loaded by every program. The file goes when it names nothing else, otherwise the line. A required service's own folder stays.
+ld_lines_off() { lines_off "$1" "# disabled by cp scripts: " "${@:2}" && ldconfig; }
+for f in /etc/ld.so.conf.d/*.conf /etc/ld.so.conf; do
+  [[ -f $f ]] || continue; [[ $f != /etc/ld.so.conf ]] && is_pkg_file "$f" && continue
+  lns=(); bad=""; rest=0
+  while IFS=$'\t' read -r a l; do
+    l=${l%%#*}; read -r l <<<"$l"
+    if [[ ! $l =~ ^/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$) ]]; then rest=1
+    elif required_prog "$l"; then rest=1; report "$f names $l, a library folder of a required service - left"
+    else lns+=("${a% *}"); bad+="$l "; fi
+  done < <(logical_lines "$f")
   [[ -n $bad ]] || continue
-  report "$f (from no package) adds a library search path in a data/temp directory: $bad"
+  report "$f adds a library search path in a data/temp directory: $bad"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "remove $f and run ldconfig"
-  elif forensics_gate "remove $f"; then fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f"; fi
+  if ! is_apply; then would "take $bad out of $f and run ldconfig"
+  elif forensics_gate "edit $f"; then
+    if (( rest )) || [[ $f == /etc/ld.so.conf ]]; then fix "$f: comment out the library path $bad and run ldconfig" ld_lines_off "$f" "${lns[@]}"
+    else fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f"; fi
+  fi
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
-for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "motd script" "$f" '.'; done
+for f in /etc/update-motd.d/*; do [[ -f $f ]] && foreign "$f" && hook_case "motd script" "$f" '.'; done
 # profile.d scripts run for every login shell: one from no package that starts a program from no package is a way
 # back in at each login (the lines are commented out; the rest of the file is kept).
-for f in /etc/profile.d/*; do [[ -f $f ]] && ! owned "$f" && hook_case "profile.d script" "$f" '/'; done
+for f in /etc/profile.d/*; do [[ -f $f ]] && foreign "$f" && hook_case "profile.d script" "$f" '/'; done
 # The display manager runs these as root at every desktop login or logout (LightDM *-script keys, GDM's script folders).
 for f in /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf /usr/share/lightdm/lightdm.conf.d/*.conf; do
   [[ -f $f ]] && hook_case "LightDM login script" "$f" '^[[:space:]]*(session-setup|session-cleanup|greeter-setup|display-setup|display-stopped)-script[[:space:]]*='
@@ -444,7 +958,7 @@ done
 # run-parts folders run every script in them as root; bash completion files are sourced by every interactive shell.
 # One from no package that starts a program from no package loses those lines (or the whole file when that is all it does).
 for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
-  [[ -f $f && $(basename "$f") != .placeholder ]] && ! owned "$f" && hook_case "run-parts cron script" "$f" '/'
+  [[ -f $f && $(basename "$f") != .placeholder ]] && foreign "$f" && hook_case "run-parts cron script" "$f" '.'
 done
 for f in /etc/bash_completion.d/* /usr/share/bash-completion/completions/* /usr/local/share/bash-completion/completions/*; do
   [[ -f $f ]] && ! owned "$f" && hook_case "bash completion file" "$f" '/'
@@ -461,12 +975,12 @@ done
 # so their files are never removed; only the lines that run a program from no package are commented out (below, and
 # the rsyslog program actions in 50-services.sh).
 for f in /etc/networkd-dispatcher/*/* /etc/network/if-up.d/* /etc/network/if-down.d/* /etc/network/if-pre-up.d/* /etc/network/if-post-down.d/* \
-         /etc/NetworkManager/dispatcher.d/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
+         {/etc,/usr/lib}/NetworkManager/dispatcher.d/* {/etc,/usr/lib}/NetworkManager/dispatcher.d/*/* /etc/dhcp/dhclient-exit-hooks.d/* /etc/dhcp/dhclient-enter-hooks.d/* \
          /lib/systemd/system-sleep/* /usr/lib/systemd/system-sleep/* /lib/systemd/system-shutdown/* /usr/lib/systemd/system-shutdown/* \
          /etc/pm/sleep.d/* /usr/lib/pm-utils/sleep.d/* /etc/ssh/sshrc \
          /etc/X11/Xsession.d/* /etc/X11/xinit/xinitrc.d/* /etc/lightdm/lightdm.conf.d/*.sh; do
   [[ -f $f ]] || continue
-  owned "$f" && continue
+  owned "$f" && { pkg_edited "$f" && hook_case "hook script" "$f" '.'; continue; }
   is_protected_path "$f" && continue
   if is_ucf_file "$f"; then # stock file written at install time: never removed (without 50-default.conf Ubuntu logs nothing)
     ucf_unchanged "$f" || report "stock config changed from the package's version: $f - read it"
@@ -480,10 +994,8 @@ done
 # logrotate runs the commands between postrotate/prerotate/firstaction/lastaction and endscript as root after each
 # rotation. A command there that runs a program from no package is commented out; the file and its log entries stay.
 # Option HOOK_FIX.
+LR_NOTE="# disabled by cp scripts (runs a program from no package): "
 lr_cmds() { awk '/^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ {s=1; next} /^[ \t]*endscript[ \t]*$/ {s=0; next} s && !/^[ \t]*#/ {print NR ":" $0}' "$1"; }
-lr_comment() { # file line-numbers...
-  local f=$1; shift; backup_file "$f"; local n; for n in "$@"; do sed -i "${n}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done
-}
 for f in /etc/logrotate.conf /etc/logrotate.d/*; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
@@ -493,7 +1005,7 @@ for f in /etc/logrotate.conf /etc/logrotate.d/*; do
   report "logrotate script in $f runs a program from no package: ${bad[*]}"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
-  elif forensics_gate "edit $f"; then fix "$f: comment out the rotate script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
+  elif forensics_gate "edit $f"; then fix_lines "$f: comment out the rotate script line(s) that run ${bad[*]}" "$f" lines_off "$f" "$LR_NOTE" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
 # apcupsd's apccontrol runs /etc/apcupsd/<event> as root at every power event (onbattery, mainsback, doshutdown...).
 # A line in one of those scripts that runs a program from no package is commented out; the script stays. HOOK_FIX. An
@@ -504,7 +1016,7 @@ for f in /etc/apcupsd/*; do
   is_protected_path "$f" && continue
   lns=(); bad=()
   # a message or address file in /etc that a line only reads ("wall FILE", "cat FILE") is no program
-  while IFS=: read -r n l; do p=$(ETC_TEXT=1 unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
+  while IFS=: read -r n l; do p=$(unowned_prog "$l") && { lns+=("$n"); bad+=("$p"); }; done < <(awk '!/^[ \t]*#/ && NF {print NR ":" $0}' "$f" </dev/null)
   (( ${#lns[@]} )) || continue
   report "apcupsd event script $f runs a program from no package: ${bad[*]}"
   [[ ${HOOK_FIX,,} == no ]] && continue
@@ -517,7 +1029,7 @@ for f in /etc/apcupsd/*; do
     report "$f: without line(s) ${lns[*]} the script would no longer run (an if or a loop over several lines) - left; edit it by hand"; continue
   fi
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
-  elif forensics_gate "edit $f"; then fix "$f: comment out the event script line(s) that run ${bad[*]}" lr_comment "$f" "${lns[@]}"; HOOKS_CHANGED=1; fi
+  elif forensics_gate "edit $f"; then fix_lines "$f: comment out the event script line(s) that run ${bad[*]}" "$f" lines_off "$f" "$LR_NOTE" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
 # Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
 # runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
@@ -537,7 +1049,7 @@ for f in /etc/modprobe.d/*.conf; do [[ -f $f ]] && hook_case "modprobe command" 
 # every initramfs build, so at every kernel update): a hook from no package that runs a program from no package.
 for f in /etc/kernel/postinst.d/* /etc/kernel/preinst.d/* /etc/kernel/postrm.d/* /etc/kernel/prerm.d/* \
          /etc/kernel/install.d/* /etc/initramfs-tools/hooks/* /etc/initramfs-tools/scripts/*/* /etc/initramfs-tools/scripts/*; do
-  [[ -f $f ]] && ! owned "$f" && hook_case "kernel/initramfs hook" "$f" '/'
+  [[ -f $f ]] && foreign "$f" && hook_case "kernel/initramfs hook" "$f" '.'
 done
 # vim runs ":!cmd", system() and autocmd lines of the system vimrc files for every user, root through sudo included.
 for f in /etc/vim/vimrc /etc/vim/vimrc.local /etc/vim/vimrc.tiny /etc/vimrc /usr/share/vim/vimrc /etc/xdg/nvim/sysinit.vim; do
@@ -572,8 +1084,7 @@ for f in /etc/gitconfig /home/*/.gitconfig /home/*/.config/git/config /root/.git
 done
 # LD_PRELOAD / LD_LIBRARY_PATH that names a file from no package. A temp or hidden directory is already
 # commented with the shell-startup hijacks above; this catches the same variable pointed at any other unpackaged file.
-for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/bash.bash_logout /root/.bashrc /root/.profile /root/.bash_profile /root/.bash_login /root/.bash_logout \
-         /etc/profile.d/* /etc/skel/.[!.]* /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_login /home/*/.bash_logout /home/*/.bash_aliases /home/*/.zshrc; do
+for f in "${RC[@]}"; do
   [[ -f $f ]] && hook_case "loader variable" "$f" '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH)='
 done
 # PAM's environment files (pam_env: /etc/security/pam_env.conf, /etc/environment, ~/.pam_environment) set variables
@@ -678,12 +1189,14 @@ for f in /etc/skel/.[!.]* /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_p
 done
 if command -v getcap >/dev/null 2>&1; then
   while IFS= read -r line; do
-    capfile=${line%% *}
-    [[ -f $capfile ]] || continue
+    cap_split "$line" || continue; capfile=$CAPF
     owned "$capfile" && continue
     is_protected_path "$capfile" && continue
     report "file capability on a program from no package: $line"
     [[ ${HOOK_FIX,,} == no ]] && continue
+    # ports below 1024 without root: that is what the capability is for, and it gives no way to root
+    [[ $CAPS =~ ^cap_net_bind_service[+=][eip]+$ ]] && { info "$capfile may only listen on ports below 1024 with it - left"; continue; }
+    required_prog "$capfile" && { report "$capfile belongs to a required service - its capability stays; read it against the README"; continue; }
     if ! is_apply; then would "remove the file capability on $capfile"
     elif forensics_gate "setcap -r $capfile"; then fix "remove the file capability on $capfile (from no package)" setcap -r "$capfile"; fi
   done < <(getcap -r /usr /opt /home /var /tmp /srv 2>/dev/null || true)
@@ -744,28 +1257,48 @@ for f in /usr/share/dbus-1/system-services/*.service /usr/share/dbus-1/services/
   if ! is_apply; then would "remove D-Bus file $f"
   elif forensics_gate "remove $f"; then fix "remove D-Bus file $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
 done
+required_note
 if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
 
 # Scripts from no package whose text opens a listener, starts a reverse shell, or runs a decoded or downloaded script: the
 # cron line, unit or run-parts job that starts one goes. A job whose script does none of that is only reported (it may be
 # the README's backup job). Options PERSIST_FIX, PERSIST_UNIT_FIX.
 section "Jobs and units that start a backdoor script"
-DLSH_RE='base64[[:space:]]+(-d|--decode)[^|]*[|][[:space:]]*(ba)?sh|(curl|wget)[[:space:]][^|]*[|][[:space:]]*(ba)?sh'
 bad_script() { # PATH -> script_kind of a text file from no package
   [[ -f $1 ]] && (( $(stat -c %s "$1") < 262144 )) && ! is_pkg_file "$1" && ! is_protected_path "$1" && grep -Iq . "$1" && script_kind "$1"
 }
-bad_progs() { local p; while read -r p; do [[ -n $p && $(bad_script "$p") == "${2:-backdoor}" ]] && echo "$p"; done < <(progs_in "$1"); }   # LINE [KIND]
+RUNPARTS_RE='run-parts([[:space:]]+-[^[:space:]]*)*[[:space:]]+(/[A-Za-z0-9._/-]+)'
+bad_progs() { # LINE [KIND]: the scripts it starts, those in a folder it hands to run-parts included
+  local p d; while read -r p; do [[ -n $p && $(bad_script "$p") == "${2:-backdoor}" ]] && echo "$p"; done < <(progs_in "$1"
+    [[ $1 =~ $RUNPARTS_RE ]] && { d=${BASH_REMATCH[2]%/}; [[ $d == /etc/cron.@(hourly|daily|weekly|monthly) ]] || in_list "$d" "${MIXED[@]}" || printf '%s\n' "$d"/*; })
+}
 nbad=0
+# A folder that a cron line hands to run-parts and that holds other jobs too: the backdoor script goes, the line and the jobs stay.
+MIXED=(); mapfile -t rp < <(for f in /etc/crontab /etc/anacrontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
+  [[ -f $f ]] && ! is_protected_path "$f" && CP_RE=run-parts logical_lines "$f"; done | while IFS= read -r l; do [[ $l =~ $RUNPARTS_RE ]] && echo "${BASH_REMATCH[2]%/}"; done | sort -u)
+for d in "${rp[@]}"; do
+  [[ -d $d && $d != /etc/cron.@(hourly|daily|weekly|monthly) ]] || continue
+  bp=(); n=0; for f in "$d"/*; do [[ -f $f ]] || continue; if [[ $(bad_script "$f") == backdoor ]]; then bp+=("$f"); else n=$((n+1)); fi; done
+  (( n && ${#bp[@]} )) || continue; MIXED+=("$d")
+  for f in "${bp[@]}"; do
+    nbad=$((nbad+1)); report "$f is a backdoor script, started with the other jobs of $d"
+    [[ ${PERSIST_FIX,,} == no ]] && continue
+    if ! is_apply; then would "remove $f"; elif forensics_gate "remove $f"; then fix "remove $f (copy in the backup folder)" hook_remove "$f"; fi
+  done
+done
 for f in /etc/crontab /etc/anacrontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
   [[ -f $f ]] && ! is_protected_path "$f" || continue
-  mapfile -t bp < <(while IFS= read -r l; do bad_progs "$l"; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
-  while IFS= read -r p; do nbad=$((nbad+1)); report "$f starts $p, which listens on the network, or runs a downloaded or decoded script - read it"; done < <(
-    while IFS= read -r l; do bad_progs "$l" maybe; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f") | sort -u)
+  lns=(); bp=()
+  while IFS=$'\t' read -r n l; do
+    mapfile -t b < <(bad_progs "$l" | sort -u); (( ${#b[@]} )) && { lns+=("${n% *}"); bp+=("${b[@]}"); }
+    while IFS= read -r p; do nbad=$((nbad+1)); report "$f starts $p, which listens on the network, or runs a downloaded or decoded script - read it"; done < <(bad_progs "$l" maybe | sort -u)
+  done < <(logical_lines "$f")
   (( ${#bp[@]} )) || continue
+  mapfile -t bp < <(printf '%s\n' "${bp[@]}" | sort -u)
   nbad=$((nbad+1)); report "$f starts a backdoor script: ${bp[*]}"
   [[ ${PERSIST_FIX,,} == no ]] && continue
   if ! is_apply; then would "$f: comment out the lines that start ${bp[*]}"
-  elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${bp[*]}" comment_matching "$f" "$(startup_progs_re "${bp[@]}")"; fi
+  elif forensics_gate "edit $f"; then fix "$f: comment out the lines that start ${bp[*]}" lines_off "$f" "# disabled by cp scripts: " "${lns[@]}"; fi
 done
 for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do
   [[ -f $f ]] || continue
@@ -781,16 +1314,16 @@ while IFS= read -r -d '' f; do
   ex=$(grep -E '^[[:space:]]*Exec(Start|StartPre|StartPost|Stop|Reload)[[:space:]]*=' "$f"); [[ -n $ex ]] || continue
   is_protected_path "$ex" && continue
   mapfile -t bp < <(bad_progs "$ex" | sort -u)
-  if (( ${#bp[@]} )); then why="starts the backdoor script ${bp[*]}"; elif [[ $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE"; then continue   # handled above
-  elif grep -Eq "$LISTEN_RE" <<<"$ex"; then why="opens a listener or a shell itself: ${ex%%$'\n'*}"
+  if (( ${#bp[@]} )); then why="starts the backdoor script ${bp[*]}"; elif [[ $f == /etc/systemd/system/* ]] && grep -E '^Exec(Start|StartPre|StartPost)=' "$f" | grep -Eq "$LISTEN_RE|$DECSH_RE"; then continue   # handled above
+  elif grep -Eq "$LISTEN_RE|$DECSH_RE" <<<"$ex"; then why="opens a listener or a shell itself, or runs decoded text: ${ex%%$'\n'*}"
   else
-    mp=$(bad_progs "$ex" maybe | tr '\n' ' '); grep -Eq "$DLSH_RE" <<<"$ex" && mp+="a downloaded or decoded script"
+    mp=$(bad_progs "$ex" maybe | tr '\n' ' '); grep -Eq "$DLSH_RE" <<<"$ex" && mp+="a downloaded script"
     [[ -n $mp ]] && { nbad=$((nbad+1)); report "unit from no package $f runs $mp - read it"; }
     continue
   fi
   u=$(basename "$f"); nbad=$((nbad+1)); report "unit from no package $f $why"
   if [[ ${PERSIST_UNIT_FIX,,} == no ]]; then continue; fi
-  if is_protected_service "${u%.service}"; then report "$u is a required service of the README - read $f by hand"; continue; fi
+  if is_required_unit "$u"; then report "$u is a required service of the README - read $f by hand"; continue; fi
   if ! is_apply; then would "stop, disable and remove unit $f"
   elif forensics_gate "remove unit $u"; then
     case $f in
@@ -798,7 +1331,7 @@ while IFS= read -r -d '' f; do
       *) tf=${f%.service}.timer; fix "remove unit $u ($why; copy in the backup folder)" remove_unit "$u" "$f" "$([[ -f $tf ]] && ! is_pkg_file "$tf" && echo "$tf")" ;;
     esac
   fi
-done < <(find /etc/systemd /usr/lib/systemd/system /usr/lib/systemd/user /usr/local/lib/systemd /home/*/.config/systemd /home/*/.local/share/systemd /root/.config/systemd -xdev -type f -name '*.service' -print0 2>/dev/null)
+done < <(unit_files service)
 (( nbad )) || ok "no cron job or unit starts a script that opens a listener or a shell"
 
 # hosts.equiv and .rhosts let the machines and users they name log in without a password; .netrc keeps passwords in the
@@ -817,18 +1350,43 @@ for f in /root/.netrc /home/*/.netrc; do
   if (( 8#$m & 8#077 )) && [[ ${RTRUST_FIX,,} != no ]]; then fix "chmod go-rwx $f (was $m: it holds passwords in the clear)" chmod go-rwx "$f"; fi
   report "$f holds log-ins in the clear for: $(grep -oE 'machine[[:space:]]+[^[:space:]]+' "$f" | awk '{print $2}' | tr '\n' ' ')- remove it unless its owner needs it"
 done
-for f in /root/.forward /home/*/.forward; do [[ -f $f ]] && hook_case "mail forward" "$f" '\|'; done
-(( ntr )) || ok "no trust file or stored log-in found"
+HOOK_HITS=0
+for f in /root/.forward /home/*/.forward; do
+  [[ -f $f ]] || continue
+  SKIP_HOME=1 hook_case "mail forward" "$f" '\|'
+  [[ -f $f ]] || continue      # removed just now
+  p=$(prog_lines "$f" '\|' | cut -f2 | tr '\n' ' '); [[ -n $p ]] && { ntr=$((ntr+1)); report "$f hands every mail to $p- read it"; }
+done
+(( ntr + HOOK_HITS )) || ok "no trust file or stored log-in found"
 
 section "System programs that differ from their package (trojans)"
 # A replaced ss/last/ps/netstat hides the attacker's port or login. dpkg's md5sums are checked for every packaged file
 # in /usr/bin /usr/sbin /bin /sbin; a mismatch is fixed by reinstalling the package (apt-get install --reinstall).
 # Option TROJAN_FIX. Needs working package sources.
 declare -A TROJ=()
+# diverted_ok MD5SUMS FILE PACKAGE: another package put its own FILE there (perl-doc's perldoc over perl's) and PACKAGE's copy
+# is whole under the other name. The other package's own list judges FILE. A diversion somebody made by hand (LOCAL) does not count.
+diverted_ok() {
+  local by to want; by=$(dpkg-divert --listpackage "/$2" 2>/dev/null); [[ -n $by && $by != LOCAL && $by != "$3" ]] || return 1
+  grep -qsF "  $2" "/var/lib/dpkg/info/$by.md5sums" "/var/lib/dpkg/info/$by":*.md5sums || return 1
+  to=$(dpkg-divert --truename "/$2"); want=$(awk -v f="$2" 'substr($0, 35) == f { print $1 }' "$1")
+  [[ -f $to && -n $want && $(md5sum <"$to") == "$want "* ]]
+}
+# local_divert FILE: the name under which somebody's own "dpkg-divert --local" keeps the package's FILE (as /bin/x or /usr/bin/x).
+# Every reinstall then writes the real program to the other name and leaves the replaced one where it is.
+local_divert() {
+  local f; for f in "$1" "/usr$1" "${1#/usr}"; do [[ $(dpkg-divert --listpackage "$f" 2>/dev/null) == LOCAL ]] && { echo "$f"; return 0; }; done; return 1
+}
+undivert() { # FILE: the replaced program goes, the real one comes back
+  local f t; f=$(local_divert "$1") || return 1; t=$(dpkg-divert --truename "$f")
+  [[ -f $t && ! -L $t ]] || { echo "$t, the real program, is missing"; return 1; }
+  rm -f -- "$f" && dpkg-divert --local --rename --remove "$f"
+}
 while IFS= read -r ms; do
   pkg=$(basename "$ms" .md5sums); pkg=${pkg%%:*}
   while IFS= read -r bad; do
-    [[ -n $bad ]] && TROJ["/$bad"]=$pkg
+    [[ -n $bad ]] || continue
+    diverted_ok "$ms" "$bad" "$pkg" || TROJ["/$bad"]=$pkg
   done < <(grep -E '  (usr/)?s?bin/' "$ms" | (cd / && md5sum -c --quiet 2>/dev/null) | sed -nE 's/^(.*): FAILED$/\1/p')
 done < <(ls /var/lib/dpkg/info/*.md5sums 2>/dev/null)
 if (( ${#TROJ[@]} == 0 )); then ok "every packaged program in /usr/bin /usr/sbin /bin /sbin matches its package"
@@ -840,6 +1398,12 @@ else
     for pk in $(printf '%s\n' "${TROJ[@]}" | sort -u); do
       forensics_gate "reinstall $pk" || continue
       for b in "${!TROJ[@]}"; do [[ ${TROJ[$b]} == "$pk" ]] && backup_file "$b"; done
+      left=0
+      for b in "${!TROJ[@]}"; do
+        [[ ${TROJ[$b]} == "$pk" ]] || continue
+        if local_divert "$b" >/dev/null && fix "$b: undo the local diversion that put another program there (the package's own comes back; the other is in the backup folder)" undivert "$b"; then :; else left=1; fi
+      done
+      (( left )) || continue
       fix "reinstall $pk (restores the real program; the replaced one is in the backup folder)" apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$pk"
     done
   fi
@@ -863,32 +1427,72 @@ if [[ -s /etc/ld.so.preload ]]; then
   fi
 fi
 # pam_exec running a program that no package installed: commented out (validated by pam_sane).
+# pam_off_stream FILE LINE...: FILE without those lines. "[success=2 ...]" means "skip the next two modules": when a line that is
+# skipped goes, the number goes down with it. Otherwise the jump lands behind pam_permit and every right password is refused.
+# When it skipped nothing else, that line alone refused a wrong password: the password module becomes "required" and does it.
+pam_off_stream() {
+  local f=$1; shift
+  awk -v L=" $* " '
+    { T[NR] = $0; t = tolower($1); sub(/^-/, "", t); K[NR] = t ~ /^(auth|account|password|session)$/ ? t : (t ~ /^@include/ ? "@" : ""); INC[NR] = ($2 == "include" || $2 == "substack") }
+    END { for (i = 1; i <= NR; i++) {
+        if (index(L, " " i " ")) { print "# disabled by cp scripts: " T[i]; continue }
+        if (K[i] !~ /^[a-z]/ || !match(T[i], /\[[^]]*\]/) || T[i] !~ /^[^\[]*(auth|account|password|session)[ \t]+\[/) { print T[i]; continue }
+        pre = substr(T[i], 1, RSTART - 1); c = substr(T[i], RSTART, RLENGTH); post = substr(T[i], RSTART + RLENGTH); out = ""; none = 0
+        while (match(c, /=[0-9]+/)) {
+          n = substr(c, RSTART + 1, RLENGTH - 1) + 0; left = n; gone = 0
+          for (j = i + 1; j <= NR && left > 0; j++) { if (K[j] == "@" || (K[j] == K[i] && INC[j])) break; if (K[j] == K[i]) { left--; if (index(L, " " j " ")) gone++ } }
+          out = out substr(c, 1, RSTART) (n - gone > 0 || n == 0 ? n - gone : "ignore"); c = substr(c, RSTART + RLENGTH); if (n && n == gone) none = 1 }
+        if (none && K[i] == "auth" && post ~ /pam_(unix|sss|ldap|krb5|winbind|userdb|pwdfile)\.so/) print pre "required" post; else print pre out c post } }' "$f"
+}
+pam_off() { # FILE LINE...
+  local t rc; t=$(mktemp) || return 1
+  if ! pam_off_stream "$@" >"$t" || ! pam_sane "$t"; then rm -f "$t"; echo "validation failed, $1 left unchanged"; return 1; fi
+  put_text "$t" "$1"; rc=$?; rm -f "$t"; return $rc
+}
 for f in /etc/pam.d/*; do
   [[ -f $f ]] || continue
-  while IFS= read -r l; do
-    prog=$(grep -oE 'pam_exec\.so.*' <<<"$l" | tr ' ' '\n' | grep -m1 '^/')
-    [[ -n $prog ]] || continue
-    owned "$prog" && continue
-    report "$f runs $prog through pam_exec (belongs to no package): $l"
-    [[ ${PERSIST_FIX,,} == no ]] && continue
-    if ! is_apply; then would "$f: comment out the pam_exec line for $prog"
-    elif forensics_gate "edit $f"; then
-      fix "$f: comment out the pam_exec line for $prog" safe_sed "$f" pam_sane "\\|^[^#]*pam_exec\\.so.*$(sed 's/[][\.|*^$/]/\\&/g' <<<"$prog")| s|^|# disabled by cp scripts: |"
+  lns=(); bad=()
+  while IFS=: read -r n l; do
+    # the command: what follows the module's own options, an interpreter in front included
+    cmd=$(sed -E 's/^.*pam_exec\.so[[:space:]]*//; :a; s/^(debug|expose_authtok|seteuid|quiet|quiet_log|stdout|log=[^[:space:]]*|type=[^[:space:]]*)([[:space:]]+|$)//; ta' <<<"$l")
+    prog=$(unowned_prog "$cmd") || prog=""
+    if [[ -z $prog ]]; then
+      if grep -Eq "$LISTEN_RE|$DECSH_RE" <<<"$cmd"; then prog="a listener, a shell on the network or decoded text"
+      else prog=${cmd%%[[:space:]]*}; [[ $prog == /* ]] && ! owned "$prog" && ! is_protected_path "$prog" || continue; fi
     fi
-  done < <(grep -E '^[^#]*pam_exec\.so' "$f")
+    report "$f runs $prog through pam_exec (belongs to no package): $l"
+    required_prog "$prog" && { info "$prog belongs to a required service - left"; continue; }
+    lns+=("$n"); bad+=("$prog")
+  done < <(grep -nE '^[^#]*pam_exec\.so' "$f")
+  (( ${#lns[@]} )) || continue
+  for l in "${bad[@]}"; do [[ -d /usr/share/pam-configs && $l == /* ]] && l=$(grep -lF -- "$l" /usr/share/pam-configs/* 2>/dev/null | head -1) && [[ -n $l ]] && report "$l can put that line back when pam-auth-update runs"; done
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out the pam_exec line for ${bad[*]}"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the pam_exec line for ${bad[*]}" pam_off "$f" "${lns[@]}"; fi
 done
-for f in /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2; do
-  [[ -s $f ]] || continue
+# sshd reads .ssh/authorized_keys and .ssh/authorized_keys2 of every account's home, wherever that is.
+svc_account() { # USER: the account of a required service, or one that SYSTEM_SHELL_KEEP says logs in with keys (git, backuppc ...)
+  local e; in_list "$1" "${SYSTEM_SHELL_KEEP[@]}" && return 0
+  for e in "${REQUIRED_SERVICES[@]}"; do
+    [[ $1 == "${e%.service}" || $1 == "$(svc_key "$e")" ]] && return 0
+    grep -hsE '^[[:space:]]*User[[:space:]]*=' {/etc,/usr/lib,/usr/local/lib}/systemd/system/{"${e%.service}","$(svc_key "$e")"}.service | grep -Eq "=[[:space:]]*$1[[:space:]]*$" && return 0
+  done
+  return 1
+}
+declare -A kseen=()
+while IFS=: read -r u uid home; do for f in "$home"/.ssh/authorized_keys "$home"/.ssh/authorized_keys2; do
+  [[ -s $f && -z ${kseen[$f]:-} ]] || continue; kseen[$f]=1
   nk=$(grep -cv '^[[:space:]]*\(#\|$\)' "$f")
   ku=$(stat -c %U "$f")
   report "SSH keys allowed in $f: $nk key(s) - does the README mention them?"
   (( nk )) || continue
   # SSH_KEYS_FIX: keys nobody in the README asked for are a backdoor (scored on a practice image). Users listed in
   # SSH_KEYS_KEEP keep theirs. The file is moved to the backup folder, so a key can be put back.
-  if [[ ${SSH_KEYS_FIX,,} == no ]] || in_list "$ku" "${SSH_KEYS_KEEP[@]}"; then continue; fi
+  if [[ ${SSH_KEYS_FIX,,} == no ]] || in_list "$ku" "${SSH_KEYS_KEEP[@]}" || in_list "$u" "${SSH_KEYS_KEEP[@]}"; then continue; fi
+  if (( uid )) && { svc_account "$u" || { (( uid < UID_MIN )) && [[ $home != /home/* ]]; }; }; then report "$u is a service account and may be logged in to with these keys - left; remove $f by hand if the README does not explain them"; continue; fi
   if ! is_apply; then would "remove $f ($nk key(s); $ku is not in SSH_KEYS_KEEP)"
   elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f ($nk key(s) the README does not mention; copy in the backup folder)" rm -f -- "$f"; fi
-done
+done; done < <(awk -F: '$6 ~ /^\/./ { print $1 ":" $3 ":" $6 }' /etc/passwd; for d in /root /home/*; do echo "$(stat -c %U:%u "$d" 2>/dev/null):$d"; done)
 while IFS= read -r -d '' f; do report "executable file in a temp directory: $f"; done < <(
   find /tmp /var/tmp /dev/shm -xdev -type f -perm /111 -print0 2>/dev/null)
 for d in /lib/x86_64-linux-gnu/security /usr/lib/x86_64-linux-gnu/security; do

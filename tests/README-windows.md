@@ -3,6 +3,9 @@
 Two kinds of test live here, and they answer different questions.
 
 * `windows/tests/Test-AuditPreview.ps1` (older) checks that the audit preview and the forensics writer do what their author meant.
+  The other `windows/tests/Test-*.ps1` take one subject each (Test-Toolkit*, Test-Dc*, Test-Extras*, Test-Audit*, Test-Report*, Test-Hunt*, Test-CpRun*, Test-ConfigKeys):
+  they load the scripts' functions, with `tests/pester/Common.ps1` and `FakeHost.ps1` or stand-ins of their own, change nothing, and skip themselves outside
+  Windows PowerShell 5.1. `windows/tests/lib` holds helpers, not tests.
 * `tests/` (this folder) checks what the README, CyberPatriot and the CIS benchmarks **need**. Start with [`TEST-PLAN-windows.md`](TEST-PLAN-windows.md):
   every requirement, where it came from, and which test covers it. [`FINDINGS-windows.md`](FINDINGS-windows.md) lists the real bugs the tests found.
   [`MUTATION-windows.md`](MUTATION-windows.md) says how strong the tests are, as numbers.

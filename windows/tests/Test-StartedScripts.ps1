@@ -3,7 +3,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-StartedScripts.ps1   (writes one file under TEMP)
 param([string]$Report = (Join-Path (Split-Path $PSScriptRoot) 'Forensics-Report.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Report, [ref]$null, [ref]$null)
-foreach ($n in 'Get-StartedScripts', 'Show-StartedScript') {
+foreach ($n in 'ConvertTo-Text', 'Read-Bytes', 'Read-Text', 'Read-Lines', 'Show-Lines', 'Get-StartedScripts', 'Show-StartedScript') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
 }

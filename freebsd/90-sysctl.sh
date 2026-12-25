@@ -4,22 +4,25 @@
 # /etc/sysctl.conf lines are written "key=value" with no blanks (rc.d/sysctl splits on them). Every value is also
 # set in the running kernel at once, so nothing waits for a reboot (loader tunables do: they apply at next boot).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$CP_BSD/lib/services.sh"
+. "$CP_BSD/lib/kernel.sh"
 cp_init "SYSCTL" "$@"
 
-F=/etc/sysctl.conf
-sysctl_both() { kv_eq_set "$F" "$1" "$2" && sysctl "$1=$2"; }
+F=$SYSCTL_F
+sysctl_both() { sysctl_boot_set "$1" "$2" && sysctl "$1=$2"; }
 # value_ok expect current: "N" exact, "!N" anything but N
 value_ok() { if [[ $1 == '!'* ]]; then [[ -n $2 && $2 != "${1#!}" ]]; else [[ $2 == "$1" ]]; fi; }
 
 want() { # key value(to write) source [expect for the running value, default = value]
-  local k=$1 v=$2 src=$3 exp=${4:-$2} cur fv
+  local k=$1 v=$2 src=$3 exp=${4:-$2} cur fv g ov
   cur=$(sysctl -n "$k" 2>/dev/null)
   if [[ -z $cur ]]; then info "$k does not exist on this kernel - skipped"; return; fi
-  fv=$(kv_eq_get "$F" "$k")
+  fv=$(sysctl_boot_get "$k")   # sysctl.conf.local is read last
+  for g in /etc/sysctl.kld.d/*.conf; do   # read when that kernel module is loaded
+    ov=$(kv_eq_get "$g" "$k"); [[ -n $ov ]] && ! value_ok "$exp" "$ov" && report "$g sets $k=$ov again when its module is loaded (want $v)"
+  done
   if value_ok "$exp" "$cur" && [[ -n $fv ]] && value_ok "$exp" "$fv"; then ok "$k = $cur (and in $F)"; return; fi
   fix "$k=$v in $F and now (file: ${fv:-not set}, running: $cur) [$src]" sysctl_both "$k" "$v"
-  local other; other=$(grep -lE "^[[:space:]]*${k//./\\.}[[:space:]]*=" /etc/sysctl.conf.local /etc/sysctl.kld.d/*.conf 2>/dev/null | tr '\n' ' ')
-  [[ -n $other ]] && report "$k is also set in: $other- check that file does not undo it"
   return 0
 }
 
@@ -68,17 +71,28 @@ else
   want net.inet.ip.rfc1122_strong_es 1 "RFC 1122 strong end system (packets only for the receiving interface's address)"
   # Router advertisements give a host addresses and routes from any router on the link; a server takes neither
   # (SYSCTL_ACCEPT_RA="yes" when the README says it gets its IPv6 set-up that way).
-  [[ ${SYSCTL_ACCEPT_RA:-no} == [Yy][Ee][Ss] ]] || want net.inet6.ip6.accept_rtadv 0 "no IPv6 router advertisements"
+  if [[ ${SYSCTL_ACCEPT_RA:-no} != [Yy][Ee][Ss] ]]; then
+    want net.inet6.ip6.accept_rtadv 0 "no IPv6 router advertisements on interfaces set up from now on"
+    while IFS= read -r l; do
+      report "an interface still takes IPv6 addresses and routes from any router on its network ($l). It may be the machine's only IPv6 set-up, so by hand: take accept_rtadv out of that rc.conf line (now: ifconfig IF inet6 -accept_rtadv), or set SYSCTL_ACCEPT_RA=\"yes\""
+    done < <(ra_interfaces)
+  fi
   if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
     skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
+  elif [[ ${ALLOW_IP_FORWARD,,} != off ]] && svc=$(fwd_service) && fwd_on; then
+    end_warn "IP forwarding is on and left on: the README requires $svc, whose clients may need it. If they only reach this machine itself, set ALLOW_IP_FORWARD=\"off\" and run 90-sysctl.sh again; if it routes for them, \"yes\""
   else
+    # 40-firewall.sh keeps the address translation of a pf.conf, which does nothing without forwarding.
+    pfc=$(rc_get pf_rules 2>/dev/null); pfc=${pfc:-/etc/pf.conf}
+    fwd_on && grep -Eqs '^[[:space:]]*(nat|binat)[[:space:]]|^[[:space:]]*(match|pass)[[:space:]].*nat-to[[:space:]]' "$pfc" &&
+      end_warn "IP forwarding goes off, and $pfc translates addresses for other machines, jails or virtual machines: if the README needs them, set ALLOW_IP_FORWARD=\"yes\", then: sysrc gateway_enable=YES; sysctl net.inet.ip.forwarding=1"
     want net.inet.ip.forwarding 0 "not a router"
     want net.inet6.ip6.forwarding 0 "not a router"
     for k in gateway_enable ipv6_gateway_enable; do
-      v=$(rc_get "$k")
+      v=$(rc_get_for routing "$k")
       if yes_value "$v"; then
         if [[ ${RC_HARDEN,,} == no ]]; then report "rc.conf $k=$v turns forwarding back on at boot"
-        else fix "rc.conf: $k=NO (was $v; this machine is not a router)" rc_set "$k" NO; fi
+        else fix "rc.conf: $k=NO (was $v; this machine is not a router)" rc_set_for routing "$k" NO; fi
       fi
     done
   fi
@@ -96,7 +110,13 @@ if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
   want net.inet.ip.random_id 1 "random IP ids"
   # W^X: no mapping both writable and executable (a JIT that needs one fails; SYSCTL_WX="no" keeps the default 1).
-  [[ ${SYSCTL_WX:-yes} == [Nn][Oo] ]] || { want kern.elf64.allow_wx 0 "W^X (HardenedBSD, OpenBSD default)"; want kern.elf32.allow_wx 0 "W^X"; }
+  # The running program survives the change and fails at its next start, so nothing would show here.
+  if [[ ${SYSCTL_WX:-yes} == [Nn][Oo] ]]; then skip "W^X left as it is (SYSCTL_WX=no)"
+  elif wx=$(wx_needed); then report "W^X (kern.elf64.allow_wx=0) left as it is, now $(sysctl -n kern.elf64.allow_wx 2>/dev/null): $wx, and it cannot start with W^X on - 1 is right here; set SYSCTL_WX=\"no\""
+  else
+    for p in java node dotnet mono; do [[ -x /usr/local/bin/$p ]] && report "$p is installed and cannot start with W^X on (kern.elf64.allow_wx=0) - set SYSCTL_WX=\"no\" if the README needs it"; done
+    want kern.elf64.allow_wx 0 "W^X (HardenedBSD, OpenBSD default)"; want kern.elf32.allow_wx 0 "W^X"
+  fi
 else
   skip "ASLR/randompid not changed (SYSCTL_EXTRA is not yes)"
 fi
@@ -104,29 +124,29 @@ fi
 # ---------- loader.conf ----------
 section "Boot loader tunables (/boot/loader.conf; apply at next boot)"
 lwant() { # key value source
-  local k=$1 v=$2 cur; cur=$(loader_get "$k")
+  local k=$1 v=$2 cur; cur=$(ldr_get "$k")
   if [[ $cur == "$v" ]]; then ok "loader: $k=$v"; return; fi
   if [[ ${LOADER_FIX,,} == no ]]; then report "loader: $k=${cur:-unset} (want $v) [$3]"
-  else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" loader_set "$k" "$v"; fi
+  else fix "loader.conf: $k=\"$v\" (was ${cur:-unset}) [$3]" ldr_set "$k" "$v"; fi
 }
 lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
 # hw.mds_disable: 0 leaves the CPU's Microarchitectural Data Sampling flaws open; 3 lets the kernel pick the
 # mitigation the CPU needs (security(7)). A value already 1-3 is kept.
-[[ $(loader_get hw.mds_disable) =~ ^[1-3]$ ]] || lwant hw.mds_disable 3 "MDS protection on (security(7))"
+[[ $(ldr_get hw.mds_disable) =~ ^[1-3]$ ]] || lwant hw.mds_disable 3 "MDS protection on (security(7))"
 # hw.ibrs_disable=1 switches off the CPU's IBRS protection against Spectre v2 (the kernel default is 0, on).
-[[ $(loader_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
+[[ $(ldr_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
-ad=$(loader_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
-bd=$(loader_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
+ad=$(ldr_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
+bd=$(ldr_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"
 # A loader.conf tunable is set before sysctl.conf runs and some (ASLR) only take effect from it: a weak one there wins.
 for kv in kern.elf64.aslr.enable=1 kern.elf32.aslr.enable=1 kern.elf64.aslr.pie_enable=1 kern.elf32.aslr.pie_enable=1 security.bsd.see_other_uids=0 \
           security.bsd.see_other_gids=0 security.bsd.unprivileged_proc_debug=0 security.bsd.hardlink_check_uid=1 security.bsd.hardlink_check_gid=1 \
           kern.elf64.nxstack=1 kern.elf32.nxstack=1 kern.elf64.aslr.stack=1 kern.elf32.aslr.stack=1; do
   k=${kv%%=*}; v=${kv#*=}
-  cur=$(loader_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
+  cur=$(ldr_get "$k") && [[ -n $cur && $cur != "$v" ]] && lwant "$k" "$v" "loader.conf set a weak value"
 done
 for k in kern.securelevel security.bsd.see_other_uids security.bsd.unprivileged_proc_debug; do
-  v=$(loader_get "$k") && [[ -n $v ]] && info "loader.conf also sets $k=$v"
+  v=$(ldr_get "$k") && [[ -n $v ]] && info "loader.conf also sets $k=$v"
 done
 while IFS= read -r l; do report "loader.conf loads: $l (100-persistence.sh handles KLD_REMOVE modules)"; done < <(
   grep -hE '^[[:space:]]*[A-Za-z0-9_]+_load[[:space:]]*=[[:space:]]*"?[Yy][Ee][Ss]' /boot/loader.conf /boot/loader.conf.local /boot/loader.conf.d/*.conf 2>/dev/null)
@@ -145,8 +165,17 @@ rwant icmp_log_redirect YES "rc.conf(5)"
 rwant dumpdev NO "bsdinstall hardening menu (no crash dumps: they hold passwords and keys)"
 # The security audit daemon (audit(4)) records logins, privilege use and file access; GENERIC kernels have it.
 [[ ${AUDITD_ENABLE:-yes} == [Nn][Oo] ]] || rwant auditd_enable YES "audit(4): security event log"
-# blacklistd(8) adds a pf block for an address that keeps failing to log in (sshd, ftpd report to it).
-[[ ${BLACKLISTD_ENABLE:-yes} == [Nn][Oo] ]] || rwant blacklistd_enable YES "blacklistd(8): addresses that keep failing to log in are blocked"
+# blocklistd(8) (blacklistd before FreeBSD 15) can block an address that keeps failing to log in. The daemon alone blocks
+# nobody: sshd must report to it and pf needs its anchor. Both are left to a person, because the stock rule shuts an
+# address out for 24 hours after three failures, which can cut off a required SSH service.
+if [[ ${BLACKLISTD_ENABLE:-yes} != [Nn][Oo] ]]; then
+  bl=blacklistd; svc_script blocklistd >/dev/null && bl=blocklistd
+  rwant ${bl}_enable YES "$bl(8): the daemon that can block addresses after failed log-ins"
+  miss=""
+  grep -Eqis '^[[:space:]]*UseBl(ack|ock)list[[:space:]]+yes' /etc/ssh/sshd_config || miss="sshd_config has no \"$([[ $bl == blocklistd ]] && echo UseBlocklist || echo UseBlacklist) yes\""
+  grep -Eqs "^[[:space:]]*anchor[[:space:]]+\"?$bl/" /etc/pf.conf || miss+="${miss:+; }/etc/pf.conf has no line: anchor \"$bl/*\" in"
+  [[ -n $miss ]] && report "$bl blocks nobody yet: $miss. Add them only if the README asks for it (three wrong passwords shut an address out for 24 hours)"
+fi
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"

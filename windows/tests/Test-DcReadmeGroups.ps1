@@ -15,17 +15,18 @@ $script:Groups = @{
 }
 function New-ADGroup { param($Name, $SamAccountName, $GroupScope, $GroupCategory) $script:Groups[$Name] = @{ SID = 'S-1-5-21-1-2-3-1300'; Members = [Collections.Generic.List[string]]::new() } }
 function Get-ADGroup { param([Parameter(Position = 0)]$Identity, $Filter)
-    if ($Filter -match "'(.+)'") { $Identity = $matches[1] }
+    if ($Filter -match "'(.+)'") { $Identity = $matches[1] -replace "''", "`0"; if ($Identity -match "'") { throw "Error parsing query: '$Filter'" }; $Identity = $Identity -replace "`0", "'" }
     if ($script:Groups.ContainsKey("$Identity")) { [pscustomobject]@{ Name = "$Identity"; SID = $script:Groups["$Identity"].SID } } }
 function Get-ADGroupMember { param([Parameter(Position = 0)]$Identity) $script:Groups[$Identity.Name].Members | ForEach-Object { [pscustomobject]@{ SamAccountName = $_ } } }
 function Add-ADGroupMember { param([Parameter(Position = 0)]$Identity, $Members) $script:Groups[$Identity.Name].Members.Add($Members) }
 function Remove-ADGroupMember { param([Parameter(Position = 0)]$Identity, $Members, [switch]$Confirm) [void]$script:Groups[$Identity.Name].Members.Remove($Members) }
 function Ok($t) { }; function Warn($t) { throw "Warn: $t" }; function Say($t, $c) { }
 $IsDC = $true
-$Cfg = @{ Groups = @{ 'Remote Management Users' = @(); 'Group Policy Creator Owners' = @('Administrator'); 'Crew' = @('ann', 'bo'); 'Pickers' = @('cy') } }
+$Cfg = @{ Groups = @{ 'Remote Management Users' = @(); 'Group Policy Creator Owners' = @('Administrator'); 'Crew' = @('ann', 'bo'); 'Pickers' = @('cy'); "O'Hara Team" = @('di') } }
 Set-ReadmeGroups
 if ($Groups['Remote Management Users'].Members.Count) { throw "Remote Management Users still has: $($Groups['Remote Management Users'].Members -join ',')" }
 if (($Groups['Group Policy Creator Owners'].Members -join ',') -ne 'Administrator') { throw "Group Policy Creator Owners: $($Groups['Group Policy Creator Owners'].Members -join ',')" }
 if ((($Groups['Crew'].Members | Sort-Object) -join ',') -ne 'ann,bo,old') { throw "an ordinary README group lost a member it had: $($Groups['Crew'].Members -join ',')" }
 if (($Groups['Pickers'].Members -join ',') -ne 'cy') { throw 'new README group not created and filled' }
+if (($Groups["O'Hara Team"].Members -join ',') -ne 'di') { throw 'a group with an apostrophe in its name was not created and filled' }
 'DC README groups: built-in ones made exact, ordinary ones only added to, new ones created'

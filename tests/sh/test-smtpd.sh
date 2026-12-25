@@ -42,6 +42,22 @@ eq "logged-in senders (auth) may relay" 2 "$(grep -cE '^match (from any auth|aut
 eq "!auth from anyone to anywhere is still an open relay" 1 "$(grep -c '^# disabled by cp scripts: match from any !auth for any' <<<"$out")"
 eq "! auth (with a space) is still an open relay" 1 "$(grep -c '^# disabled by cp scripts: match from any ! auth for any' <<<"$out")"
 eq "the rest is unchanged" 12 "$(grep -vc '^# disabled' <<<"$out")"
+cat >"$T/tags.conf" <<'CONF'
+listen on 0.0.0.0 port 587 tls-require auth <creds> tag SUBMIT
+listen on lo port 10025 tag FILTERED
+listen on 0.0.0.0 port 25 auth-optional tag OUTSIDE
+match tag SUBMIT from any for any action "outbound"
+match tag FILTERED from any for any action "outbound"
+match tag OUTSIDE from any for any action "outbound"
+match !tag SUBMIT from any for any action "outbound"
+CONF
+out=$(smtpd_conf_stream "$T/tags.conf" "" "$(smtpd_login_tags "$T/tags.conf")")
+eq "a tag only a log-in or this machine gives: the rule stays" 2 "$(grep -cE '^match tag (SUBMIT|FILTERED)' <<<"$out")"
+eq "a tag anyone gets, or a rule for everyone else: open relay" 2 "$(grep -cE '^# disabled by cp scripts: match (tag OUTSIDE|!tag)' <<<"$out")"
+printf 'include "%s"\ninclude "%s"\n' "$T/inc.conf" "$T/none.conf" >"$T/main.conf"; printf 'match from any for any action "out"\n' >"$T/inc.conf"
+eq "included files are read" "main.conf inc.conf" "$(smtpd_files "$T/main.conf" | sed 's,.*/,,' | paste -sd' ' -)"
+( smtpd() { :; }; ok() { echo ok; }; report() { :; }; backup_file() { :; }; fix() { shift; "$@"; }; smtpd_harden "$T/main.conf" "echo restart >>$T/calls" "false" >"$T/o" )
+eq "an open relay in an included file goes; a stopped smtpd is not started" "1 0" "$(grep -c '^# disabled' "$T/inc.conf") $(cat "$T/calls" 2>/dev/null | grep -c restart)"
 unset -f is_pkg_file
 if [[ $(id -u) == 0 ]] && command -v smtpd >/dev/null; then
   ok() { :; }; report() { :; }; backup_file() { :; }; fix() { shift; "$@"; }

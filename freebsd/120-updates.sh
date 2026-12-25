@@ -5,8 +5,11 @@
 # PKG_AUDIT lists packages with known vulnerabilities. The last security run output is shown for a person to read.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
+. "$HERE/lib/owned.sh"
+. "$HERE/lib/services.sh"
 . "$HERE/lib/updates.sh"
 cp_init "UPDATES" "$@"
+required_expand; keep_service_pkgs   # an upgrade that would remove the package of a required service is refused
 
 # ---------- periodic ----------
 section "periodic(8) daily security checks (/etc/periodic.conf)"
@@ -15,17 +18,27 @@ PERIODIC_WANT=(daily_status_security_enable security_status_chksetuid_enable sec
                security_status_neggrpperm_enable security_status_loginfail_enable security_status_kernelmsg_enable
                security_status_pkgaudit_enable security_status_pkg_checksum_enable daily_backup_passwd_enable
                security_status_chkportsum_enable)
-[[ $(rc_get pf_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_pfdenied_enable)
-[[ $(rc_get firewall_enable 2>/dev/null) =~ ^[Yy][Ee][Ss]$ ]] && PERIODIC_WANT+=(security_status_ipfwdenied_enable security_status_ipfwlimit_enable)
+yes_value "$(rc_get pf_enable 2>/dev/null)" && PERIODIC_WANT+=(security_status_pfdenied_enable)
+yes_value "$(rc_get firewall_enable 2>/dev/null)" && PERIODIC_WANT+=(security_status_ipfwdenied_enable security_status_ipfwlimit_enable)
 for k in "${PERIODIC_WANT[@]}"; do
   cur=$(periodic_get "$k" 2>/dev/null)
-  if [[ ${cur^^} == YES ]]; then ok "$k=YES"; continue; fi
+  # A check also has a period: "daily" by default, and with NO (or a word periodic does not know) it never runs.
+  pk=${k%_enable}_period; per=""; bad_per=0
+  if [[ $k == security_status_* ]] && per=$(periodic_get "$pk" 2>/dev/null); then
+    case ${per,,} in daily) ;; weekly|monthly) report "$pk=$per: this check runs only ${per,,} (stock is daily)" ;; *) bad_per=1 ;; esac
+  fi
+  if (( bad_per )); then
+    if [[ ${PERIODIC_FIX,,} == no ]]; then report "$pk=\"$per\": the check never runs (PERIODIC_FIX=no)"
+    else fix "$pk=daily (was \"$per\": the check never ran)" periodic_set "$pk" daily; fi
+  fi
+  if [[ ${cur^^} == YES ]]; then (( bad_per )) || ok "$k=YES"; continue; fi
   if [[ ${PERIODIC_FIX,,} == no ]]; then report "$k=${cur:-unset} (PERIODIC_FIX=no)"; continue; fi
   fix "$k=YES in /etc/periodic.conf (was ${cur:-unset})" periodic_set "$k" YES
 done
 # daily_local / weekly_local / monthly_local: extra scripts periodic runs as root. Stock is /etc/<period>.local only;
 # an entry that is not that and comes from no package runs as root every night (periodic.conf(5)), so it is dropped
 # from the list. The script itself stays for 100-persistence.sh's checks and the forensics.
+pkg_files_ready; pkgs_known=$?
 for per in daily weekly monthly; do
   k=${per}_local; cur=$(periodic_get "$k" 2>/dev/null); keep=""; drop=""
   for e in $cur; do
@@ -33,10 +46,11 @@ for per in daily weekly monthly; do
     else drop+="$e "; fi
   done
   [[ -z $drop ]] && continue
+  if (( pkgs_known != 0 )); then report "periodic $k runs: $drop- the package list cannot be read, so it cannot be told whether they are packaged"; continue; fi
   report "periodic $k runs script(s) from no package as root: $drop"
   if [[ ${PERIODIC_FIX,,} == no ]]; then continue; fi
   if forensics_gate "edit $k"; then
-    periodic_local_fix() { local f; for f in /etc/periodic.conf /etc/periodic.conf.local; do [[ -f $f ]] && has_immutable_flag "$f" && clear_flags "$f"; done; periodic_set "$1" "$2"; }
+    periodic_local_fix() { local f; for f in "${PERIODIC_FILES[@]:1}"; do [[ -f $f ]] && has_immutable_flag "$f" && clear_flags "$f"; done; periodic_set "$1" "$2"; }
     fix "$k=\"${keep% }\" (dropped ${drop% }: from no package)" periodic_local_fix "$k" "${keep% }"
   fi
 done
@@ -52,8 +66,11 @@ for k in daily_output daily_status_security_output weekly_output monthly_output;
   # root. PERIODIC_MAIL_KEEP="yes" keeps an outside address the README asks for.
   if [[ $v == *@* && ${PERIODIC_MAIL_KEEP:-no} != [Yy][Ee][Ss] ]]; then
     fix "periodic.conf: $k=root (was $v: the reports were mailed off this machine)" periodic_set "$k" root
+  elif [[ $v == /dev/null ]]; then
+    if [[ ${PERIODIC_FIX,,} == no ]]; then report "$k=/dev/null: those reports are thrown away (stock is root)"
+    else fix "periodic.conf: $k=root (was /dev/null: the reports were thrown away)" periodic_set "$k" root; fi
   fi
-  for f in /etc/periodic.conf /etc/periodic.conf.local; do
+  for f in "${PERIODIC_FILES[@]:1}"; do
     if sh_get "$f" "$k" >/dev/null 2>&1 && [[ -z $(sh_get "$f" "$k") ]]; then report "$f sets $k empty - those reports go nowhere (stock is root)"; fi
   done
 done
@@ -63,7 +80,8 @@ else report "/etc/crontab does not run 'periodic daily' - the security reports n
 
 section "Latest periodic security output (read it: setuid changes, failed logins, pf blocks, UID 0 accounts)"
 so=$(periodic_get daily_status_security_output 2>/dev/null); so=${so:-$(periodic_get daily_output 2>/dev/null)}; so=${so:-root}
-if [[ $so == /* ]]; then
+if [[ $so == /dev/null ]]; then info "the reports went to /dev/null - there is no output to show"
+elif [[ $so == /* ]]; then
   if [[ -s $so ]]; then tail -n 80 "$so" | sed 's/^/      /' | tee -a "$CP_LOG"; else info "$so is empty or missing - periodic has not run since it was set"; fi
 else
   mb=/var/mail/$so; [[ $so == *@* ]] && mb=""
@@ -80,12 +98,19 @@ for f in /var/log/daily.log /var/log/weekly.log /var/log/monthly.log; do [[ -s $
 # ---------- package repository settings ----------
 section "Package repositories and update servers"
 fix_os_sources
-for f in /etc/pkg/FreeBSD.conf /usr/local/etc/pkg/repos/*.conf; do
-  [[ -f $f ]] || continue
-  grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
-  grep -Eo 'url:[[:space:]]*"[^"]*"' "$f" | grep -Evi 'pkg\.freebsd\.org|\$\{?ABI|quarterly|latest' | while IFS= read -r l; do report "$f: unusual repository $l"; done
-  grep -Eo 'url:[[:space:]]*"[^"]*"' "$f" | grep -Ev 'pkg\.freebsd\.org' | grep -q . && report "$f uses a repository other than pkg.FreeBSD.org - is it in the README?"
-done
+REPO_FILES=(); for f in /etc/pkg/*.conf /usr/local/etc/pkg/repos/*.conf; do [[ -f $f ]] && REPO_FILES+=("$f"); done   # REPOS_DIR of pkg.conf(5)
+for f in "${REPO_FILES[@]}"; do grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
+while IFS=$'\t' read -r tag url sig uf sf fp; do
+  [[ -n $tag ]] || continue
+  pkg_repo_freebsd_url "$url" || report "$uf: the repository $tag is not pkg.FreeBSD.org ($url) - is it in the README?"
+  [[ $sig == none ]] || continue
+  # fix_os_sources above has dealt with a plain signature_type line in the usual files. Here: no such line at all (the
+  # default is NONE), another spelling of the key, another file in /etc/pkg.
+  [[ $sf == /etc/pkg/FreeBSD.conf || $sf == /usr/local/* ]] && grep -Eq '^[^#]*signature_type[[:space:]]*[:=][[:space:]]*"?none' "$sf" && continue
+  if [[ ${APT_SAFE_FIX,,} == no ]] || ! pkg_repo_freebsd_url "$url"; then report "$sf: packages of the repository $tag are not checked for a signature (signature_type is none or not set, and none is the default)"; continue; fi
+  keys=""; [[ $fp == yes ]] || { keys=$(pkg_repo_keys "$tag" "$url"); }
+  fix "$sf: packages of the repository $tag are checked for a signature again (signature_type was none or not set)" pkg_repo_sig_fix "$sf" "$tag" "$keys"
+done < <(pkg_repo_state "${REPO_FILES[@]}")
 if [[ -f /usr/local/etc/pkg.conf ]]; then
   grep -Ei '^[[:space:]]*(PACKAGESITE|SIGNATURE_TYPE|FINGERPRINTS|PKG_ENV|REPOS_DIR|ABI)[[:space:]]*[:=]' /usr/local/etc/pkg.conf | while IFS= read -r l; do report "/usr/local/etc/pkg.conf changes where or how packages are fetched: $l"; done
 fi
@@ -121,7 +146,7 @@ else
     info "running freebsd-update fetch / install (output in the log)..."
     fix "freebsd-update fetch and install" fu_all
     nk=$(freebsd-version -k 2>/dev/null); [[ $nk != "$(uname -r)" ]] && report "the new kernel $nk is installed but not running: reboot to finish (only when the team agrees)"
-    command -v sshd >/dev/null && { sshd -t 2>>"$CP_LOG" || err "sshd -t fails after the update - check /etc/ssh/sshd_config"; }
+    command -v sshd >/dev/null && { "$(ssh_prog)" -t 2>>"$CP_LOG" || err "sshd -t fails after the update - check $(ssh_conf)"; }
   fi
 fi
 
@@ -144,7 +169,6 @@ else
     elif confirm "Install $nup package update(s) now? It can take 10-30 minutes; do it last."; then
       info "running pkg upgrade -y (output in the log)..."
       if env ASSUME_ALWAYS_YES=yes pkg upgrade -y >>"$CP_LOG" 2>&1; then changed "installed $nup package update(s)"; else err "pkg upgrade failed (see the log)"; fi
-      for s in "${REQUIRED_SERVICES[@]}"; do k=$(svc_key "$s"); svc_exists "$k" && ! svc_running "$k" && report "required service $k is not running after the upgrade - service $k start"; done
     fi
   fi
   if [[ ${PKG_AUDIT,,} != no ]]; then
@@ -157,4 +181,22 @@ else
     else ok "pkg audit: no installed package has a known vulnerability"; fi
   fi
 fi
+
+# ---------- required services, once more ----------
+# This module runs last: an upgrade or an earlier step can leave a required service stopped, and what kept one down (a
+# settings file it refused) may have been put right after 50-services.sh.
+section "Required services after all steps"
+down=0
+inetd_first
+for s in "${REQUIRED_SERVICES[@]}"; do
+  k=$(svc_key "$s"); svc_exists "$k" || { svc_exists "$s" && k=$s; } || continue
+  svc_running "$k" && continue
+  from_inetd "$s" && continue
+  svc_enabled "$k" && svc_blind "$k" && continue
+  down=1
+  if ! on REQUIRED_SERVICES_START; then report "required service $k is not running - service $k start"; continue; fi
+  fix "start required service $k (it was not running after all steps)" start_required "$k" "$(svc_rcvar "$k")"
+  is_apply && sleep 2 && ! svc_running "$k" && report "required service $k is still not running - read /var/log/messages and start it by hand: service $k start"
+done
+(( down )) || ok "every required service is running"
 cp_done

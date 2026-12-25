@@ -29,6 +29,7 @@ Both repos are PUBLIC. Remotes: `fork` = 8866CJ/cp-linux-hardening, `origin` = I
 | `collect.sh` | practice only: ships the run log to a receiver |
 | `config.conf.example` | the config template (copy to `config.conf`, never commit that) |
 | `configs/` | two finished example configs (no passwords) |
+| `lib/required-last.sh`, `freebsd/required-last.sh` | run after all modules: required services once more |
 | `freebsd/` | FreeBSD modules, `full-audit.sh`, `lib/`, `config.conf.example`, `tests/` |
 | `catalog.md`, `coverage.md` | every scored item from the answer keys the scripts were built from; what each module fixes, reports or leaves manual |
 | `docs/config-from-readme-linux.md` | the procedure for turning a README into `config.conf` (for a person or any AI agent) |
@@ -43,7 +44,8 @@ Both repos are PUBLIC. Remotes: `fork` = 8866CJ/cp-linux-hardening, `origin` = I
 | `windows/cp-config.example.psd1` | the config template (copy to `cp-config.psd1`; never commit that) |
 | `windows/configs/` | three finished example configs: `server.psd1`, `server2022-cp19-r2.psd1`, `win11-cp19-r2.psd1` |
 | `windows/CONFIG-FROM-README.md` | the procedure for turning a README plus forensics report into a config (person or any AI agent) |
-| `windows/tests/Test-AuditPreview.ps1` | offline test of the audit-preview helpers (run it in Windows PowerShell 5.1) |
+| `windows/tests/Test-*.ps1` | offline tests of the Windows scripts (run them in Windows PowerShell 5.1; elsewhere they skip themselves); `windows/tests/lib/` holds helpers, not tests. `Test-AuditPreview.ps1` changes the machine: a test VM only |
+| `tests/` | the tests by requirement: `tests/README.md`, `tests/README-windows.md` |
 | `windows/README.md`, `windows/TODO.md` | usage and open work |
 | `CHANGELOG.md` | dated change log; update with every change |
 
@@ -60,6 +62,7 @@ bash freebsd/tests/test-persist.sh
 bash freebsd/tests/test-updates.sh
 bash freebsd/tests/test-audit.sh
 python3 freebsd/tests/test-forensics.py
+python3 -I -B tests/test-forensics-show.py          # and tests/sh/test-forensics-answers.sh, in a container
 ```
 
 The FreeBSD tests are offline: they feed sample text to the parsing helpers and run on Linux. They do not replace a
@@ -109,7 +112,7 @@ Code
   `Bluefire`, and anything in `REQUIRED_SERVICES`, `REQUIRED_PACKAGES` or `INSTALL_PACKAGES`, `sudo`, and the
   `CURRENT_USER` account, is protected.
 - Validate before replacing: `sshd -t` for sshd_config, a structural check for PAM files with restore from backup,
-  `visudo -c` (sudoers is never edited).
+  `visudo -c` for every edited sudoers file.
 - Every change is idempotent: check the current state first so a second run reports OK.
 - A fix must work on a real competition image. Never match a practice scenario's names, seeds, file names or planted
   values; detect the class of problem. Every value in a config must come from the image's README.

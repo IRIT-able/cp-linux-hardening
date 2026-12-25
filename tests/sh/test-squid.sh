@@ -26,6 +26,9 @@ eq "rewrite commented" "1" "$(grep -c '^# disabled by cp scripts: url_rewrite_pr
 eq "packaged helper kept" "1" "$(grep -c '^external_acl_type' <<<"$out")"
 eq "port kept" "http_port 3128" "$(grep '^http_port' <<<"$out")"
 eq "localnet before the rest" "5" "$(grep -n '^http_access allow localnet' <<<"$out" | cut -d: -f1)"
+{ sed 1d "$T/squid.conf"; echo 'acl localnet src 10.0.0.0/8'; echo 'acl localnet src 192.168.0.0/16'; } >"$T/late.conf"
+out=$(squid_fix_stream "$T/late.conf" "4")
+eq "the acl moves above the line that uses it" "4 5 6" "$(grep -nE '^(acl localnet|http_access allow localnet)' <<<"$out" | cut -d: -f1 | paste -sd' ')"
 grep -v '^acl localnet' "$T/squid.conf" > "$T/s2.conf"
 eq "no localnet acl: only commented" "0" "$(squid_fix_stream "$T/s2.conf" "4" | grep -c 'allow localnet')"
 echo "$pass passed, $fail failed"; (( fail == 0 ))

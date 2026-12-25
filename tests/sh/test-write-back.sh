@@ -12,7 +12,7 @@ for sys in linux freebsd; do
 ( . "$REPO/lib/common.sh"; [[ $sys == freebsd ]] && { . "$REPO/freebsd/lib/common.sh"; . "$REPO/freebsd/lib/persist.sh"; }
   is_apply() { return 0; }; CP_BACKUP=$T/bk-$sys; unflag() { :; }; CRON_TABS=/nowhere; is_pkg_file() { return 1; }; is_protected_path() { return 1; }
   f=$T/$sys.cron; new() { printf '*/5 * * * * root /opt/relay\n30 2 * * * root /opt/backup\n' >"$f"; }
-  if [[ $sys == linux ]]; then eval "$(fn 100-persistence.sh comment_matching)"; run() { comment_matching "$f" /opt/relay; }
+  if [[ $sys == linux ]]; then for h in file_shell shell_text logical_lines put_text lines_off comment_matching; do eval "$(fn 100-persistence.sh $h)"; done; run() { comment_matching "$f" /opt/relay; }
   else eval "$(one freebsd/100-persistence.sh cron_naming_off)"; eval "$(one freebsd/100-persistence.sh strip_kept)"; eval "$(one freebsd/100-persistence.sh cron_strip)"; eval "$(fn freebsd/100-persistence.sh rewrite_with)"; eval "$(fn freebsd/100-persistence.sh rewrite_stripped)"
     run() { cron_naming_off "$f" /opt/relay /opt/other; }; fi
   new; OLD=$PATH; PATH=$T/dead:$PATH; run >/dev/null 2>&1; echo "$sys dead rc=$? $(PATH=$OLD; wc -l <"$f" | tr -d ' ')"; PATH=$OLD

@@ -5,7 +5,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-eval "$(sed -n '/^rabbitmq_stream() {/,/^}$/p' "$REPO/lib/common.sh")"
+eval "$(sed -n '/^rabbitmq_stream() {/,/^}$/p; /^rabbitmq_erl_stream() {/p' "$REPO/lib/common.sh")"
+eq "the old config form: guest back in loopback_users" '[{rabbit, [{loopback_users, [<<"guest">>]}, {tcp_listeners, [5672]}]}].' "$(printf '[{rabbit, [{loopback_users, []}, {tcp_listeners, [5672]}]}].\n' >"$T/c"; rabbitmq_erl_stream "$T/c")"
 cat >"$T/rq.conf" <<'C'
 # broker settings
 listeners.tcp.default = 5672

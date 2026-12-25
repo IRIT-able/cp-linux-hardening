@@ -105,4 +105,8 @@ has "guest account back to nobody" "   guest account = nobody"
 has "magic script commented" "# disabled by cp scripts (runs files uploaded to the share):    magic script = run.sh"
 eq "hosts allow left when unset" "   hosts allow = 0.0.0.0/0" "$(smb_fix_stream "$T/ha1.conf" | grep 'hosts allow')"
 
+printf '[global]\n   workgroup = HALL\n   include = /etc/samba/shares.conf\n   null passwords = yes\n[ledgers]\n   path = /srv/ledgers\n' >"$T/inc.conf"
+out=$(SAMBA_GUEST_SHARES=(); smb_fix_stream "$T/inc.conf")
+eq "what [global] gets stands above the include line" "restrict null include" "$(awk '$1 == "restrict" || $1 == "null" || $1 == "include" { if (!s[$1]++) print $1 }' <<<"$out" | paste -sd' ')"
+eq "and a second pass changes nothing" "" "$(cat <<<"$out" >"$T/inc2.conf"; SAMBA_GUEST_SHARES=(); smb_fix_stream "$T/inc2.conf" | diff - "$T/inc2.conf")"
 echo "samba-conf: $pass passed, $fail failed"; (( fail == 0 ))

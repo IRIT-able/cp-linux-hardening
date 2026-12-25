@@ -28,7 +28,7 @@ LOGIN_CONF_FIX="yes"; PASSWDQC_ENABLE="yes"; NULLOK_FIX="yes"; PASSWORD_EXPIRY_F
 # 30 ssh
 PERIODIC_MAIL_KEEP="no"; SSH_HARDEN="yes"; SSH_EXTRA="yes"; CONSOLE_FIX="yes"
 # 40 firewall
-FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"
+FIREWALL="pf"; FIREWALL_ENABLE="yes"; PF_REWRITE="yes"; REDIS_HARDEN="yes"; MEMCACHED_FIX="yes"; MEMCACHED_REMOTE="no"
 # 50 services
 REQUIRED_SERVICES_START="yes"; SYSLOGD_NO_NETWORK="yes"; SENDMAIL_DISABLE="yes"; INETD_DISABLE="yes"
 INETD_KEEP=(); INETD_TFTP_DIR="/tftpboot"; TFTP_UPLOADS="no"; INETD_FLAGS=(); NFS_FIX="yes"; NFS_EXPORTS=(); NFS_MAPROOT_KEEP="no"; SYSCTL_WX="yes"
@@ -67,7 +67,7 @@ detect_os() {
 }
 
 file_owner() { stat -f %Su "$1" 2>/dev/null; }
-file_mode()  { stat -f %Lp "$1" 2>/dev/null; }          # octal, suid/sgid/sticky included (e.g. 4755)
+file_mode()  { stat -f %Lp "$1" 2>/dev/null; }          # octal, the rwx bits only: suid/sgid/sticky are in %Mp
 file_mtime() { stat -f %m "$1" 2>/dev/null; }
 file_flags() { stat -f %Sf "$1" 2>/dev/null; }          # e.g. "schg,uarch", or "-" when none
 
@@ -87,16 +87,37 @@ load_config() {
   if (( 8#${mode:-0} & 8#022 )); then
     chmod go-w "$CP_CONFIG" && echo "[CONFIG] $CP_CONFIG was mode $mode (writable by others - is the umask planted?); now $(file_mode "$CP_CONFIG")" >&2
   fi
-  if ! bash -n "$CP_CONFIG" 2>>"$CP_LOG"; then err "$CP_CONFIG has a bash syntax error"; exit 1; fi
+  # As on Linux: Windows line endings and a byte order mark are read over. An unclosed "(" passes "bash -n" in some versions of
+  # bash, which then drop lines while they read the file: a second bash must reach a last line of ours without a syntax error.
+  local t said cr=$'\r' bom=$'\xef\xbb\xbf'
+  if LC_ALL=C grep -qE "$cr\$|^$bom" "$CP_CONFIG"; then info "$CP_CONFIG has Windows line endings or a byte order mark (saved by a Windows editor?) - read without them"; fi
+  t=$(mktemp) || { err "no temporary file can be made (is /tmp full?): $CP_CONFIG cannot be read"; exit 1; }
+  { LC_ALL=C sed "1s/^$bom//; s/$cr\$//" "$CP_CONFIG"; printf '\nCP_CONFIG_END=1\n'; } >"$t"
+  if ! bash -n "$t" 2>>"$CP_LOG" || ! said=$(LC_ALL=C bash -c '. "$1" 2>&1 >/dev/null; [[ ${CP_CONFIG_END:-} == 1 ]]' _ "$t" 2>&1) ||
+     grep -Eq 'syntax error|unexpected EOF' <<<"$said"; then
+    rm -f "$t"; err "$CP_CONFIG has a bash syntax error (a bracket or quote that is not closed?)"; exit 1
+  fi
   # shellcheck disable=SC1090
-  . "$CP_CONFIG"
-  CONFIG_LOADED=1
+  . "$t"
+  rm -f "$t"; CONFIG_LOADED=1
   authorize_new_users
-  local n
+  local n l bad=0
   for n in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do
-    valid_name "$n" || { err "config: '$n' is not a valid user name (lower case, no spaces, no '(you)')"; exit 1; }
+    valid_name "$n" || { err "config: '$n' is not a valid user name (no spaces, no commas, no '(you)')"; exit 1; }
+    # jsmith in the list and JSmith on the machine: the account would be deleted as unauthorized
+    l=$(awk -F: -v n="$n" '$1 == n { same = 1 } tolower($1) == tolower(n) { o = $1 } END { if (!same) print o }' "$MASTER_PASSWD" 2>/dev/null)
+    [[ -z $l ]] || { err "config: '$n' has no account, but '$l' has: write the name as the account has it"; exit 1; }
   done
+  # REQUIRED_SERVICES="sshd apache24" or (sshd, apache24) is one wrong name: the services would be stopped as not required
+  for l in REQUIRED_SERVICES DISABLE_SERVICES REQUIRED_PACKAGES INSTALL_PACKAGES REMOVE_PACKAGES; do
+    local -n _cl=$l
+    for n in "${_cl[@]}"; do [[ $n == *[[:space:],\;]* ]] && { err "config: $l holds '${n//$'\r'/\\r}': write one name per entry, separated by spaces only: $l=(first second)"; bad=1; }; done
+    unset -n _cl
+  done
+  if (( bad )); then is_apply && exit 1; report "config.conf has the entries above: --apply will stop until they are fixed"; fi
 }
+# pw(8) takes capitals and a leading digit in a login name (pw_checkname in pw_user.c); the Linux tools do not.
+valid_name() { [[ $1 =~ ^[A-Za-z0-9_.][A-Za-z0-9_.-]*\$?$ ]]; }
 
 cp_usage() {
   cat <<EOF
@@ -122,10 +143,16 @@ cp_init() { # category "$@"
   if (( EUID != 0 )); then echo "Run as root:  sudo $0 --$MODE"; exit 1; fi
   detect_os
   if [[ $OS_ID != freebsd && ${CP_ALLOW_NON_FREEBSD:-0} != 1 ]]; then echo "These are the FreeBSD scripts; this is $(uname -s). Use the scripts in the repository root."; exit 1; fi
-  is_apply && mkdir -p "$CP_STATE_DIR/cp-backup"   # an audit leaves nothing but its log
+  # New files and folders must be readable for the program they are for: root's own umask may be 027 or 077 (20-passwords-pam.sh
+  # sets 027 for every login), or a planted 000.
+  umask 022
+  # An audit leaves nothing but its log. The copies are for root alone: files that were open to everybody keep their mode there.
+  is_apply && mkdir -p "$CP_STATE_DIR/cp-backup" && chmod 700 "$CP_STATE_DIR/cp-backup"
   touch "$CP_LOG"; chmod 600 "$CP_LOG"
   INVOKER="${SUDO_USER:-${DOAS_USER:-$(logname 2>/dev/null || echo root)}}"
-  local m; m=$(awk -F= '$1=="minuid"{gsub(/[^0-9]/,"",$2); print $2}' /etc/pw.conf 2>/dev/null); UID_MIN=${m:-1000}
+  # Never below 1000: with a planted "minuid = 500" the system's own accounts would look like people nobody authorized.
+  local m; m=$(awk -F= '{gsub(/[ \t]/,"",$1)} $1=="minuid"{gsub(/[^0-9]/,"",$2); v=$2} END{print v}' "${PW_CONF:-/etc/pw.conf}" 2>/dev/null); UID_MIN=$((10#${m:-1000}))
+  (( UID_MIN >= 1000 )) || UID_MIN=1000
   section "$(basename "$0")  mode=$MODE  os=$OS_NAME  log=$CP_LOG"
   load_config
   SELF_USER="${CURRENT_USER:-$INVOKER}"
@@ -136,21 +163,55 @@ cp_init() { # category "$@"
 }
 
 # ---------- services (rc.d) ----------
-svc_key() { # normalise a service name to its FreeBSD rc.d script name
+# A README writes "rsync", "OpenLDAP" or "php-fpm"; the package is mysql84-server; the scripts are rsyncd, slapd, php_fpm and
+# mysql-server. A required name that matched no script had its service switched off as not required.
+_svc_has() { [[ -f /etc/rc.d/$1 || -f /usr/local/etc/rc.d/$1 ]]; }
+_svc_first() { local n; for n; do _svc_has "$n" && { echo "$n"; return; }; done; echo "$1"; }   # the first name with a script here
+_svc_find() { # name: itself, or the script here it can only mean: with a "d", "_" for "-", a "-daemon", a version behind it
+  local s=$1 u=${1//-/_} n
+  for n in "$s" "${s}d" "$u" "${u}d" "${s//_/-}" "${s}-daemon" "${s%[-_]server}" "${s%[-_]server}d"; do [[ -n $n ]] && _svc_has "$n" && { echo "$n"; return; }; done
+  [[ -n $s ]] && n=$(compgen -G "/usr/local/etc/rc.d/${s}[0-9]*" | head -1) && [[ -n $n ]] && { echo "${n##*/}"; return; }
+  echo "$s"
+}
+svc_key() { # normalise a service name to its FreeBSD rc.d script name ("sshd" stands for either sshd, see ssh_rcname)
   local s=${1,,}; s=${s%.service}
   case $s in
     sshd|ssh|openssh|openssh-server|openssh-portable) echo sshd ;;
     ftp|vsftp|vsftpd) echo vsftpd ;;
     ftpd) echo ftpd ;;
-    apache|apache2|apache24|httpd) echo apache24 ;;
-    mysql|mysqld|mariadb|mariadbd|mysql-server|mysql_server) echo mysql-server ;;
-    samba|smb|smbd|nmbd|samba_server|samba-server) echo samba_server ;;
-    bind|bind9|named) echo named ;;
+    apache|apache2|apache24|apache24-*|httpd) echo apache24 ;;
+    nginx-*) _svc_first "$s" nginx ;;
+    mysql|mysqld|mariadb|mariadbd|mysql_server|mysql*-server|mariadb*-server) echo mysql-server ;;
+    samba|smb|smbd|nmbd|samba_server|samba-server|samba4*) echo samba_server ;;
+    bind|bind9*|named) echo named ;;
     cups|cupsd) echo cupsd ;;
-    postgres|postgresql) echo postgresql ;;
+    postgres|postgresql|postgresql[0-9]*|postgresql-server|pgsql) echo postgresql ;;
     telnet|telnetd) echo telnetd ;;
     rwho|rwhod) echo rwho ;;
-    *) echo "$s" ;;
+    pureftpd|pure-ftpd|pure_ftpd) echo pure-ftpd ;;
+    nfs|nfs-server|nfs_server|nfsd) echo nfsd ;;
+    dhcp|dhcpd|isc-dhcp|isc-dhcpd|isc-dhcp*-server) echo isc-dhcpd ;;
+    smtpd|opensmtpd) echo smtpd ;;
+    tftp|tftpd) echo tftpd ;;
+    redis|redis-server) echo redis ;;
+    snmp|snmpd|net-snmp) echo snmpd ;;
+    rsync|rsyncd) echo rsyncd ;;
+    ldap|openldap|openldap*-server|slapd) echo slapd ;;
+    mongo|mongodb*|mongod) echo mongod ;;
+    php_fpm|php-fpm|phpfpm|php[0-9]*[-_]fpm) _svc_first php_fpm php-fpm ;;
+    freeradius*|radius|radiusd) echo radiusd ;;
+    transmission-daemon|transmission_daemon) _svc_first "$s" transmission ;;
+    rdp) echo xrdp ;;
+    powerdns) echo pdns ;;
+    mqtt) echo mosquitto ;;
+    influx|influxdb|influxd) echo influxd ;;
+    tacacs|tacacs+|tacplus|tac-plus|tac_plus) echo tac_plus ;;
+    mumble|mumble-server|murmur) echo murmur ;;
+    clamav|clamd) _svc_first clamav_clamd clamav-clamd ;;
+    wg|wg-quick|wireguard|wireguard-*) echo wireguard ;;
+    vnc|vncserver|tigervnc|tigervnc-server|tigervncserver|tightvnc|tightvncserver) _svc_first vncserver "$s" ;;
+    unbound) _svc_first unbound local_unbound ;;
+    *) _svc_find "$s" ;;
   esac
 }
 
@@ -168,9 +229,22 @@ svc_packages() { # package globs that provide a required service (sshd and sendm
     postgresql) echo "postgresql*-server postgresql*-client" ;;
     postfix) echo "postfix*" ;;
     proftpd) echo "proftpd" ;;
-    pure-ftpd|pureftpd) echo "pure-ftpd" ;;
-    lighttpd) echo "lighttpd" ;;
-    *) svc_key "$1" ;;
+    pure-ftpd) echo "pure-ftpd" ;;
+    lighttpd) echo "lighttpd lighttpd-*" ;;
+    telnetd) echo "freebsd-telnetd telnetd" ;;
+    ftpd) echo "freebsd-ftpd ftpd" ;;
+    isc-dhcpd) echo "isc-dhcp*-server dhcpd" ;;
+    tftpd) echo "freebsd-tftpd tftpd tftp-hpa" ;;
+    snmpd) echo "net-snmp" ;;
+    rsyncd) echo "rsync" ;;
+    slapd) echo "openldap*-server openldap*-client" ;;
+    redis) echo "redis redis[0-9]*" ;;
+    transmission|transmission-daemon) echo "transmission transmission-daemon transmission-cli transmission-web transmission-utils" ;;
+    qbittorrent|qbittorrent-nox) echo "qbittorrent qbittorrent-*" ;;
+    deluge|deluged) echo "deluge deluge-*" ;;
+    xrdp|xrdp-sesman) echo "xrdp xrdp-* xorgxrdp*" ;;
+    vncserver) echo "tigervnc-server tightvnc" ;;
+    *) echo "$(svc_key "$1") ${1,,}" ;;      # the README's word may be the package's name (influxdb, script influxd)
   esac
 }
 
@@ -182,37 +256,71 @@ is_protected_pkg() {
   case ${p,,} in *ccs*|*cyberpatriot*|*bluefire*|*scoring*) return 0 ;; esac
   for e in "${BSD_KEEP_PKGS[@]}" "${REQUIRED_PACKAGES[@]}" "${INSTALL_PACKAGES[@]}"; do
     # shellcheck disable=SC2053
-    [[ $p == $e ]] && return 0
+    [[ ${p,,} == ${e,,} ]] && return 0      # a README writes "Nmap", the package is nmap
   done
   local -a pats
   for e in "${REQUIRED_SERVICES[@]}"; do
     read -ra pats <<<"$(svc_packages "$e")"      # read -a: the globs are not expanded against the cwd
     for pat in "${pats[@]}"; do
       # shellcheck disable=SC2053
-      [[ $p == $pat ]] && return 0
+      [[ ${p,,} == $pat ]] && return 0
     done
   done
   return 1
 }
 
+# What a required service cannot work without (rc.d/nfsd: force_depend rpcbind and mountd; statd and lockd do its locks).
+svc_needs() { # svc_key name -> the services that go with it
+  case $1 in
+    nfsd|mountd) echo "nfsd mountd rpcbind statd lockd nfsuserd gssd" ;;
+    statd|lockd|ypserv|ypbind|yppasswdd|ypxfrd) echo "rpcbind" ;;
+    xrdp) echo "xrdp-sesman" ;;
+    snmpd) svc_script snmpd >/dev/null || echo "bsnmpd" ;;    # no net-snmp here: the base system's own agent is meant
+  esac
+}
+inetd_serves() { # name: 0 if an active line of inetd.conf runs it (service "tftp", or a program named tftpd)
+  [[ -f ${INETD_CONF:-/etc/inetd.conf} ]] || return 1
+  awk -v n="$1" '!/^[ \t]*#/ && NF >= 6 { s = $1; sub(/\/.*/, "", s); p = $6; sub(/.*\//, "", p); if (s == n || s "d" == n || p == n) f = 1 }
+    END { exit !f }' "${INETD_CONF:-/etc/inetd.conf}"
+}
+is_protected_service() {
+  local k e r; k=$(svc_key "$1")
+  case $k in *ccs*|*cyberpatriot*|*scoring*|*bluefire*) return 0 ;; esac
+  for e in "${REQUIRED_SERVICES[@]}"; do
+    r=$(svc_key "$e")
+    [[ $r == "$k" || " $(svc_needs "$r") " == *" $k "* ]] && return 0
+    # a required service without an rc.d script of its own (tftpd, telnetd) that inetd starts
+    [[ $k == inetd ]] && { [[ $r == ftpd ]] || ! svc_script "$r" >/dev/null; } && inetd_serves "$r" && return 0
+  done
+  return 1
+}
+
+# The machine's sshd is the base one, or the openssh-portable package's (rc.d/openssh, /usr/local/etc/ssh) when that is
+# the one enabled and has its config, as in 30-ssh.sh. svc_exists, svc_enabled, svc_running and svc_rcvar answer for that one when asked
+# about "sshd"; to start or stop it: service "$(ssh_rcname)" ...
+ssh_rcname() { if [[ -x ${SSHD_PORT_BIN:-/usr/local/sbin/sshd} && -f ${SSHD_PORT_CONF:-/usr/local/etc/ssh/sshd_config} ]] && service openssh enabled >/dev/null 2>&1; then echo openssh; else echo sshd; fi; }
+ssh_prog() { if [[ $(ssh_rcname) == openssh ]]; then echo "${SSHD_PORT_BIN:-/usr/local/sbin/sshd}"; else command -v sshd || echo /usr/sbin/sshd; fi; }
+ssh_conf() { if [[ $(ssh_rcname) == openssh ]]; then echo "${SSHD_PORT_CONF:-/usr/local/etc/ssh/sshd_config}"; else echo /etc/ssh/sshd_config; fi; }
+_svc_rc() { if [[ $1 == sshd ]]; then ssh_rcname; else echo "$1"; fi; }
 # rcvar of an rc.d script ("sshd" -> "sshd_enable"); falls back to NAME_enable.
 svc_rcvar() {
-  local v
-  v=$(service "$1" rcvar 2>/dev/null | awk -F= '/^[A-Za-z0-9_]+=/{print $1; exit}')
-  echo "${v:-${1//-/_}_enable}"
+  local v s; s=$(_svc_rc "$1")
+  v=$(service "$s" rcvar 2>/dev/null | awk -F= '/^[A-Za-z0-9_]+=/{print $1; exit}')
+  echo "${v:-${s//-/_}_enable}"
 }
-svc_exists()  { service "$1" rcvar >/dev/null 2>&1 || [[ -x /etc/rc.d/$1 || -x /usr/local/etc/rc.d/$1 ]]; }
-svc_enabled() { service "$1" enabled >/dev/null 2>&1; }
+svc_exists()  { local s; s=$(_svc_rc "$1"); service "$s" rcvar >/dev/null 2>&1 || [[ -x /etc/rc.d/$s || -x /usr/local/etc/rc.d/$s ]]; }
+svc_enabled() { service "$(_svc_rc "$1")" enabled >/dev/null 2>&1; }
 svc_running() {
   case $1 in jail) [[ -n $(jls -q jid 2>/dev/null) ]]; return ;; esac   # "service jail status" succeeds with no jails
-  service "$1" onestatus >/dev/null 2>&1
+  service "$(_svc_rc "$1")" onestatus >/dev/null 2>&1
 }
 svc_script()  { local d; for d in /etc/rc.d /usr/local/etc/rc.d; do [[ -f $d/$1 ]] && { echo "$d/$1"; return 0; }; done; return 1; }
 
 # ---------- rc.conf / loader.conf / periodic.conf (sh "key=value" files) ----------
 RC_FILES=(/etc/defaults/rc.conf /etc/rc.conf /etc/rc.conf.local)
-LOADER_FILES=(/boot/defaults/loader.conf /boot/loader.conf /boot/loader.conf.local)
-PERIODIC_FILES=(/etc/defaults/periodic.conf /etc/periodic.conf /etc/periodic.conf.local)
+# defaults/periodic.conf names three files; /usr/local/etc/periodic.conf is the one read last.
+PERIODIC_LOCAL=/usr/local/etc/periodic.conf
+PERIODIC_FILES=(/etc/defaults/periodic.conf /etc/periodic.conf /etc/periodic.conf.local "$PERIODIC_LOCAL")
 
 sh_get() { # file key -> value of the last active assignment (quotes stripped); exit 1 if not set
   [[ -f $1 ]] || return 1
@@ -231,10 +339,6 @@ sh_get() { # file key -> value of the last active assignment (quotes stripped); 
 layered_get() { # key files... -> effective value (last file that sets it wins); exit 1 if none
   local k=$1 f v out="" found=1; shift
   for f in "$@"; do
-    if [[ $f == */loader.conf.d ]]; then
-      local g; for g in "$f"/*.conf; do [[ -f $g ]] && v=$(sh_get "$g" "$k") && { out=$v; found=0; }; done
-      continue
-    fi
     v=$(sh_get "$f" "$k") && { out=$v; found=0; }
   done
   printf '%s\n' "$out"; return $found
@@ -251,26 +355,32 @@ rc_d_files() { # key -> the rc.conf.d files rc.subr reads for the service the ke
 }
 # rc.subr reads rc.conf, then /etc/rc.conf.d/<service> and /usr/local/etc/rc.conf.d/<service>: those win.
 rc_get()       { local fs; mapfile -t fs < <(rc_d_files "$1"); layered_get "$1" "${RC_FILES[@]}" "${fs[@]}"; }
-loader_get()   { layered_get "$1" /boot/defaults/loader.conf /boot/loader.conf /boot/loader.conf.d /boot/loader.conf.local; }
 periodic_get() { layered_get "$1" "${PERIODIC_FILES[@]}"; }
 yes_value() { [[ ${1,,} == yes || ${1,,} == true || ${1,,} == on || $1 == 1 ]]; }
 
 # kld_tunnel_in_use MODULE: prints why a tunnel driver is in use by the machine's own setup (nothing when it is not):
 # if_wg when wireguard is a required service or a wg interface is set up (wireguard_enable/_interfaces, cloned_interfaces
 # or ifconfig_wg* in rc.conf, a config in /usr/local/etc/wireguard); if_gif / if_gre when rc.conf creates or sets up such
-# an interface. Such a driver is reported, not unloaded. WG_DIR and the rc files can be pointed elsewhere for tests.
+# an interface; the same for if_bridge, if_tap and if_tuntap, and these three also when jails, virtual machines or a VPN are
+# required: unloading if_bridge takes their bridges away. Such a driver is reported, not unloaded. WG_DIR and the rc files
+# can be pointed elsewhere for tests.
 kld_tunnel_in_use() {
   local m=$1 kind f rc=() r
-  case $m in if_wg) kind=wg ;; if_gif) kind=gif ;; if_gre) kind=gre ;; *) return 0 ;; esac
-  for f in "${RC_FILES[@]:1}" /etc/rc.conf.d/*; do [[ -f $f ]] && rc+=("$f"); done
+  case $m in if_wg) kind=wg ;; if_gif) kind=gif ;; if_gre) kind=gre ;; if_bridge) kind=bridge ;; if_tap) kind=tap ;; if_tuntap) kind='(tun|tap)' ;; *) return 0 ;; esac
+  case $m in if_bridge|if_tap|if_tuntap)
+    for r in "${REQUIRED_SERVICES[@]}" "${REQUIRED_PACKAGES[@]}"; do
+      case ${r,,} in jail|jails|iocage*|bastille*|ezjail*|podman*|vm|vm-bhyve*|bhyve*|openvpn*|ocserv*|tincd|tinc) echo "$r is required and may use it"; return 0 ;; esac
+    done ;;
+  esac
+  for f in "${RC_FILES[@]:1}" /etc/rc.conf.d/* /etc/rc.conf.d/*/* /usr/local/etc/rc.conf.d/* /usr/local/etc/rc.conf.d/*/*; do [[ -f $f ]] && rc+=("$f"); done
   if [[ $kind == wg ]]; then
     for r in "${REQUIRED_SERVICES[@]}"; do [[ $r == wireguard* || $r == wg* ]] && { echo "wireguard is a required service"; return 0; }; done
     yes_value "$(rc_get wireguard_enable 2>/dev/null)" && { echo "wireguard_enable=YES in rc.conf"; return 0; }
     [[ -n $(rc_get wireguard_interfaces 2>/dev/null) ]] && { echo "wireguard_interfaces is set in rc.conf"; return 0; }
     compgen -G "${WG_DIR:-/usr/local/etc/wireguard}/*.conf" >/dev/null && { echo "a WireGuard config is in ${WG_DIR:-/usr/local/etc/wireguard}"; return 0; }
   fi
-  [[ " $(rc_get cloned_interfaces 2>/dev/null) " =~ [[:space:]]$kind[0-9]*[[:space:]] ]] && { echo "cloned_interfaces in rc.conf creates a $kind interface"; return 0; }
-  (( ${#rc[@]} )) && grep -Eqs "^[[:space:]]*(ifconfig_$kind[0-9]+|create_args_$kind[0-9]+)=" "${rc[@]}" && { echo "rc.conf sets up a $kind interface"; return 0; }
+  [[ " $(rc_get cloned_interfaces 2>/dev/null) " =~ [[:space:]]${kind}[0-9]*[[:space:]] ]] && { echo "cloned_interfaces in rc.conf creates a $kind interface"; return 0; }
+  (( ${#rc[@]} )) && grep -Eqs "^[[:space:]]*(ifconfig_${kind}[0-9]+|create_args_${kind}[0-9]+)=" "${rc[@]}" && { echo "rc.conf sets up a $kind interface"; return 0; }
   return 0
 }
 
@@ -306,17 +416,50 @@ rc_set() {
   done < <(rc_d_files "$k")
   return 0
 }
-loader_set() { # key value: /boot/loader.conf, plus loader.conf.local / loader.conf.d files that set the key
-  local k=$1 v=$2 g
-  sh_set /boot/loader.conf "$k" "$v" || return 1
-  for g in /boot/loader.conf.local /boot/loader.conf.d/*.conf; do
-    [[ -f $g ]] && sh_get "$g" "$k" >/dev/null 2>&1 && { sh_set "$g" "$k" "$v" || return 1; }
+# loader.conf(5) is read by the boot loader, not by sh: blanks around "=" are allowed there (sh_get and sh_set
+# are for rc.conf, where they are not).
+ldr_file_get() { # file key -> value of the last active line; exit 1 when there is none
+  [[ -f $1 ]] || return 1
+  awk -v k="$2" '
+    /^[ \t]*#/ { next }
+    { e = index($0, "="); if (!e) next; n = substr($0, 1, e - 1); gsub(/[ \t]/, "", n); if (n != k) next
+      v = substr($0, e + 1); sub(/^[ \t]+/, "", v)
+      if (v ~ /^"/) { v = substr(v, 2); i = index(v, "\""); if (i) v = substr(v, 1, i - 1) } else sub(/[ \t#].*$/, "", v)
+      val = v; found = 1 }
+    END { if (found) print val; exit !found }' "$1"
+}
+LDR_FILES=(/boot/defaults/loader.conf /boot/loader.conf "/boot/loader.conf.d/*.conf" /boot/loader.conf.local)
+ldr_get() { # key -> effective value; exit 1 when no file sets it
+  local g f v out="" rc=1
+  for g in "${LDR_FILES[@]}"; do
+    # shellcheck disable=SC2086
+    for f in $g; do v=$(ldr_file_get "$f" "$1") && { out=$v; rc=0; }; done
+  done
+  printf '%s\n' "$out"; return $rc
+}
+ldr_stream() { # file key value add(1|0) -> stdout: every active line of the key becomes key="value" (once)
+  awk -v k="$2" -v v="$3" -v add="$4" '
+    { e = index($0, "="); n = e ? substr($0, 1, e - 1) : ""; gsub(/[ \t]/, "", n) }
+    $0 !~ /^[ \t]*#/ && e && n == k { if (!done) print k "=\"" v "\""; done = 1; next }
+    { print }
+    END { if (!done && add) print k "=\"" v "\"" }' "$1"
+}
+ldr_set() { # key value: /boot/loader.conf, and each other file of yours that sets the key
+  local g f
+  [[ -f ${LDR_FILES[1]} ]] || : >"${LDR_FILES[1]}"
+  edit_file_with "${LDR_FILES[1]}" ldr_stream "${LDR_FILES[1]}" "$1" "$2" 1 || return 1
+  for g in "${LDR_FILES[@]:2}"; do
+    # shellcheck disable=SC2086
+    for f in $g; do ldr_file_get "$f" "$1" >/dev/null || continue; edit_file_with "$f" ldr_stream "$f" "$1" "$2" 0 || return 1; done
   done
   return 0
 }
-periodic_set() { # key value: /etc/periodic.conf (and periodic.conf.local if it sets the key)
-  sh_set /etc/periodic.conf "$1" "$2" || return 1
-  if sh_get /etc/periodic.conf.local "$1" >/dev/null 2>&1; then sh_set /etc/periodic.conf.local "$1" "$2" || return 1; fi
+loader_get() { ldr_get "$1"; }
+loader_set() { ldr_set "$1" "$2"; }
+periodic_set() { # key value: /etc/periodic.conf, and each file read after it that sets the key
+  local f
+  sh_set "${PERIODIC_FILES[1]}" "$1" "$2" || return 1
+  for f in "${PERIODIC_FILES[@]:2}"; do if sh_get "$f" "$1" >/dev/null 2>&1; then sh_set "$f" "$1" "$2" || return 1; fi; done
   return 0
 }
 
@@ -433,26 +576,31 @@ group_members() { # supplementary members plus users whose primary group it is
 }
 in_group() { id -Gn "$1" 2>/dev/null | tr ' ' '\n' | grep -qx "$2"; }
 backup_accounts() { local f; for f in /etc/master.passwd /etc/passwd /etc/group; do backup_file "$f"; done; }
-hash_usable() { [[ $1 == \$* ]]; }                       # $6$..., $2b$..., $1$...
+# hash_usable HASH: some password matches it: $6$..., $2b$..., $1$... and the DES forms of crypt(3), 13 characters or "_" and 19
+# more (passwd_format=des in login.conf makes them).
+hash_usable() { [[ $1 == \$* || $1 =~ ^([./0-9A-Za-z]{13}|_[./0-9A-Za-z]{19})$ ]]; }
 hash_locked() { [[ $1 == '*LOCKED*'* || $1 == '*'* ]]; }
 
+# mp_install NEW: pwd_mkdb -p renames NEW (in the same folder, mode 600) to master.passwd, so a loop that is reading the
+# old file goes on with the old lines. Written in place, the loop's next line came from the middle of another.
+mp_install() { local rc; pwd_mkdb -p "$1"; rc=$?; rm -f -- "$1"; return $rc; }
 # Drop a user's line from master.passwd and rebuild the databases (pw refuses to remove a UID 0 account).
 master_passwd_drop() { # user
-  local u=$1 t; t=$(mktemp /root/.cp-mp.XXXXXX) || return 1
+  local u=$1 t
+  awk -F: -v u="$u" '$1 == u { f = 1 } END { exit !f }' "$MASTER_PASSWD" || { echo "$u has no line in $MASTER_PASSWD"; return 1; }
+  t=$(mktemp "$MASTER_PASSWD.cp.XXXXXX") || return 1
   backup_accounts
   awk -F: -v u="$u" '$1 != u' "$MASTER_PASSWD" >"$t"
   [[ -s $t ]] && pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
-  put_back "$t" "$MASTER_PASSWD"
-  pwd_mkdb -p "$MASTER_PASSWD"
+  mp_install "$t"
 }
 # Replace a user's hash field in master.passwd directly (used for UID 0 accounts pw will not modify).
 master_passwd_sethash() { # user hash
-  local u=$1 h=$2 t; t=$(mktemp /root/.cp-mp.XXXXXX) || return 1
+  local u=$1 h=$2 t; t=$(mktemp "$MASTER_PASSWD.cp.XXXXXX") || return 1
   backup_accounts
   awk -F: -v OFS=: -v u="$u" -v h="$h" '$1 == u { $2 = h } { print }' "$MASTER_PASSWD" >"$t"
   [[ -s $t ]] && pwd_mkdb -C "$t" || { echo "pwd_mkdb -C rejects the edited master.passwd; nothing changed"; rm -f "$t"; return 1; }
-  put_back "$t" "$MASTER_PASSWD"
-  pwd_mkdb -p "$MASTER_PASSWD"
+  mp_install "$t"
 }
 
 set_password() { printf '%s\n' "$2" | pw usermod -n "$1" -h 0; }   # user password (read from fd 0, not argv)
@@ -466,7 +614,7 @@ generated_password() { awk -v u="$1" '{ l = $0; sub(/^[^ ]+ [^ ]+  /, "", l) } i
 pw_matches() {
   local h id salt calc
   h=$(user_hash "$1")
-  [[ -z $h || $h != \$* ]] && return 1
+  hash_usable "$h" || return 1
   IFS='$' read -r _ id salt _ <<<"$h"
   if [[ $id =~ ^(1|5|6)$ && $salt != rounds=* ]] && command -v openssl >/dev/null; then
     calc=$(printf '%s\n' "$2" | openssl passwd -"$id" -salt "$salt" -stdin 2>/dev/null)
@@ -480,7 +628,7 @@ try:
     r = crypt.crypt(os.environ["CP_PW"], os.environ["CP_H"])
 except Exception:
     sys.exit(2)
-sys.exit(2 if r is None else (0 if r == os.environ["CP_H"] else 1))
+sys.exit(2 if not r or len(r) < 13 else (0 if r == os.environ["CP_H"] else 1))
 EOF
 }
 
@@ -493,19 +641,36 @@ _path_spellings() { # path -> SPELLINGS array (the path and its real path)
   SPELLINGS=("$p")
   [[ -n $r && $r != "$p" ]] && SPELLINGS+=("$r")
 }
-# Every file any installed package (pkgbase FreeBSD-* packages included) registered. Call directly, not in $(...).
-is_pkg_file() {
-  local l c
-  [[ -n ${1:-} ]] || return 1
-  if (( ! _PKG_LOADED )); then
-    local t; t=$(mktemp)
-    pkg query -a '%Fp' >"$t" 2>/dev/null
-    mapfile -t _pl <"$t"; for l in "${_pl[@]}"; do _PKG_FILES[$l]=1; done; unset _pl
-    rm -f "$t"
-    _PKG_LOADED=1
+# _pkg_load: the list of every file a package registered. It comes through a pipe that ends with pkg's exit status, so a
+# failed query (another pkg holds the lock) or one cut short is seen. Then nothing may count as foreign: sudo would
+# lose its SUID bit. _PKG_LOADED: 1 read, 2 could not be read.
+PKG_DB=/var/db/pkg/local.sqlite
+_pkg_load() {
+  local l n
+  mapfile -t _pl < <(pkg query -a '%Fp' 2>/dev/null; echo "rc=$?")
+  n=$(( ${#_pl[@]} - 1 )); _PKG_LOADED=1
+  # without a package database pkg fails too: no package was ever installed, and the empty list is right
+  if [[ -e $PKG_DB ]] && { (( n < 0 )) || [[ ${_pl[n]} != rc=0 ]] || { (( n == 0 )) && [[ -n $(pkg info -q 2>/dev/null) ]]; }; }; then
+    _PKG_LOADED=2
+    grep -qsF "[$CP_CAT] [ERROR] the package file list" "$CP_LOG" ||
+      err "the package file list could not be read (is another pkg running?): no file is treated as foreign in this step - run it again" >&2
+  else
+    (( n < 0 )) || unset "_pl[n]"
+    for l in "${_pl[@]}"; do _PKG_FILES[$l]=1; [[ $l == /bin/sh ]] && _BASE_PKG=1; done
   fi
+  unset _pl
+}
+# 0 for a file an installed package registered (pkgbase FreeBSD-* packages included), or one of the base system on a
+# machine installed from distribution sets, where no package lists it. Call directly, not in $(...).
+_BASE_PKG=0
+is_pkg_file() {
+  local c
+  [[ -n ${1:-} ]] || return 1
+  (( _PKG_LOADED )) || _pkg_load
+  (( _PKG_LOADED == 2 )) && return 0
   # Fast path: the path as given (no realpath fork); a full audit asks about 100 000+ paths.
   [[ -n ${_PKG_FILES[$1]:-} ]] && return 0
+  (( ! _BASE_PKG )) && is_base_file "$1" && return 0
   case $1 in /usr/local/*|/usr/bin/*|/usr/sbin/*|/usr/lib/*|/usr/libexec/*|/usr/share/*|/bin/*|/sbin/*|/lib/*|/libexec/*|/etc/*|/boot/*) [[ ! -L ${1%/*} ]] && return 1 ;; esac
   _path_spellings "$1"
   for c in "${SPELLINGS[@]}"; do [[ -n $c && -n ${_PKG_FILES[$c]:-} ]] && return 0; done
@@ -536,7 +701,9 @@ pkg_owner() { # prints the owning package name
     out=$(pkg which -q "$c" 2>/dev/null | head -1)
     [[ -n $out && $out != *"not found"* ]] && { pkg_strip_version <<<"$out"; return 0; }
   done
-  return 1
+  # "pkg which" has no answer for an owned file when base came from distribution sets, or when another pkg holds the lock
+  is_pkg_file "$1" || return 1
+  if (( _PKG_LOADED == 1 && ! _BASE_PKG )) && is_base_file "$1"; then echo FreeBSD-base; else echo unknown-package; fi
 }
 pkg_installed() { pkg info -e "$1" 2>/dev/null; }
 pkgs_matching() { # installed package names matching shell globs
@@ -551,6 +718,19 @@ is_pkgbase() { pkg query -g '%n' 'FreeBSD-*' 2>/dev/null | grep -q .; }   # base
 BASE_DIRS=(/bin /sbin /lib /libexec /usr/bin /usr/sbin /usr/lib /usr/lib32 /usr/libexec /boot/kernel /rescue)
 base_ref_mtime() { file_mtime /bin/freebsd-version || file_mtime /bin/sh; }
 in_base_tree() { local d; for d in "${BASE_DIRS[@]}"; do [[ $1 == "$d"/* ]] && return 0; done; return 1; }
+# is_base_file PATH: a file of the base set. In /etc (rc.d scripts, pccard_ether, rc.suspend) it must be the stock copy
+# etcupdate keeps, where there is one.
+ETC_STOCK=/var/db/etcupdate/current
+_BASE_REF=""
+is_base_file() {
+  local m
+  [[ -f $1 && $1 != */../* ]] || return 1      # /usr/bin/../../tmp/x is no base file
+  if [[ $1 == /etc/* ]]; then
+    [[ -d $ETC_STOCK/etc ]] && { [[ -f $ETC_STOCK$1 ]] && cmp -s "$ETC_STOCK$1" "$1"; return; }
+  else in_base_tree "$1" || return 1; fi
+  [[ -n $_BASE_REF ]] || _BASE_REF=$(base_ref_mtime)
+  m=$(file_mtime "$1"); [[ $m =~ ^[0-9]+$ && $_BASE_REF =~ ^[0-9]+$ ]] && (( m <= _BASE_REF + 86400 ))
+}
 
 # Packages "pkg delete -y NAME" would remove (it takes reverse dependencies with it). Reads "pkg delete -n" output.
 pkg_delete_parse() { # stdin: pkg delete -n output -> package names
@@ -635,7 +815,9 @@ backup_file() {
   is_apply || return 0
   [[ $f == /* && -e $f ]] || return 0
   [[ -e "$CP_BACKUP$f" ]] && return 0
-  mkdir -p "$CP_BACKUP$(dirname "$f")" && cp -Rp "$f" "$CP_BACKUP$f"
+  mkdir -p "$CP_BACKUP$(dirname "$f")" || return 1
+  # a settings file that is a symlink: its text is saved (a copied link would show the edited file)
+  if [[ -L $f && -f $f ]]; then cp -pL "$f" "$CP_BACKUP$f"; else cp -Rp "$f" "$CP_BACKUP$f"; fi
 }
 
 # "key value" (space) files on BSD: no GNU sed.
@@ -705,10 +887,11 @@ eval "$(declare -f backup_file | sed '1s/^backup_file/_cp_backup_file_portable/'
 backup_file() {
   local f=$1 fl
   if is_apply && [[ $f == /* && -e $f && $f != /var/log/* && ${CHFLAGS_FIX:-yes} != [Nn][Oo] ]]; then
+    [[ -L $f && -f $f ]] && f=$(realpath "$f")   # the flags are on the file the link names
     fl=$(file_flags "$f")
     if [[ $fl =~ (^|,)(schg|schange|simmutable|uchg|uchange|uimmutable|sappnd|sappend|uappnd|uappend)(,|$) ]]; then
       chflags noschg,nosappnd,nouchg,nouappnd "$f" 2>/dev/null && info "cleared flags $fl on $f so it can be edited"
     fi
   fi
-  _cp_backup_file_portable "$f"
+  _cp_backup_file_portable "$1"
 }

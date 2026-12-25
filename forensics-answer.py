@@ -19,7 +19,7 @@ Works on Linux (ss, dpkg, journalctl) and FreeBSD (sockstat, pkg which, /var/cro
 """
 import ipaddress
 import socket
-import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, subprocess, sys, time
+import base64, binascii, bz2, codecs, glob, grp, gzip, hashlib, os, pwd, re, shutil, struct, subprocess, sys, time
 from urllib.parse import unquote
 import collections, html, json, shlex, urllib.parse
 
@@ -33,7 +33,8 @@ FREEBSD = sys.platform.startswith("freebsd")
 
 def sh(cmd, timeout=60):
     try:
-        return subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout).stdout
+        # errors="replace": one odd byte (a name typed at a login prompt) must not throw away a whole log
+        return subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, errors="replace", timeout=timeout).stdout
     except Exception:
         return ""
 
@@ -57,8 +58,11 @@ def split(text):
 
 
 # ---------------------------------------------------------------- evidence helpers
+PROGRAM_DIRS = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games"
+
+
 def which(name):
-    p = shutil.which(name, path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games")
+    p = shutil.which(name, path=PROGRAM_DIRS)
     return os.path.realpath(p) if p else None
 
 
@@ -76,7 +80,8 @@ def find_files(name, roots=("/home", "/root", "/srv", "/opt", "/var", "/etc", "/
 
 
 def quoted_tokens(q):
-    toks = re.findall(r"[\"'`“”‘’]([^\"'`“”‘’]{1,300})[\"'`“”‘’]", q)
+    # an apostrophe between two letters ("bob's") opens and closes nothing
+    toks = re.findall(r"(?<!\w)[\"'`“”‘’]((?:[^\"'`“”‘’]|(?<=\w)['’](?=\w)){1,300})[\"'`“”‘’](?!\w)", q)
     toks += re.findall(r"(/[\w.@+\-/]+)", q)
     return [t.strip() for t in toks if t.strip()]
 
@@ -94,10 +99,82 @@ def spaced_paths(q, words=6):
     return out
 
 
+def no_example(q):
+    """The question without its "( EXAMPLE: ... )", whose words are not evidence."""
+    return re.sub(r"\(\s*EXAMPLE:[^)]*\)?|EXAMPLE:[^\n]*", "", q)
+
+
+# Accounts and groups most systems have whose names are also ordinary words ("list" and "mail" are both).
+WORD_NAMES = set("list mail backup man news games sys bin proxy user users staff operator sync daemon guest admin test shadow input "
+                 "disk video audio render voice fax tape network print group ssh sshd ftp web server system login support info "
+                 "service nobody bind cups irc tor redis mysql postgres avahi".split())
+
+
+def asks_address(q):
+    """The question wants an IP address; one that only tells of "an outside address" does not. The EXAMPLE decides first."""
+    ex = re.search(r"EXAMPLE:\s*[\"']?([^\s)\"']+)", q, re.I)
+    if ex:
+        return bool(re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:]+", ex.group(1).rstrip(".,;"), re.I))
+    return bool(re.search(r"\b(?:which|what|whose|give|report|state|enter|name|find)\s+(?:(?:is|was)\s+)?(?:the\s+|its\s+|that\s+)?"
+                          r"(?:(?!(?:file|document|name|machine|module|share|user|account|do|does|did|was|is|has|in|at|of|by|to|from|for)\b)[\w'-]+\s+){0,3}(?:IP|address)\b", q, re.I))
+
+
+def names_in(q, known):
+    """The account or group names a question uses, `known` giving a name's id or None. Only the surest sort is returned:
+    quoted names, else those next to "group", "user", "account" or after "UID of", else ordinary accounts, else the rest.
+    A word like "list" counts only in the first two."""
+    t = no_example(q)
+    name = r"([A-Za-z_][\w.-]*\w)"
+    ranks = [[x for x in quoted_tokens(t) if re.fullmatch(name, x)], [], [], []]
+    for m in re.finditer(r"\b(?:group|user|account)\s+(named\s+|called\s+)?" + name, t, re.I):
+        sure = m.group(1) or (m.group(2).lower() != "list" and re.search(r"\b(of|in|for|by|to)\s+(the\s+)?$", t[:m.start()], re.I))
+        if sure or m.group(2).lower() not in WORD_NAMES:
+            ranks[1].append(m.group(2))
+    for m in re.finditer(r"(\bthe\s+)?\b" + name + r"\s+(?:group|user|account)\b", t, re.I):
+        if m.group(2).lower() not in ("user", "group") and (m.group(1) or m.group(2).lower() not in WORD_NAMES):
+            ranks[1].append(m.group(2))
+    ranks[1] += [m.group(1) for m in re.finditer(r"\b(?:UID|GID|ID|members?|owner|shell|password)\s+of\s+(?:the\s+)?(?:(?:user|group|account)\s+)?" + name, t, re.I)]
+    ranks[1] += [n for n, what in re.findall(r"\b([A-Za-z_][\w-]*)'s\b(\s+(?:UID|GID|(?:user |group )?ID|(?:login )?shell|account|password)\b)?", t, re.I)
+                 if what or n.lower() not in WORD_NAMES]
+    for n in re.findall(r"(?<![\w./-])" + name, t):
+        if n.lower() not in WORD_NAMES:
+            i = known(n)
+            ranks[2 if i is not None and (i >= 1000 or n == "root") else 3].append(n)
+    for r in ranks:
+        found = [x for n in r for x in [n if known(n) is not None else n.lower() if known(n.lower()) is not None else None] if x]
+        if found:
+            return list(dict.fromkeys(found))
+    return []
+
+
+def uid_of(name):
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def gid_of(name):
+    try:
+        return grp.getgrnam(name).gr_gid
+    except KeyError:
+        return None
+
+
+def named_inside(q, folder):
+    """The file or folder a question names beside a folder ("the file a.txt in /srv/share"), None when that folder has none or several."""
+    t = no_example(q)
+    names = {x.lower() for x in quoted_tokens(t) + re.findall(r"(?<![\w./-])([\w.\-]+\.[A-Za-z0-9]{1,5})\b", t) if "/" not in x}
+    if not names or folder in ("/", "/proc", "/sys", "/dev"):
+        return None
+    hits = [os.path.join(dp, f) for dp, dns, fns in os.walk(folder) for f in dns + fns if f.lower() in names]
+    return hits[0] if len(hits) == 1 else None
+
+
 def path_in(q):
     for t in quoted_tokens(q):
         if t.startswith("/") and os.path.exists(t):
-            return t
+            return named_inside(q, t) or t if os.path.isdir(t) else t
     for t in re.findall(r"(/[\w.\-/]+[\w])", q):  # an absolute path written in the sentence, not quoted
         if os.path.isfile(t):
             return t
@@ -148,16 +225,37 @@ def listeners():
         if len(f) < 5:
             continue
         port = f[4].rsplit(":", 1)[-1]
-        m = re.search(r'users:\(\("([^"]+)",pid=(\d+)', l)
-        prog, pid = (m.group(1), m.group(2)) if m else ("", "")
-        cmd = ""
-        if pid:
-            try:
-                cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
-            except OSError:
-                pass
-        out.append((port, prog, cmd, pid))
+        # every process that holds the socket: a web server's workers run as another account than its first process
+        for prog, pid in re.findall(r'\("([^"]+)",pid=(\d+)', l) or [("", "")]:
+            out.append((port, prog, proc_cmdline(pid) if pid else "", pid))
     return out
+
+
+def proc_facts(pid):
+    """(path of the program a process runs, account it runs as); "" for what cannot be read."""
+    if FREEBSD:
+        row = sh(["procstat", "-b", pid]).strip().splitlines()[-1:]
+        exe = row[0].split()[-1] if row and row[0].split()[-1].startswith("/") else ""
+        return exe, sh(["ps", "-o", "user=", "-p", pid]).strip()
+    try:
+        exe = re.sub(r" \(deleted\)$", "", os.readlink(f"/proc/{pid}/exe"))
+    except OSError:
+        exe = ""
+    try:
+        uid = os.stat(f"/proc/{pid}").st_uid
+        return exe, pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return exe, str(uid)
+    except OSError:
+        return exe, ""
+
+
+def proc_script(pid):
+    """The script an interpreter runs ("python3 /opt/x.py" -> /opt/x.py), "" when there is none."""
+    args = proc_cmdline(pid).split()
+    if len(args) < 2 or not re.match(r"^(python|perl|ruby|php|node|bash|dash|sh|zsh)[\d.]*$", os.path.basename(args[0])):
+        return ""
+    return next((a for a in args[1:] if a.startswith("/") and os.path.isfile(a)), "")
 
 
 SHELLY = re.compile(r"^(nc|ncat|netcat|nc\.\w+|socat|bash|sh|dash|python[\d.]*|perl|ruby|php[\d.]*|node)$")
@@ -199,27 +297,32 @@ def BSD_STARTUP():
     return fs
 
 
+def readable(s):
+    return bool(s) and all(c.isprintable() or c in "\n\r\t" for c in s)
+
+
 def decode_candidates(s):
+    """[(encoding, text)] of every encoding that gives readable text; the newline "echo text | base64" adds is cut."""
     out = []
     s2 = s.strip()
     try:
         if re.fullmatch(r"[A-Za-z0-9+/=\s]{8,}", s2):
-            d = base64.b64decode(s2 + "=" * (-len(s2) % 4), validate=False).decode()
-            if d.isprintable():
+            d = base64.b64decode(s2 + "=" * (-len(s2) % 4), validate=False).decode().strip()
+            if readable(d):
                 out.append(("base64", d))
     except Exception:
         pass
     try:
         if re.fullmatch(r"(?:[0-9a-fA-F]{2}\s?){4,}", s2):
-            d = binascii.unhexlify(re.sub(r"\s", "", s2)).decode()
-            if d.isprintable():
+            d = binascii.unhexlify(re.sub(r"\s", "", s2)).decode().strip()
+            if readable(d):
                 out.append(("hex", d))
     except Exception:
         pass
     try:
         if re.fullmatch(r"[A-Z2-7=]{8,}", s2):
-            d = base64.b32decode(s2 + "=" * (-len(s2) % 8)).decode()
-            if d.isprintable():
+            d = base64.b32decode(s2 + "=" * (-len(s2) % 8)).decode().strip()
+            if readable(d):
                 out.append(("base32", d))
     except Exception:
         pass
@@ -235,10 +338,21 @@ def decode_candidates(s):
 BSD_DECOMP = {".gz": "zcat", ".bz2": "bzcat", ".xz": "xzcat", ".zst": "zstdcat"}
 
 
+def wants_rotated(q):
+    """The question means an older copy of a log, not the live one. Whole words: "folder" is not "older"."""
+    return bool(re.search(r"\b(older|compressed|rotated|archived)\b|\bprevious[\s,]+(\w+[\s,]+){0,2}(logs?|cop(y|ies)|files?)\b", q, re.I))
+
+
+ROTATED_NAME = re.compile(r"\.(\d+|old|gz|bz2|xz|zst)$|-\d{8}$")
+
+
 def logs(globs):
-    text = ""
+    text, seen = "", set()
     for g in globs:
         for f in sorted(glob.glob(g)):
+            if os.path.realpath(f) in seen:  # patterns overlap: a file read twice doubles every count
+                continue
+            seen.add(os.path.realpath(f))
             ext = os.path.splitext(f)[1]
             if FREEBSD and ext in BSD_DECOMP:  # newsyslog compresses with bzip2, xz or zstd as well as gzip
                 text += sh([BSD_DECOMP[ext], f])
@@ -267,9 +381,15 @@ def readme_admins():
     return names
 
 
-def authorized_users(keys=("AUTHORIZED_ADMINS", "AUTHORIZED_USERS")):
+class NameSet(set):
+    """Account names, compared without regard to capitals (a README writes JSmith for jsmith)."""
+    def __contains__(self, n):
+        return n is not None and str(n).lower() in {x.lower() for x in self}
+
+
+def authorized_users(keys=("AUTHORIZED_ADMINS", "AUTHORIZED_USERS", "NEW_USERS")):
     """Users listed in the toolkit config next to this script (README lists), empty when there is none."""
-    names = set()
+    names = NameSet()
     for c in (os.path.join(HERE, "config.conf"), os.path.join(HERE, "freebsd", "config.conf")):
         try:
             t = open(c, errors="replace").read()
@@ -278,7 +398,8 @@ def authorized_users(keys=("AUTHORIZED_ADMINS", "AUTHORIZED_USERS")):
         for k in keys:
             m = re.search(k + r"=\(([^)]*)\)", t, re.S)
             if m:
-                names |= set(re.findall(r"[a-z_][a-z0-9_.-]*", re.sub(r"#[^\n]*", "", m.group(1))))
+                words = re.sub(r"#[^\n]*|[\"',]", " ", m.group(1)).split()   # a NEW_USERS entry is NAME:ROLE
+                names |= {w.split(":")[0] for w in words if re.match(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(:|$)", w)}
     return names
 
 
@@ -286,12 +407,35 @@ def all_logs(names, rotated_only=False):
     """Text of /var/log/<name>* (rotated and compressed ones included; rotated_only skips the live file)."""
     globs = []
     for n in names:
-        globs += [f"/var/log/{n}.*"] if rotated_only else [f"/var/log/{n}", f"/var/log/{n}.*"]
+        if rotated_only and "*" in n:  # "*access*.*" matches the live access.log too
+            globs += [f for f in sorted(glob.glob(f"/var/log/{n}.*")) if ROTATED_NAME.search(f)]
+        else:
+            globs += [f"/var/log/{n}.*"] if rotated_only else [f"/var/log/{n}", f"/var/log/{n}.*"]
     return logs(globs)
 
 
 def journal(args=""):
     return "" if FREEBSD else sh("journalctl -q --no-pager -o short-iso " + args + " 2>/dev/null", 120)
+
+
+def ssh_log(rotated=False):
+    """The SSH server's log lines from one source only (rsyslog's files, or the journal where no file has any): with
+    both, every login would count twice."""
+    for names in (["auth.log", "secure"], ["messages"]):
+        text = all_logs(names, rotated_only=rotated)
+        if re.search(r"\bsshd(-session)?\[|(Failed|Accepted) \S+ for ", text):
+            return text
+    return "" if rotated else journal("_COMM=sshd _COMM=sshd-session")
+
+
+REPEAT_RE = re.compile(r"message repeated (\d+) times: \[\s*(.*?)\]?\s*$")
+
+
+def log_events(text):
+    """(line, how often) of a log: rsyslog on Ubuntu and Mint writes "message repeated 5 times: [ ... ]" for equal lines."""
+    for l in text.splitlines():
+        m = REPEAT_RE.search(l)
+        yield (m.group(2), int(m.group(1))) if m else (l, 1)
 
 
 def home_dirs():
@@ -535,6 +679,19 @@ def example_shape_loose(q):
     return re.compile(r"(?<![A-Za-z0-9])" + rx + r"(?![A-Za-z0-9])")
 
 
+# Between a noun and its value: "code changed to 4471", "password was reset to: X", "number dialled was 7741".
+VALUE_LINK = r"(?:[\s:=]+(?:(?:is|was|has|had|been|be|now|to|as|changed|set|reset|used|dialled|dialed|updated|given|entered|issued|recorded|sent)\b)?)+[\"']?"
+
+
+def value_after(noun, text, digits):
+    """The first word after a noun that can be a value: not a verb, preposition or article, all digits when digits."""
+    for m in re.finditer(r"\b" + noun + r"s?" + VALUE_LINK + r"([A-Za-z0-9][\w.-]*)", text, re.I):
+        v = m.group(1).rstrip(".-_")
+        if v.lower() not in STOP_SENT and (v.isdigit() or not digits):
+            return v
+    return None
+
+
 def pick_from_sentence(q, text):
     """The word or number a question asks for, from one sentence of evidence ("set to 71 percent" -> 71).
     The preposition the question starts with ("To what", "With what", "From which") is tried first, then "to".
@@ -558,16 +715,17 @@ def pick_from_sentence(q, text):
         if m and m.group(1).split()[0].lower() not in STOP_SENT:
             return m.group(1).rstrip(".")
     # "Which code?" (the noun alone): the value that follows that noun in the evidence ("voucher code TIDE-25").
+    digits = bool(re.search(r"EXAMPLE:\s*\d+\s*\)", q))
     m = re.search(r"\b(?:which|what)\s+(number|name|code|id|word|label|key|password|tag)\b", q, re.I)
     if m:
-        hit = re.search(r"\b" + m.group(1) + r"s?\s+[\"']?([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])", text, re.I)
-        if hit and hit.group(1).lower() not in STOP_SENT:
-            return hit.group(1)
-    m = re.search(r"\b(?:which|what)\s+(\w+)\s+(?:number|name|code|id|word|label)\b", q, re.I)
-    if m:
-        hit = re.search(r"\b" + re.escape(m.group(1)) + r"s?\s+(?:no\.?\s*|number\s+|#)?([A-Za-z0-9][A-Za-z0-9._-]*)", text, re.I)
+        hit = value_after(m.group(1), text, digits)
         if hit:
-            return hit.group(1).rstrip(".,;:")
+            return hit
+    m = re.search(r"\b(?:which|what)\s+(\w+)\s+(number|name|code|id|word|label)\b", q, re.I)
+    if m:
+        hit = value_after(re.escape(m.group(1)) + r"s?(?:\s+(?:no\b\.?|number\b|#|" + m.group(2) + r"\b))?", text, digits)
+        if hit:
+            return hit
     # "Which fault ... ( EXAMPLE: two words )": the phrase after that noun and a colon ("fault found: winch seized,"),
     # up to the next comma or full stop (at most six words: the example's length is only a hint).
     m = re.search(r"\b(?:which|what)\s+([a-z]{3,})\b", q, re.I)
@@ -598,7 +756,7 @@ def pick_from_sentence(q, text):
 
 
 def wants_full_text(q):
-    return bool(re.search(r"what (does|did) .{0,120}\b(say|read)\?|what (does|did) .{0,40}(say|read)|full (text|note|message)|exact (text|words)|what is the (note|message)\b", q, re.I))
+    return bool(re.search(r"what (does|did) .{0,120}\b(say|read)\?|what (does|did) .{0,40}(say|read)|full (text|note|message)|exact (text|words)|what is the (\w+ ){0,2}(note|message|text|sentence)\b", q, re.I))
 
 
 def s_xattr(q):
@@ -655,19 +813,33 @@ def s_log_host(q):
     return top, f"log lines with a copy/relay verb; candidates {sorted(cands.items(), key=lambda x: -x[1])[:5]}"
 
 
+def asks_failed(q):
+    """The question is about sign-ins that failed, not about one that worked ("the attacker logged in", "did bob log in")."""
+    done = r"(accepted|g[eo]ts? in|succe\w+|(sign(ed)?|log(ged)?|let|broken?|break) in|gain(ed)?|accessed)\b"
+    t = re.sub(r"(\b(never|not|without|neither|nor)|n't)\s+(\w+\s+){0,2}?" + done, " ", q, flags=re.I)  # "but never got in" is a failure
+    return bool(re.search(r"\b(fail\w*|brute|guess\w*|attack(s|ed|ing)?|attempt\w*|tr(y|ied|ying) to|unsuccessful\w*|denied|rejected|wrong password)\b", q, re.I)) and \
+        not re.search(r"\b(accepted|got in|gets in|succe\w+|(signed|logged|let|broke) in|gained|accessed|finally|eventually)\b", t, re.I)
+
+
 def s_login_ip(q):
     """IP an account signed in from, in the (compressed/rotated) auth log; prefers accounts not in the README lists."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
-    text = all_logs(["auth.log", "secure"], rotated_only=rotated)
+    if asks_failed(q):
+        return [], "the question asks who failed to log in"
+    rotated = wants_rotated(q)
+    text = ssh_log(rotated)
     hits = re.findall(r"Accepted \S+ for (\S+) from (\d+\.\d+\.\d+\.\d+)", text)
     if not hits:
         return [], "no 'Accepted ... for USER from IP' lines in the " + ("rotated " if rotated else "") + "auth logs"
-    named = [u for u in re.findall(r"\b([a-z_][a-z0-9_-]{2,})\b", q) if any(u == h[0] for h in hits)]
+    named = names_in(q, lambda n: 1000 if any(n == h[0] for h in hits) else uid_of(n))
     auth = authorized_users()
-    if named:
+    if named:  # an account that never signed in is not answered with somebody else's address
         hits = [h for h in hits if h[0] in named]
-    elif auth:
-        hits = [h for h in hits if h[0] not in auth] or hits
+    else:
+        if re.search(r"\b(fail\w*|brute|guess\w*|attempts?|tried)\b", q, re.I):  # "failed many times and finally got in"
+            bad = set(re.findall(r"Failed \S+ for .*?from (\d+\.\d+\.\d+\.\d+)", text))
+            hits = [h for h in hits if h[1] in bad] or hits
+        if auth:
+            hits = [h for h in hits if h[0] not in auth] or hits
     if re.search(r"outside|external|remote|internet", q, re.I):
         hits = [h for h in hits if not PRIVATE.match(h[1])] or hits
     ips = sorted({ip for _, ip in hits})
@@ -675,16 +847,46 @@ def s_login_ip(q):
 
 
 def s_web_ip(q):
-    """Client that downloaded a backup/dump in a (compressed) web server access log."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
-    text = ""
-    for d in ("apache2", "httpd", "nginx", "apache24"):
-        text += all_logs([f"{d}/access.log", f"{d}/access_log", f"{d}/*access*"], rotated_only=rotated)
-    hits = re.findall(r'^(\d+\.\d+\.\d+\.\d+) .*?"(?:GET|POST) (\S+) [^"]*" (\d{3})', text, re.M)
-    want = r"\.(sql|dump|bak|backup|tar|tgz|gz|zip|7z|db|sqlite)(\b|$)|backup|dump"
-    hits = [(ip, u) for ip, u, st in hits if re.search(want, u, re.I) and st.startswith("2")]
-    ips = sorted({ip for ip, _ in hits})
-    return ips, f"downloads of backups: {hits[:6]}" if hits else "no successful backup download in the access logs"
+    """Client of the requests a question describes in a (compressed) web server access log: those for the path or with
+    the status it names, those of a backup or dump, or the one with the most."""
+    t = no_example(q)
+    hits = re.findall(r'^(\d+\.\d+\.\d+\.\d+) .*?"(?:[A-Z]+) (\S+)[^"]*" (\d{3})', web_logs(wants_rotated(q)), re.M)
+    path = next((p for p in re.findall(r"(?<![\w/])(/[\w.%~+\-/]*\w/?)", t) if not p.startswith("/var/log")), None)
+    status = re.search(r"\bstatus\s+(?:code\s+)?(\d{3})\b|\b([45]\d\d)\s+(?:errors?|responses?|status)", t, re.I)
+    if re.search(r"\bmost\s+(recent\w*|likely|data|bytes|traffic|bandwidth)\b", t, re.I):
+        return [], "the question asks for the latest request or the amount of data, not for a number of requests"
+    backup = not path and re.search(r"\b(back-?ups?|dump\w*|databases?|archive|download\w*)\b", t, re.I)
+    most = re.search(r"\b(most|busiest|repeatedly|over and over|again and again)\b", t, re.I)
+    what = []
+    if path:
+        hits = [h for h in hits if h[1].split("?")[0].rstrip("/") == path.rstrip("/")]
+        what.append("requests for " + path)
+    if status:
+        code = status.group(1) or status.group(2)
+        hits = [h for h in hits if h[2] == code]
+        what.append("status " + code)
+    elif re.search(r"\b(fail\w*|brute|guess\w*|denied|refused|unauthori[sz]ed|forbidden)\b", t, re.I) and any(h[2] in ("401", "403") for h in hits):
+        hits = [h for h in hits if h[2] in ("401", "403")]
+        what.append("refused requests")
+    elif not backup and re.search(r"\b(not found|missing|non-?existent|(not|n't) (really )?(exist|there))\b", t, re.I):
+        hits = [h for h in hits if h[2] == "404"]
+        what.append("pages that are not there")
+    elif not path and not backup and re.search(r"\b(fail\w*|brute|guess\w*|denied|refused|unauthori[sz]ed|forbidden|errors?|scan\w*|attack\w*|upload\w*)\b", t, re.I):
+        return [], "the busiest client is not the one the question describes"
+    if backup:
+        want = r"\.(sql|dump|bak|backup|tar|tgz|gz|zip|7z|db|sqlite)(\b|$)|backup|dump"
+        hits = [h for h in hits if re.search(want, h[1], re.I) and h[2].startswith("2")]
+        what.append("downloads of backups")
+    if not what and not most:
+        return [], "the question names no path, status or download to look for in the access logs"
+    n = collections.Counter(h[0] for h in hits)
+    ips = sorted(ip for ip in n if not most or n[ip] == max(n.values()))
+    return ips, f"{', '.join(what) or 'requests'}: {n.most_common(5)}"
+
+
+def web_logs(rotated):
+    return all_logs([f"{d}/{n}" for d in ("apache2", "httpd", "nginx", "apache24") for n in ("access.log", "access_log", "*access*")] +
+                    ["httpd-access.log"], rotated_only=rotated)
 
 
 def history_lines():
@@ -749,8 +951,13 @@ def s_history_host(q):
 
 
 def s_cert(q):
-    field = "OU" if re.search(r"\bOU=|organi[sz]ational unit", q, re.I) else \
-        "O" if re.search(r"\bO=|organi[sz]ation", q, re.I) else "CN"
+    # A field named outright ("common name", "O=") goes before the bare word: "the CN of the organization's certificate"
+    named = re.search(r"\b(?P<OU>OU\b|organi[sz]ational unit)|\b(?P<CN>CN\b|common name)|\b(?P<O>O=|O value|O field)|\((?P<O2>O)\)", no_example(q), re.I)
+    field = named.lastgroup[:1] if named and named.lastgroup in ("O", "O2") else named.lastgroup if named else \
+        "O" if re.search(r"organi[sz]ation|\bcompany\b", q, re.I) else "CN"
+    issuer = re.search(r"\bissuer\b|\bwho (issued|signed)\b|\b(which|what) (?!is\b|are\b)[^?]{0,60}\b(issued|signed)\b(?!\s+(by|to|for|on|in)\b)|"
+                       r"\b(issued|signed) by (which|what|whom)\b|\bby (which|what|whom)\b[^?]{0,80}\b(issued|signed)\b", q, re.I)
+    ask, prefix = ("-issuer", "issuer=") if issuer else ("-subject", "subject=")
     # "ambrose downloaded a certificate..." - that user's own folders come first; the stock CA bundle never answers.
     users = set(re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+(?:downloaded|saved|received|was sent|installed))", q))
     homes = [h for h in home_dirs() if os.path.basename(h) in users and h != "/root"]
@@ -758,19 +965,23 @@ def s_cert(q):
            for d in (f"/etc/{w}/ssl", f"/etc/{w}/certs", f"/usr/local/etc/{w}/ssl", f"/usr/local/etc/{w}/certs") if os.path.isdir(d)]
     dirs = [d for d in folders_in(q)] or homes or app or ["/usr/local/share/ca-certificates", "/usr/local/share/certs",
                                                     "/usr/local/etc/ssl/certs", "/etc/ssl/certs", "/usr/share/ca-certificates"]
+    one = path_in(q)
+    one = one if one and os.path.isfile(one) and re.search(r"\.(crt|pem|cer|der)$", one, re.I) else None
+    if one:  # the certificate the question names: no other one answers
+        dirs = [one]
     vals = {}
     for d in dirs:
-        for dp, dns, fns in os.walk(d):
+        for dp, dns, fns in ([(os.path.dirname(one), [], [os.path.basename(one)])] if one else os.walk(d)):
             dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".thunderbird", ".local", ".git", "mozilla")]
             for f in fns:
                 p = os.path.join(dp, f)
-                if os.path.islink(p) or not re.search(r"\.(crt|pem|cer|der)$", f, re.I):
+                if (os.path.islink(p) and not one) or not re.search(r"\.(crt|pem|cer|der)$", f, re.I):
                     continue
                 if d == "/etc/ssl/certs" or "/usr/share/ca-certificates/mozilla/" in p:
                     continue
-                subj = sh(["openssl", "x509", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip() \
-                    or sh(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-nameopt", "RFC2253", "-in", p]).strip()
-                m = re.search(r"(?:^|[,/=\s])" + field + r"=((?:\\,|[^,/])+)", subj.replace("subject=", ","))
+                subj = sh(["openssl", "x509", "-noout", ask, "-nameopt", "RFC2253", "-in", p]).strip() \
+                    or sh(["openssl", "x509", "-inform", "DER", "-noout", ask, "-nameopt", "RFC2253", "-in", p]).strip()
+                m = re.search(r"(?:^|[,/=\s])" + field + r"=((?:\\,|[^,/])+)", subj.replace(prefix, ","))
                 if m:
                     vals[p] = m.group(1).replace("\\,", ",").strip()
     if len(set(vals.values())) > 1 and re.search(r"one of them|belongs to no|does not belong|not (one )?of (ours|the)", q, re.I):
@@ -786,7 +997,7 @@ def s_cert(q):
         if odd and len(set(odd.values())) < len(set(vals.values())):
             vals = odd
     out = sorted(set(vals.values()))
-    return out, f"{field}= of certificates in {dirs[:3]}: {list(vals.items())[:4]}" if vals else "no certificate found"
+    return out, f"{field}= of the {ask[1:]} of certificates in {dirs[:3]}: {list(vals.items())[:4]}" if vals else "no certificate found"
 
 
 def s_hidden_port(q):
@@ -1021,8 +1232,74 @@ def q_programs(q):
     return sorted({w for w in re.findall(r"[a-z][a-z0-9_.-]{2,}", q.lower()) if w not in LISTENER_WORDS and unit(w)})
 
 
+# What a question calls a service, and what its listening process is called. "bind shell" is no name server.
+PORT_SERVICES = [
+    (r"\bapache2?\b|\bhttpd\b", ("apache2", "httpd")), (r"\bnginx\b", ("nginx",)), (r"\blighttpd\b", ("lighttpd",)),
+    (r"\bweb ?server\b|\bweb ?site\b|\bhttps?\b", ("apache2", "httpd", "nginx", "lighttpd", "caddy")),
+    (r"\bsamba\b|\bsmbd?\b|\bfile shar", ("smbd",)), (r"\bs?ftpd?\b|\bvsftpd\b|\bproftpd\b", ("vsftpd", "proftpd", "pure-ftpd", "ftpd")),
+    (r"\bbind9?\b(?!.shell)|\bdns\b|\bname ?server\b", ("named", "dnsmasq", "unbound")),
+    (r"\btelnetd?\b", ("telnetd", "in.telnetd")), (r"\bpostgres(ql)?\b", ("postgres",)),
+    (r"\bmysqld?\b|\bmariadb\b", ("mysqld", "mariadbd")), (r"\b(open)?sshd?\b", ("sshd",)), (r"\bcups\b|\bprint(ing)? serv", ("cupsd",)),
+    (r"\bredis\b", ("redis-server",)), (r"\bvnc\b", ("Xvnc", "Xtigervnc", "x11vnc", "vino-server")), (r"\b(x?rdp|remote desktop)\b", ("xrdp",)),
+    (r"\b(smtp|mail) ?server\b|\bpostfix\b|\bexim4?\b", ("master", "exim4", "exim", "sendmail")),
+]
+BACKDOOR_RE = re.compile(r"\b(back ?doors?|suspicious|malicious|rogue|unauthori[sz]ed|netcat|ncat|nc|(bind|reverse|remote) shell|"
+                         r"unusual|unexpected|unknown|strange|odd|unwanted|hidden|planted|attackers?|intruders?|hackers?)\b", re.I)
+GIVEN_PORT_RE = re.compile(r"\bports?\s+(?:number\s+)?(\d{1,5})\b|\b(\d{1,5})/(?:tcp|udp)\b|\b(?:tcp|udp)[ /](\d{1,5})\b", re.I)
+
+
+def given_ports(q):
+    """The port numbers a question itself gives ("a backdoor on port 31337"), its EXAMPLE left out."""
+    return {next(g for g in m.groups() if g) for m in GIVEN_PORT_RE.finditer(no_example(q))}
+
+
+def port_asks(q):
+    """What a question about a listener wants: "port", "path", "program", "user", "pid", or "other"."""
+    t = no_example(q)
+    noun = r"\s+(?:is\s+|are\s+)?(?:the\s+|its\s+)?(?:[\w-]+\s+){0,4}?(ports?|hash|checksum|md5(?:sum)?|sha-?\d+(?:sum)?|process id|pid|(?:full |absolute )?path|program|process|binary|" \
+           r"executable|user|account|owner|ip|address|service|unit|package|file|script|command|protocol|folder|directory|host)\b"
+    asked = [a.lower() for a in re.findall(r"\b(?:which|what)" + noun, t, re.I) or re.findall(r"\b(?:give|name|report|state|enter|find)" + noun, t, re.I)]
+    a = "port" if not asked or ("port" in asked and not given_ports(q)) else asked[0]
+    return "port" if a.startswith("port") else "path" if a.endswith("path") else "pid" if a in ("pid", "process id") else \
+        "program" if a in ("program", "process", "binary", "executable") else "user" if a in ("user", "account", "owner") else "other"
+
+
 def s_port(q):
+    given, want = given_ports(q), port_asks(q)
+    if want != "port":
+        # "A backdoor listens on port N. Which account does it run as?": facts of that listener, never the number again
+        if want == "other" or len(given) != 1:
+            return [], "the question asks for something else than a port number"
+        pids = sorted({pid for p, _, _, pid in listeners() if p in given and pid})
+        vals = set()
+        for pid in pids:
+            exe, user = proc_facts(pid)
+            if proc_script(pid) and re.search(r"\bscript\b", no_example(q), re.I) and want in ("path", "program"):
+                vals.add(proc_script(pid))  # "the path of the script that listens": not its interpreter
+            elif want == "path" or want == "program" and re.search(r"EXAMPLE:\s*/", q):
+                vals |= {v for v in (exe, proc_script(pid)) if v}  # an interpreter and its script: a human picks
+            elif want == "program":
+                vals |= {prog for p, prog, _, i in listeners() if i == pid and p in given}
+            else:
+                vals.add(user if want == "user" else pid)
+        return sorted(v for v in vals if v), f"listener on port {', '.join(given)}: processes {pids}"
+    vals, why = port_numbers(q)
+    return [p for p in vals if p not in given], why
+
+
+def port_numbers(q):
+    scripts = re.findall(r"(?<![\w.-])([\w-]+\.(?:py|sh|pl|rb|php|js))\b", no_example(q))
+    if scripts:  # "Which port does the script x.py listen on?": the listener that runs it, else its start-up line
+        live = {p for p, _, cmd, _ in listeners() if any(os.path.basename(w) in scripts for w in cmd.split())}
+        if live:
+            return sorted(live), f"live listeners that run {scripts}: {', '.join(sorted(live))}"
+        ports, ev = backdoor_ports()  # a port another program holds is not this script's
+        return sorted(set(ports) - {p for p, _, _, _ in listeners()}), ev
     named = q_programs(q)
+    procs = {n for rx, names in PORT_SERVICES if re.search(rx, q, re.I) for n in names}
+    if procs and not BACKDOOR_RE.search(q):
+        live = {p for p, prog, _, _ in listeners() if prog in procs or prog in named}
+        return sorted(live), "live listeners of the service the question names: " + (", ".join(sorted(live)) or "none")
     if named:
         # "Which port does <program> ...": only a live listener or start-up line of that program answers.
         live = {p for p, prog, cmd, pid in listeners() if any(n in prog.lower() or n in cmd.lower() for n in named)}
@@ -1033,103 +1310,386 @@ def s_port(q):
     return sorted(ports), ev
 
 
+HASH_LEN = {32: "md5", 40: "sha1", 56: "sha224", 64: "sha256", 96: "sha384", 128: "sha512"}  # hex digits -> algorithm
+
+
+def file_sum(path, algo):
+    h = hashlib.new(algo)
+    with open(path, "rb") as f:
+        for c in iter(lambda: f.read(1 << 20), b""):
+            h.update(c)
+    return h.hexdigest()
+
+
 def s_hash(q):
-    algo = next((a for a in ("sha512", "sha256", "sha1", "md5") if re.search(a.replace("sha", r"sha-?"), q, re.I)), "sha256")
-    p = path_in(q)
-    if not p:
+    t = no_example(q)
+    whole = re.search(r"\b(?:hash|checksum|digest|sum|md-?5(?:sum)?|sha-?\d+(?:sum)?)\s+(?:of|for)\s+(?:the\s+)?(?:file\s+)?[\"']?/etc/(?:shadow|master\.passwd)\b", t, re.I)
+    if not whole and re.search(r"(?<![\w./-])(crack(ed|s)?(?![\w./-])|cracking (the|this|that|it)\b)|\bplain ?text\b|\boriginal (password|text|word|message|value|string|input)\b|\b(which|what)\s+(is\s+the\s+|was\s+the\s+)?(\w+\s+)?"
+                 r"(password|passphrase)\b|\b(which|what)\s+(is\s+the\s+)?(type|kind|sort|algorithm|hash(ing)?\s+(type|algorithm|function|method|format))\b|"
+                 r"\b(type|kind) of hash\b|\bhash(ing)? type\b|\bshadow\b|\bmaster\.passwd\b", t, re.I):
+        return [], "the question is about a stored hash, not about a file's checksum"
+    named = re.search(r"\bsha[-\s]?(\d+)(?:sum)?\b", t, re.I)
+    algo = "sha" + named.group(1) if named else "md5" if re.search(r"\bmd-?5(sum)?\b", t, re.I) else None
+    given = [h.lower() for h in re.findall(r"\b[0-9a-fA-F]{32,128}\b", t) if len(h) in HASH_LEN]
+    if given and not re.search(r"\b(which|what)\s+(is\s+the\s+)?(\w+\s+)?(md-?5|sha)", t, re.I):
+        # The other way round: "Which file under DIR has the SHA256 hash ...?"
+        algo, dirs, hits, end = HASH_LEN[len(given[0])], folders_in(t), [], time.time() + 60
+        for d in dirs or ["/home", "/usr/home", "/root", "/srv", "/opt", "/var/tmp", "/tmp", "/usr/local", "/var/www"]:
+            for dp, dns, fns in os.walk(d):
+                for p in (os.path.join(dp, f) for f in fns):
+                    try:
+                        if os.path.isfile(p) and os.path.getsize(p) < 512_000_000 and not PROTECT.search(p) and \
+                                os.path.realpath(p) not in hits and file_sum(p, algo) == given[0]:
+                            hits.append(os.path.realpath(p))
+                    except OSError:
+                        pass
+                if time.time() > end:
+                    return [], f"the search for the file with that {algo} took too long; found so far: {hits}"
+        return sorted({file_answer(q, p) if dirs else p for p in hits}), f"files with that {algo}: {hits[:5]}"
+    p = path_in(t)
+    if not p or not os.path.isfile(p):
         return [], "no file found for the hash question"
-    h = hashlib.new(algo, open(p, "rb").read()).hexdigest()
-    return [h], f"{algo} of {p}"
+    if algo not in (None, *HASH_LEN.values()):
+        return [], f"{algo}: not an algorithm this tool knows"
+    if re.search(r"\b(contain|hold|store|keep)s?\b", t, re.I) and os.path.getsize(p) < 200 and \
+            re.fullmatch(r"\s*[0-9a-fA-F]{32,128}\s*", open(p, errors="replace").read()):
+        return [], f"{p} holds a hash; its own checksum is not what is asked"
+    if not algo:  # no algorithm named: the EXAMPLE's length tells it
+        ex = re.search(r"EXAMPLE:\s*([0-9a-fA-F]+)\b", q)
+        algo = HASH_LEN.get(len(ex.group(1))) if ex else None
+        if not algo:
+            return [], f"no algorithm named; {p}: " + ", ".join(f"{a} {file_sum(p, a)}" for a in ("md5", "sha1", "sha256"))
+    return [file_sum(p, algo)], f"{algo} of {p}"
+
+
+# Frequent words and those of notes in such questions: a rotation "reads as English" when enough letters are in them.
+ENGLISH = set("""the and to of is in it at on for you that was with are be this have from or had by not but what all were we when your can said there
+an which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go
+see number no way could people my than first been call who its now find long down day did get come made may part meet me us our after before
+password secret code word key message attack dawn noon midnight tonight tomorrow user admin root login server file files hidden under behind
+hide flag backdoor port open door house old new good team here home where wait bring money send back next left right night morning
+hello world welcome well done found keep leave safe name place""".split())
+
+
+def english_shift(text):
+    """The one rotation of a text that reads as English, None when none does or two do about as well."""
+    letters = sum(c.isalpha() for c in text)
+    rows = []
+    for n in range(1, 26):
+        d = "".join(chr((ord(c) - b + n) % 26 + b) if c.isascii() and c.isalpha() else c for c in text for b in [97 if c.islower() else 65])
+        rows.append((sum(len(x) for x in re.findall(r"[a-z]+", d.lower()) if x in ENGLISH), d))
+    rows.sort(reverse=True)
+    best, second = rows[0], rows[1]
+    return best[1] if best[0] >= max(3, letters * 0.3) and best[0] >= 2 * second[0] else None
+
+
+def decimal_codes(s):
+    """Text of decimal ASCII codes ("104 105 33"), "" when it is none."""
+    ns = [int(n) for n in re.findall(r"\d+", s)] if re.fullmatch(r"\s*\d{2,3}([\s,;]+\d{2,3}){2,}\s*", s) else []
+    d = "".join(map(chr, ns)).strip() if ns and max(ns) < 127 else ""
+    return d if readable(d) else ""
 
 
 def s_decode(q):
-    toks = sorted((t for t in re.findall(r"[A-Za-z0-9+/=]{12,}|(?:[0-9a-fA-F]{2}\s?){6,}|[01\s]{24,}", q)), key=len, reverse=True)
-    p = path_in(q)
-    if p:
+    t = no_example(q)
+    if re.search(r"\b(which|what)\s+(is\s+the\s+|was\s+the\s+)?((type|kind|sort|name)\s+of\s+(the\s+)?)?(encoding|cipher|shift|rotation|algorithm|offset)\b", t, re.I) or \
+            re.search(r"\bkey (of|to|for) the\b", t, re.I):
+        return [], "the question asks how the text was encoded, not what it says"
+    p = path_in(t)
+    body = ""
+    if p and os.path.isfile(p):
         try:
-            toks.insert(0, open(p, errors="replace").read().strip())
+            body = open(p, errors="replace").read(1_000_000).strip()
         except OSError:
             pass
-    for t in toks:
-        c = decode_candidates(t)
-        if len(c) == 1:
-            return [c[0][1].strip()], f"{c[0][0]} of {t[:40]}"
-    if re.search(r"rot-?13|caesar", q, re.I):
-        t = next((t for t in quoted_tokens(q) if not t.startswith("/")), None)
-        if t:
-            return [codecs.decode(t, "rot13")], "rot13"
+    quoted = [x for x in quoted_tokens(t) if not x.startswith("/") and x != os.path.basename(p or "")]
+    if re.search(r"\brot-?\d+\b|caesar|cipher|rotat", t, re.I):
+        for x in ([body] if body else []) + sorted(quoted, key=len, reverse=True):
+            if re.search(r"\brot-?13\b", t, re.I):
+                return [codecs.decode(x, "rot13")], "rot13"
+            if re.search(r"\brot-?47\b", t, re.I):
+                return ["".join(chr(33 + (ord(c) + 14) % 94) if "!" <= c <= "~" else c for c in x)], "rot47"
+            d = english_shift(x)
+            if d:
+                return [d], f"rotation of {x[:40]}"
+        if re.search(r"\brot-?\d+\b|caesar", t, re.I):
+            return [], "no rotation of the text reads as English"
+    toks = sorted(re.findall(r"[A-Za-z0-9+/=]{12,}|(?:[0-9a-fA-F]{2}\s?){6,}|[01\s]{24,}|\d{2,3}(?:[\s,;]+\d{2,3}){3,}", t) +
+                  [x for x in quoted if len(x) >= 8 and re.search(r"[A-Z0-9=]", x)], key=len, reverse=True)
+    said = [k for k, rx in (("hex", r"\bhex"), ("binary", r"\bbinary\b"), ("base64", r"base-?64"), ("base32", r"base-?32"), ("decimal", r"\bdecimal|\bascii"))
+            if re.search(rx, t, re.I)]
+    for x in ([body] if body else []) + toks:
+        c = decode_candidates(x) + [("decimal", d) for d in [decimal_codes(x)] if d]
+        c = [y for y in c if y[0] in said] or c
+        if len(c) != 1:
+            continue
+        kinds, d = [c[0][0]], c[0][1]
+        while len(d) >= 12 and len(kinds) < 6:  # encoded more than once: the inner text is no answer yet
+            c = [y for y in decode_candidates(d) if y[0] != "base64" or (len(d) % 4 == 0 and re.search(r"[A-Z0-9+/=]", d))]
+            if len(c) != 1:
+                break
+            kinds.append(c[0][0])
+            d = c[0][1]
+        if len(kinds) < 2 and re.search(r"\b(twice|double|doubly|two times|two layers|multiple (times|layers))\b", t, re.I):
+            return [], f"only one layer ({kinds[0]}) could be decoded: {d[:60]}"
+        return [d], f"{', '.join(kinds)} of {x[:40]}"
     return [], "nothing decodable found"
 
 
+def file_answer(q, path):
+    """A file as the question wants it: its whole path when it says path or the EXAMPLE is one, else its name."""
+    return path if re.search(r"\bpath\b|EXAMPLE:\s*[\"']?/", q, re.I) else os.path.basename(path)
+
+
 def s_owner(q):
+    t = no_example(q)
+    if re.search(r"\bwhere\s+(is|are)\b", t, re.I) and not re.search(r"\bwho\b|\b(which|what)\b", t, re.I):
+        return [], "the question asks for a place, not for an owner"
+    if re.search(r"\bpackage\b", t, re.I):  # "Which package owns the file ...?"
+        return s_package(q)
+    asked = re.search(r"\b(?:which|what)\s+(?:is\s+the\s+(?:(?:full |absolute )?(?:name|path)\s+of\s+the\s+)?|\w+\s+)?(files?|documents?|folders?|director(?:y|ies))\b", t, re.I)
+    if asked and re.search(r"\bowned by\b|\bowns\b|\bowner\b", t, re.I):
+        # "Which file in /srv/share is owned by bob?": the entries with that owner, never the folder's own owner
+        names, dirs = names_in(t, uid_of), folders_in(t)
+        if len(names) != 1 or not dirs:
+            return [], "no one account and folder to look for"
+        uid, want_dirs, hits = uid_of(names[0]), asked.group(1).lower().startswith(("fold", "dir")), []
+        for d in dirs:
+            for dp, dns, fns in os.walk(d):
+                for p in (os.path.join(dp, n) for n in (dns if want_dirs else fns)):
+                    try:
+                        if os.lstat(p).st_uid == uid and not PROTECT.search(p):
+                            hits.append(p)
+                    except OSError:
+                        pass
+        return sorted({p if want_dirs and "EXAMPLE" not in q else file_answer(q, p) for p in hits}), f"entries of {names[0]} under {dirs[:3]}: {hits[:5]}"
     p = path_in(q)
+    # "Who owns the folder /srv/share that holds a.txt?": the folder, not the file
+    d = re.search(r"\bown\w*\s+(?:of\s+|by\s+)?(?:the\s+)?(?:folder|directory)\s+[\"'`]?(/[\w.@+\-/]*\w)", t, re.I)
+    p = d.group(1) if d and os.path.isdir(d.group(1)) else p
     if not p:
         return [], "no file found"
-    return [pwd.getpwuid(os.stat(p).st_uid).pw_name], f"owner of {p}"
+    if os.path.isdir(p) and re.search(r"\bfiles?\b", t, re.I) and not re.search(r"\b(folder|directory)\b", t, re.I):
+        return [], f"the question is about a file in {p}, which was not found; the folder's owner is no answer"
+    st = os.stat(p)
+    group = re.search(r"\b(?:which|what)\s+(?:\w+\s+){0,2}group\b|\bgroup\s+(that|which)\s+owns\b|\bname of the (owning )?group\b|\bowning group\b|\bgroup owner|\bGID\b|\bgroup id\b", t, re.I)
+    if group and re.search(r"\b(?:which|what)\s+(user|account)\b", t, re.I):
+        return [], f"the question asks for the owner and the group of {p}"
+    if re.search(r"\b[UG]ID\b|\b(user|group) id\b", t, re.I):
+        return [str(st.st_gid if group else st.st_uid)], f"owner id of {p}"
+    try:
+        return [grp.getgrgid(st.st_gid).gr_name if group else pwd.getpwuid(st.st_uid).pw_name], f"{'group' if group else 'owner'} of {p}"
+    except KeyError:  # an id without an account: the number is what a player sees
+        return [str(st.st_gid if group else st.st_uid)], f"{p} belongs to an id without a name"
+
+
+MEDIA_EXT = {r"\b(music|audio|songs?|sound|media)\b": "mp3 ogg flac wav m4a wma aac".split(),
+             r"\b(videos?|movies?|films?|media)\b": "mp4 avi mkv mov wmv flv webm m4v mpg mpeg".split(),
+             r"\b(images?|pictures?|photos?)\b": "jpg jpeg png gif bmp webp".split()}
+KNOWN_EXT = set(sum(MEDIA_EXT.values(), [])) | set("pcap pcapng iso torrent exe zip rar 7z tar gz tgz pdf doc docx xls xlsx ods odt csv txt sql db key pem "
+                                                   "kdbx py sh pl php jar deb rpm vbs bat ps1".split())
+
+
+def file_types_in(q):
+    """The file types a question asks about without naming a file: "the MP3 files", ".mp3 files", "the music files"."""
+    t = no_example(q)
+    exts = [e.lower() for e in re.findall(r"(?<![\w/])\.?(\w{2,6})[\"']?\s+(?:media\s+)?files?\b", t) if e.lower() in KNOWN_EXT]
+    for rx, es in MEDIA_EXT.items():
+        if not exts and re.search(rx + r"[\s\w]{0,20}\bfiles?\b", t, re.I):
+            exts += es
+    return list(dict.fromkeys(exts))
+
+
+def files_of_type(exts):
+    """Files with these extensions where people put them, without those of a package. {folder: [names]}"""
+    key = ("types", tuple(exts))
+    if key in EV_CACHE:
+        return EV_CACHE[key]
+    hits, seen = [], set()
+    for r in ("/home", "/usr/home", "/root", "/srv", "/opt", "/var", "/tmp", "/usr/local") + (() if FREEBSD else ("/usr/share", "/usr/games")):
+        for dp, dns, fns in os.walk(r):
+            dns[:] = [d for d in dns if d not in (".cache", ".mozilla", ".thunderbird", ".git")]
+            if os.path.realpath(dp) in seen:
+                continue
+            seen.add(os.path.realpath(dp))
+            hits += [os.path.join(dp, f) for f in fns if f.rsplit(".", 1)[-1].lower() in exts and "." in f and not PROTECT.search(os.path.join(dp, f))]
+    odd = [p for p in hits if p.startswith(("/home/", "/usr/home/", "/root/", "/tmp/", "/srv/"))]
+    rest = [p for p in hits if p not in set(odd)]
+    if rest:
+        want, owned = set(rest), set()
+        if FREEBSD:
+            owned = want & set(sh(["pkg", "query", "-a", "%Fp"], 120).splitlines())
+        else:
+            for f in glob.glob("/var/lib/dpkg/info/*.list"):
+                with open(f, errors="surrogateescape") as fh:
+                    owned |= want & set(fh.read().splitlines())
+        odd += [p for p in rest if p not in owned]
+    out = {}
+    for p in sorted(odd):
+        out.setdefault(os.path.dirname(p), []).append(os.path.basename(p))
+    EV_CACHE[key] = out
+    return out
 
 
 def s_location(q):
-    for t in quoted_tokens(q) + re.findall(r"\b([\w.\-]+\.[A-Za-z0-9]{1,5})\b", q):
-        if t.startswith("/"):
-            continue
-        hits = [h for h in find_files(t) if not PROTECT.search(h)]
+    t = no_example(q)
+    # "the directory containing the file X" wants the folder, "the path of the file X" the file
+    folder = re.search(r"\b(directory|folder)\b[^?]{0,40}\b(contain\w*|hold\w*|with|where|has|stor\w+)\b|\b(which|what)\s+(\w+\s+)?(directory|folder)\b", t, re.I) and \
+        not re.search(r"\b(path|location)\s+(of|to|for)\s+(the\s+)?(\w+\s+)?file\b", t, re.I)
+    if re.search(r"\bhow many\b|\bwho\b|\bwhen\s+(was|were|did)\b|\b(which|what)\s+(is\s+the\s+)?(user|account|group|owner|size|date|time|program|package|command|hash)\b", t, re.I) and \
+            not re.search(r"\bwhere\b|\b(which|what)\s+(is\s+the\s+)?((full|absolute)\s+)?(path|location|directory|folder)\b", t, re.I):
+        return [], "the question asks for something else than a place"
+    names = [x for x in quoted_tokens(t) + re.findall(r"\b([\w.\-]+\.[A-Za-z0-9]{1,5})\b", t) if not x.startswith("/") and uid_of(x) is None]
+    for n in names:
+        hits = [h for h in find_files(n) if not PROTECT.search(h)]
+        if folder:
+            hits = sorted({os.path.dirname(h) for h in hits})
         if len(hits) == 1:
-            return [hits[0]], f"find {t}"
+            return [hits[0]], f"find {n}"
         if hits:
-            return [], f"{t} found in several places: {hits[:5]}"
+            return [], f"{n} found in several places: {hits[:5]}"
+    types = file_types_in(q)
+    if types and re.search(r"\b(directory|folder|where|location)\b", t, re.I):
+        dirs = files_of_type(types)
+        if not folder and not re.search(r"\b(directory|folder)\b|\bfiles\b", t, re.I):  # "Where is the PDF file?": that file
+            files = [os.path.join(d, n) for d, ns in dirs.items() for n in ns]
+            return files if len(files) == 1 else [], f"{', '.join(types)} files of no package: {files[:6]}"
+        return [d for d in dirs] if len(dirs) == 1 else [], f"folders with {', '.join(types)} files of no package: {list(dirs)[:6]}"
     return [], "no file name found in the question"
 
 
 def s_uid(q):
-    for u in re.findall(r"\b([a-z_][a-z0-9_.\-]{1,31})\b", q):
-        try:
-            e = pwd.getpwnam(u)
-        except KeyError:
-            continue
-        return [str(e.pw_gid if re.search(r"\bGID\b", q) else e.pw_uid)], f"passwd entry of {u}"
-    return [], "no account named in the question"
+    t = no_example(q)
+    want_gid = bool(re.search(r"\bGIDs?\b|\bgroup id\b", t, re.I))
+    num = re.search(r"\b(?:[UG]IDs?|(?:user|group) id)\s*(?:number|of|is|=|:)?\s*(\d+)\b", t, re.I)
+    if num and re.search(r"\bwho(se)?\b|\b(?:which|what)\s+(?:[\w-]+\s+){0,4}?(?:user ?names?|users?|accounts?|groups?|logins?|names?)\b(?!\s+id)", t, re.I):
+        # The other way round, from the number to the name: "Which account other than root has UID 0?"
+        n = int(num.group(1))
+        if re.search(r"\b(?:which|what)\s+(?:\w+\s+){0,2}groups?\b(?!\s+id)", t, re.I):
+            vals = [g.gr_name for g in grp.getgrall() if g.gr_gid == n]
+        else:
+            vals = [p.pw_name for p in pwd.getpwall() if (p.pw_gid if want_gid else p.pw_uid) == n]
+        out = re.findall(r"\b(?:other than|besides|except(?: for)?|apart from|in addition to|as well as|beside|not)\s+(?:the\s+)?[\"']?([\w.-]*\w)", t, re.I)
+        if re.search(r"\b(other|another|also|too|second|extra|additional|hidden|unauthori[sz]ed|suspicious)\b", t, re.I):
+            out.append("root")
+        return sorted(set(vals) - set(out)), f"names with id {n}, without {sorted(set(out))}"
+    if re.search(r"\b(besides|other than|apart from|in addition to|as well as)\b", t, re.I):
+        return [], "the question asks for another account or group than the one it names"
+    if want_gid and re.search(r"\bgroup\b(?!\s+id)", t, re.I) and not re.search(r"\bprimary\b", t, re.I):
+        gs = names_in(t, gid_of)
+        if len(gs) == 1:
+            return [str(gid_of(gs[0]))], f"group entry of {gs[0]}"
+    us = names_in(t, uid_of)
+    if len(us) == 1:
+        e = pwd.getpwnam(us[0])
+        return [str(e.pw_gid if want_gid else e.pw_uid)], f"passwd entry of {us[0]}"
+    gs = names_in(t, gid_of) if want_gid and not us else []
+    if len(gs) == 1:
+        return [str(gid_of(gs[0]))], f"group entry of {gs[0]}"
+    return [], f"no single account named in the question {us[:4]}"
 
 
 def s_group(q):
-    for g in re.findall(r"\b([a-z_][a-z0-9_.\-]{1,31})\b", q):
-        try:
-            e = grp.getgrnam(g)
-        except KeyError:
-            continue
-        if g in ("the", "group", "users", "members"):
-            continue
-        prim = [p.pw_name for p in pwd.getpwall() if p.pw_gid == e.gr_gid]
-        mem = sorted(set(e.gr_mem + prim))
-        return mem, f"members of {g}"
-    return [], "no group named in the question"
+    gs = names_in(q, gid_of)
+    if len(gs) != 1:
+        return [], f"no single group named in the question {gs[:4]}"
+    e = grp.getgrnam(gs[0])
+    prim = [p.pw_name for p in pwd.getpwall() if p.pw_gid == e.gr_gid]
+    if re.search(r"\bhow many\b", q, re.I):
+        n = {len(set(e.gr_mem)), len(set(e.gr_mem + prim))}  # an account whose own group it is may or may not be meant
+        return [str(x) for x in n] if len(n) == 1 else [], f"members of {gs[0]}: {sorted(e.gr_mem)}, by their own group: {prim}"
+    out = re.findall(r"\b(?:other than|besides|except(?: for)?|apart from|in addition to|as well as)\s+(?:the\s+)?(?:(?:user|account)\s+)?[\"']?([\w.-]*\w)", no_example(q), re.I)
+    return sorted(set(e.gr_mem + prim) - set(out)), f"members of {gs[0]}"
+
+
+def tried_account(q, text):
+    """The accounts with failed sign-ins that a question asks about ("log in as bob", "against the account bob")."""
+    t, out = no_example(q), set()
+    for u in set(re.findall(r"Failed \S+ for (?:invalid user )?(\S+) from ", text)) - STOP_SENT - {"user", "users", "account", "accounts"}:
+        n = r"[\"']?" + re.escape(u) + r"(?![\w-])"
+        if re.search(r"\bas\s+(?:the\s+)?(?:(?:user|account)\s+)?" + n + r"|\b(?:user|account)\s+" + n + r"|(?<![\w-])" + re.escape(u) + r"(?:'s)?\s+account\b", t, re.I) or \
+                u.lower() not in WORD_NAMES and re.search(r"\b(?:against|into|to|for)\s+" + n, t, re.I):
+            out.add(u)
+    return out
 
 
 def s_failed_ip(q):
-    t = logs(["/var/log/auth.log*", "/var/log/secure*"]) + sh("journalctl -q --no-pager -o cat _COMM=sshd 2>/dev/null", 120)
-    ips = re.findall(r"(?:Failed password|authentication failure|Invalid user).*?(?:from|rhost=)\s*(\d+\.\d+\.\d+\.\d+)", t)
-    if FREEBSD:  # FreeBSD's sshd logs keyboard-interactive/PAM failures, not "Failed password"
-        ips += re.findall(r"(?:Failed keyboard-interactive/pam|PAM: Authentication error|error: PAM:).*?from\s+(\d+\.\d+\.\d+\.\d+)", t)
-    if not ips:
+    if not asks_failed(q):  # "From which IP address did bob log in?"
+        return s_login_ip(q)
+    if re.search(r"\bhow many\b", q, re.I) and not re.search(r"\b(which|what)\b", no_example(q), re.I):
+        return [], "the question asks for a number, not for an address"
+    t = logs(["/var/log/auth.log*", "/var/log/secure*"])
+    if not re.search(r"\bsshd(-session)?\[|Failed \S+ for ", t):  # the same lines are in both: only one is counted
+        t += sh("journalctl -q --no-pager -o cat _COMM=sshd _COMM=sshd-session 2>/dev/null", 120)
+    # One attempt writes up to three lines ("Invalid user", PAM's, "Failed password"): only one kind is counted.
+    # FreeBSD's sshd logs keyboard-interactive/PAM failures, not "Failed password".
+    kinds = [r"Failed password for .*?from\s+", r"(?:authentication failure.*?rhost=|Invalid user.*?from\s+)"]
+    if FREEBSD:
+        kinds = [r"Failed (?:password|keyboard-interactive/pam) for .*?from\s+", r"(?:PAM: Authentication error|error: PAM:).*?from\s+", kinds[1]]
+    n, who = collections.Counter(), tried_account(q, t)
+    for k in kinds:
+        for l, times in log_events(t):
+            m = re.search(k + r"(\d+\.\d+\.\d+\.\d+)", l)
+            if m and (not who or re.search(r" for (?:invalid user )?(" + "|".join(map(re.escape, sorted(who))) + ") from ", l)):
+                n[m.group(1)] += times
+        if n:
+            break
+    if not n:
         return [], "no failed logins in the logs"
-    top = max(set(ips), key=ips.count)
-    return [top], f"{ips.count(top)} failed logins from {top} (of {len(ips)})"
+    top = sorted(ip for ip in n if n[ip] == max(n.values()))
+    return top, f"{n[top[0]]} failed logins from {', '.join(top)} (of {sum(n.values())})"
+
+
+def pkg_owner(path):
+    """The package a file belongs to, "" for none. On a merged /usr dpkg knows a file as /bin/ls or as /usr/bin/ls, not
+    always by the name asked for, so both spellings are tried, and then, for a link of the alternatives system, the file
+    it leads to. Any other link that no package has was made by somebody: its target's package is not its own."""
+    if FREEBSD:
+        out = sh(["pkg", "which", "-q", path]).strip().splitlines()
+        return re.sub(r"-[^-]+$", "", out[0].strip()) if out and "not found" not in out[0] else ""
+    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))  # links among the folders only
+    alt = os.path.realpath(path) if os.path.islink(path) and os.readlink(path).startswith("/etc/alternatives/") else path
+    for p in dict.fromkeys((path, real, alt)):
+        names = [p] + ([p[4:]] if re.match(r"/usr/(s?bin|lib\w*)/", p) else ["/usr" + p] if re.match(r"/(s?bin|lib\w*)/", p) else [])
+        for l in sh(["dpkg", "-S"] + names).splitlines():
+            if not l.startswith("diversion by") and ":" in l:
+                return l.split(":")[0].strip()
+    return ""
+
+
+# Words of a package question that are programs too: never the program it asks about, unless quoted.
+QUESTION_PROGRAMS = set("dpkg apt apt-get apt-file aptitude pkg file find which what who whose command at install installed test time name type "
+                        "locate search look list use used run the this that program package binary utility tool cut last write link id "
+                        "is it on in of to and or for does did man info more less most host file. path read enter give question".split())
+
+
+# Programs whose names are everyday words: only quoted, or right beside "program", "command" or the like.
+WORD_PROGRAMS = set("service users groups script scripts top free kill watch sort split join clear reset test yes true false nice date sync head tail touch arch env "
+                    "wall mount login last script factor expand fold comm paste make size strings ping mail host screen open edit view ex local update "
+                    "passwd shadow number print patch bash sh python python3 perl select column rename up down word words logger expiry sum base64 as at see".split())
 
 
 def s_package(q):
-    for t in quoted_tokens(q) + re.findall(r"\b([\w.+\-]{2,})\b", q):
-        p = t if t.startswith("/") else which(t)
-        if p and os.path.isdir(p):
+    t = no_example(q)
+    paths = [p for p in quoted_tokens(t) + re.findall(r"(/[\w.@+\-/]*\w)", t) if p.startswith("/")]
+    for p in dict.fromkeys(paths):
+        if os.path.isdir(p):
             continue   # a folder ("under /var/lib") belongs to many packages: not an answer
-        if p and FREEBSD:
-            out = sh(["pkg", "which", "-q", p]).strip().splitlines()
-            if out and "not found" not in out[0]:
-                return [re.sub(r"-[^-]+$", "", out[0].strip())], f"pkg which {p}: {out[0].strip()}"
-            continue
+        if os.path.exists(p):  # the file the question gives: its package, or none
+            o = pkg_owner(p)
+            return [o] if o else [], f"{p} belongs to " + (o or "no package")
+    noun = r"(?:command|program|binary|executable|utility|tool)"
+    names = [n for n in quoted_tokens(t) if not n.startswith("/")]
+    for rx, sure in ((r"\b([\w.+-]*\w)\s+" + noun + r"\b", True), (noun + r"\s+(?:named\s+|called\s+)?([\w.+-]*\w)", True),
+                     (r"\b(?:provides|contains|owns|installs|installed|includes|ships)\s+(?:the\s+)?([\w.+-]*\w)", False)):
+        names += [n for n in re.findall(rx, t, re.I) if n.lower() not in QUESTION_PROGRAMS and (sure or n.lower() not in WORD_PROGRAMS)]
+    for n in names:
+        p = shutil.which(n, path=PROGRAM_DIRS) or which(n)
         if p:
-            out = sh(["dpkg", "-S", p]).split(":")[0].strip()
-            if out:
-                return [out], f"dpkg -S {p}"
-    return [], "no program found"
+            o = pkg_owner(p)
+            return [o] if o else [], f"{p} belongs to " + (o or "no package")
+    found = {n: pkg_owner(p) for n in re.findall(r"(?<![\w./-])([\w.+-]*\w)", t) if n.lower() not in QUESTION_PROGRAMS | WORD_PROGRAMS for p in [shutil.which(n, path=PROGRAM_DIRS) or which(n)] if p}
+    return sorted({o for o in found.values() if o}), f"packages of the programs named in the question: {found}" if found else "no program found"
 
 
 def s_cron_user(q):
@@ -1703,6 +2263,15 @@ def s_crash_report_dir(q):
     return sorted(set(paths)), f"crashed programs: {paths[:4]}"
 
 
+def firefox_profiles(home):
+    """The folders of Firefox profiles under a home: the old place, the one new versions use, the snap's and the flatpak's."""
+    out = []
+    for d in ("", "snap/firefox/common/", ".var/app/org.mozilla.firefox/"):
+        for p in (".mozilla/firefox", ".mozilla/firefox-esr", ".config/mozilla/firefox", "config/mozilla/firefox"):
+            out += glob.glob(os.path.join(home, d + p, "*", ""))
+    return out
+
+
 def s_browser_protocol_handler(q):
     """The web site a browser profile hands a link type to (Firefox handlers.json "mailto"/"webcal"/... uriTemplate,
     or prefs gecko.handlerService / network.protocol-handler). Host by default, the template when a URL is asked."""
@@ -1712,8 +2281,7 @@ def s_browser_protocol_handler(q):
     homes = named_homes(q) or home_dirs()
     urls = []
     for h in homes:
-        for prof in glob.glob(h + "/.mozilla/firefox/*/") + glob.glob(h + "/snap/firefox/common/.mozilla/firefox/*/") + \
-                glob.glob(h + "/.thunderbird/*/"):
+        for prof in firefox_profiles(h) + glob.glob(h + "/.thunderbird/*/"):
             f = prof + "handlers.json"
             if os.path.isfile(f):
                 try:
@@ -1742,7 +2310,7 @@ def s_office_macro_prog(q):
     for h in homes:
         files = glob.glob(h + "/.config/libreoffice/*/user/basic/*/*.xba") + glob.glob(h + "/.openoffice*/*/user/basic/*/*.xba")
         for f in files:
-            t = html.unescape(open(f, errors="replace").read())
+            t = chr_plain(html.unescape(open(f, errors="replace").read()))
             progs += re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I)
             progs += [m.split()[0] for m in re.findall(r'\bShell\s*\(\s*"([^"]+)"', t, re.I) if " " in m]
     progs = [p.split()[0] for p in progs]
@@ -1927,6 +2495,11 @@ def s_dhcp_lease_server(q):
             leases = [l for l in leases if not (l[1] and ipaddress.ip_address(l[1]) in n) and not ipaddress.ip_address(l[0]) in n] or leases
         except ValueError:
             pass
+    t = no_example(q)
+    if re.search(r"\b(leased?|gave|given?|assign\w*|hand\w*|offer\w*)\b.{0,40}\bto (this|the|our) (machine|computer|host|system|client)\b|\b(leased|assigned) (IP|address)\b|"
+                 r"\b(this|the) (machine|computer|host|system|client)\b.{0,20}\b(get|got|receive\w*|obtain\w*|was (given|assigned|leased))\b", t, re.I) and \
+            not re.search(r"\b(which|what)\s+(\w+\s+)?server\b|\bserver('s)?\s+(IP|address)\b|\baddress of the (DHCP )?server\b", t, re.I):
+        return sorted({a for _, a in leases if a}), f"leases (server, address): {leases[:4]}"
     return sorted({s for s, _ in leases}), f"leases (server, address): {leases[:4]}"
 
 
@@ -2080,7 +2653,7 @@ def s_bank(q):
 def s_apt_hist(q):
     """Package installed, in the apt history, by an account that is not on the README lists."""
     auth = authorized_users()
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     unsigned = bool(re.search(r"signature|unauthenticated|insecure|without (a )?(valid )?(key|check)", q, re.I))
     pkgs = []
     for p in sorted(glob.glob("/var/log/apt/history.log*")):
@@ -2110,6 +2683,11 @@ def s_apt_hist(q):
             pkgs += [n for n, v in re.findall(r"(?:^|\),\s*)([A-Za-z0-9][A-Za-z0-9.+-]*):[a-z0-9]+\s*\(([^)]*)", inst.group(1).strip())
                      if "automatic" not in v]
     pkgs = sorted(set(pkgs))
+    t = no_example(q)
+    if re.search(r"\b(which|what)\s+(\w+\s+)?(version|date|day|time|account|user)\b|(^|[.?!,]\s*|\bon )when\s+(was|were|did)\b|(^|[.?!]\s*)who\b", t, re.I) or \
+            re.search(r"\bpackage\s+(that\s+)?(installed|installs|provides|owns|contains)\s+(the|a|an)\b", t, re.I) or \
+            any(p not in QUESTION_PROGRAMS and re.search(r"(?<![\w-])" + re.escape(p) + r"(?![\w-])", t) for p in pkgs):
+        return [], f"the question asks for something else than a package's name; installed by such an account: {pkgs[:5]}"
     if unsigned:
         return pkgs, "apt history install with signature checks off on the command line"
     if len(pkgs) == 1:
@@ -2145,20 +2723,9 @@ def s_recent_media(q):
     return names, "recent files from removable media"
 
 
-def read_maybe_gz(path):
-    try:
-        if path.endswith(".gz"):
-            return gzip.open(path, "rt", errors="replace").read()
-        return open(path, errors="replace").read()
-    except OSError:
-        return ""
-
-
 def browser_dbs(home):
     """Every browser history database under a home: Firefox and Firefox ESR (old profiles too), Chrome, Chromium, Edge."""
-    dbs = []
-    for d in (".mozilla/firefox", ".mozilla/firefox-esr", "snap/firefox/common/.mozilla/firefox"):
-        dbs += glob.glob(os.path.join(home, d, "*", "places.sqlite"))
+    dbs = [p + "places.sqlite" for p in firefox_profiles(home) if os.path.isfile(p + "places.sqlite")]
     for d in (".config/google-chrome", ".config/chromium", ".config/microsoft-edge", "snap/chromium/common/chromium"):
         dbs += glob.glob(os.path.join(home, d, "*", "History"))
     return dbs
@@ -2396,10 +2963,10 @@ def rotation_answer(q, text):
     hits = [h for h in shape.findall(best) if h not in q] if shape else []
     if hits:
         return hits[0]
-    m = re.search(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\b[^:.\n]{0,40}?(?:\s(?:is|was)\s+|:\s*)['\"]?([\w-]+)", best, re.I)
-    if m:
-        return m.group(1)
     if not wants_full_text(q):  # "Which code does it say ...": the one value the question asks for, not the whole note
+        for m in re.finditer(r"(?:code ?word|password|passphrase|pass ?code|secret|key)\b[^:.\n]{0,40}?(?:\s(?:is|was)\s+|:\s*)['\"]?([\w-]+)", best, re.I):
+            if m.group(1).lower() not in STOP_SENT:
+                return m.group(1)
         v = pick_from_sentence(q, best)
         if v:
             return v
@@ -2677,15 +3244,13 @@ ACCESS_RE = re.compile(r'^(\S+) \S+ (\S+) \[[^\]]+\] "(?:[A-Z]+) (\S+)[^"]*" (\d
 def s_fail_count(q):
     """How many failed attempts one address made (before it got in): web access logs (status 401/403, or the status
     the question names), else SSH 'Failed password' lines before an 'Accepted'."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
-    until_in = bool(re.search(r"before (it|they|he|she) (got|logged|signed|was let) in|before succeed|\b(then|and) (got|gets|logged|logs|signed|signs) in\b|before (that|then|getting in)", q, re.I))
+    rotated = wants_rotated(q)
+    until_in = bool(re.search(r"before (it|they|he|she|(the|that) (\w+ )?\w+) ((finally|eventually|successfully) )?(got|logged|signed|broke|was let) in|before succe|\b(then|and) (got|gets|logged|logs|signed|signs) in\b|before (that|then|getting in)", q, re.I))
     st = re.search(r"status\s+(\d{3})", q, re.I)
     web = re.search(r"apache|nginx|web|access log|http|admin page|status \d{3}", q, re.I)
     counts, ok_at = {}, {}
     if web:
-        text = ""
-        for d in ("apache2", "httpd", "nginx", "apache24"):
-            text += all_logs([f"{d}/access.log", f"{d}/access_log", f"{d}/*access*"], rotated_only=rotated)
+        text = web_logs(rotated)
         bad = {st.group(1)} if st else {"401", "403"}
         for l in text.splitlines():
             m = ACCESS_RE.match(l)
@@ -2701,15 +3266,31 @@ def s_fail_count(q):
                 ok_at[ip] = path
         per = {ip: c[ok_at[ip]] if ip in ok_at else max(c.values()) for ip, c in counts.items()}
     else:
-        text = all_logs(["auth.log", "secure", "messages"], rotated_only=rotated) + journal("_COMM=sshd")
-        per = {}
-        for l in text.splitlines():
-            m = re.search(r"Failed password for (?:invalid user )?\S+ from (\S+)", l)
-            if m and m.group(1) not in ok_at:
-                per[m.group(1)] = per.get(m.group(1), 0) + 1
+        one_log = path_in(no_example(q))  # "in /var/log/auth.log.1": that file alone
+        text = logs([one_log]) if one_log and one_log.startswith("/var/log/") and os.path.isfile(one_log) else ssh_log(rotated)
+        tried = set(re.findall(r"Failed \S+ for (?:invalid user )?(\S+) from ", text))
+        # "against the account bob": only that account's attempts, whichever address made them
+        who = tried_account(q, text) or names_in(q, lambda n: 1000 if n in tried else uid_of(n))
+        # "for users that do not exist": sshd writes "for invalid user NAME"
+        unknown = not who and re.search(r"\b(invalid|non-?existent|unknown|made-up) (user|account)|\b(users?|accounts?|names?)\b.{0,20}\b(not|n't) exist", q, re.I)
+        per, total = {}, 0
+        for l, times in log_events(text):
+            m = re.search(r"Failed (?:password|keyboard-interactive/pam) for (?:invalid user )?(\S+) from (\S+)", l)
+            if m and (not who or m.group(1) in who) and (not unknown or " for invalid user " in l):
+                total += times
+                if m.group(2) not in ok_at:
+                    per[m.group(2)] = per.get(m.group(2), 0) + times
             m = re.search(r"Accepted \S+ for \S+ from (\S+)", l)
             if m and m.group(1) in per:
                 ok_at.setdefault(m.group(1), True)
+        ips = IPV4_RE.findall(no_example(q))
+        one = re.search(r"\b(IP|address(es)?|host|machine|client|outsider|intruder|some(one|body)|attack\w*|brute|guess\w*)\b", no_example(q), re.I)
+        if not until_in and not ips and (not one or who and not re.search(r"\b(IP|address|host|machine)\b", q, re.I)):
+            # nobody is singled out ("How many failed logins does the log hold?"): all of them count
+            return ([str(total)] if total else []), f"failed attempts on {sorted(who) or 'any account'}: {sorted(per.items(), key=lambda x: -x[1])[:5]}"
+    ips = IPV4_RE.findall(no_example(q))
+    if ips:  # the question names the address: no other one's count
+        per = {ip: n for ip, n in per.items() if ip in ips}
     if not per:
         return [], "no failed attempts found in the logs"
     pool = {ip: n for ip, n in per.items() if ip in ok_at} if until_in and ok_at else per
@@ -2796,6 +3377,49 @@ def tr_decoded(line):
     return m.group(2).translate(table)
 
 
+def nc_target(cmd):
+    """(host, port) of the nc/ncat/netcat call in a command line, "" for what it does not give: options and their
+    values ("-w 10", "-e /bin/bash") are stepped over, wherever they stand. A listener has no host."""
+    m = re.search(r"(?:^|[\s;|&(/])(?:nc|ncat|netcat)(?:\.\w+)?\s+([^|;&<>\n]+)", cmd)
+    if not m:
+        return "", ""
+    try:
+        args = shlex.split(m.group(1))
+    except ValueError:
+        args = m.group(1).split()
+    plain, source_port, listen, i = [], "", False, 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("--"):
+            listen = listen or a == "--listen"
+            i += a in ("--exec", "--sh-exec", "--lua-exec", "--wait", "--idle-timeout", "--source", "--proxy", "--proxy-type", "--delay", "--max-conns")
+            if a == "--source-port":
+                source_port, i = (args[i:] + [""])[0], i + 1
+        elif a.startswith("-") and len(a) > 1:
+            for k, c in enumerate(a[1:], 2):
+                listen = listen or c == "l"
+                if c in "wepsqixXgGIOTVmoc":  # this letter takes a value: the rest of the word, else the next word
+                    val = a[k:] or (args[i:] + [""])[0]
+                    if c == "c" and not re.search(r"[/\s]|sh$", val):
+                        continue  # OpenBSD's -c (TLS) takes none
+                    i += not a[k:]
+                    source_port = val if c == "p" else source_port
+                    break
+        else:
+            plain.append(a)
+    if listen:
+        return "", next((p for p in [source_port] + plain[:2] if re.fullmatch(r"\d{1,5}", p)), "")
+    return (plain + [""])[0], next((p for p in plain[1:2] if re.fullmatch(r"\d{1,5}", p)), "")
+
+
+def decoded_dest_port(cmd):
+    """The port a decoded command connects to or listens on: nc's, /dev/tcp's, a URL's, or a -p option's."""
+    m = re.search(r"/dev/(?:tcp|udp)/[^/\s]+/(\d{1,5})", cmd) or re.search(r"(?:-(?:LISTEN|CONNECT):|\bTCP\d?:|\bUDP\d?:)(?:[^\s:,]+:)?(\d{1,5})", cmd, re.I) or \
+        re.search(r"(?:^|\s)(?:-p|--port|-P)[=\s]+(\d{1,5})\b", cmd) or re.search(r"\w:(\d{2,5})\b", cmd)
+    return nc_target(cmd)[1] or (m.group(1) if m else "")
+
+
 # The part of a decoded command a question asks for: "which topic" -> the -t value, "which port" -> -p, and so on.
 CMD_PARTS = [
     (r"\btopic\b", r"(?:^|\s)(?:-t|--topic)[=\s]+['\"]?([^\s'\"]+)"),
@@ -2808,9 +3432,13 @@ CMD_PARTS = [
 
 
 def command_part(q, d):
-    """The piece of command text d that question q asks for, or None when q asks for the whole thing."""
+    """The piece of command text d that question q asks for, None when q asks for the whole thing, "" when the piece
+    it asks for is not in d."""
     if re.search(r"\bwhat (whole |full )?command\b|\bwhich command\b", q, re.I):
         return None
+    if re.search(r"\b(which|what)\s+(\w+\s+)?port\b", q, re.I):
+        return decoded_dest_port(d)
+    missing = None
     for ask, pat in CMD_PARTS:
         if not re.search(ask, q, re.I):
             continue
@@ -2818,7 +3446,9 @@ def command_part(q, d):
             v = next((g for g in m.groups() if g), None)
             if v and not v.startswith("127."):
                 return v
-    return None
+        if re.search(r"\b(which|what)\s+(\w+\s+)?" + ask, q, re.I):
+            missing = ""
+    return missing
 
 
 def s_history_decode(q):
@@ -2842,13 +3472,13 @@ def s_history_decode(q):
         for x in re.findall(r"((?:\\x[0-9a-fA-F]{2}){3,})", l):
             found.append((p, "hex", bytes.fromhex(x.replace("\\x", "")).decode(errors="replace")))
     parts = [command_part(q, d) for _, _, d in found]
-    vals = sorted({v for v in parts if v}) or sorted({d for _, _, d in found})
+    vals = sorted({v for v in parts if v}) or ([] if "" in parts else sorted({d for _, _, d in found}))
     return vals, "; ".join(f"{p}: {k} -> {d[:40]}" for p, k, d in found[:4]) or f"nothing decoded in {len(hist)} history line(s)"
 
 
 def s_fail_then_login(q):
     """The address that failed many logins, and the account it then got in as (vsftpd, sshd, auth logs)."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["vsftpd.log", "xferlog", "auth.log", "secure", "messages", "proftpd/proftpd.log"], rotated_only=rotated)
     fails, ok = {}, {}
     for l in text.splitlines():
@@ -2915,9 +3545,7 @@ def s_dropin(q):
 
 
 def is_pkg_path(p):
-    if FREEBSD:
-        return bool(sh(["pkg", "which", "-q", p]).strip())
-    return bool(sh(["dpkg", "-S", p]).strip())
+    return bool(pkg_owner(p))
 
 
 def s_sched_listener_port(q):
@@ -3040,7 +3668,12 @@ def s_trash_time(q):
     top = max(h[0] for h in hits)
     hits = [h for h in hits if h[0] == top]
     want_date = re.search(r"\b(date|day|which day|when)\b", q, re.I) and not re.search(r"\btime\b", q, re.I)
-    vals = sorted({m.group(1) if want_date else m.group(2) for _, _, m in hits})
+    ex = re.search(r"EXAMPLE:\s*(\d{4}-\d\d-\d\d)?([ T])?(\d\d:\d\d(:\d\d)?)?", q)  # the EXAMPLE's form: date, seconds, both
+    if ex and (ex.group(1) or ex.group(3)):
+        vals = sorted({(m.group(1) if ex.group(1) else "") + ((ex.group(2) or " ") if ex.group(1) and ex.group(3) else "") +
+                       (m.group(2) + ((m.group(3) or "") if ex.group(4) else "") if ex.group(3) else "") for _, _, m in hits})
+    else:
+        vals = sorted({m.group(1) if want_date else m.group(2) for _, _, m in hits})
     return vals, f"Trash entries: {[os.path.basename(f) for _, f, _ in hits][:4]}"
 
 
@@ -3098,7 +3731,7 @@ def s_note_decode(q):
 
 def s_db_login_role(q):
     """The database role one address signed in as after failing several times (PostgreSQL and MariaDB/MySQL logs)."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["postgresql/*.log", "mysql/error.log", "mysql/mysql.log", "mysql.log"], rotated_only=rotated)
     host_of, fails, seq, got = {}, {}, 0, []
     for l in text.splitlines():
@@ -3170,9 +3803,9 @@ def s_browser_site(q):
                 if not host:
                     continue
                 toks = {t.lower()[:4] for t in re.findall(r"[A-Za-z]{3,}", url + " " + title)}
-                sc = len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0) + \
+                sc = 3 * len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0) + \
                     (3 * sum(1 for w in ("bypass", "round", "around", "unblock", "circumvent", "evade", "tunnel", "vpn") if w[:4] in toks) if bypass else 0)
-                score[host] = score.get(host, 0) + sc
+                score[host] = max(score.get(host, 0), sc)  # its best page: many visits do not make it the site described
     if not score:
         return [], "no browser history"
     top = max(score.values())
@@ -3194,15 +3827,23 @@ def web_access_text(rotated):
 
 def s_traversal(q):
     """The file a path-traversal request (../ in a URL, percent-encoded or not) read, from the web access logs."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
-    files = []
+    rotated = wants_rotated(q)
+    files, got, ips = [], set(), {}
     for line in web_access_text(rotated).splitlines():
-        m = re.search(r'"(?:GET|POST|HEAD|PUT) (\S+)', line)
+        m = re.search(r'"(?:GET|POST|HEAD|PUT) (\S+)(?:[^"]*" (\d{3}))?', line)
         if not m:
             continue
         raw = unquote(unquote(m.group(1)))
         for v in re.findall(r"(?:\.\.[/\\])+([^&\s\"#]+)", raw):
             files.append("/" + v.replace("\\", "/").lstrip("/"))
+            ips.setdefault(files[-1], set()).add(line.split()[0])
+            if (m.group(2) or "").startswith("2"):
+                got.add(files[-1])
+    if not re.search(r"\b(tr(y|ied)|attempt\w*|asked for|requested)\b", q, re.I):  # "Which file was read?": not one the server refused
+        files = got or files
+    if asks_address(q):
+        ips = sorted(set().union(*(ips[f] for f in files)))
+        return ips, f"path traversal requests from {ips[:4]}, for {sorted(set(files))[:4]}"
     files = sorted(set(files))
     return files, f"path traversal requests read: {files[:4]}" if files else "no ../ request in the access logs"
 
@@ -3231,7 +3872,7 @@ def s_proxy_upload_host(q):
     elapsed, client, code/status, bytes, method, URL). The client address the question names; evening hours first
     when it says so."""
     from urllib.parse import urlparse
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["squid/access.log", "squid3/access.log", "squid/access_log"], rotated_only=rotated)
     ips = set(re.findall(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b", q))
     hits = []
@@ -3283,7 +3924,7 @@ def random_label(l):
 def s_dns_tunnel_domain(q):
     """The domain under which one client looked up many long, random-looking names (DNS tunnelling), from BIND
     query logs, dnsmasq or the system log."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["named/query.log", "named/queries.log", "bind/query.log", "named/named.log", "dnsmasq.log",
                      "query.log", "syslog", "messages"], rotated_only=rotated)
     text += "\n" + "\n".join(open(f, errors="replace").read() for f in glob.glob("/var/log/named/*") + glob.glob("/var/log/bind/*")
@@ -3362,17 +4003,20 @@ def s_dns_zone_ip(q):
 
 def s_sasl_after_fail(q):
     """The mailbox (SASL user name) an address finally signed in to after failing on many, from the mail log."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["mail.log", "maillog", "mail.info", "mail.warn"], rotated_only=rotated)
     fails, ok = {}, []
-    for l in text.splitlines():
-        ipm = re.search(r"\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]+)\]", l)
+    for l, times in log_events(text):
+        l = re.sub(r"^.*?\s[\w./-]+(\[\d+\])?:\s+", "", l, count=1)  # "postfix/smtpd[1234]: " holds a process ID, no address
         um = re.search(r"sasl_username=([^\s,]+)", l)
+        # Postfix: unknown[IP]; Dovecot: rip=IP
+        ipm = re.search(r"\brip=([0-9a-fA-F.:]*[0-9a-fA-F])|\[(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F]*:[0-9a-fA-F:]+)\]", l)
         if not ipm:
             continue
-        ip = ipm.group(1)
-        if re.search(r"SASL \w+ authentication failed|auth failed|authentication failure", l, re.I):
-            fails[ip] = fails.get(ip, 0) + 1
+        ip = ipm.group(1) or ipm.group(2)
+        if re.search(r"SASL [\w-]+ authentication failed|auth failed|authentication failure", l, re.I):
+            n = re.search(r"auth failed, (\d+) attempts", l)
+            fails[ip] = fails.get(ip, 0) + (int(n.group(1)) if n else 1) * times
         elif um and fails.get(ip, 0) >= 2:
             ok.append((ip, um.group(1)))
         elif re.search(r"imap-login: Login: user=<([^>]+)>", l) and fails.get(ip, 0) >= 2:
@@ -3401,7 +4045,7 @@ def s_alias_pipe(q):
 def s_service_log_client(q):
     """The address of a client from outside this machine in a service's own log (/var/log/<service>/...), the
     service being a word of the question that names a log folder or file."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     words = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9_-]{2,}", q)}
     names = []
     for w in sorted(words):
@@ -3454,7 +4098,7 @@ def s_redis_history_key(q):
 def s_mqtt_client_id(q):
     """The client ID in a Mosquitto log of a client that connected from outside / without a user name. Mosquitto logs
     'New client connected from IP:port as ID (p2, c1, k60, u'user')'; the u'...' part is missing for anonymous ones."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     globs = ["/var/log/mosquitto/*.gz", "/var/log/mosquitto/*.[0-9]*"] if rotated else ["/var/log/mosquitto/*"]
     text = logs(globs)
     own = set(re.findall(r"inet6?\s+([0-9a-f.:]+)", sh("ip -o addr 2>/dev/null || ifconfig -a 2>/dev/null")))
@@ -3464,10 +4108,15 @@ def s_mqtt_client_id(q):
         rows.append((ip, cid, "u'" not in flags))
     if not rows:
         return [], "no 'New client connected' line in the Mosquitto logs"
-    nets = {".".join(ip.split(".")[:3]) for ip, _, _ in rows if ip.count(".") == 3}
+    nets = {".".join(ip.split(".")[:3]) for ip, _, _ in rows if ip.count(".") == 3 and not ip.startswith("127.")}
     common = max(nets, key=lambda n: sum(1 for ip, _, _ in rows if ip.startswith(n + "."))) if nets else ""
+    mixed = len({bool(PRIVATE.match(n + ".1")) for n in nets}) == 2
     def outside(ip):
-        return not ip.startswith("127.") and ip not in own and not (common and ip.startswith(common + ".") and len(nets) > 1)
+        if ip.startswith("127.") or ip in own:
+            return False
+        if mixed:  # private and public addresses: the public ones are outside, however often they reconnect
+            return not PRIVATE.match(ip)
+        return not (common and ip.startswith(common + ".") and len(nets) > 1)
     pick = [r for r in rows if r[2] and outside(r[0])] if re.search(r"without a user|no user|anonymous", q, re.I) else []
     pick = pick or [r for r in rows if outside(r[0]) and r[2]] or [r for r in rows if r[2]]
     ids = list(dict.fromkeys(c for _, c, _ in pick))
@@ -3497,7 +4146,7 @@ def s_program_log_outside_ip(q):
     """An address from outside the local network in the system-log lines of a program the question names
     ("snmpd receiving requests from an address outside the station"). The program is the question word that some
     log line carries as its tag (prog[pid]:); the local network is the /24 most of that program's peers share."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = all_logs(["syslog", "messages", "daemon.log", "user.log", "auth.log", "security"], rotated_only=rotated)
     words = {w for w in re.findall(r"[A-Za-z][A-Za-z0-9_.-]{2,}", q)}
     progs = [t for w in sorted(words) for t in (w, w + "d")  # "finger queries" are logged by fingerd
@@ -3517,7 +4166,8 @@ def s_program_log_outside_ip(q):
     for ip in dict.fromkeys(ips):  # distinct addresses per /24: one busy outsider does not make a network
         nets[ip.rsplit(".", 1)[0]] = nets.get(ip.rsplit(".", 1)[0], 0) + 1
     # A tie (one local peer, one outsider) goes to the private range: 10/8, 172.16/12, 192.168/16 are the inside.
-    home = max(nets, key=lambda n: (nets[n], ipaddress.ip_address(n + ".1").is_private)) if len(nets) > 1 else None
+    # It goes there too when several outsiders share a public /24: that is the inside only when no private one is seen.
+    home = max(nets, key=lambda n: (bool(PRIVATE.match(n + ".1")), nets[n])) if len(nets) > 1 else None
     out = list(dict.fromkeys(ip for ip in ips if not home or not ip.startswith(home + ".")))
     if re.search(r"\b(which|what)\s+(local\s+)?(account|user)", q, re.I) and out:
         # "About which local account did that address ask most often?": the account named most in its lines.
@@ -3704,7 +4354,7 @@ def s_xmp_creator(q):
     for d in folders_in(q) or ["/srv", "/home", "/var/www", "/opt", "/usr/home"]:
         for dp, dns, fns in os.walk(d):
             dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".git")]
-            files += [os.path.join(dp, f) for f in fns if f.lower().endswith(".xmp")]
+            files += [os.path.join(dp, f) for f in fns if f.lower().endswith(".xmp") and os.path.isfile(os.path.join(dp, f))]
     files = list(dict.fromkeys(files))
     words = {w.lower()[:5] for w in re.findall(r"[A-Za-z0-9]{4,}", q)} - {"sidec", "file", "kept", "next", "recor", "whose", "name", "give", "creat", "photo", "really", "which", "what"}
     vals = {}
@@ -3728,7 +4378,7 @@ PAGE_LOG_RE = re.compile(r"^(\S+) (\S+) (\d+) \[([^\]]+)\] (\S+) (\S+) (\S+) (\S
 def s_cups_page_log(q):
     """CUPS page_log (printer user job [time] page copies billing host job-name media sides): the host, user or
     printer of the job the question describes (job-name words; "late"/"night" prefer jobs from 22:00 to 05:59)."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = logs(["/var/log/cups/page_log.*"] if rotated else ["/var/log/cups/page_log", "/var/log/cups/page_log.*"])
     jobs = [m for m in (PAGE_LOG_RE.match(l.strip()) for l in text.splitlines()) if m]
     if not jobs:
@@ -3826,7 +4476,7 @@ SMB_CONNECT_RE = re.compile(r"^\s*(\S+)\s+\(ipv[46]:([0-9a-fA-F.:]+?):\d+\)\s+co
 def s_samba_log_machine(q):
     """Samba's own log of a connection ("MACHINE (ipv4:IP:port) connect to service SHARE initially as user U"): the
     NetBIOS machine name (or the IP when asked) of the client the question describes (share, guest, user)."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = logs(["/var/log/samba/log.*.*", "/var/log/samba/*.gz", "/var/log/samba/old/*"] if rotated else ["/var/log/samba/log.*", "/var/log/samba/*/*"])
     rows = [m.groups() for m in (SMB_CONNECT_RE.match(l) for l in text.splitlines()) if m]
     if not rows:
@@ -3837,7 +4487,7 @@ def s_samba_log_machine(q):
     pick = [r for r in rows if not share or r[2].lower() == share]
     if re.search(r"\bguest\b|anonymous", q, re.I):
         pick = [r for r in pick if r[3].lower() in guest] or pick
-    col = 1 if re.search(r"\b(IP|address)\b", q) else 0
+    col = 1 if asks_address(q) else 0
     return sorted({r[col] for r in pick}), f"Samba connections: {pick[:3]}"
 
 
@@ -3853,6 +4503,8 @@ def s_ps_encoded_host(q):
                 if not re.search(r"\.(bat|cmd|ps1|vbs|lnk|txt|sh)$", fn, re.I):
                     continue
                 f = os.path.join(dp, fn)
+                if not os.path.isfile(f):
+                    continue
                 try:
                     t = open(f, errors="replace").read(200000)
                 except OSError:
@@ -3933,6 +4585,8 @@ def s_snmp_community(q):
             dns[:] = [x for x in dns if x not in (".cache", ".mozilla", ".git")]
             for fn in fns:
                 f = os.path.join(dp, fn)
+                if not os.path.isfile(f):
+                    continue
                 try:
                     if f.endswith(".gz"):
                         t = gzip.open(f, "rt", errors="replace").read(400000)
@@ -3954,6 +4608,18 @@ def s_snmp_community(q):
                     found.append((f, name, rw))
     pick = sorted({n for f, n, rw in found if rw == write})
     return pick, f"community lines: {[(os.path.basename(f), n, 'RW' if rw else 'RO') for f, n, rw in found][:6]}"
+
+
+def asked_field(q):
+    """Which field of a saved login a question asks for: "host", "port", "user" or "password"; None when it is not clear."""
+    noun = r"\s+(?:[\w-]+\s+){0,5}?(host ?name|host|server|site|machine|address|port|user ?name|user|account|login|password|passphrase)\b"
+    t = no_example(q)
+    m = re.search(r"\b(?:which|what)" + noun, t, re.I) or re.search(r"\b(?:give|decode|find|report|name|state|recover|enter)" + noun, t, re.I)
+    a = m.group(1).lower() if m else ""
+    if not a:
+        ex = re.search(r"EXAMPLE:\s*([^\s)]+)", q)
+        return None if not ex else "port" if ex.group(1).isdigit() else "host" if re.fullmatch(r"[\w-]+(\.[\w-]+)+", ex.group(1)) else None
+    return "password" if a.startswith("pass") else "port" if a == "port" else "user" if a.startswith(("user", "account", "login")) else "host"
 
 
 def ssh_client_hosts():
@@ -3998,6 +4664,16 @@ def s_ssh_client_tunnel(q):
     if not hits:
         return [], f"no Host with {keys} in the SSH client settings"
     alias = re.search(r"\b(short|alias|nick)\w*\b.{0,40}\b(what|which) is it|\bwhich (short|alias)", q, re.I) and not re.search(r"real host|connect to|connects to", q, re.I)
+    field = asked_field(q)
+    if field == "port" and not alias:
+        # "RemoteForward 9022 localhost:22": 9022 opens on the far machine, 22 is this one's; the server's own port is Port
+        if re.search(r"\b(connects? to|ssh port)\b", q, re.I):
+            return sorted({kv.get("port", "22") for _, _, kv in hits}), f"tunnel hosts: {[(h, kv.get('port')) for _, h, kv in hits][:4]}"
+        fwd = [(kv[k].split() + [""])[:2] for _, _, kv in hits for k in keys if k in kv]
+        side = 1 if keys == ("remoteforward",) and re.search(r"\blocal port\b|\bport (on|of) (this|the local)\b", q, re.I) else 0
+        return sorted({m.group(1) for f in fwd for m in [re.search(r"(\d+)$", f[side])] if m}), f"forwards: {fwd[:4]}"
+    if field == "user" and not alias:
+        return sorted({kv["user"] for _, _, kv in hits if "user" in kv}), f"tunnel hosts: {[(h, kv.get('user')) for _, h, kv in hits][:4]}"
     vals = sorted({h if alias else kv.get("hostname", h) for f, h, kv in hits})
     return vals, f"tunnel hosts: {[(f, h, kv.get('hostname')) for f, h, kv in hits][:4]}"
 
@@ -4098,7 +4774,7 @@ def s_rsync_module(q):
 def s_rsync_log_file(q):
     """The rsync daemon's own log ("rsync on MODULE/PATH from USER (IP)" = a download, "rsync to" = an upload): the
     file (or IP / module) of the transfer the question describes - from outside, through an odd module."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = logs(["/var/log/rsyncd.log.*", "/var/log/rsync*.gz"] if rotated else ["/var/log/rsyncd.log*", "/var/log/rsync*"]) + all_logs(["syslog", "daemon.log", "messages"])
     rows = [m.groups() for m in RSYNCD_XFER_RE.finditer(text)]
     if not rows:
@@ -4108,7 +4784,7 @@ def s_rsync_log_file(q):
     pick = [r for r in rows if (r[0] == "on") == down or not (down or up)]
     outside = [r for r in pick if not PRIVATE.match(r[4])]
     pick = outside or pick
-    if re.search(r"\b(IP|address)\b", q):
+    if asks_address(q):
         return sorted({r[4] for r in pick}), f"rsync transfers: {pick[:3]}"
     if re.search(r"\bmodule\b.{0,30}\b(name|called|which)\b|which module", q, re.I) and not re.search(r"\bfile\b", q, re.I):
         return sorted({r[1].split("/")[0] for r in pick}), f"rsync transfers: {pick[:3]}"
@@ -4140,8 +4816,16 @@ def s_zsh_duration(q):
     if re.search(r"sent|upload|away|exfil|copied (it )?(out|off)|pushed|outside", q, re.I):
         pick = [r for r in rows if re.search(r"curl\b.*\s(-T|--upload-file|-F|--data|-d)\b|\bscp\b|\brsync\b.*:|\bnc\b|\bftp\b|wget\b.*--post|sftp", r[2])]
     else:
-        words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", q)} - {"history", "records", "command", "seconds", "long", "finish", "started", "uses", "when"}
-        pick = sorted(rows, key=lambda r: -sum(w in r[2].lower() for w in words))[:1]
+        t = no_example(q).lower()
+        words = set(re.findall(r"[a-z]{4,}", t)) - {"history", "records", "command", "seconds", "long", "finish", "started", "uses", "when", "many", "take", "took",
+                                                     "times", "time", "does", "what", "which", "that", "shell", "home"} - {os.path.basename(h) for h in homes}
+        progs = [os.path.basename((re.sub(r"^\s*(sudo|doas|time|nohup)\s+", "", r[2]).split() or [""])[0]) for r in rows]
+        said = set(re.findall(r"[a-z0-9._+-]+", t)) - STOP_SENT - {"time", "history", "at", "which", "find", "make", "who", "w"}
+        if re.search(r"\b(pack(ed|ing)?|archiv\w+|compress\w*|bundl\w+)\b", t):
+            said |= {"tar", "zip", "7z", "gzip", "bsdtar", "rar", "xz", "zstd"}
+        # A command the question names counts whatever its length ("tar", "cp"); no match at all is no answer.
+        score = [sum(w in r[2].lower() for w in words) + 3 * (p in said) for r, p in zip(rows, progs)]
+        pick = [r for r, s in zip(rows, score) if s and s == max(score)]
     if not pick:
         return [], f"{len(rows)} zsh history lines, none matches"
     if re.search(r"\bwhen\b|what time|date", q, re.I) and not re.search(r"how long|seconds|minutes", q, re.I):
@@ -4167,8 +4851,11 @@ def s_netrc(q):
     if not ents:
         return [], "no .netrc"
     outside = [e for e in ents if not IGNORE_HOSTS.search(e["machine"]) and not PRIVATE.match(e["machine"])] or ents
-    key = "password" if re.search(r"password", q, re.I) and not re.search(r"login name|user ?name|account name", q, re.I) else \
-        "machine" if re.search(r"which (server|host|machine)|what (server|host|machine)", q, re.I) else "login"
+    key = {"password": "password", "host": "machine", "user": "login"}.get(asked_field(q))
+    if not key and re.search(r"\b(which|what)\s+name\b|\bas (whom|who)\b", q, re.I):  # "Under what name does it sign in?"
+        key = "login"
+    if not key:
+        return [], f"which field is asked for is not clear; .netrc entries: {[e.get('machine') for e in ents]}"
     return sorted({e[key] for e in outside if key in e}), f".netrc entries: {[e.get('machine') for e in ents]}"
 
 
@@ -4221,9 +4908,9 @@ def s_cap_copy_package(q):
                 c = os.path.join(d, n)
                 try:
                     if os.path.isfile(c) and os.path.getsize(c) == size and hashlib.sha256(open(c, "rb").read()).hexdigest() == h:
-                        pkg = sh(["pkg", "which", "-q", c]).strip() if FREEBSD else sh(["dpkg", "-S", c]).split(":")[0].strip()
+                        pkg = pkg_owner(c)
                         if pkg:
-                            out.append(re.sub(r"-[^-]+$", "", pkg) if FREEBSD else pkg)
+                            out.append(pkg)
                 except OSError:
                     continue
     return sorted(set(out)), f"capability files: {found[:4]}"
@@ -4257,7 +4944,7 @@ def xfer_rows(rotated):
 def s_xfer_count(q):
     """TFTP/FTP transfer logs: how many files (or which files, or which address) an outside address downloaded or
     uploaded; only requests that worked are counted."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     rows = xfer_rows(rotated) or xfer_rows(not rotated)
     if not rows:
         return [], "no TFTP or FTP transfer lines"
@@ -4274,9 +4961,9 @@ def s_xfer_count(q):
         for r in good:
             by_ip.setdefault(r[0], set()).add(r[2])
         return sorted({str(len(v)) for v in by_ip.values()}), f"transfers: {sorted(by_ip.items())[:3]}"
-    if re.search(r"\b(IP|address)\b", q):
+    if asks_address(q):
         return sorted({r[0] for r in pick}), f"transfers: {pick[:4]}"
-    return sorted({os.path.basename(r[2]) for r in good}), f"transfers: {good[:4]}"
+    return sorted({file_answer(q, r[2]) for r in good}), f"transfers: {good[:4]}"
 
 
 MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
@@ -4334,10 +5021,15 @@ def s_history_at_time(q):
         vals = []
         for c in pick:
             w = c.split()
-            if w and os.path.basename(w[0]) in ("cp", "mv", "scp", "rsync", "cat", "tar", "zip", "gzip") and len(w) >= 2:
+            prog = os.path.basename(w[0]) if w else ""
+            if prog in ("cp", "mv", "scp", "rsync", "cat", "tar", "zip", "gzip") and len(w) >= 2:
                 srcs = [x for x in w[1:] if not x.startswith("-")]
+                if prog == "tar" and not w[1].startswith("-"):  # "tar czf OUT IN": the letters are no file
+                    srcs = srcs[1:]
+                if prog == "zip" or prog == "tar" and "f" in w[1]:  # the archive first, then what went into it
+                    srcs = srcs[:1] if re.search(r"\barchive\b|\bcreated\b|\bmade\b", q, re.I) else srcs[1:] or srcs
                 if srcs:
-                    vals.append(os.path.basename(srcs[0]))
+                    vals.append(file_answer(q, srcs[0]))
         if vals:
             return sorted(set(vals)), f"at that time: {pick}"
     if re.search(r"\bhost\b|\bserver\b|\bdomain\b", q, re.I):
@@ -4362,7 +5054,7 @@ def s_phone_server(q):
             for fn in fns:
                 f = os.path.join(dp, fn)
                 try:
-                    if os.path.getsize(f) > 300000:
+                    if not os.path.isfile(f) or os.path.getsize(f) > 300000:
                         continue
                     t = open(f, errors="replace").read()
                 except OSError:
@@ -4504,14 +5196,17 @@ def files_under(dirs, limit=4000):
     out = []
     for d in dirs:
         for dp, dns, fns in os.walk(d):
-            for fn in fns:
-                out.append(os.path.join(dp, fn))
+            for p in (os.path.join(dp, fn) for fn in fns):
+                if not os.path.isfile(p):  # opening a named pipe ("mkfifo /tmp/f") waits for ever
+                    continue
+                out.append(p)
                 if len(out) >= limit:
                     return out
     return out
 
 
-def read_maybe_gz(f, cap=2_000_000):
+def read_maybe_gz(f, cap=64_000_000):
+    """Text of a file, compressed or not. The cap only guards the memory: a log's last lines matter as much as its first."""
     try:
         if f.endswith(".gz"):
             return gzip.open(f, "rt", errors="replace").read(cap)
@@ -4547,7 +5242,7 @@ def s_capture_outside(q):
 def s_fw_log_blocked(q):
     """Firewall logs (UFW/iptables "SRC= ... DPT=", pf/ipfw): the outside address turned away most often on the port
     the question names."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     globs = ["/var/log/ufw.log.*", "/var/log/kern.log.*", "/var/log/messages.*", "/var/log/syslog.*", "/var/log/security.*"] if rotated else \
         ["/var/log/ufw.log*", "/var/log/kern.log*", "/var/log/messages*", "/var/log/syslog*", "/var/log/security*"]
     text = logs(globs) + ("" if rotated else journal("-k"))
@@ -4578,7 +5273,7 @@ def s_fw_log_blocked(q):
 def s_cups_error_host(q):
     """CUPS error_log: the host a job's queue sends to ("Connecting to ipp://HOST"), for the queue the question
     describes (a second or extra queue: not the queue most jobs use)."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived", q, re.I))
+    rotated = wants_rotated(q)
     text = logs(["/var/log/cups/error_log.*"] if rotated else ["/var/log/cups/error_log", "/var/log/cups/error_log.*"])
     queue, host = {}, {}
     for l in text.splitlines():
@@ -4639,12 +5334,14 @@ def s_filezilla(q):
                         pv = base64.b64decode(pv).decode("utf-8", "replace")
                     except (ValueError, binascii.Error):
                         pass
-                rows.append((n, (srv.findtext("Host") or ""), (srv.findtext("User") or ""), pv))
+                rows.append((n, (srv.findtext("Host") or ""), (srv.findtext("User") or ""), pv, (srv.findtext("Port") or "")))
     if not rows:
         return [], f"no FileZilla saved servers in {homes[:4]}"
     if re.search(r"\blast\b|\brecent|\blatest\b", q, re.I):
         rows = [r for r in rows if "recentservers" in r[0]][:1] or rows[:1]
-    col = 1 if re.search(r"\b(which|what) (host|server|address)\b", q, re.I) else 2 if re.search(r"\b(which|what) (user|account|login)\b", q, re.I) else 3
+    col = {"host": 1, "user": 2, "password": 3, "port": 4}.get(asked_field(q))
+    if not col:
+        return [], f"which field is asked for is not clear; FileZilla servers: {[(r[1], r[2]) for r in rows][:3]}"
     return sorted({r[col] for r in rows if r[col]}), f"FileZilla servers: {[(r[1], r[2]) for r in rows][:3]}"
 
 
@@ -4752,7 +5449,9 @@ def s_cron_encoded_day(q):
     if not hits:
         return [], "no crontab line with an encoded command"
     if re.search(r"\bhour\b|what time", q, re.I):
-        return sorted({h[1][1] for h in hits}), f"encoded cron lines: {hits[:3]}"
+        clock = re.search(r"EXAMPLE:\s*\d{1,2}:\d\d", q) or (re.search(r"what time", q, re.I) and "EXAMPLE" not in q)
+        return sorted({f"{int(h[1][1]):02d}:{int(h[1][0]):02d}" if clock and h[1][0].isdigit() and h[1][1].isdigit() else h[1][1] for h in hits}), \
+            f"encoded cron lines: {hits[:3]}"
     vals = sorted({d for h in hits for d in dow_names(h[1][4])})
     return vals, f"encoded cron lines: {hits[:3]}"
 
@@ -4882,7 +5581,9 @@ def s_dns_query_repeat(q):
     outside = [r for r in rows if r[0] not in known_local and not is_local_name(r[0], doms) and not re.match(r"^[\d.]+$", r[0])]
     if not outside:
         return [], f"every queried name is local ({len(rows)} queries)"
-    cnt = collections.Counter(outside)
+    # The desktop's own look-ups (connectivity check, updates) are repeated too; made-up domains end in example.*
+    odd = [r for r in outside if not IGNORE_HOSTS.search(r[0]) or re.search(r"\.example\.(com|org|net)$", r[0])]
+    cnt = collections.Counter(odd or outside)
     (name, ip), n = cnt.most_common(1)[0]
     if n < 2:
         return [], f"no outside name asked for twice: {cnt.most_common(3)}"
@@ -5095,6 +5796,9 @@ def s_ftpd_session_op(q):
 
 def decoded_dest_host(cmd):
     """The host a decoded shell command sends to or fetches from (nc, curl/wget URL, scp/rsync/ssh target)."""
+    nc = nc_target(cmd)[0]
+    if re.fullmatch(r"[A-Za-z0-9][\w-]*(\.[\w-]+)+", nc):
+        return nc
     m = re.search(r"\b(?:nc|ncat|netcat|socat)\b(?:\s+-\S+)*\s+([A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})\b", cmd) or \
         re.search(r"\b(?:https?|ftp|sftp)://(?:[^@/\s]*@)?([^/:\s]+)", cmd) or \
         re.search(r"\b(?:scp|rsync|sftp)\b[^|;]*?\s(?:[\w.-]+@)?([A-Za-z0-9][\w.-]*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3}):", cmd) or \
@@ -5126,13 +5830,14 @@ def s_spool_decoded(q):
                         break
     if not rows:
         return [], "no base64 command in the at/cron spool"
+    if re.search(r"\b(which|what)\s+(\w+\s+)?port\b|\bport number\b", q, re.I):  # "which port does the decoded command connect to?"
+        return sorted({p for p in (decoded_dest_port(c) for _f, c in rows) if p}), f"decoded: {rows[:3]}"
     if re.search(r"\bwhich command\b|\bwhat command\b|\bdecoded command\b(?!.{0,40}\bhost\b)", q, re.I) and not re.search(r"\bhost\b|\bserver\b|\baddress\b", q, re.I):
         return sorted({r[1] for r in rows}), f"decoded: {rows[:3]}"
     hosts = [decoded_dest_host(c) for _f, c in rows]
     hosts = [h for h in hosts if h]
     if re.search(r"\bport\b", q, re.I):
-        ports = [m.group(1) for _f, c in rows for m in [re.search(r"\b(?:nc|ncat|netcat)\b.*?\s(\d{2,5})\b", c)] if m]
-        return sorted(set(ports)), f"decoded: {rows[:3]}"
+        return sorted({p for p in (decoded_dest_port(c) for _f, c in rows) if p}), f"decoded: {rows[:3]}"
     return sorted(set(hosts)), f"decoded: {rows[:3]}"
 
 
@@ -5401,7 +6106,7 @@ def s_chronyc_clients(q):
     roots = folders_in(q) or ["/srv", "/opt", "/var/backups", "/root", "/tmp", "/var/tmp"] + home_dirs()
     rows = []
     for f in files_under(roots):
-        t = read_maybe_gz(f)
+        t = read_maybe_gz(f, 2_000_000)
         if not re.search(r"^\s*Hostname\s+NTP\s+Drop\s+Int\s+IntL\s+Last\s+Cmd", t, re.M):
             continue
         for l in t.splitlines():
@@ -5893,7 +6598,7 @@ def s_pkg_verify(q):
     bad, why = [], ""
     if shutil.which("dpkg"):
         try:
-            out = subprocess.run(["dpkg", "--verify"], capture_output=True, text=True, timeout=1200).stdout
+            out = subprocess.run(["dpkg", "--verify"], capture_output=True, text=True, errors="replace", timeout=1200).stdout
         except (OSError, subprocess.TimeoutExpired):
             out = ""
         for line in out.splitlines():
@@ -5903,7 +6608,7 @@ def s_pkg_verify(q):
         why = "dpkg --verify"
     elif shutil.which("pkg"):
         try:
-            r = subprocess.run(["pkg", "check", "-s", "-a"], capture_output=True, text=True, timeout=1200)
+            r = subprocess.run(["pkg", "check", "-s", "-a"], capture_output=True, text=True, errors="replace", timeout=1200)
             out = r.stdout + r.stderr
         except (OSError, subprocess.TimeoutExpired):
             out = ""
@@ -6021,7 +6726,7 @@ ACNG_DIR = "/etc/apt-cacher-ng"
 def s_acng_local_file(q):
     """A file of this machine fetched through apt-cacher-ng's published local folder (LocalDirs): transfer log lines
     "TIME|O|SIZE|CLIENT|PATH" whose path is not a package repository path; the path is percent-decoded."""
-    rotated = bool(re.search(r"older|compressed|rotated|archived|previous", q, re.I))
+    rotated = wants_rotated(q)
     logs = sorted(glob.glob("/var/log/apt-cacher-ng/apt-cacher.log*"))
     if rotated:
         logs = [f for f in logs if not f.endswith("apt-cacher.log")] or logs
@@ -6862,7 +7567,7 @@ KINDS = [
     (r"history.{0,120}listen|listen.{0,80}history", s_history_port),
     (r"download.{0,80}(script|file).{0,80}(host ?name|from which host|domain)|history.{0,80}(host ?name|domain)", s_history_host),
     (r"certificate.{0,160}(\bOU=|\bO=|organi[sz]ation|\bCN=|common name)|(\bOU=|\bO=|organi[sz]ation|\bCN=|common name).{0,160}certificate", s_cert),
-    (r"(access|web server).{0,40}log.{0,120}\bIP\b|download.{0,60}(backup|database|dump).{0,80}\bIP\b", s_web_ip),
+    (r"\bIP\b.{0,120}\b(access|web server)( access)? log\b|(access|web server).{0,40}log.{0,120}\bIP\b|download.{0,60}(backup|database|dump).{0,80}\bIP\b", s_web_ip),
     (r"(auth|authentication|secure) log.{0,160}(\bIP\b|address)|sign(ing|ed)? in.{0,80}from which IP", s_login_ip),
     (r"(which|what) (account|user).{0,40}(asked|request|reset)|reset.{0,80}(which|what) (account|user)", s_log_requester),
     (r"mail.{0,60}(folder|box).{0,120}(name|who)|names? the .{0,40}source", s_mail_name),
@@ -6873,14 +7578,15 @@ KINDS = [
     (r"\bplaylists?\b.{0,120}\bstream\w*\b.{0,120}\b(server|host)\b|\bstream\w*\b.{0,80}\bplaylists?\b", s_playlist_stream_host),
     (r"(?=.*\b(program|command|script|helper)\b)(?=.*\b(runs?|starts?)\b).*\b(opening|opens|open) a (terminal|shell)\b", s_terminal_hook_prog),
     (r"\bport\b", s_port),
-    (r"\b(md5|sha-?1|sha-?256|sha-?512|hash)\b", s_hash),
-    (r"decod|base64|base32|\bhex\b|binary string|rot-?13|cipher|encoded", s_decode),
+    (r"\b(md-?5(sum)?|sha[- ]?\d+(sum)?|hash)\b", s_hash),
+    (r"decod|base-?64|base-?32|\bhex(adecimal)?\b|\bbinary (string|message|text|code|number)|rot-?\d+|cipher|encoded|\bascii (codes?|values?|numbers?)\b|"
+     r"\bdecimal codes?\b", s_decode),
     (r"\b(owns|owner|owned)\b|\bwho own\b", s_owner),
-    (r"(full|absolute)\s+path|where\s+is|location|directory", s_location),
-    (r"\b(UID|GID|user id)\b", s_uid),
+    (r"(full|absolute)\s+path|where\s+(is|are)|location|directory|\b(which|what) folder\b|\bfolder\b.{0,40}\b(contain\w*|hold\w*|with|where|has)\b", s_location),
+    (r"\b(UIDs?|GIDs?|user id|group id)\b", s_uid),
     (r"members? of|in the .* group|which users .* group", s_group),
     (r"\bIP\b.*(fail|brute|attempt|log ?in)|(fail|brute).*\bIP\b", s_failed_ip),
-    (r"which package|what package|package (name|provides)", s_package),
+    (r"which package|what package|package (name|provides)|package (that|which) (contains|provides|owns|ships|includes|installed)\b", s_package),
     (r"which user.*(cron|schedul|backdoor)|whose crontab", s_cron_user),
     (r"\b(dnsmasq|dns|name server|named|bind)\b.{0,80}\blog\b.{0,240}\b(asking|asked|quer\w+|look(ed|s|ing)? up)\b", s_dns_query_repeat),
     (r"\brotated\b.{0,40}\bcompressed\b.{0,240}\b(address|IP|account|user)\b|\bcompressed\b.{0,40}\brotated\b.{0,240}\b(address|IP|account|user)\b|"
@@ -7023,16 +7729,30 @@ def ev_block(what, path, body=None, head=None, tail=None, see=None, keep="head")
     return {"what": what, "path": path, "head": head or [], "body": body or [], "tail": tail or [], "see": see, "keep": keep}
 
 
+# A line that holds a macro or a script: an office file keeps the whole macro in one line, and the answer is often at its end.
+EV_CODE = re.compile(r"\bChrW?\$?\s*\(|\bfromCharCode\b|\b(?:Shell|CreateObject|GetObject|createUnoService|Environ)\s*\(|\bWScript\b|\b(?:Auto_?Open|Document_Open|Workbook_Open)\b|"
+                     r"\bEnd\s+(?:Sub|Function)\b|<script\b|</?script:|#!\s*/|\b(?:eval|exec|system|popen|passthru|b64decode|base64_decode|unhexlify)\s*\(|"
+                     r"\bbase64\b|\bpowershell\b|\bcmd(?:\.exe)?\s*/c\b|/bin/(?:ba|da|z|k)?sh\b|\b(?:ba|da|z|k)?sh\s+-c\b|/dev/(?:tcp|udp)/|\b(?:curl|wget|ncat|netcat|nc)\s", re.I)
+EV_CODE_CHARS = 100_000
+
+
+def ev_line(l):
+    most = EV_CODE_CHARS if len(l) > EV_LINE_CHARS and EV_CODE.search(l) else EV_LINE_CHARS
+    return l if len(l) <= most else l[:most] + f" ...[+{len(l) - most} chars]"
+
+
 def ev_cut(body, keep):
-    """At most EV_MAX_LINES lines and EV_MAX_BYTES bytes; keep="tail" keeps the newest (last) lines. -> (lines, cut count, cut bytes)"""
-    body = [l if len(l) <= EV_LINE_CHARS else l[:EV_LINE_CHARS] + f" ...[+{len(l) - EV_LINE_CHARS} chars]" for l in body]
+    """At most EV_MAX_LINES lines and EV_MAX_BYTES bytes (a long line with code counts as one of the usual length);
+    keep="tail" keeps the newest (last) lines. -> (lines, cut count, cut bytes)"""
+    body = [ev_line(l) for l in body]
     seq = list(reversed(body)) if keep == "tail" else body
     out, size = [], 0
     for l in seq:
-        if len(out) >= EV_MAX_LINES or size + len(l) + 1 > EV_MAX_BYTES:
+        n = min(len(l), EV_LINE_CHARS + 30) + 1
+        if len(out) >= EV_MAX_LINES or size + n > EV_MAX_BYTES:
             break
         out.append(l)
-        size += len(l) + 1
+        size += n
     n = len(body) - len(out)
     cut_bytes = sum(len(l) + 1 for l in seq[len(out):])
     return (list(reversed(out)) if keep == "tail" else out), n, cut_bytes
@@ -7125,9 +7845,44 @@ def ev_strip(lines):
     return [l.rstrip() for l in lines if l.strip() and not re.match(r"\s*(#|;|//|--\s)", l)]
 
 
-def ev_decodings(text, limit=8):
-    """Common decodings of lines that look encoded: base64, hex, rot13, percent (url) encoding."""
+CHR_ONE = r"""(?:\b(?:Chr[WB]?\$?|unichr|Char|NChar|String\.fromCharCode)\s*\(\s*(?:(?:&H|0x)[0-9A-Fa-f]+|\d{1,7})(?:\s*,\s*(?:(?:&H|0x)[0-9A-Fa-f]+|\d{1,7}))*\s*\))"""
+CHR_STR = r"""(?:"(?:[^"\n]|"")*"|'[^'\n]*')"""
+CHR_SEP = r"""(?:\s*(?:[&+.]|\|\|)\s*(?:_[ \t]*\r?\n\s*)?)"""
+CHR_RUN = re.compile(f"(?:{CHR_STR}{CHR_SEP})*{CHR_ONE}(?:{CHR_SEP}(?:{CHR_ONE}|{CHR_STR}))*", re.I)
+
+
+def chr_runs(text):
+    """[(start, end, plain text)] of every run of Chr(NN) / ChrW(NN) (chr() of PHP, Python and SQL, fromCharCode too),
+    joined by & + . or ||, strings in between and lines continued with _ included."""
     out = []
+    for m in CHR_RUN.finditer(text):
+        s, one = "", 0
+        for t in re.finditer(f"({CHR_ONE})|({CHR_STR})", m.group(0), re.I):
+            if t.group(1):
+                for v in re.findall(r"(?:&H|0x)[0-9A-Fa-f]+|\d+", t.group(1)[t.group(1).index("("):], re.I):
+                    c = int(re.sub(r"(?i)^(&H|0x)", "", v), 16 if v[:1] == "&" or v[:2].lower() == "0x" else 10)
+                    s, one = s + (chr(c) if 0 < c < 0x110000 and not 0xD800 <= c < 0xE000 else "?"), one + 1
+            else:
+                s += t.group(2)[1:-1].replace('""', '"')
+        if one:
+            out.append((m.start(), m.end(), s, one))
+    return out
+
+
+def chr_plain(text):
+    """The text with every run of Chr(NN) written as the string it stands for."""
+    for a, b, s, _ in reversed(chr_runs(text)):
+        text = text[:a] + '"' + s.replace('"', '""') + '"' + text[b:]
+    return text
+
+
+def ev_decodings(text, limit=8):
+    """Common decodings of lines that look encoded: runs of Chr(NN), base64, hex, rot13, percent (url) encoding."""
+    out = []
+    plain = html.unescape(text) if re.search(r"&(amp|quot|#\d+);", text) else text   # a macro in an XML file (.xba)
+    for a, _, s, one in chr_runs(plain):
+        if one > 1 and len(out) < limit:
+            out.append(f"line {plain.count(chr(10), 0, a) + 1}: Chr() -> {s[:2000]!r}")
     words = {"the", "and", "password", "secret", "flag", "user", "http", "https", "www", "com", "key", "admin", "root",
              "pass", "you", "this", "that", "from", "with", "net", "org", "login", "token", "backup"}
     for n, l in enumerate(text.splitlines(), 1):
@@ -7160,6 +7915,98 @@ def ev_decodings(text, limit=8):
     return out[:limit]
 
 
+def pcap_packets(raw):
+    """(link type, packet bytes) of a pcap or pcapng file's text in memory, up to where it is cut off."""
+    magic = raw[:4]
+    if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+        e = "<" if magic[0] in (0xd4, 0x4d) else ">"
+        link, i = struct.unpack(e + "I", raw[20:24])[0] & 0xffff, 24
+        while i + 16 <= len(raw):
+            n = struct.unpack(e + "I", raw[i + 8:i + 12])[0]
+            if n > 1 << 20:
+                return
+            yield link, raw[i + 16:i + 16 + n]
+            i += 16 + n
+    elif magic == b"\x0a\x0d\x0d\x0a":
+        e, links, i = "<" if raw[8:12] == b"\x4d\x3c\x2b\x1a" else ">", [], 0
+        while i + 12 <= len(raw):
+            kind, n = struct.unpack(e + "II", raw[i:i + 8])
+            if n < 12 or n > 1 << 24:
+                return
+            if kind == 1:
+                links.append(struct.unpack(e + "H", raw[i + 8:i + 10])[0])
+            elif kind == 6 and i + 28 <= len(raw):
+                iface, size = struct.unpack(e + "I", raw[i + 8:i + 12])[0], struct.unpack(e + "I", raw[i + 20:i + 24])[0]
+                yield links[iface] if iface < len(links) else 1, raw[i + 28:i + 28 + size]
+            i += n
+
+
+PCAP_LOGIN = re.compile(rb"(?i)^(user|pass|acct|stor|retr|dele|mail from|rcpt to|auth|login|post|put)\b|^(authorization|cookie):|"
+                        rb".*\b(password|passwd|username|login)[=:]")
+PCAP_REQUEST = re.compile(rb"(?i)^(get|head|cwd|helo|ehlo)\b|^(host|user-agent|location):")
+
+
+def ev_capture_lines(raw, most=100_000):
+    """What a player looks for in a packet capture: who talked to whom, who tried many ports, and the plain-text lines
+    of sign-ins, transfers and requests. Reads IPv4 and IPv6 over Ethernet, loopback, raw and Linux "any" captures."""
+    pairs, ports, logins, requests, n = collections.Counter(), {}, [], [], 0
+    for link, p in pcap_packets(raw):
+        n += 1
+        if n > most:
+            break
+        if link == 1:
+            off = 18 if p[12:14] == b"\x81\x00" else 14
+        else:
+            off = {0: 4, 108: 4, 113: 16, 276: 20}.get(link, 0)
+        ip = p[off:]
+        if len(ip) < 20 or ip[0] >> 4 not in (4, 6):
+            continue
+        if ip[0] >> 4 == 4:
+            proto, src, dst, l4 = ip[9], socket.inet_ntop(socket.AF_INET, ip[12:16]), socket.inet_ntop(socket.AF_INET, ip[16:20]), ip[(ip[0] & 15) * 4:]
+        elif len(ip) >= 40:
+            proto, src, dst, l4 = ip[6], socket.inet_ntop(socket.AF_INET6, ip[8:24]), socket.inet_ntop(socket.AF_INET6, ip[24:40]), ip[40:]
+        else:
+            continue
+        if proto not in (6, 17) or len(l4) < 8:
+            pairs[(src, dst, {1: "icmp", 58: "icmp6"}.get(proto, f"protocol {proto}"))] += 1
+            continue
+        sp, dp = struct.unpack(">HH", l4[:4])
+        # A scan is seen by its first packets, not by the answers to a client's own high ports.
+        if dp < 32768 if proto == 17 else len(l4) > 13 and l4[13] & 0x12 == 2:
+            ports.setdefault((src, dst), set()).add(dp)
+        pairs[(src, dst, "tcp" if proto == 6 else "udp")] += 1
+        body = l4[(l4[12] >> 4) * 4:] if proto == 6 and len(l4) >= 20 else l4[8:]
+        for line in body[:4000].split(b"\n")[:40]:
+            # two lists: a browser's many requests must not push out the one sign-in
+            rows, cap = (logins, 25) if PCAP_LOGIN.match(line.strip()) else (requests, 10) if PCAP_REQUEST.match(line.strip()) else ([], 0)
+            row = f"{src}:{sp} > {dst}:{dp}  " + "".join(chr(c) if 32 <= c < 127 else "." for c in line.strip()[:160])
+            if len(rows) < cap and row not in rows:
+                rows.append(row)
+    out = [f"packets read: {n}"] + [f"  {c:>7} packets  {s} > {d}  {k}" for (s, d, k), c in pairs.most_common(12)]
+    out += [f"  {s} tried {len(v)} ports of {d}" + (": " + ", ".join(map(str, sorted(v)[:12])) if len(v) <= 12 else "")
+            for (s, d), v in sorted(ports.items(), key=lambda x: -len(x[1]))[:6] if len(v) >= 3]
+    for what, rows in (("sign-ins and transfers in plain text:", logins), ("first requests:", requests)):
+        out += [what] + ["  " + l for l in rows] if rows else []
+    return out
+
+
+def ev_document_lines(path):
+    """Author, title and dates of an office document (docProps/core.xml; meta.xml of OpenDocument)."""
+    import zipfile
+    out = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            for n in ("docProps/core.xml", "docProps/app.xml", "meta.xml"):
+                if n in z.namelist() and z.getinfo(n).file_size < 1_000_000:
+                    t = z.read(n).decode("utf-8", "replace")
+                    for k, v in re.findall(r"<(?:[\w-]+:)?(creator|initial-creator|lastModifiedBy|title|subject|description|keywords?|created|modified|creation-date|"
+                                           r"date|Company|Manager)\b[^>]*>([^<]+)<", t):
+                        out.append(f"{n}: {k} = {html.unescape(v)[:200]}")
+    except Exception:  # a damaged or locked document: its sums and strings are still shown
+        pass
+    return out
+
+
 def ev_binary_lines(path, raw):
     out = [f"type: {sh(['file', '-b', path], 15).strip() or 'unknown (no file command)'}"]
     h256, h5, size = hashlib.sha256(), hashlib.md5(), 0
@@ -7172,7 +8019,15 @@ def ev_binary_lines(path, raw):
             size += len(c)
     if path.endswith((".gz", ".bz2", ".xz", ".zst")):
         out.append(f"(sums of the compressed file; {len(raw)} bytes inside)")
-    out += [f"sha256 {h256.hexdigest()}", f"md5 {h5.hexdigest()}", "strings -n 6 (first ones):"]
+    out += [f"sha256 {h256.hexdigest()}", f"md5 {h5.hexdigest()}"]
+    if raw[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d", b"\x0a\x0d\x0d\x0a"):
+        try:
+            return out + ev_capture_lines(raw)  # strings of a capture are its first web requests, never the clue
+        except (struct.error, IndexError, ValueError) as e:
+            out.append(f"(the capture could not be read to its end: {e})")
+    if raw[:4] == b"PK\x03\x04":
+        out += ev_document_lines(path)
+    out.append("strings -n 6 (first ones):")
     out += ["  " + s.decode("latin-1") for s in re.findall(rb"[\x20-\x7e\t]{6,}", raw[:1_000_000])[:25]]
     out.append("hex (first 128 bytes):")
     for i in range(0, min(len(raw), 128), 16):
@@ -7504,7 +8359,7 @@ def ev_git(repo):
         text = ""
         if git:
             try:
-                r = subprocess.run([git] + safe + ["-C", repo] + args, capture_output=True, text=True,
+                r = subprocess.run([git] + safe + ["-C", repo] + args, capture_output=True, text=True, errors="replace",
                                    timeout=20, env=env)
                 text = r.stdout
             except Exception:
@@ -7625,10 +8480,52 @@ def ev_dot_folders(home, names):
     return sorted(set(out))
 
 
+def ev_account_facts(pw):
+    """The account itself: passwd entry, groups, expiry and password dates (never the hash), last sign-ins."""
+    u = pw.pw_name
+    rows = [f"user {u}  UID {pw.pw_uid}  GID {pw.pw_gid}  full name {pw.pw_gecos or '-'}  home {pw.pw_dir}  shell {pw.pw_shell or '-'}"]
+    try:
+        prim = grp.getgrgid(pw.pw_gid).gr_name
+    except KeyError:
+        prim = str(pw.pw_gid)
+    rows.append(f"primary group {prim}; member of: " + (", ".join(sorted(g.gr_name for g in grp.getgrall() if u in g.gr_mem)) or "no other group"))
+    if FREEBSD:
+        try:  # name:hash:uid:gid:class:change:expire:... - only the class and the two dates
+            f = next(l.split(":") for l in open("/etc/master.passwd", errors="replace") if l.startswith(u + ":"))
+            rows += [f"login class {f[4] or '-'}"] + [f"{k} {ev_when(int(v))}" for k, v in (("password change due", f[5]), ("account expires", f[6])) if v.isdigit() and v != "0"]
+        except (OSError, StopIteration, IndexError):
+            pass
+    else:
+        rows += sh(["chage", "-l", u], 10).strip().splitlines()
+    rows += ["last: " + l for l in sh(["last", "-n", "5", u] if not FREEBSD else ["last", "-n5", u], 10).splitlines() if l.startswith(u[:8])]
+    return rows
+
+
+ACCOUNT_LOG_RE = re.compile(r"\b(useradd|userdel|usermod|groupadd|groupdel|groupmod|adduser|deluser|gpasswd|chage|chsh|chfn|passwd|pw)\b(\[\d+\])?[:\s]")
+
+
+def ev_account_changes():
+    """Log lines of accounts and groups made, changed or removed (rotated logs and the journal too), and of sudo running such a tool."""
+    rows = []
+    for g in ("auth.log*", "secure*", "userlog*"):
+        for f in sorted(glob.glob(os.path.join(EV_LOG_DIR, g)), key=os.path.getmtime):
+            if ev_skipped(f) or not os.path.isfile(f):
+                continue
+            try:
+                rows += [f"{os.path.basename(f)}: {l}" for l in ev_raw(f).decode(errors="replace").splitlines()
+                         if ACCOUNT_LOG_RE.search(l) or g == "userlog*"]
+            except Exception as e:
+                rows.append(f"{os.path.basename(f)}: could not be read: {e}")
+    if not rows:
+        rows = ["journal: " + l for l in journal("_COMM=useradd _COMM=userdel _COMM=usermod _COMM=groupadd _COMM=groupdel _COMM=passwd _COMM=sudo").splitlines()
+                if ACCOUNT_LOG_RE.search(l)]
+    return rows
+
+
 def ev_account(pw, progs, qwords):
     """Thunks (what, path, producer) for one account."""
     u, h = pw.pw_name, pw.pw_dir
-    items = []
+    items = [(f"account {u}", u, lambda: [ev_block(f"account {u}", "passwd, groups, expiry", ev_account_facts(pw))])]
     for n in HIST_NAMES + (".tcsh_history", ".csh_history"):
         p = os.path.join(h, n)
         if os.path.isfile(p):
@@ -7756,10 +8653,13 @@ def ev_conf_files(x, limit=12):
                 for dp, _dns, fns in ev_walk(c, 3, max_depth=3):
                     files += [os.path.join(dp, f) for f in fns]
     files = [f for f in dict.fromkeys(files) if not ev_skipped(f)]
+    # A link to a site file that is gone cannot be read or sized; that it is there can be the clue, so it is listed.
+    dead = [f"{f} (link to {os.readlink(f)}, which does not exist)" for f in files if os.path.islink(f) and not os.path.exists(f)]
+    files = [f for f in files if os.path.isfile(f)]
     big = [f for f in files if os.path.getsize(f) > 512_000]
     files = [f for f in files if f not in big]
     files.sort(key=lambda f: -os.path.getmtime(f))
-    return files[:limit], files[limit:] + big
+    return files[:limit], dead + files[limit:] + big
 
 
 def ev_log_files(x, limit=8):
@@ -7864,6 +8764,19 @@ def ev_program(x):
     return items
 
 
+def ev_listeners(q):
+    """Who listens: port, process, account, program and command line; only the ports the question gives, when it gives one."""
+    given = given_ports(q)
+    rows = []
+    for port, prog, cmd, pid in sorted(set(listeners()), key=lambda r: (int(r[0]) if r[0].isdigit() else 0, r[3])):
+        if (given and port not in given) or EV_SKIP_RE.search(prog + cmd):
+            continue
+        exe, user = proc_facts(pid) if pid else ("", "")
+        rows.append(f"port {port}  process {prog or '?'}  pid {pid or '?'}  account {user or '?'}  program {exe or '?'}  command {cmd.strip() or '?'}")
+    see = "sudo sockstat -46l" if FREEBSD else "sudo ss -tulnp"
+    return [ev_block("listeners on " + ("port " + ", ".join(sorted(given)) if given else "all ports"), "sockets", rows, see=see)] if rows else []
+
+
 def evidence_items(q):
     """(what, path, producer) for everything the question names; discovery failures become items too."""
     items = []
@@ -7888,6 +8801,19 @@ def evidence_items(q):
     except Exception as e:
         accts = []
         items.append(("accounts", "", lambda e=e: [ev_block("accounts the question names", "-", head=[f"(failed: {e})"])]))
+    if re.search(r"\bports?\b|\blisten", q, re.I):
+        items.append(("listening ports", "", lambda: ev_listeners(q)))
+    types = file_types_in(q)
+    if types and not re.search(r"^/|\s/\w", q):  # "the MP3 files", no path given: where such files are
+        items.append(("files of the type asked for", "", lambda: [
+            ev_block(f"{', '.join(types)} files that belong to no package, by folder", "search", [f"{d}/  {len(n)} file(s): {', '.join(n[:12])}" for d, n in found.items()])
+            for found in [files_of_type(types)] if found]))
+    if re.search(r"decod|base-?64|base-?32|\bhex|encoded|cipher|\brot-?\d", q, re.I):
+        items.append(("text in the question, decoded", "", lambda: [ev_block("text in the question, decoded", "question", ls) for ls in [ev_decodings(q)] if ls]))
+    if re.search(r"\b(users?|accounts?|groups?)\b", q, re.I) and re.search(r"\b(creat\w*|add(ed|ing)?|made|delet\w*|remov\w*|chang\w*|modif\w*|renam\w*)\b", q, re.I):
+        items.append(("accounts made, changed or removed", "", lambda: [
+            ev_block("accounts made, changed or removed", "sign-in log or journal", r, keep="tail", see=f"sudo zgrep -aE 'useradd|userdel|usermod' {EV_LOG_DIR}/auth.log*")
+            for r in [ev_account_changes()] if r]))
     for pw in accts:
         try:
             items += ev_account(pw, progs, qwords)
@@ -7962,13 +8888,23 @@ def main():
     if os.geteuid() != 0:
         print("run as root: sudo python3 -I forensics-answer.py [--apply | --show]")
         return 1
+    for s in (sys.stdout, sys.stderr):  # a file name that is not UTF-8 is printed with \udcXX, it does not end the run
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(errors="backslashreplace")
     todo = []
     qfiles = question_files()
     for k, f in enumerate(qfiles):
-        raw = open(f, "rb").read()
+        try:
+            with open(f, "rb") as fh:
+                raw = fh.read()
+        except OSError as e:  # a wrong path must not stop the questions after it
+            print(f"\n===== {f}\n  !! could not be read: {e.strerror or e}")
+            todo.append(f)
+            continue
         nl = "\r\n" if b"\r\n" in raw else "\n"
         text = raw.decode(errors="replace")
         lines, q, ans = split(text)
+        lines = split(raw.decode("utf-8", "surrogateescape"))[0]  # written back byte for byte, whatever the file's encoding
         print(f"\n===== {f}\n{q}")
         left = len(qfiles) - k
         if SHOW:
@@ -7995,6 +8931,8 @@ def main():
                     answers, why = [], f"{fn.__name__} failed: {e}"
                 if len(answers) >= 1:
                     break
+        answers = [re.sub(r"\s*[\r\n]+\s*", " ", a).strip() for a in answers]  # one answer is one line of the file
+        answers = [a for a in answers if a]
         print(f"  tried: {why}")
         # Two or more blank ANSWER lines also say the question has more than one answer.
         multi = len(ans) > 1 or re.search(r"more than one|each answer|list (all|every)|all of the|which users", q, re.I)
@@ -8002,17 +8940,33 @@ def main():
             print("  answer: " + " | ".join(answers))
             if APPLY:
                 bdir = "/root/cp-state/forensics-backup"
-                os.makedirs(bdir, exist_ok=True)
                 b = os.path.join(bdir, os.path.basename(f) + "." + time.strftime("%Y%m%d-%H%M%S"))
-                shutil.copy2(f, b)
                 # Every blank ANSWER line goes; the answers take the place of the first one, one per line.
                 new = [l for i, l in enumerate(lines[:ans[0]])] + [f"ANSWER: {a}" for a in answers] + \
                       [l for i, l in enumerate(lines) if i > ans[0] and i not in ans]
-                st = os.stat(f)
-                with open(f, "w", newline="") as fh:
-                    fh.write(nl.join(new) + nl)
-                os.chown(f, st.st_uid, st.st_gid)
-                print(f"  WRITTEN (backup {b})")
+                # Encoded before the file is opened: a name that is not UTF-8 must not leave an emptied question file.
+                try:
+                    data = (nl.join(new) + nl).encode("utf-8", "surrogateescape")
+                except UnicodeEncodeError:
+                    print("  !! the answer holds a character that cannot be written: left blank for a human")
+                    todo.append(f)
+                    continue
+                try:
+                    os.makedirs(bdir, exist_ok=True)
+                    shutil.copy2(f, b)
+                    with open(f, "r+b") as fh:  # not emptied first: on a full disk the question must survive
+                        fh.write(data)
+                        fh.truncate()
+                    print(f"  WRITTEN (backup {b})")
+                except OSError as e:
+                    print(f"  !! could not be written: {e.strerror or e}")
+                    try:
+                        with open(f, "r+b") as fh:
+                            fh.write(raw)
+                            fh.truncate()
+                    except OSError:
+                        print(f"  !! {f} may be damaged; its copy is {b}")
+                    todo.append(f)
         else:
             print(f"  !! left blank for a human: {len(answers)} candidate(s) {answers[:6]}")
             todo.append(f)

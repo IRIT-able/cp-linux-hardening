@@ -10,8 +10,9 @@
     Users = @('bbanner', 'swilson')
 
     # ---- README: "Critical Services" ----
-    # Keywords: 'RDP', 'IIS', 'SMB', 'FTP', 'DNS', 'SSH', 'Print', 'WinRM', 'SNMP', 'Telnet', 'SMTP'
-    # or an exact Windows service name. These are never stopped and are started if found stopped.
+    # Keywords: 'RDP', 'IIS', 'SMB', 'FTP', 'DNS', 'SSH', 'Print', 'WinRM', 'SNMP', 'Telnet', 'SMTP', 'NFS', 'LPD', 'TFTP', 'BranchCache',
+    # an exact Windows service name or its display name ('Print Spooler'); a name with brackets such as 'Remote Desktop (RDP)' works too.
+    # These are never stopped and are started if found stopped.
     CriticalServices = @('RDP')
 
     # ---- Remote Desktop: 'required', 'off', or 'leave' (set to 'required' automatically when RDP is critical) ----
@@ -63,17 +64,20 @@
     # Add a name only when the summary/audit shows that finding and the README does not need it:
     #   PrivGroups       remove members of Backup Operators, Power Users, Remote Management Users, ... (keeps Groups below)
     #   PasswordRequired require a password on accounts flagged "password not required"
-    #   Winlogon         restore Userinit / Shell          AppInit     clear AppInit_DLLs (DLLs quarantined), LoadAppInit_DLLs 0
-    #   SilentExit       remove SilentProcessExit monitors  PortProxy  netsh portproxy reset
+    #   Winlogon         restore Userinit / Shell
+    #   AppInit          clear AppInit_DLLs (DLLs quarantined), LoadAppInit_DLLs 0
+    #   SilentExit       remove SilentProcessExit monitors
+    #   PortProxy        netsh portproxy reset
     #   PsProfile        quarantine PowerShell profile scripts
     #   PortRules        remove inbound allow rules that open a port for no program
     #   RootCerts        remove the root certificates listed in RemoveRootCerts (thumbprints from the summary)
     #   Proxy            remove system / per-user / WinHTTP proxy settings
     #   Firefox          safe browsing, pop-up blocker, add-on install prompts, auto-update, HTTPS-only in every profile
-    #   EventLogs        Application/System 32 MB, Security 192 MB    LegalNotice  set the logon legal notice
+    #   EventLogs        Application/System 32 MB, Security 192 MB
+    #   LegalNotice      set the logon legal notice
     #   StoreGames       remove Store (AppX) games for all users (never RequiredApps)
-    #   DcAdmins         domain controller: Domain/Enterprise/Schema Admins = README Admins only
-    #   DcUsers          domain controller: DISABLE enabled domain users not in the README
+    #   DcAdmins         domain controller: Domain/Enterprise/Schema Admins = README Admins, and the members Groups lists for that group
+    #   DcUsers          domain controller: DISABLE enabled domain users not in the README (accounts of required services stay)
     #   DnsZones         DNS server: no zone transfers, secure updates on AD zones
     #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
     #   PolicyFile       Group Policy files (Registry.pol: local computer AND user, on a domain controller every domain policy too) that turn
@@ -99,6 +103,34 @@
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
     #                    safe browsing, add-on signatures, remote content and scam detection in mail; the line gets the safe value
     #   LibreOfficeMacros  LibreOffice macro security Low / Medium for a user -> Very high
+    #   ProfilerEnv      .NET profiler set through environment variables (its DLL is loaded into every .NET program): variables removed
+    #   NetProviders     network providers that are not Windows' own (they get every sign-in password): Windows' DLL back, foreign ones out
+    #   GpScripts        local Group Policy startup / shutdown / logon / logoff scripts (lists and scripts quarantined)
+    #   AccessibilityAT  accessibility tools that are not Windows' own or start another program on the sign-in screen
+    #   AdProfilePath    domain accounts whose profile or home folder is on a computer outside the domain: path cleared
+    #   AdDescription    domain account descriptions and notes that hold a password: cleared
+    #   TimeProvider     Windows Time provider with a DLL that is not Windows' own
+    #   PrintMonitor     print monitor with a DLL that is not Windows' own (signed ones of a printer maker are kept)
+    #   PrintProcessors  print processor other than winprint.dll (the main review does this too)
+    #   DsrmLogon        domain controller: the restore mode administrator can sign in over the network
+    #   DnsBlockList     DNS server: the global query block list is off
+    #   ServiceFailure   a service runs a command when it fails: command removed
+    #   SignInHooks      a user's logon script, Load or Run value in the registry (outside the usual Run lists): removed, file quarantined
+    #   CmdAutoRun       Command Prompt runs a script before every command
+    #   ActiveSetup      Active Setup starts a program from outside Windows for every user
+    #   RogueWsus        Windows Update asks a configured update server. NOT when the README says the company has one (WSUS)
+    #   GppHistory       Group Policy preferences that hold a password: the password is taken out
+    #   AdminSshKey      SSH keys in administrators_authorized_keys whose comment names nobody here
+    #   PsPolicy         a policy sets PowerShell's execution policy to Bypass / Unrestricted -> RemoteSigned
+    #   AeDebug          the debugger started when a program crashes is not Windows' own (the main review does this too)
+    #   TermServiceDll   the Remote Desktop service loads another DLL than termsrv.dll
+    #   BootExecute      something other than the disk check starts before Windows
+    #   Shims            application compatibility databases installed by hand. NOT when the README names an old program that needs one
+    #   OpenCommand      the command that opens programs, scripts or consoles is replaced
+    #   StartupFolder    a Startup folder points somewhere else
+    #   OfficeTest       the "Office test" key loads a DLL into every Office program
+    #   AmsiOff          script scanning (AMSI) switched off for a user, or Defender's part of it replaced
+    #   VerifierDlls     a DLL loaded into one program through Image File Execution Options (the main review does this too)
     Fix = @()                # e.g. @('Winlogon', 'PortProxy')
     RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix
     LegalNoticeText = ''     # text for 'LegalNotice' (empty = a standard notice)
@@ -109,7 +141,7 @@
 
     # ---- Passwords ----
     ResetPasswords = $true   # give every README account except yours one new strong password (printed at the end)
-    NewPassword = ''         # '' = generate one
+    NewPassword = ''         # '' = generate one. It is written to the run log at the start: accounts may already have it when a run stops
     KeepPasswords = @()      # README accounts whose password the README gives ("maren - password: ...") - never reset
     ChangeAtLogon = @()      # README: "make sure X has to choose a new password the next time they log in"
     # Single password/lockout values the README asks for; anything left out keeps the toolkit default:

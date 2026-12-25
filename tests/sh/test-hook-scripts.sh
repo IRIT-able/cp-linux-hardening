@@ -9,15 +9,16 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 eval "$(awk '/^progs_in\(\)/ {on=1} on {print} on && /^hook_case\(\)/ {h=1} h && /^}/ {exit}' "$REPO/100-persistence.sh")"
 LOG=$T/log
 owned() { [[ $1 == "$T/pkg/"* ]]; }
-report() { echo "REPORT $*" >>"$LOG"; }; would() { echo "WOULD $*" >>"$LOG"; }
+report() { echo "REPORT $*" >>"$LOG"; }; end_warn() { echo "END $*" >>"$LOG"; }; would() { echo "WOULD $*" >>"$LOG"; }
 fix() { local m=$1; shift; echo "FIX $m" >>"$LOG"; "$@"; }
-is_apply() { true; }; forensics_gate() { true; }; backup_file() { :; }; put_back() { cat "$1" >"$2"; rm -f "$1"; }; remove_kept() { rm -f -- "$1"; }
+is_protected_path() { false; }; is_ucf_file() { false; }; is_apply() { true; }; forensics_gate() { true; }; backup_file() { :; }; put_back() { cat "$1" >"$2"; rm -f "$1"; }; remove_kept() { rm -f -- "$1"; }
 HOOK_FIX=yes
 mkdir -p "$T/pkg" "$T/opt"; printf '#!/bin/sh\n' >"$T/pkg/tool"; printf '#!/bin/sh\n' >"$T/opt/beacon"
 # a run-parts script that only starts an unknown program: the file goes
 printf '#!/bin/sh\n%s >/dev/null 2>&1\n' "$T/opt/beacon" >"$T/hourly-index"
 hook_case "run-parts cron script" "$T/hourly-index" '/'
 eq "whole cron script removed" "no" "$([[ -e $T/hourly-index ]] && echo yes || echo no)"
+eq "and the end of the run names it" 1 "$(grep -c "^END .*hourly-index started $T/opt/beacon" "$LOG")"
 # a completion file with real completion code and one launcher line: only that line is commented
 printf '_quay() { COMPREPLY=(a b); }\ncomplete -F _quay quay\n( %s & ) 2>/dev/null\n%s --list\n' "$T/opt/beacon" "$T/pkg/tool" >"$T/quay-completion"
 hook_case "bash completion file" "$T/quay-completion" '/'
@@ -43,7 +44,7 @@ eq "dpkg option kept" "1" "$(grep -cx 'no-debsig' "$T/zz-quay")"
 # one and a commented line are not (fake paths under $T stand for the system folders, via a path rewrite)
 mkdir -p "$T/usr/local/lib/tide" "$T/home/wren/bin"; printf '#!/bin/sh\n' >"$T/usr/local/lib/tide/ebb"; printf '#!/bin/sh\n' >"$T/home/wren/bin/mine"
 printf '# ~/.bash_logout\n( %s >/dev/null 2>&1 & )\n%s\n%s --tidy\n# %s\n' "$T/usr/local/lib/tide/ebb" "$T/home/wren/bin/mine" "$T/pkg/tool" "$T/usr/local/lib/tide/ebb" >"$T/.bash_logout"
-sp=$(sed "s|$T||g" "$T/.bash_logout" >"$T/.bl2"; unowned_prog() { local p; while read -r p; do [[ -f $T$p && $p != /pkg/* ]] && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }; startup_progs "$T/.bl2")
+sp=$(sed "s|$T||g" "$T/.bash_logout" >"$T/.bl2"; unowned_prog() { local p; while read -r p; do [[ -f $T$p && $p != /pkg/* ]] && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }; startup_lines "$T/.bl2" | cut -f2)
 eq "start-up program from a system folder" "/usr/local/lib/tide/ebb" "$sp"
 re=$(startup_progs_re "$T/usr/local/lib/tide/ebb"); cp "$T/.bash_logout" "$T/.bl3"; comment_matching() { local f=$1 re=$2 t; t=$(mktemp); CP_RE=$re awk '$0 !~ /^[[:space:]]*#/ && $0 ~ ENVIRON["CP_RE"] { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && cat "$t" >"$f"; rm -f "$t"; }
 comment_matching "$T/.bl3" "$re"

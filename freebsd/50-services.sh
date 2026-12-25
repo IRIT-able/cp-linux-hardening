@@ -4,6 +4,7 @@
 # daemons are offered for disabling (sysrc <rcvar>=NO; service <name> onestop). Which daemons are unneeded is a README
 # decision: only DISABLE_SERVICES are switched off without asking.
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$CP_BSD/lib/services.sh"
 . "$CP_BSD/lib/inetd.sh"
 cp_init "SERVICES" "$@"
 on() { [[ ${!1,,} != no ]]; }
@@ -15,42 +16,43 @@ BASE_KEEP=(devd syslogd cron dbus lightdm hald moused powerd ntpd ntpdate local_
            vboxguest vboxservice qemu_guest_agent seatd webcamd sndiod avahi_daemon)
 is_base_keep() { in_list "$1" "${BASE_KEEP[@]}"; }
 
-start_required() { # name rcvar
-  rc_set "$2" YES || return 1
-  svc_running "$1" || service "$1" start
-}
 disable_svc() { # name
   local rv; rv=$(svc_rcvar "$1")
-  rc_set "$rv" NO || return 1
+  rc_set_for "$1" "$rv" NO || return 1
   svc_running "$1" && service "$1" onestop
   return 0
 }
 
+# ---------- software the README asks for ----------
+# Before the required services: a package brings the rc.d script, and FreeBSD does not start a service on installation.
+section "Packages to install (config: ${INSTALL_PACKAGES[*]:-none})"
+(( ${#INSTALL_PACKAGES[@]} )) && fix_os_sources
+for p in "${INSTALL_PACKAGES[@]}"; do
+  if pkg_installed "$p"; then ok "$p is installed"; continue; fi
+  fix "install $p (pkg install -y)" pkg_install "$p"
+done
+
 # ---------- required services ----------
+required_expand   # nfs -> nfsd, xrdp also needs xrdp-sesman
 section "Required services (config: ${REQUIRED_SERVICES[*]:-none listed})"
 (( ${#REQUIRED_SERVICES[@]} )) || report "REQUIRED_SERVICES is empty - if the README lists critical services, add them before applying"
 for s in "${REQUIRED_SERVICES[@]}"; do
   n=$(svc_key "$s")
   svc_exists "$n" || { svc_exists "$s" && n=$s; }
-  if ! svc_exists "$n"; then report "required service '$s' has no rc.d script ($n) - install its package (INSTALL_PACKAGES) or check the name"; continue; fi
+  if from_inetd "$s" || { ! svc_exists "$n" && [[ -n $(inetd_lines_for "$s" /etc/inetd.conf) ]]; }; then info "$s runs from inetd (/etc/inetd.conf) - see the inetd section"; continue; fi
+  if ! svc_exists "$n" && ! is_apply && (( ${#INSTALL_PACKAGES[@]} )); then info "required service '$s' has no rc.d script yet ($n) - it is looked for again after the packages above are installed"; continue; fi
+  if ! svc_exists "$n"; then end_warn "required service '$s' has no rc.d script ($n) - install its package (INSTALL_PACKAGES) or check the name"; continue; fi
   rv=$(svc_rcvar "$n")
   en=no; svc_enabled "$n" && en=yes
   run=no; svc_running "$n" && run=yes
   if [[ $en == yes && $run == yes ]]; then ok "$n is enabled ($rv) and running"
+  elif [[ $en == yes ]] && svc_blind "$n"; then report "$n is enabled ($rv); its script has no status command, so look yourself whether it runs - if not: service $n start"
   elif on REQUIRED_SERVICES_START; then
     # Not running: its last lines in /var/log/messages go into the output, so the reason is kept with the run log.
     [[ $run == yes ]] || { m=$(grep -E "[[:space:]]$n(\[[0-9]+\])?:" /var/log/messages 2>/dev/null | tail -15)
       [[ -n $m ]] && { info "$n: its last lines in /var/log/messages:"; sed 's/^/      | /' <<<"$m" | tee -a "${CP_LOG:-/dev/null}"; }; }
     fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
   else report "required service $n: enabled=$en running=$run"; fi
-done
-
-# ---------- software the README asks for ----------
-section "Packages to install (config: ${INSTALL_PACKAGES[*]:-none})"
-(( ${#INSTALL_PACKAGES[@]} )) && fix_os_sources
-for p in "${INSTALL_PACKAGES[@]}"; do
-  if pkg_installed "$p"; then ok "$p is installed"; continue; fi
-  fix "install $p (pkg install -y)" pkg_install "$p"
 done
 
 # ---------- syslogd ----------
@@ -64,27 +66,39 @@ else report "no time service is on (LOG_FIX=no)"; fi
 
 section "syslogd (switched on, no network socket: -ss)"
 # syslogd_enable=NO keeps every log from being written (rc.conf(5) default YES).
-if [[ $(rc_get syslogd_enable 2>/dev/null) =~ ^[Nn][Oo]$ ]]; then
-  fix "syslogd_enable=YES (was NO: no system log at all)" rc_set syslogd_enable YES && is_apply && fix "start syslogd" service syslogd start
+# checkyesno (rc.subr) takes only yes, true, on or 1 as on: "FALSE", "0" and an empty value are off as well.
+# With syslog-ng or rsyslog switched on it is off on purpose: both would open /var/run/log.
+alt=""; for s in syslog-ng rsyslogd; do svc_exists "$s" && svc_enabled "$s" && alt=$s; done
+cur=$(rc_get syslogd_enable 2>/dev/null); set_rc=$?
+if (( set_rc == 0 )) && ! yes_value "$cur"; then
+  if [[ -n $alt ]]; then ok "syslogd is off and $alt keeps the logs"
+  else fix "syslogd_enable=YES (was \"$cur\": no system log at all)" rc_set syslogd_enable YES && is_apply && fix "start syslogd" service syslogd start; fi
 else ok "syslogd_enable is on"; fi
 cur=$(rc_get syslogd_flags 2>/dev/null)
 if [[ " $cur " == *" -ss "* ]]; then ok "syslogd_flags=\"$cur\""
 elif on SYSLOGD_NO_NETWORK; then
   new=$(sed -E 's/(^|[[:space:]])-s([[:space:]]|$)/ /g; s/^[[:space:]]+|[[:space:]]+$//g' <<<"$cur"); new="-ss${new:+ $new}"
   fix "syslogd_flags=\"$new\" (was \"$cur\"): syslogd no longer opens a network socket" rc_set syslogd_flags "$new" &&
-    is_apply && fix "restart syslogd" service syslogd restart
+    is_apply && [[ -z $alt ]] && fix "restart syslogd" service syslogd restart
 else report "syslogd_flags is \"$cur\" - syslogd listens on the network"; fi
 grep -Eq '^[^#]*@' /etc/syslog.conf 2>/dev/null && report "/etc/syslog.conf forwards logs to another host: $(grep -E '^[^#]*@' /etc/syslog.conf | tr '\n' ' ')"
 for f in /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do [[ -f $f ]] && grep -Eq '^[^#]*@' "$f" && report "$f forwards logs to another host"; done
 # A "|program" action feeds every matching message (passwords typed as user names included) to that program. A
 # program no package installed is commented out of the file (practice images planted one). Option SYSLOG_PIPE_FIX.
+pkg_files_ready   # here, so that the subshells below have the list
 for f in /etc/syslog.conf /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do
   [[ -f $f ]] || continue
   bad=()
   while IFS=$'\t' read -r n prog; do
-    if [[ -n $prog ]] && is_pkg_file "$prog"; then info "$f:$n pipes messages to $prog (from a package)"; continue; fi
     is_protected_path "$prog" && { info "$f:$n pipes messages to $prog (README-protected)"; continue; }
-    bad+=("$n"); report "$f:$n pipes every matching message to $prog, which no package installed"
+    # The first word alone says little: "|/bin/sh /var/tmp/x" and "|exec /usr/bin/nc host port" start with a base program.
+    cmd=$(syslog_pipe_cmd "$f" "$n"); why=$(syslog_pipe_why "$cmd")
+    if [[ -n $why ]]; then bad+=("$n"); report "$f:$n pipes every matching message to \"$cmd\": $why"; continue; fi
+    case $(prog_origin "$prog") in
+      alien) bad+=("$n"); report "$f:$n pipes every matching message to $prog, which no package installed" ;;
+      unknown) report "$f:$n pipes messages to $prog, whose origin cannot be told - read it" ;;
+      *) report "$f:$n pipes messages to \"$cmd\" (a program of the system or a package) - is that wanted?" ;;
+    esac
   done < <(syslog_pipes "$f")
   (( ${#bad[@]} )) || continue
   syslog_pipe_set() { local t; t=$(mktemp) || return 1; backup_file "$f"; syslog_pipe_comment "$f" "${bad[@]}" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }; service syslogd restart >/dev/null 2>&1; return 0; }
@@ -113,37 +127,59 @@ if [[ -f /etc/inetd.conf ]]; then
   while IFS= read -r l; do report "/etc/inetd.conf runs: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf)
 fi
 inetd_needed=0
+# A required service (tftpd, or ftp without an rc.d daemon) or an INETD_KEEP service that inetd.conf serves needs inetd.
+INETD_REQ=(); [[ -f /etc/inetd.conf ]] && mapfile -t INETD_REQ < <(inetd_required /etc/inetd.conf)
+(( ${#INETD_REQ[@]} || ${#INETD_KEEP[@]} )) && inetd_needed=1
+if (( ${#INETD_KEEP[@]} )); then for s in "${INETD_REQ[@]}"; do in_list "$s" "${INETD_KEEP[@]}" || INETD_KEEP+=("$s"); done; fi
 { is_protected_service inetd || is_protected_service telnetd; } && inetd_needed=1
 is_protected_service ftpd && grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf 2>/dev/null | grep -Eq '^ftp[[:space:]]' && inetd_needed=1
 if (( inetd_needed )); then
-  info "inetd is needed by a required service - left on"
+  info "inetd is needed by a required service or INETD_KEEP (${INETD_KEEP[*]:-${INETD_REQ[*]:-inetd}}) - not turned off"
   # INETD_KEEP (the README's inetd services, e.g. (tftp)): every other active line of inetd.conf is commented out.
   # A line that runs a program from no package goes whatever its name: inetd starts it as the user the line names,
-  # usually root, for anyone who connects (inetd.conf(5)). A kept tftp line loses -w/-c (phones never create files), gets -l (log every request) and -s with
-  # INETD_TFTP_DIR when it is not locked into a folder below /. inetd.conf and that folder lose others-write.
-  inetd_bad=$(inetd_unowned /etc/inetd.conf)
+  # usually root, for anyone who connects (inetd.conf(5)). A kept tftp line loses -w/-W (clients create no files), gets -l
+  # (log every request) and -s with INETD_TFTP_DIR when it is not locked into a folder below / and that folder exists.
+  # inetd.conf and that folder lose others-write.
+  inetd_bad=" "
+  if [[ -f /etc/inetd.conf ]]; then
+    inetd_bad=$(inetd_unowned /etc/inetd.conf)
+    for p in $(inetd_unsure /etc/inetd.conf); do report "/etc/inetd.conf runs $p, and it cannot be told whether that is a base or package file (newer than the base system, or the package list cannot be read): $(ls -l "$p")"; done
+  fi
   inetd_stream() { inetd_rewrite /etc/inetd.conf "$inetd_bad"; }
   inetd_fix() {
-    local t; t=$(mktemp) || return 1
-    inetd_stream >"$t" || { rm -f "$t"; return 1; }
-    backup_file /etc/inetd.conf; put_back "$t" /etc/inetd.conf
+    undo_save /etc/inetd.conf && edit_file_with /etc/inetd.conf inetd_stream || return 1
     if svc_running inetd; then
       service inetd restart >/dev/null 2>&1; sleep 1
-      if ! svc_running inetd; then echo "inetd did not come back; restoring /etc/inetd.conf"; cp -p "$CP_BACKUP/etc/inetd.conf" /etc/inetd.conf; service inetd restart; return 1; fi
+      if ! svc_running inetd; then echo "inetd did not come back; restoring /etc/inetd.conf"; undo_back /etc/inetd.conf; service inetd start; return 1; fi
     fi
+    undo_drop; return 0
   }
   if [[ -f /etc/inetd.conf ]]; then
     (( ${#INETD_KEEP[@]} )) || report "INETD_KEEP is empty: no inetd service is turned off by name - list the README's inetd services there (e.g. (tftp))"
-    ch=$(diff <(inetd_stream) /etc/inetd.conf | grep -c '^<')
-    if (( ch == 0 )); then ok "inetd.conf: only ${INETD_KEEP[*]:-the existing} services, no program from no package"
+    for s in "${INETD_KEEP[@]}"; do [[ -n $(inetd_lines_for "$s" /etc/inetd.conf) ]] || report "INETD_KEEP names $s, but no active line of /etc/inetd.conf serves it - take the # off its line by hand"; done
+    inetd_new=$(inetd_stream); inetd_rc=$?
+    ch=$(diff <(printf '%s\n' "$inetd_new") /etc/inetd.conf | grep -c '^<')
+    if (( inetd_rc )) || [[ -z $inetd_new && -s /etc/inetd.conf ]]; then err "/etc/inetd.conf could not be checked (awk failed) - read it by hand"
+    elif (( ch == 0 )); then ok "inetd.conf: only ${INETD_KEEP[*]:-the existing} services, no program from no package"
     else
       diff <(inetd_stream) /etc/inetd.conf | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
-      fix "inetd.conf: $ch line(s) (keep: ${INETD_KEEP[*]:-all}; programs from no package off; tftp -l -s, no -w)" inetd_fix
+      fix "inetd.conf: $ch line(s) (keep: ${INETD_KEEP[*]:-all}; programs from no package off; tftp -l -s, no -w/-W)" inetd_fix
     fi
     m=$(file_mode /etc/inetd.conf); (( 8#$m & 8#022 )) && fix "chmod go-w /etc/inetd.conf (was $m)" chmod go-w /etc/inetd.conf
-    td=$(awk '!/^[[:space:]]*#/ && $1 ~ /^tftp/ {for (i = 8; i < NF; i++) if ($i == "-s") print $(i + 1)}' /etc/inetd.conf | head -1)
-    if [[ -n $td && $td != / && -d $td && ${TFTP_UPLOADS:-no} != [Yy][Ee][Ss] ]]; then
-      m=$(file_mode "$td"); (( 8#$m & 8#022 )) && fix "chmod go-w $td (was $m; TFTP folder)" chmod go-w "$td"
+    while read -r td; do
+      if [[ $td == - || -z ${td//\//} ]]; then
+        [[ -d ${INETD_TFTP_DIR:-/tftpboot} ]] && continue   # the line is locked in above
+        report "the tftp line of /etc/inetd.conf is not locked into a folder, and INETD_TFTP_DIR (${INETD_TFTP_DIR:-/tftpboot}) does not exist: name the README's TFTP folder there"
+      elif [[ ! -d $td ]]; then report "the tftp line of /etc/inetd.conf serves $td, which does not exist: tftpd ends on every request"
+      elif [[ ${TFTP_UPLOADS:-no} != [Yy][Ee][Ss] ]]; then
+        m=$(file_mode "$td"); (( 8#$m & 8#022 )) && fix "chmod go-w $td (was $m; TFTP folder)" chmod go-w "$td"
+      fi
+    done < <(inetd_tftp_dirs /etc/inetd.conf)
+    if (( ${#INETD_REQ[@]} )) && ! { svc_enabled inetd && svc_running inetd; }; then
+      if on REQUIRED_SERVICES_START; then fix "enable and start inetd (it serves the required ${INETD_REQ[*]})" start_required inetd "$(svc_rcvar inetd)"
+      else report "inetd is not enabled and running, and it serves the required ${INETD_REQ[*]}"; fi
+    elif (( ${#INETD_KEEP[@]} )) && ! { svc_enabled inetd && svc_running inetd; }; then
+      report "INETD_KEEP names ${INETD_KEEP[*]}, but inetd is not enabled and running, so nobody is served - if the README needs it: sysrc inetd_enable=YES; service inetd start"
     fi
   fi
 elif yes_value "$(rc_get inetd_enable 2>/dev/null)" || svc_running inetd; then
@@ -162,23 +198,29 @@ else ok "no FTP server of the base system in use"; fi
 section "NFS server (/etc/exports, mountd and nfsd options; NFS_FIX)"
 # exports(5), mountd(8), nfsd(8): mountd answers mount requests only from reserved ports (weak_mountd_authentication
 # off, no -n in mountd_flags) and nfsd only serves requests from reserved ports (nfs_reserved_port_only), so an
-# ordinary user on a client cannot forge them; export lines that keep the client's root as root go, and with
+# ordinary user on a client cannot forge them; export lines that map a client's user to root go, and with
 # NFS_EXPORTS only the README's folders stay exported. mountd re-reads /etc/exports on a HUP.
-if [[ -f /etc/exports ]] && { [[ $(rc_get nfs_server_enable) == [Yy][Ee][Ss] ]] || grep -Eq '^[[:space:]]*/' /etc/exports; }; then
+# With zfs_enable mountd also reads /etc/zfs/exports, which "zfs set sharenfs" writes: those shares are only reported.
+ZFS_EXPORTS=/etc/zfs/exports
+if grep -Eqs '^[[:space:]]*["\\]?/' /etc/exports "$ZFS_EXPORTS" || { [[ -f /etc/exports ]] && yes_value "$(rc_get_for nfsd nfs_server_enable)"; }; then
   if [[ ${NFS_FIX:-yes} == [Nn][Oo] ]]; then report "NFS settings left (NFS_FIX=no)"
   else
-    if [[ -n $(diff <(exports_stream /etc/exports) /etc/exports) ]]; then
+    [[ -f $ZFS_EXPORTS && ${NFS_MAPROOT_KEEP:-no} != [Yy][Ee][Ss] ]] && while IFS= read -r l; do
+      report "$ZFS_EXPORTS maps a client's user to root: $l - by hand: zfs get sharenfs; zfs set sharenfs='<the same options without maproot/mapall=root>' DATASET"
+    done < <(exports_root_lines "$ZFS_EXPORTS")
+    if [[ ! -f /etc/exports ]]; then :
+    elif [[ -n $(diff <(exports_stream /etc/exports) /etc/exports) ]]; then
       diff <(exports_stream /etc/exports) /etc/exports | grep '^>' | sed 's/^> /      /' | tee -a "$CP_LOG"
       if forensics_gate "edit /etc/exports"; then
-        fix "/etc/exports: comment out the export line(s) above (root kept as root, or a folder the README does not export)" \
+        fix "/etc/exports: the export line(s) above (a client's user mapped to root, or a folder the README does not export)" \
           edit_file_with /etc/exports exports_stream /etc/exports && { service mountd reload >/dev/null 2>&1 || pkill -HUP -x mountd; }
       fi
     else ok "/etc/exports keeps no client root as root$( (( ${#NFS_EXPORTS[@]} )) && echo " and exports only ${NFS_EXPORTS[*]}")"; fi
-    awk '!/^[ \t]*#/ && /^[ \t]*\// && !/-network|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]/' /etc/exports |
+    [[ -f /etc/exports ]] && awk '!/^[ \t]*#/ && /^[ \t]*\// && !/-network|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[A-Za-z][A-Za-z0-9-]*\.[A-Za-z]/' /etc/exports |
       while IFS= read -r l; do report "/etc/exports exports to every host (no -network or host list): $l"; done
-    [[ $(rc_get weak_mountd_authentication) == [Yy][Ee][Ss] ]] && fix "rc.conf: weak_mountd_authentication=NO (mount requests only from reserved ports)" rc_set weak_mountd_authentication NO
+    yes_value "$(rc_get_for mountd weak_mountd_authentication)" && fix "rc.conf: weak_mountd_authentication=NO (mount requests only from reserved ports)" rc_set_for mountd weak_mountd_authentication NO
     mf=$(rc_get mountd_flags); [[ " $mf " == *" -n "* ]] && fix "rc.conf: mountd_flags without -n (was '$mf')" rc_set mountd_flags "$(sed -E 's/(^| )-n( |$)/ /g; s/^ +| +$//g' <<<"$mf")"
-    [[ $(rc_get nfs_reserved_port_only) == [Yy][Ee][Ss] ]] || fix "rc.conf: nfs_reserved_port_only=YES (nfsd serves only reserved ports)" rc_set nfs_reserved_port_only YES
+    yes_value "$(rc_get_for nfsd nfs_reserved_port_only)" || fix "rc.conf: nfs_reserved_port_only=YES (nfsd serves only reserved ports)" rc_set_for nfsd nfs_reserved_port_only YES
     [[ $(sysctl -n vfs.nfsd.nfs_privport 2>/dev/null) == 0 ]] && fix "sysctl vfs.nfsd.nfs_privport=1 now (rc.conf applies it at boot)" sysctl vfs.nfsd.nfs_privport=1
   fi
 fi
@@ -268,8 +310,14 @@ for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
     in_list "$s" "${DISABLE_SERVICES[@]}" && err "$s is in DISABLE_SERVICES but is required or a base essential - left running"
     continue
   fi
+  if nb=$(svc_needed_by "$s"); then
+    if in_list "$s" "${DISABLE_SERVICES[@]}"; then err "$s is in DISABLE_SERVICES but the required $nb needs it - left running"; else info "$s is needed by the required $nb - left running"; fi
+    continue
+  fi
   if in_list "$s" "${DISABLE_SERVICES[@]}"; then
     fix "disable and stop $s (listed in DISABLE_SERVICES)" disable_svc "$s"
+  elif nb=$(svc_maybe_required "$s"); then
+    end_warn "$s is left on: REQUIRED_SERVICES has '$nb', which is no rc.d script here and may mean $s. Write $s there, or put it in DISABLE_SERVICES"
   elif ! is_apply; then
     report "$s is enabled=$en running=$run and not required. If the README does not need it, add it to DISABLE_SERVICES (or answer yes in --apply)"
   elif confirm "Disable and stop $s? (README does not list it as required)"; then
@@ -308,9 +356,9 @@ service -e 2>/dev/null | while read -r p; do
   case $p in /etc/rc.d/*) ;; *) is_protected_service "$n" || is_pkg_file "$p" || report "enabled rc.d script from no package: $p" ;; esac
   info "enabled: $p"
 done
-for f in /etc/rc.conf.d/* /usr/local/etc/rc.conf.d/*; do
-  [[ -f $f ]] && report "$f sets rc variables outside rc.conf: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"
-done
+while IFS= read -r f; do   # rc.subr also reads the files of a folder rc.conf.d/<service>/
+  report "$f sets rc variables outside rc.conf: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"
+done < <(find -L /etc/rc.conf.d /usr/local/etc/rc.conf.d -type f 2>/dev/null | sort)
 
 section "Everything listening on the network (sockstat -46l)"
 sockstat -46l 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"

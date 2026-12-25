@@ -7,7 +7,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 for s in 30-ssh.sh freebsd/30-ssh.sh; do
   fn=$(awk '/^want_loglevel\(\) \{/ {on=1} on {print} on && /^\}/ {exit}' "$REPO/$s")
-  fv=$(grep -m1 '^file_value()' "$REPO/$s")
+  fv=$(grep -m1 '^AWK_LINE=' "$REPO/$s"; grep -m1 '^file_value()' "$REPO/$s")
   eq "$s: want_loglevel found" 1 "$(grep -c '^want_loglevel() {' <<<"$fn")"
   T=$(mktemp)
   run() { bash -c "effective() { :; }; want() { echo \"WANT \$1 \$2\"; }; ok() { echo \"OK \$*\"; }; CFG='$T'; $fv

@@ -3,7 +3,8 @@
 #   sudo ./run-all.sh                 interactive menu
 #   sudo ./run-all.sh --audit         audit with every module
 #   sudo ./run-all.sh --apply         apply with every module (asks for confirmation)
-#   sudo ./run-all.sh --audit 10 30   only modules 10 and 30
+#   sudo ./run-all.sh --audit 10 30   only modules 10 and 30 (10,30 works too)
+#   --config FILE                     another config file, with any of these (default: config.conf in this folder)
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export CP_TS="${CP_TS:-$(date +%Y%m%d-%H%M%S)}"   # one log file and one backup folder for the whole run
@@ -29,8 +30,26 @@ describe() {
   esac
 }
 
+# pick_modules WORDS...: PICK = the module numbers in them; status 1 with a message for a word that is none. A mistyped
+# one matched no module: nothing ran, and it looked like a finished run.
+pick_modules() {
+  local w m bad=0; PICK=()
+  for w in $(tr ',' ' ' <<<"$*"); do
+    for m in "${MODULES[@]}"; do [[ ${m%%-*} == "$w" || $m == "$w" ]] && { PICK+=("${m%%-*}"); continue 2; }; done
+    echo "${RED}no module '$w'${R} - the numbers are: $(printf '%s\n' "${MODULES[@]}" | sed 's/-.*//' | tr '\n' ' ')"; bad=1
+  done
+  return $bad
+}
+# forensics_done: FORENSICS_DONE as the modules see it - any quotes, any case, the last line counts.
+forensics_done() {
+  local v; v=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?FORENSICS_DONE=//p' "${CP_CONFIG:-$HERE/config.conf}" 2>/dev/null | tail -1 | sed -E "s/[[:space:]]*(#.*)?\r?\$//; s/^[\"']//; s/[\"']\$//")
+  [[ ${v,,} == yes ]]
+}
+
 run_modules() { # mode, module numbers... (none = all)
   local mode=$1 m num; shift
+  pick_modules "$@" || { echo "nothing was run"; return 2; }
+  set -- "${PICK[@]}"
   if [[ $mode == apply ]]; then
     cat <<EOF
 ${RED}${B}
@@ -40,7 +59,7 @@ ${RED}${B}
    3. Open a second terminal now and run:  sudo -i     Leave it open until login and sudo are tested.
 ${R}
 EOF
-    grep -q '^FORENSICS_DONE="yes"' "${CP_CONFIG:-$HERE/config.conf}" 2>/dev/null ||
+    forensics_done ||
       echo "${YEL}  FORENSICS_DONE is not \"yes\": users, media, packages and listeners will NOT be removed this run.${R}"
     local a; read -r -p "  Type APPLY to continue: " a
     [[ $a == APPLY ]] || { echo "  cancelled"; return 1; }
@@ -61,6 +80,7 @@ EOF
   echo
   echo "${B}Log: /root/cp-log-$CP_TS.txt${R}"
   [[ -d /root/cp-backup/$CP_TS ]] && echo "${B}Backups: /root/cp-backup/$CP_TS${R}"
+  [[ -s ${CP_STATE_DIR:-/root}/cp-state/generated-passwords.txt ]] && echo "${B}Passwords this run or an earlier one made (hand them out): ${CP_STATE_DIR:-/root}/cp-state/generated-passwords.txt${R}"
   echo "Findings marked REPORT need a person:  grep REPORT /root/cp-log-$CP_TS.txt"
   if [[ -s /root/cp-warn-$CP_TS.txt ]]; then
     echo "${YEL}${B}Check these against the README (a service it needs may be affected):${R}"
@@ -69,13 +89,21 @@ EOF
 }
 
 # ---------- non-interactive ----------
-if (( $# )); then
+MODE=""; WORDS=()
+while (( $# )); do
   case $1 in
-    --audit) shift; run_modules audit "$@"; exit ;;
-    --apply) shift; run_modules apply "$@"; exit ;;
-    *) sed -n '2,6p' "$0"; exit 2 ;;
+    --audit|--apply) [[ -z $MODE || $MODE == "${1#--}" ]] || { echo "--audit or --apply, not both"; exit 2; }; MODE=${1#--} ;;
+    --config|--config=*)
+      if [[ $1 == --config ]]; then shift; CP_CONFIG=${1:-}; else CP_CONFIG=${1#--config=}; fi
+      [[ -f $CP_CONFIG ]] || { echo "${RED}--config: no file '$CP_CONFIG'${R}"; exit 2; }
+      CP_CONFIG=$(readlink -f "$CP_CONFIG"); export CP_CONFIG ;;
+    -*) sed -n '2,7p' "$0"; exit 2 ;;
+    *) WORDS+=("$1") ;;
   esac
-fi
+  shift
+done
+if [[ -n $MODE ]]; then run_modules "$MODE" "${WORDS[@]}"; exit; fi
+(( ${#WORDS[@]} )) && { sed -n '2,7p' "$0"; exit 2; }
 
 # ---------- menu ----------
 while true; do
