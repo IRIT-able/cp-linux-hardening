@@ -2824,6 +2824,25 @@ sudo_drop_default_stream() {
     }
     { print }' "$1"
 }
+# sudoers_line_edit FILE LINE STREAM ARGS...: the first active line of FILE that is exactly LINE is replaced by what STREAM
+# (a command that is given a file with that line) prints, after visudo has checked the whole. Only that line changes, so
+# the lines a caller has still to look at are in FILE as it read them. Nothing changes and the result is 1 when the line
+# is not there or stays the same.
+sudoers_line_edit() {
+  local f=$1 l=$2 n new t; shift 2
+  n=$(L=$l awk '($0 "") == ENVIRON["L"] { print NR; exit }' "$f")
+  [[ -n $n ]] || { echo "$f has no line \"$l\" any more; left unchanged"; return 1; }
+  new=$("$@" <(printf '%s\n' "$l")) || return 1
+  [[ $new != "$l" ]] || { echo "the line is written in a way these scripts cannot edit: $l; $f left unchanged"; return 1; }
+  t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  N=$n NEW=$new awk 'NR == ENVIRON["N"] + 0 { print ENVIRON["NEW"]; next } { print }' "$f" >"$t"
+  if [[ -s $t ]] && "${VISUDO:-visudo}" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+}
+sudoers_off_stream() { sed 's/^/# disabled by cp scripts: /' "$1"; }
+sudoers_strip_stream() { # NOPASSWD:, SETENV: and !authenticate out of active lines
+  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,)])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,)]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$1"
+}
+sudoers_option_off_stream() { sudo_drop_default_stream "$2" "$1"; }   # ERE FILE ("" for the weak options)
 # sudo_rule_all LINE: true when the rule allows every command (ALL, with or without tags).
 sudo_rule_all() {
   local c; [[ $1 == *=* ]] || return 1

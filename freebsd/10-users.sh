@@ -218,27 +218,10 @@ CP_CAT="SUDOERS"
 section "Sudoers (/usr/local/etc/sudoers)"
 SUDOERS=/usr/local/etc/sudoers
 VISUDO=$(command -v visudo || echo /usr/local/sbin/visudo)
-sudoers_comment() { # file line: comment out that exact active line
-  local f=$1 l=$2 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  awk -v l="$l" '$0 == l && !d { print "# disabled by cp scripts: " $0; d=1; next } {print}' "$f" >"$t"
-  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
-}
-sudoers_strip() { # file: drop NOPASSWD:, SETENV: and !authenticate from active lines
-  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,)])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,)]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$f" >"$t"
-  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
-}
-sudoers_drop_mailer() { # file program: only that mailerpath option out of its Defaults line (the rest stays)
-  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  sudo_drop_default_stream "$f" "$(sudo_mailer_ere "$2")" >"$t"
-  if grep -E '^[[:space:]]*Defaults' "$t" | grep -Eq "$(sudo_mailer_ere "$2")"; then echo "mailerpath=$2 is written in a way these scripts cannot take out of $f; left unchanged"; rm -f "$t"; return 1; fi
-  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
-}
-sudoers_drop_default() { # file: weak options out of its Defaults lines
-  local f=$1 t; t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
-  sudo_drop_default_stream "$f" >"$t"
-  if [[ -s $t ]] && "$VISUDO" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
-}
+sudoers_comment() { sudoers_line_edit "$1" "$2" sudoers_off_stream; }   # file line: comment out that exact active line
+sudoers_strip() { sudoers_line_edit "$1" "$2" sudoers_strip_stream; }   # file line: drop its NOPASSWD:, SETENV: and !authenticate
+sudoers_drop_mailer() { sudoers_line_edit "$1" "$2" sudoers_option_off_stream "$(sudo_mailer_ere "$3")"; }   # file line program: only that mailerpath option (the rest stays)
+sudoers_drop_default() { sudoers_line_edit "$1" "$2" sudoers_option_off_stream ""; }   # file line: its weak options
 if [[ ! -f $SUDOERS ]]; then
   info "sudo is not installed (no $SUDOERS)"
 else
@@ -265,19 +248,19 @@ else
         continue
       fi
       if mp=$(sudo_mailer_unknown "$line"); then
-        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$mp" || continue
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take mailerpath=$mp out of its Defaults line (a program no package installed; sudo runs its mailer as root): $line" sudoers_drop_mailer "$f" "$line" "$mp" || continue
         else report "$f: sudo mails through $mp, which no package installed: $line"; fi
         # the line's other options are looked at too, in the line as it is now
         line=$(sudo_drop_default_stream <(printf '%s\n' "$line") "$(sudo_mailer_ere "$mp")"); [[ $line == '#'* ]] && continue
       fi
       if wd=$(sudo_weak_default "$line") && [[ -n $wd ]]; then
-        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f" || continue
+        if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: take $wd out of: $line" sudoers_drop_default "$f" "$line" || continue
         else report "$f: weakened default: $line"; fi
         line=$(sudo_drop_default_stream <(printf '%s\n' "$line")); [[ $line == '#'* ]] && continue
       fi
       case $line in
         *NOPASSWD*|*'!authenticate'*|*[[:space:]:=,\)]SETENV:*)
-          if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV/!authenticate): $line" sudoers_strip "$f"
+          if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV/!authenticate): $line" sudoers_strip "$f" "$line"
           else report "$f: no-password rule: $line"; fi ;;
         Defaults*env_keep*LD_*|Defaults*env_keep*PYTHONPATH*|Defaults*env_keep*PERL5LIB*|Defaults*'!env_reset'*|Defaults*setenv*)
           if [[ ${SUDOERS_FIX,,} != no ]]; then fix "$f: comment out '$line' (passes loader/interpreter variables to root)" sudoers_comment "$f" "$line"
