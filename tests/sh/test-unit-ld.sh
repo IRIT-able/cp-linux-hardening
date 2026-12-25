@@ -15,12 +15,17 @@ printf '[Service]\nExecStart=/opt/qa/run\nEnvironment=LD_PRELOAD=/opt/qa/a.so PO
 printf '[Service]\nExecStart=/bin/true\nEnvironment=LD_PRELOAD=/usr/lib/os-release\n' >$D/qa-pkg.service
 printf '[Service]\nExecStart=/opt/CyberPatriot/agent\nEnvironment=LD_PRELOAD=/opt/qa/a.so\n' >$D/qa-engine.service
 printf '[Service]\nExecStart=/bin/true\nEnvironment=A=1 \\\n  LD_PRELOAD=/opt/qa/a.so\n' >$D/qa-cont.service
+mkdir -p $D/lightdm.service.d $D/service.d
+printf '[Service]\nEnvironment=LD_PRELOAD=/opt/qa/a.so\n' | tee $D/lightdm.service.d/o.conf $D/service.d/o.conf >/dev/null
+echo 'LD_PRELOAD=/opt/qa/a.so' >/etc/default/qa-env; printf '[Service]\nEnvironmentFile=-/etc/default/qa-env\nExecStart=/bin/true\n' >$D/qa-envfile.service
+printf '[Service]\nExecStart=/usr/bin/env LD_PRELOAD=/opt/qa/a.so /bin/true\n' >$D/qa-envcmd.service
 S=$(mktemp -d); for u in shop need back pkg engine cont; do cp $D/qa-$u.service "$S/"; done
 W=$(mktemp -d); cp -r "$REPO"/. "$W"/; cp "$REPO/config.conf.example" "$W/config.conf"; printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(qa-need)\n' >>"$W/config.conf"
 mkdir -p "$W/fake"
 cat >"$W/fake/systemctl" <<'X'
 #!/bin/sh
-case "$*" in "is-active --quiet qa-back.service") grep -q '^Environment=LD_PRELOAD' /etc/systemd/system/qa-back.service ;; "is-active"*) exit 3 ;; *) exit 0 ;; esac
+echo "$*" >>/tmp/qa-units.log
+case "$*" in "is-active --quiet lightdm.service"|"is-active --quiet qa-job.service") exit 0 ;; "is-active --quiet qa-back.service") grep -q '^Environment=LD_PRELOAD' /etc/systemd/system/qa-back.service ;; "is-active"*) exit 3 ;; *) exit 0 ;; esac
 X
 chmod 755 "$W/fake/systemctl"
 # active before the edit, gone after it
@@ -38,5 +43,9 @@ eq "a packaged library stays" "" "$(diff $D/qa-pkg.service "$S/qa-pkg.service")"
 eq "the scoring engine's unit is not touched" "|0" "$(diff $D/qa-engine.service "$S/qa-engine.service")|$(grep -c 'qa-engine.service: LD_' "$W/out")"
 eq "a value over two lines is reported and stays" "|1" "$(diff $D/qa-cont.service "$S/qa-cont.service")|$(grep -c 'REPORT.*qa-cont.service load libraries' "$W/out")"
 eq "a service that does not come back gets its file back" "|1" "$(diff $D/qa-back.service "$S/qa-back.service")|$(grep -c 'FAILED.*qa-back.service' "$W/out")"
-rm -rf "$W" "$S" $D/qa-web.service.d $D/qa-{job,shop,need,back,pkg,engine,cont}.service
+eq "the login screen's drop-in is cleaned, lightdm is not restarted" "0|0|1" "$(grep -c '^Environment' $D/lightdm.service.d/o.conf)|$(grep -c 'restart lightdm' /tmp/qa-units.log)|$(grep -c 'CHANGED.*lightdm.service.d/o.conf.*next start of the machine' "$W/out")"
+eq "another service that runs is restarted" 1 "$(grep -c 'restart qa-job.service' /tmp/qa-units.log)"
+eq "service.d, which holds for every service, is cleaned too" "0|1" "$(grep -c '^Environment' $D/service.d/o.conf)|$(grep -c 'REPORT.*makes every service load libraries' "$W/out")"
+eq "a file named by EnvironmentFile= and env in an Exec line are reported" "1|1" "$(grep -c 'REPORT.*/etc/default/qa-env makes the service of .*qa-envfile.service load' "$W/out")|$(grep -c 'REPORT.*qa-envcmd.service starts its program with a library' "$W/out")"
+rm -rf "$W" "$S" $D/lightdm.service.d $D/service.d $D/qa-envfile.service $D/qa-envcmd.service /etc/default/qa-env /tmp/qa-units.log $D/qa-web.service.d $D/qa-{job,shop,need,back,pkg,engine,cont}.service
 echo "unit-ld: $pass passed, $fail failed"; (( fail == 0 ))

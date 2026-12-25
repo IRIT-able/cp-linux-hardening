@@ -583,33 +583,56 @@ unit_ld_stream() {
       print "# disabled by cp scripts (loads a library into the service): " $0
       if (keep != "") print "Environment=" keep }' "$1"
 }
+# unit_no_restart UNIT: restarting it ends the desktop session these scripts may run in (the login screen, dbus,
+# systemd-logind, a user's own services, a console log-in), so the change waits for the next start of the machine.
+unit_no_restart() {
+  local n=${1%.service} dm
+  case ${n%%@*} in display-manager|lightdm|gdm|gdm3|sddm|lxdm|xdm|slim|wdm|nodm|greetd|ly|dbus|dbus-broker|dbus-daemon|dbus-org*|systemd-logind|user|user-runtime-dir|getty|autovt|serial-getty|console-getty) return 0 ;; esac
+  dm=$(cat /etc/X11/default-display-manager 2>/dev/null); [[ -n $dm && $n == "${dm##*/}" ]] && return 0
+  dm=$(readlink -f /etc/systemd/system/display-manager.service 2>/dev/null); [[ $n == "$(basename "${dm:-none}" .service)" ]]
+}
 unit_ld_fix() { # file unit
   local f=$1 u=$2 b; b=$(mktemp -d) || return 1; files_save "$b" "$f" || { rm -rf "$b"; return 1; }
   edit_file_with "$f" unit_ld_stream "$f" || { files_back "$b" "$f"; rm -rf "$b"; return 1; }
   systemctl daemon-reload 2>/dev/null
+  if [[ $u == service ]] || unit_no_restart "$u"; then rm -rf "$b"; return 0; fi
   if systemctl is-active --quiet "$u" 2>/dev/null; then
     systemctl restart "$u" 2>/dev/null; sleep 2
     if ! systemctl is-active --quiet "$u"; then files_back "$b" "$f"; systemctl daemon-reload 2>/dev/null; systemctl restart "$u" 2>/dev/null; rm -rf "$b"; echo "$u did not come back - $f put back"; return 1; fi
   fi
   rm -rf "$b"
 }
-for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf; do
+# service.d/*.conf holds for every service of the machine.
+for f in /etc/systemd/system/*.service /etc/systemd/system/*.service.d/*.conf /etc/systemd/system/service.d/*.conf; do
   [[ -f $f ]] || continue; is_pkg_file "$f" && continue
   l=$(sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' "$f" | grep -E '^[[:space:]]*Environment[[:space:]]*=' | grep -oE "(^|[[:space:]\"'=])LD_(PRELOAD|LIBRARY_PATH|AUDIT)=[^\"']*" | sed -E "s/^[[:space:]\"'=]//" | tr '\n' ' ')
   [[ -n $l ]] || continue
-  if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; else u=${f##*/}; fi
+  if [[ $f == *.service.d/* ]]; then u=${f%/*}; u=${u##*/}; u=${u%.d}; elif [[ $f == */service.d/* ]]; then u=service; else u=${f##*/}; fi
   # the scoring engine: its unit, or a unit that runs or names one of its files
   is_protected_path "$f" && continue
   grep -hE '^[[:space:]]*(Exec|Environment|WorkingDirectory)' "$f" "/etc/systemd/system/$u" "/usr/lib/systemd/system/$u" "/lib/systemd/system/$u" 2>/dev/null | grep -qiE '/(cyberpatriot|ccs)|ccsclient|scoring.*report|uniqueid|bluefire' && continue
-  report "$f makes $u load libraries from a place of its own: $l"
+  n=$u; [[ $u == service ]] && n="every service"
+  report "$f makes $n load libraries from a place of its own: $l"
   [[ ${HOOK_FIX,,} == no ]] && continue
   n=${u%.service}
   if is_protected_service "${n%%@*}"; then info "$u is a required service - its unit stays; take the line out by hand if the README does not explain it"; continue; fi
   [[ -n $(unit_ld_stream "$f" list) ]] || continue
   bad=0; while IFS= read -r p; do is_pkg_file "$p" || bad=1; done < <(unit_ld_stream "$f" list | sed 's/^[^=]*=//' | tr ' :' '\n\n' | sed '/^$/d')
   (( bad )) || { info "$u: that library is from a package - left"; continue; }
+  l="$u restarted when it ran"; if [[ $u == service ]] || unit_no_restart "$u"; then l="not restarted: it holds from the next start of the machine"; fi
   if ! is_apply; then would "$f: take LD_PRELOAD/LD_AUDIT out of its Environment= line"
-  elif forensics_gate "edit $f"; then fix "$f: LD_PRELOAD/LD_AUDIT taken out of its Environment= line ($u restarted when it ran)" unit_ld_fix "$f" "$u"; fi
+  elif forensics_gate "edit $f"; then fix "$f: LD_PRELOAD/LD_AUDIT taken out of its Environment= line ($l)" unit_ld_fix "$f" "$u"; fi
+done
+# The other two ways into a service's environment are only reported: a file that EnvironmentFile= names (a packaged
+# service's /etc/default file too) and "env LD_PRELOAD=... PROGRAM" in an Exec line.
+while IFS=: read -r f l; do
+  is_protected_path "$f" && continue
+  l=${l#*=}; l=${l#-}; l=${l//\"/}; [[ -f $l ]] || continue
+  grep -Eq '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=' "$l" && report "$l makes the service of $f load libraries from a place of its own: $(grep -Em1 '^[[:space:]]*(export[[:space:]]+)?LD_(PRELOAD|LIBRARY_PATH|AUDIT)=' "$l") - read it, then take the line out"
+done < <(grep -HsE '^[[:space:]]*EnvironmentFile[[:space:]]*=' /etc/systemd/system/*.service /etc/systemd/system/*service.d/*.conf /usr/lib/systemd/system/*.service | sed -E 's/=[[:space:]]+/=/')
+for f in /etc/systemd/system/*.service /etc/systemd/system/*service.d/*.conf; do
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
+  l=$(grep -Em1 '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=.*[[:space:]"]LD_(PRELOAD|AUDIT)=' "$f") && report "$f starts its program with a library loaded first: $l"
 done
 # The X session files run at every desktop login (Xsession sources ~/.xsessionrc and ~/.xprofile; startx runs
 # ~/.xinitrc). A line there that starts a program from no package outside /home runs with the user's rights at every
