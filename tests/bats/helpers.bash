@@ -10,6 +10,11 @@ fi
 REPO="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
 export REPO
 
+# bats before 1.4 (Ubuntu 22.04 has 1.2) gives a test no folder of its own: with the name empty all tests shared /state, and a
+# config or backup that one test left behind failed the next.
+# This file is read again for every test; a folder made here for the test before is not used again.
+[[ -n ${BATS_TEST_TMPDIR:-} && $BATS_TEST_TMPDIR != */cp-bats.* ]] || { BATS_TEST_TMPDIR=$(mktemp -d /tmp/cp-bats.XXXXXX); export BATS_TEST_TMPDIR; }
+
 assert() { "$@" || { echo "assertion failed: $*" >&2; return 1; }; }
 refute() { if "$@"; then echo "should have failed: $*" >&2; return 1; fi; return 0; }
 eq() { [[ $2 == "$3" ]] || { printf 'FAIL %s\n  want: %q\n  got:  %q\n' "$1" "$2" "$3" >&2; return 1; }; }

@@ -21,10 +21,15 @@ trap { W "  (a step failed: $("$($_.Exception.Message)".Trim()))"; continue }
 $skipDir = '^C:\\Windows\\(WinSxS|servicing|assembly|Microsoft\.NET|SoftwareDistribution|Installer|SystemApps|SysWOW64\\DriverStore|System32\\DriverStore|System32\\catroot2?|System32\\config|System32\\winevt|System32\\LogFiles|System32\\wbem\\Repository|System32\\sru|Prefetch|Logs|Panther|INF|WinStore|InfusedApps|ImmersiveControlPanel|PolicyDefinitions|Fonts|IME|Speech|Speech_OneCore|diagnostics|SystemResources|L2Schemas|Globalization|Containers|WaaS|UUS|CbsTemp|SoftwareDistribution|ServiceState|bcastdvr|WinSxS)(\\|$)|^C:\\ProgramData\\Microsoft\\(Windows Defender|Windows\\WER|Windows\\AppRepository|Windows\\Caches|Search|Diagnosis|Crypto|Network|SmsRouter|Windows\\Start Menu\\Programs\\(Accessories|Administrative Tools|System Tools|Windows PowerShell))(\\|$)|^C:\\ProgramData\\Package Cache|\\AppData\\Local\\(Microsoft\\(Windows\\(INetCache|WebCache|Explorer|Caches|Notifications|ActionCenterCache)|Edge|OneDrive|Internet Explorer|Terminal Server Client|Windows Defender)|Packages|Google\\Chrome\\User Data\\[^\\]+\\(Cache|Code Cache|GPUCache|Service Worker)|Mozilla\\Firefox\\Profiles\\[^\\]+\\cache2|Temp\\WinSAT)(\\|$)|^C:\\(System Volume Information|\$WinREAgent|Recovery|Config\.Msi|cp-quarantine)(\\|$)|^C:\\Program Files( \(x86\))?\\(WindowsApps|Windows Defender|Windows Defender Advanced Threat Protection|Microsoft\\EdgeUpdate|Microsoft\\Edge|Common Files\\microsoft shared|Reference Assemblies|MSBuild|VMware|Google\\Chrome\\Application\\[\d.]+\\Locales|Mozilla Firefox\\(browser\\features|fonts))(\\|$)|cp-linux-hardening'
 $all = New-Object System.Collections.Generic.List[System.IO.FileSystemInfo]
 $dirsHidden = New-Object System.Collections.Generic.List[string]
+$dirsOdd = New-Object System.Collections.Generic.List[string]
 $stack = New-Object System.Collections.Generic.Stack[string]; $stack.Push('C:\')
 while ($stack.Count) {
     $d = $stack.Pop()
-    try { $di = New-Object IO.DirectoryInfo $d; $entries = $di.GetFileSystemInfos() } catch { continue }
+    # Windows reads the name "..." as the folder above it and "x." as "x", so the sweep would go round for ever: such a folder is
+    # opened as \\?\C:\..., and what is in it goes on under its usual path.
+    $odd = $d -match '[. ]$'; if ($odd) { $dirsOdd.Add($d) }
+    try { $di = New-Object IO.DirectoryInfo $(if ($odd) { "\\?\$d" } else { $d }); $entries = $di.GetFileSystemInfos() } catch { continue }
+    if ($odd) { $entries = @(foreach ($e in $entries) { $p = $e.FullName.Substring(4); if ($e -is [IO.DirectoryInfo]) { if ($p -match '[. ]$') { if (-not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($p) } } else { [IO.DirectoryInfo]$p } } else { [IO.FileInfo]$p } }) }
     foreach ($e in $entries) {
         if ($e -is [IO.DirectoryInfo]) {
             if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
@@ -68,14 +73,28 @@ $planted = $all | Where-Object { ($_.CreationTime -ge $From -and $_.CreationTime
 foreach ($f in $planted | Select-Object -First 400) { $k = Kind $f; W ("  {0:yyyy-MM-dd HH:mm}  {1,10}  {2}{3}" -f $f.LastWriteTime, $f.Length, $f.FullName, $(if ($k) { "   [$k]" })) }
 W "  ($(@($planted).Count) files in the window)"
 
+# '!!' when a file is something else than its extension says, '??' when it only may be, '' when it is what it says.
+# Programs keep code and archives in .dat, .bin, .tmp and the like: that is normal in Windows' and programs' own folders, possible
+# in AppData, and a disguise anywhere else.
+function Test-Disguise($f, $k) {
+    $want = $extKind[$k]; $name = $f.Name.ToLower()
+    if (-not $want -or $name -match $want) { return '' }
+    if ($k -eq 'zip' -and $name -match '\.(odp|ipa|aar|zipx|potx|xltx|odg|cbz|3mf|sketch|ja|xap|wsz|mcpack|mcworld)$') { return '' }
+    if ($k -match 'png|jpg|gif' -and $name -match '\.(ico|cur|png|jpe?g|gif|bmp|webp)$') { return '' }
+    $loose = switch -Regex ($k) { '^exe$' { '\.(tmp|bin|dat|x3d|config|manifest|ttf)$' } '^zip$' { '\.(pak|dat|bin|tmp|db|sqlite)$' } 'png|jpg|gif' { '\.(dat|db|tmp|thumb|bin)$' } }
+    if ($loose -and $name -match $loose) {
+        if ($f.FullName -match '(?i)^[A-Z]:\\(Windows(?!\\(Temp|Tasks)\\)|Program Files( \(x86\))?|ProgramData\\(Microsoft|Package Cache|CCSClient)|CyberPatriot|CCSClient|Windows\.old|\$Windows\.~\w+)\\') { return '' }   # the scoring program's own files too
+        if ($f.FullName -match '(?i)\\AppData\\|^[A-Z]:\\Windows\\Temp\\') { return '??' }
+    }
+    '!!'
+}
+
 Head 'DISGUISED: content does not match the extension (media/programs/archives under another name)'
 $check = $all | Where-Object { $_.Length -gt 0 -and $_.Length -lt 2GB -and $_.FullName -notmatch '^C:\\Windows\\(System32|SysWOW64)\\[^\\]+$' -and ($_.FullName -notmatch '^C:\\(Windows|Program Files)' -or $_.FullName -match '\\(Temp|Tasks|ADWS|debug|Help|Web|Media|Cursors|SYSVOL)\\' -or $_.CreationTime -ge $From) }
 foreach ($f in $check) {
     $k = Kind $f; if (-not $k) { continue }
-    $want = $extKind[$k]; $name = $f.Name.ToLower()
-    if ($want -and $name -notmatch $want -and -not ($k -eq 'exe' -and $name -match '\.(exe|dll|sys|scr|com|cpl|ocx|drv|efi|mui|tlb|winmd|node|pyd|ax|acm|fon|ime|rll|tsp|mun|tmp|bin|dat|x3d|config|manifest|ttf)$') -and -not ($k -eq 'zip' -and $name -match '\.(zip|jar|xpi|crx|nupkg|docx|xlsx|pptx|vsix|appx|msix|odt|ods|odp|epub|kmz|whl|thmx|xps|oxps|apk|ipa|aar|zipx|dotx|potx|xltx|odg|cbz|3mf|sketch|ja|omni\.ja|xap|wsz|mcpack|mcworld|pak|dat|bin|tmp|db|sqlite)$') -and -not ($k -match 'png|jpg|gif' -and $name -match '\.(ico|cur|png|jpe?g|gif|bmp|dat|db|tmp|thumb|bin|webp)$')) {
-        W ("  !! {0}  is really [{1}]  {2} bytes" -f $f.FullName, $k, $f.Length)
-    }
+    $mark = Test-Disguise $f $k
+    if ($mark) { W ("  {0} {1}  is really [{2}]  {3} bytes" -f $mark, $f.FullName, $k, $f.Length) }
 }
 
 Head 'GAMES and TOOLS by name (whole drive, folders and files)'
@@ -115,9 +134,29 @@ $all | Where-Object { $_.Length -gt 50mb -and $_.FullName -notmatch '^C:\\(Windo
 
 Head 'ODD NAMES (double extension, right-to-left trick, leading dots, very long or spaces before extension)'
 $all | Where-Object { $_.Name -match '\.(pdf|doc|docx|txt|jpg|png|mp3|mp4|xls|xlsx)\.(exe|scr|com|bat|cmd|ps1|vbs|js|lnk|hta|pif)$|\u202E|\s+\.(exe|scr|bat|cmd|ps1)$' } | ForEach-Object { W "  !! $($_.FullName)" }
+$dirsOdd | ForEach-Object { W "  !! folder '$_' (the name ends with a dot or a space: Explorer cannot open it)" }
 
+# Same as Read-RecycleInfo in Forensics-Report.ps1 (this script runs on its own).
+# Deleted files: the Recycle Bin keeps each one as $R<random> with a record $I<random> beside it (original path, size, time of
+# deletion) in a folder named after the SID of the account that deleted it. $Info is the full path of the $I file.
+function Read-RecycleInfo($Info) {
+    try {
+        $b = [IO.File]::ReadAllBytes($Info); if ($b.Length -lt 28) { return }
+        $v = [BitConverter]::ToInt64($b, 0)   # 1 = up to Windows 8.1 (fixed 520-byte path), 2 = Windows 10 and later (length, path)
+        $at, $len = if ($v -eq 1) { 24, ($b.Length - 24) } elseif ($v -eq 2) { 28, ([BitConverter]::ToInt32($b, 24) * 2) } else { return }
+        $path = [Text.Encoding]::Unicode.GetString($b, $at, [Math]::Min($len, $b.Length - $at)).Split([char]0)[0]
+        $sid = Split-Path (Split-Path $Info) -Leaf
+        $who = try { ([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value } catch { "unknown or deleted account $sid" }
+        [pscustomobject]@{ Path = $path; Size = [BitConverter]::ToInt64($b, 8); Deleted = [DateTime]::FromFileTime([BitConverter]::ToInt64($b, 16)); By = $who
+                           Kept = Join-Path (Split-Path $Info) ('$R' + (Split-Path $Info -Leaf).Substring(2)) }
+    } catch { }
+}
 Head 'RECYCLE BIN contents (all users)'
-Get-ChildItem 'C:\$Recycle.Bin' -Recurse -Force -File | Where-Object Name -ne 'desktop.ini' | ForEach-Object { W "  $($_.FullName) ($($_.Length) b, $($_.LastWriteTime))" }
+foreach ($f in @(Get-ChildItem 'C:\$Recycle.Bin' -Recurse -Force -File | Where-Object Name -ne 'desktop.ini')) {
+    $i = if ($f.Name -like '$I*') { Read-RecycleInfo $f.FullName }
+    if ($i) { W "  $($i.Path)  ($($i.Size) b) deleted $($i.Deleted) by $($i.By), kept as $($i.Kept)" }
+    elseif ($f.Name -notlike '$R*' -or -not (Test-Path -LiteralPath (Join-Path $f.DirectoryName ('$I' + $f.Name.Substring(2))))) { W "  $($f.FullName) ($($f.Length) b, $($f.LastWriteTime))" }
+}
 
 Head 'STORE (AppX) apps that are not core Windows'
 Get-AppxPackage -AllUsers | Where-Object { -not $_.IsFramework -and $_.SignatureKind -ne 'System' -and $_.Name -notmatch '^(Microsoft\.(VCLibs|NET|UI\.Xaml|WindowsAppRuntime|DesktopAppInstaller|Windows\.|AAD|AccountsControl|LockApp|Win32WebViewHost|BioEnrollment|ECApp|CredDialogHost|AsyncTextService|MicrosoftEdge|WindowsStore|StorePurchaseApp|Services\.Store|SecHealthUI|HEIF|VP9|WebMedia|WebpImage|Paint|ScreenSketch|WindowsNotepad|WindowsTerminal|WindowsCalculator|Edge))|^(windows\.|Windows\.|MicrosoftWindows\.|NcsiUwpApp|c5e2524a|E2A4F912|F46D4000|1527c705|InputApp|Microsoft\.MicrosoftEdge)' } | ForEach-Object { W "  ?? AppX $($_.Name) $($_.Version) [$($_.SignatureKind)] $($_.InstallLocation)" }

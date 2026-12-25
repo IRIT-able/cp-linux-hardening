@@ -8,11 +8,11 @@ PASS=0; FAIL=0
 eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi; }
 eq "check_interface wanted 1" 1 "$(grep -cE '^[[:space:]]*want net\.inet\.ip\.check_interface 1 ' "$M")"
 eval "$(sed -n '/^lwant() {/,/^}/p' "$M")"
-MDS=$(grep -E '^\[\[ \$\(loader_get hw\.mds_disable\)' "$M")
+MDS=$(grep -E '^\[\[ \$\(ldr_get hw\.mds_disable\)' "$M")
 eq "the mds line is there" 1 "$([[ -n $MDS ]] && echo 1)"
 mds() { # $1 loader value ("" for unset) -> prints what was set, or "kept"
   CUR=$1 SET=kept LOADER_FIX=yes
-  loader_get() { [[ $1 == hw.mds_disable ]] && echo "$CUR"; }; loader_set() { SET="$1=$2"; }
+  ldr_get() { [[ $1 == hw.mds_disable ]] && echo "$CUR"; }; ldr_set() { SET="$1=$2"; }
   ok() { :; }; report() { SET="report"; }; fix() { shift; "$@"; }
   eval "$MDS"; echo "$SET"
 }
@@ -20,5 +20,17 @@ eq "unset is raised to 3" "hw.mds_disable=3" "$(mds "")"
 eq "0 is raised to 3" "hw.mds_disable=3" "$(mds 0)"
 eq "1 is kept" kept "$(mds 1)"
 eq "3 is kept" kept "$(mds 3)"
-eq "LOADER_FIX=no only reports" report "$(CUR=0; LOADER_FIX=no; loader_get() { echo 0; }; report() { echo report; }; ok() { :; }; fix() { echo fixed; }; eval "$MDS")"
+eq "LOADER_FIX=no only reports" report "$(CUR=0; LOADER_FIX=no; ldr_get() { echo 0; }; report() { echo report; }; ok() { :; }; fix() { echo fixed; }; eval "$MDS")"
+# IP forwarding: a required VPN server or jails keep it, a planted one goes
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export CP_STATE_DIR=$T CP_LOCALETC=$T/etc; mkdir -p "$T/etc/openvpn"
+. "$HERE/../lib/common.sh"; . "$HERE/../lib/services.sh"; . "$HERE/../lib/kernel.sh"
+FW=$(awk '/^  if \[\[ \$\{ALLOW_IP_FORWARD,,\} == yes/ {p=1} p {print} p && /^  fi$/ {exit}' "$M")
+fwd() { # required service, forwarding now, ALLOW_IP_FORWARD -> what is wanted off, warnings
+  ( REQUIRED_SERVICES=(sshd $1); REQUIRED_PACKAGES=(); ON=$2 ALLOW_IP_FORWARD=$3 O="" W=0 RC_HARDEN=yes; sysctl() { [[ $2 == net.inet.ip.forwarding ]] && echo "$ON"; }
+    rc_get() { [[ $1 == pf_rules ]] && echo "$T/pf.conf"; }; rc_get_for() { :; }; want() { [[ $1 == net.inet.ip.forwarding ]] && O+="off"; }; skip() { O+=skip; }; end_warn() { W=$((W+1)); }; eval "$FW"; echo "$O $W" ); }
+: >"$T/pf.conf"
+eq "a router nobody asked for" "off 0" "$(fwd nginx 1 no)"; eq "jails" " 1" "$(fwd jail 1 no)"; eq "jails, forwarding is off" "off 0" "$(fwd jail 0 no)"
+eq "\"off\" switches it off all the same" "off 0" "$(fwd jail 1 off)"; eq "\"yes\"" "skip 0" "$(fwd nginx 1 yes)"
+echo 'client' >"$T/etc/openvpn/a.conf"; eq "an OpenVPN client" "off 0" "$(fwd openvpn 1 no)"; echo 'server 10.8.0.0 255.255.255.0' >"$T/etc/openvpn/a.conf"; eq "an OpenVPN server" " 1" "$(fwd openvpn 1 no)"
+echo 'nat on em0 from 10.0.0.0/24 to any -> (em0)' >"$T/pf.conf"; eq "translation in pf.conf is named" "off 1" "$(fwd nginx 1 no)"
 echo "sysctl-more: $PASS passed, $FAIL failed"; (( FAIL == 0 ))

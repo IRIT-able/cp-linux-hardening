@@ -47,5 +47,10 @@ eq "second run changes nothing" 0 "$(grep -c '\[CHANGED\]' "$W/out2")"
 plant; conf yes; run --apply out3
 eq "ALLOW_IP_FORWARD keeps forwarding" 'DEFAULT_FORWARD_POLICY="ACCEPT"' "$(grep ^DEFAULT_FORWARD /etc/default/ufw)"
 eq "... and the router's rules" 0 "$(grep -c '^# disabled' $B)"
+plant; conf no; sed -i 's/^REQUIRED_SERVICES=.*/REQUIRED_SERVICES=(ssh wg-quick@wg0)/' "$W/config.conf"; run --apply out4
+eq "a required VPN server keeps forwarding, as in 90-sysctl.sh" 'DEFAULT_FORWARD_POLICY="ACCEPT"' "$(grep ^DEFAULT_FORWARD /etc/default/ufw)"
+eq "... and it is named" 1 "$(grep -c 'REPORT.*forwarded traffic.*wg-quick@wg0' "$W/out4")"
+plant; conf off; sed -i 's/^REQUIRED_SERVICES=.*/REQUIRED_SERVICES=(ssh docker)/' "$W/config.conf"; run --apply out5
+eq "ALLOW_IP_FORWARD=off closes it all the same" 'DEFAULT_FORWARD_POLICY="DROP"' "$(grep ^DEFAULT_FORWARD /etc/default/ufw)"
 (( fail )) && grep -hE 'CHANGED|ERROR|REPORT' "$W/out" "$W/out2" | head -40
 echo "ufw-settings: $pass passed, $fail failed"; (( fail == 0 ))

@@ -41,5 +41,12 @@ if id xrdp >/dev/null 2>&1; then
   eq "key the xrdp account cannot read: security_layer negotiate" negotiate "$(get $X Globals security_layer)"
   eq "and it says why" 1 "$(grep -c 'cannot read the TLS key' "$W/out3")"
 else echo "SKIP unreadable key (no xrdp account)"; fi
+# The same weak values as xrdp also reads them: blanks around "=", on, any case.
+cp -a $X.qa $X; cp -a $M.qa $M
+sed -i -E 's/^security_layer=.*/Security_Layer = RDP/; s/^crypt_level=.*/crypt_level = None/; s/^ssl_protocols=.*/ssl_protocols=SSLv3, TLSv1.2/' $X
+sed -i -E 's/^AllowRootLogin=.*/allowrootlogin = on/; s/^MaxLoginRetry=.*/MaxLoginRetry = 9/' $M
+CP_TS=qa4; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out4" 2>&1)
+eq "other spellings are fixed" "1 1 1 1" "$(grep -ciE '^security_layer=(tls|negotiate)$' $X) $(grep -cx 'crypt_level=high' $X) $(grep -cx 'ssl_protocols=TLSv1.2, TLSv1.3' $X) $(grep -cix 'AllowRootLogin=false' $M)"
+eq "one line each" "1 1" "$(grep -ci '^security_layer' $X) $(grep -ci '^allowrootlogin' $M)"
 mv $X.qa $X; mv $M.qa $M; rm -f /etc/xrdp/qa-key.pem; groupdel qadesk 2>/dev/null
 echo "xrdp: $pass passed, $fail failed"; (( fail == 0 ))

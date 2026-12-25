@@ -18,7 +18,7 @@ nlinks=$(find /etc/munin/plugins -type l -lname '/usr/share/munin/plugins/*' | w
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(munin-node)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
-mkdir -p "$W/stub"; printf '#!/bin/sh\n[ "$1" = is-active ] && [ -n "$QA_DOWN" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
+mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
 act() { grep -Ev '^[[:space:]]*(#|$)' "$1"; }

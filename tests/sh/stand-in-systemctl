@@ -1,0 +1,34 @@
+#!/bin/bash
+# A systemctl for the module tests: containers have no systemd. Unit files are the real ones; the running state is a
+# file per unit in $QA_SYS/on, "enabled" one in $QA_SYS/enabled, "masked" one in $QA_SYS/masked. $QA_SYS/start-UNIT, when it
+# is there, runs for start and restart (its exit status says whether the unit is up) and $QA_SYS/stop-UNIT for stop.
+# try-restart touches a running unit only, restart starts a stopped one, as systemd does. Calls are in $QA_SYS/calls.
+mkdir -p "$QA_SYS"/{on,enabled,masked}; echo "$*" >>"$QA_SYS/calls"
+D=(/etc/systemd/system /usr/lib/systemd/system /lib/systemd/system)
+quiet=0 now=0 a=()
+for x; do case $x in -q|--quiet) quiet=1 ;; --now) now=1 ;; -*) ;; *) a+=("$x") ;; esac; done
+verb=${a[0]:-}; units=("${a[@]:1}")
+base() { local n=$1; [[ $n == *.* ]] || n+=.service; echo "$n"; }
+file() { local d n; n=$(base "$1"); for d in "${D[@]}"; do [[ -e $d/$n ]] && { echo "$d/$n"; return; }; done; [[ $n == *@?*.* ]] && file "${n%%@*}@.${n##*.}"; }
+real() { local f t n; n=$(base "$1"); f=$(file "$1"); [[ -n $f ]] || { echo "$n"; return; }; t=$(readlink -f "$f"); [[ -L $f && $t == */systemd/system/* ]] && n=${t##*/}; echo "${n%.service}"; }
+up() { local u=$1; [[ -e $QA_SYS/masked/$u ]] && return 1; [[ -n $(file "$u") ]] || return 5
+  if [[ -x $QA_SYS/start-$u ]]; then "$QA_SYS/start-$u" || { rm -f "$QA_SYS/on/$u"; return 1; }; fi; : >"$QA_SYS/on/$u"; }
+down() { [[ -x $QA_SYS/stop-$1 ]] && "$QA_SYS/stop-$1"; rm -f "$QA_SYS/on/$1"; return 0; }
+rc=0
+case $verb in
+  cat) for u in "${units[@]}"; do [[ -n $(file "$u") || -e $QA_SYS/masked/$(real "$u") ]] || rc=1; done ;;
+  show) [[ $* == *"-p Id"* ]] && for u in "${units[@]}"; do [[ $u == Id ]] || base "$(real "$u")"; done ;;
+  is-active) rc=3; for u in "${units[@]}"; do if [[ -e $QA_SYS/on/$(real "$u") ]]; then rc=0; s=active; else s=inactive; fi; (( quiet )) || echo "$s"; done ;;
+  is-enabled) for u in "${units[@]}"; do r=$(real "$u"); s=disabled; rc=1
+      if [[ -e $QA_SYS/masked/$r ]]; then s=masked; elif [[ $(base "$u") != "$(base "$r")" ]]; then s=alias; rc=0; elif [[ -e $QA_SYS/enabled/$r ]]; then s=enabled; rc=0; fi
+      (( quiet )) || echo "$s"; done ;;
+  enable) for u in "${units[@]}"; do r=$(real "$u"); [[ $(base "$u") == "$(base "$r")" && ! -e $QA_SYS/masked/$r ]] || { rc=1; continue; }; : >"$QA_SYS/enabled/$r"; if (( now )); then up "$r" || rc=1; fi; done ;;
+  disable) for u in "${units[@]}"; do r=$(real "$u"); rm -f "$QA_SYS/enabled/$r"; if (( now )); then down "$r"; fi; done ;;
+  mask) for u in "${units[@]}"; do r=$(real "$u"); : >"$QA_SYS/masked/$r"; if (( now )); then down "$r"; fi; done ;;
+  unmask) for u in "${units[@]}"; do rm -f "$QA_SYS/masked/$(real "$u")"; done ;;
+  start|restart|try-restart) for u in "${units[@]}"; do r=$(real "$u")
+      [[ $verb == start && -e $QA_SYS/on/$r ]] && continue; [[ $verb == try-restart && ! -e $QA_SYS/on/$r ]] && continue; up "$r" || rc=1; done ;;
+  stop) for u in "${units[@]}"; do down "$(real "$u")"; done ;;
+  list-unit-files) for u in "${units[@]}"; do for d in "${D[@]}"; do for f in "$d"/$u; do [[ -e $f ]] && echo "${f##*/} enabled"; done; done; done ;;
+esac
+exit $rc

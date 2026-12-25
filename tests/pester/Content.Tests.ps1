@@ -46,6 +46,13 @@ Describe 'Password and lockout policy (CIS 1.1.x, 1.2.x)' {
         Set-PasswordPolicy
         $Sec.MinimumPasswordLength | Should -Be 10
     }
+    It 'reports a PasswordPolicy value that is not a number and still sets the policy' {
+        $Cfg.PasswordPolicy = @{ MaximumPasswordAge = '90 days'; MinimumPasswordLength = 12 }
+        Set-PasswordPolicy
+        $Sec.MaximumPasswordAge | Should -Be 60
+        $Sec.MinimumPasswordLength | Should -Be 12
+        $Out -match '^\[!\] config: PasswordPolicy .MaximumPasswordAge' | Should -Not -BeNullOrEmpty
+    }
     It 'does not disable the built-in Administrator when the README lists it as an administrator (W-S1)' {
         $Cfg.Admins = @('alice', 'Administrator')
         Set-PasswordPolicy

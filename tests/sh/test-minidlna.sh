@@ -14,7 +14,7 @@ chmod 666 $M
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(minidlna)\nMINIDLNA_MEDIA_DIRS=(/srv/qa-films)\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
-mkdir -p "$W/stub"; printf '#!/bin/sh\n[ "$1" = is-active ] && [ -n "$QA_DOWN" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
+mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
 act() { grep -Ev '^[[:space:]]*(#|$)' $M; }
@@ -29,4 +29,9 @@ cp -a /root/qa-minidlna.conf $M; printf 'wide_links=yes\n' >>$M; cp -a $M $W/bef
 CP_TS=qa2; (cd "$W" && QA_DOWN=1 yes | QA_DOWN=1 bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "file put back when the service does not start" 1 "$(cmp -s $M $W/before && echo 1)"
 cp -a /root/qa-minidlna.conf $M
+eval "$(sed -n '/^minidlna_stream() {/,/^}/p' "$REPO/lib/common.sh")"; k() { minidlna_stream "$W/m" | grep -c '^media_dir'; }
+printf 'media_dir=/srv/qa-films\nmedia_dir=/\n' >"$W/m"; MINIDLNA_MEDIA_DIRS=("/srv/qa-films/"); eq "a trailing slash in the config" 1 "$(k)"
+printf 'media_dir=A,/srv/qa-films/music\nmedia_dir=A,/srv/qa-films/pics\nmedia_dir=/srv/qa-films2\n' >"$W/m"; eq "folders below the named one stay" 2 "$(k)"
+MINIDLNA_MEDIA_DIRS=("/srv/other place"); eq "none of them named: the library is not emptied" 3 "$(k)"
+printf 'media_dir=/srv/other place/a\nmedia_dir=/\n' >"$W/m"; eq "a folder name with a space" 1 "$(k)"
 echo "minidlna: $pass passed, $fail failed"; (( fail == 0 ))

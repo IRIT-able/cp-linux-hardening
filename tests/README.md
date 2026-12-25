@@ -28,7 +28,7 @@ docker run --rm -v "$PWD":/cp -w /cp debian:12 bash -c '
   bats tests/bats && python3 tests/py/test_forensics_answer.py'
 ```
 
-(Debian 12 packages bats 1.8; on Ubuntu 22.04 install bats-core 1.11 from GitHub, as the workflow does: its apt bats is too old for `BATS_TEST_TMPDIR`.)
+(Debian 12 packages bats 1.8; the apt bats 1.2 of Ubuntu 22.04 works too: `helpers.bash` gives each test the folder that bats version lacks.)
 
 | File | What it checks |
 |---|---|
@@ -38,6 +38,9 @@ docker run --rm -v "$PWD":/cp -w /cp debian:12 bash -c '
 | `bats/lib.bats` | `lib/common.sh`: names, protected services/packages/paths, `login.defs`, `sysctl.conf`, `sshd_config` (Match blocks, case, `=`), PAM structural check |
 | `bats/editors.bats` | the FreeBSD editors on 200 random rc.conf / sysctl.conf / vsftpd-style files: one value, other lines kept, idempotent. Runs on Linux and on FreeBSD |
 | `sh/test-deep-audit.sh` | `recon.sh --deep` from start to end: every section it names runs, no file, account or package changes, planted items are findings, a crash or a failed section shows |
+| `sh/test-recon-accounts.sh`, `-files`, `-logins`, `-packages`, `-services` | the sections of `recon.sh` one by one with planted items: accounts and sudo rules, files, units and jobs, processes and log-ins, packages and apt, service configs |
+| `sh/test-*.sh` (the others) | one subject each, named in the file's first lines. Many change users, services and files of the machine: each file needs a container of its own. `sh/stand-in-systemctl` is a systemctl for containers, `sh/fake-freebsd.inc` holds stand-ins of the FreeBSD commands |
+| `test-forensics-show.py`, `test-forensics-solvers.py` | the evidence view and the solvers of `forensics-answer.py`, offline |
 | `py/test_forensics_answer.py` | `forensics-answer.py` on question files in the real layout, expected values from `hashlib`/`base64` |
 | `mutation/mutate.py` | the mutation tester |
 

@@ -24,6 +24,13 @@ printf -- '-m 64\n-l 127.0.0.1' >"$T/nonl.conf"   # no newline after the last li
 eq "a last line without a newline is kept (-l 127.0.0.1)" 1 "$(memcached_conf_stream "$T/nonl.conf" no | grep -cx -- '-l 127.0.0.1')"
 printf -- '-m 64\n-l 0.0.0.0' >"$T/nonl2.conf"
 eq "a last line without a newline is still fixed (-l 0.0.0.0)" 1 "$(memcached_conf_stream "$T/nonl2.conf" no | grep -cx -- '-l 127.0.0.1')"
+eq "an address with a port" "-l 127.0.0.1:11211 -m 32" "$(memcached_args_fix '-l 0.0.0.0:11211 -m 32' no)"
+eq "an IPv6 one, in a list" "-l 10.4.0.9,127.0.0.1:11211" "$(memcached_args_fix '--listen=10.4.0.9,[::]:11211' no)"
+eq "a star is no file name pattern" "-l 127.0.0.1" "$(cd "$REPO" && memcached_args_fix '-l *' no)"
+eq "a unix socket needs no address" "-s /run/mc.sock" "$(memcached_args_fix '-s /run/mc.sock' no)"
+printf -- '-m 32 -l 0.0.0.0\n-p 11211 -A\n' >"$T/two.conf"
+eq "several options on one line" "-m 32 -l 127.0.0.1|-p 11211" "$(memcached_conf_stream "$T/two.conf" no | paste -sd'|')"
+printf -- '-s /run/mc.sock\n' >"$T/sock.conf"; eq "a unix socket file is left" "" "$(memcached_conf_stream "$T/sock.conf" no | diff - "$T/sock.conf")"
 if command -v memcached >/dev/null && [[ -f /etc/memcached.conf ]]; then
   eq "stock /etc/memcached.conf is left as it is" "" "$(diff <(memcached_conf_stream /etc/memcached.conf no) /etc/memcached.conf)"
   memcached_conf_stream "$T/mc.conf" no | grep -vE '^(-d|logfile)' | sed 's/^-p 11211/-p 21299/' >"$T/live.conf"

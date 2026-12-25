@@ -10,7 +10,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cp_init "PERSISTENCE" "$@"
 
 STOCK=/var/db/etcupdate/current          # stock copy of /etc kept by etcupdate (present on release installs)
-is_pkg_file / >/dev/null 2>&1            # load the package file list once, in this shell
+pkg_list_ready                           # load the package file list once, in this shell
 REF=$(base_ref_mtime); REF=${REF:-0}
 
 # etc_status path: sets ES to pkg | stock | modified | extra | newer | old  (old/newer: no stock copy to compare)
@@ -23,11 +23,12 @@ etc_status() {
   fi
   local m; m=$(file_mtime "$p"); (( ${m:-0} > REF + 86400 )) && ES=newer || ES=old
 }
-unflag() { [[ ${CHFLAGS_FIX,,} != no ]] && has_immutable_flag "$1" && clear_flags "$1"; return 0; }
 # strip_kept FILE: the file without its backdoor lines; one comment stands in when nothing else was in it.
 strip_kept() { local o; o=$(strip_backdoor_stream "$1" && echo x) || return 1; o=${o%x}; if [[ -n ${o//[[:space:]]/} ]]; then printf '%s' "$o"; else echo '# cp scripts removed the only line (it started a listener; copy in the backup folder)'; fi; }
-rewrite_stripped() { # file: drop the active backdoor lines (keeps owner, mode and inode)
-  local f=$1 t; t=$(mktemp) || return 1
+rewrite_stripped() { # file: drop the active backdoor lines (keeps owner, mode and inode); a shell file must still parse
+  local f=$1 t ls; SH_LEFT=()
+  if [[ -n $(sh_for "$f") ]]; then mapfile -t ls < <(backdoor_lines "$f" | sed 's/^[0-9]*://'); off_write drop "$f" "${ls[@]}"; return; fi
+  t=$(mktemp) || return 1
   strip_kept "$f" >"$t" || { rm -f "$t"; return 1; }
   unflag "$f"; backup_file "$f"
   put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
@@ -35,22 +36,29 @@ rewrite_stripped() { # file: drop the active backdoor lines (keeps owner, mode a
 cron_strip() { local t rc; t=$(mktemp) || return 1; strip_kept "$1" >"$t" || { rm -f "$t"; return 1; }; unflag "$1"; cron_install "$1" "$t"; rc=$?; rm -f "$t"; return $rc; }
 cron_naming_off() { local t rc f=$1; t=$(mktemp) || return 1; naming_off_stream "$@" >"$t" || { rm -f "$t"; return 1; }; unflag "$f"; cron_install "$f" "$t"; rc=$?; rm -f "$t"; return $rc; }
 rewrite_with() { # stream file: the file becomes what the stream prints for it (owner, mode and inode kept)
-  local t rc; t=$(mktemp) || return 1; "$1" "$2" >"$t" || { rm -f "$t"; return 1; }
-  if [[ $1 == func_stream ]] && ! bash -n "$t" 2>/dev/null && bash -n "$2" 2>/dev/null; then rm -f "$t"; echo "the edited $2 does not parse; left unchanged"; return 1; fi
+  local t rc sh; t=$(mktemp) || return 1; "$1" "$2" >"$t" || { rm -f "$t"; return 1; }
+  sh=$(sh_for "$2")
+  if [[ -n $sh ]] && ! "$sh" -n "$t" 2>/dev/null; then   # an if or a function whose only line went needs a ":" in its place
+    diff "$2" "$t" | sed -n 's/^> //p' >"$t.new"
+    awk 'NR == FNR { N[$0] = 1; next } ($0 in N) && /^# disabled by cp scripts: / { print ":" } { print }' "$t.new" "$t" >"$t.st" && cat "$t.st" >"$t"; rm -f "$t.new" "$t.st"
+    "$sh" -n "$t" 2>/dev/null || { rm -f "$t"; echo "the edited $2 does not parse; left unchanged"; return 1; }
+  fi
   unflag "$2"; backup_file "$2"; put_back "$t" "$2"; rc=$?; rm -f "$t"; return $rc
 }
 show_lines() { sed 's/^/      /' | tee -a "$CP_LOG"; }
 
 SHELL_RC=()
 for f in /etc/profile /etc/shrc /etc/csh.cshrc /etc/csh.login /etc/csh.logout /usr/share/skel/dot.* /usr/local/etc/profile /usr/local/etc/profile.d/* /usr/local/etc/bash.bashrc \
-         /root/.profile /root/.shrc /root/.cshrc /root/.login /root/.bashrc /root/.bash_profile /root/.bash_login /root/.kshrc /root/.zshrc \
-         /home/*/.profile /home/*/.shrc /home/*/.cshrc /home/*/.tcshrc /home/*/.login /home/*/.bashrc /home/*/.bash_profile \
-         /home/*/.bash_login /home/*/.bash_logout /home/*/.kshrc /home/*/.mkshrc /home/*/.zshrc /home/*/.xinitrc /home/*/.xsession \
-         /home/*/.xprofile /home/*/.config/xfce4/xinitrc; do
+         /usr/local/etc/zshrc /usr/local/etc/zshenv /usr/local/etc/zprofile; do
   [[ -f $f ]] && SHELL_RC+=("$f")
 done
+for h in /root /home/*; do   # tcsh reads .tcshrc and, only when there is none, .cshrc
+  for f in .profile .shrc .cshrc .tcshrc .login .logout .bashrc .bash_profile .bash_login .bash_logout .kshrc .mkshrc .zshrc .zshenv .zprofile .zlogin .xinitrc .xsession .xprofile .config/xfce4/xinitrc; do
+    [[ -f $h/$f ]] && SHELL_RC+=("$h/$f")
+  done
+done
 LAUNCH=()
-for f in $(cron_files) /etc/rc.local /etc/rc.shutdown.local /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/* /etc/inetd.conf \
+for f in $(cron_files) /etc/rc.local /etc/rc.shutdown.local $(rc_confs) /etc/inetd.conf \
          /usr/local/etc/rc.d/* /etc/rc.d/* /etc/periodic/*/* /usr/local/etc/periodic/*/* /home/*/.config/autostart/* \
          /usr/local/etc/xdg/autostart/* /var/at/jobs/* "${SHELL_RC[@]}"; do
   [[ -f $f ]] && LAUNCH+=("$f")
@@ -69,13 +77,12 @@ remove_backdoor() { # pid script cronfile...
   local pid=$1 script=$2 f t; shift 2
   for f in "$@"; do
     t=$(mktemp) || return 1
-    grep -vF -- "$script" "$f" >"$t"; (( $? < 2 )) || { rm -f "$t"; continue; }
+    CP_DROP=1 naming_off_stream "$f" "$script" >"$t" || { rm -f "$t"; continue; }
     grep -q "[^[:space:]]" "$t" || echo "# cp scripts removed the only line here (it started a backdoor; copy in the backup folder)" >"$t"   # an empty result is refused as a failed edit
     unflag "$f"; cron_install "$f" "$t"; rm -f "$t"
   done
-  unflag "$script"; backup_file "$script"; rm -f -- "$script"
-  kill "$pid" 2>/dev/null; pkill -f -- "$script" 2>/dev/null
-  return 0
+  kill "$pid" 2>/dev/null; pkill -f -- "(^|[^A-Za-z0-9._])$(ere "$script")([^A-Za-z0-9._/-]|\$)" 2>/dev/null
+  remove_file "$script"
 }
 while IFS=$'\t' read -r proto addr cmd pid user; do
   [[ $pid =~ ^[0-9]+$ && $cmd =~ $LISTENER_PROG_RE ]] || continue
@@ -86,6 +93,9 @@ while IFS=$'\t' read -r proto addr cmd pid user; do
   port=$(port_of "$addr"); ppid=$(proc_ppid "$pid"); pargs=$(proc_args "$ppid")
   jid=$(proc_jail "$pid"); [[ -n $jid && $jid != 0 ]] && info "pid $pid runs in jail $jid"
   report "$cmd (pid $pid, user $user) listens on $proto $addr | command: $args | exe: ${exe:-?} | parent $ppid: ${pargs:-?}"
+  script=$(listener_script "$cmd" "$args")
+  if req=$(required_by "$pid" "$ppid" "$script"); then info "it belongs to $req, a required service - left running, and none of its files is removed"; continue; fi
+  if local_listener "$pid" "$cmd" "$args" "$script"; then report "$cmd (pid $pid) answers only this machine itself - left; read ${script:-its command}"; continue; fi
   [[ $pargs == daemon:* ]] && info "it was started by daemon(8) (an rc.d script, usually); with -r daemon restarts it - see the rc.d section"
   mapfile -t refs < <(launchers "(^|[^0-9])$port([^0-9]|$)")
   (( ${#refs[@]} )) && { info "lines that start a listener on port $port:"; printf '%s\n' "${refs[@]}" | show_lines; } \
@@ -95,9 +105,8 @@ while IFS=$'\t' read -r proto addr cmd pid user; do
       if [[ -n $exe ]] && is_pkg_file "$exe"; then info "$exe belongs to package $(pkg_owner "$exe") - 60-software.sh offers to delete it"
       elif [[ -n $exe ]] && ! in_base_tree "$exe"; then info "$exe belongs to no package and is not base - after killing it, remove it by hand: rm $exe"; fi ;;
     *)
-      script=$(awk '{for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print $i; exit }}' <<<"$args")
-      [[ -n $script && -f $script ]] || continue
-      mapfile -t srefs < <(for f in "${LAUNCH[@]}"; do grep -lF -- "$script" "$f" 2>/dev/null; done)
+      [[ $script == /* && -f $script ]] || continue      # only the script itself, never a later path such as "--db FILE"
+      mapfile -t srefs < <(for f in "${LAUNCH[@]}"; do names_prog "$f" "$script" && echo "$f"; done)
       cronrefs=(); for r in "${srefs[@]}"; do case $r in /etc/crontab|/etc/cron.d/*|/usr/local/etc/cron.d/*|$CRON_TABS/*) cronrefs+=("$r") ;; esac; done
       info "$script is named in: ${srefs[*]:-(nothing found)}"
       if is_pkg_file "$script" || in_base_tree "$script"; then info "$script belongs to a package or base; not removed automatically"
@@ -151,14 +160,10 @@ for f in /var/at/jobs/*; do
   report "queued at job $f (atq lists them, at -c N shows one): $(grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=|export |umask|cd )' "$f" | tail -2 | tr '\n' ' ')"
 done
 
-# Programs a line runs that no package installed (periodic, cron.d, dhclient hooks, mail aliases).
-unowned_prog() { local p; while read -r p; do [[ -n $p && -f $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
-
 # ---------- periodic ----------
 section "periodic(8) scripts"
-lp=$(periodic_get local_periodic 2>/dev/null)
+lp=$(periodic_get local_periodic 2>/dev/null); lp=${lp//'${_localbase}'//usr/local}      # as FreeBSD 15 writes its default
 [[ -n $lp && $lp != "/usr/local/etc/periodic" ]] && report "periodic.conf local_periodic=\"$lp\" (stock: /usr/local/etc/periodic) - scripts there run as root"
-remove_file() { unflag "$1"; remove_kept "$1"; }
 xp=""; [[ -n $lp && $lp != /usr/local/etc/periodic && -d $lp ]] && xp=$lp
 for f in /etc/periodic/*/* /usr/local/etc/periodic/*/* ${xp:+$xp/*/*}; do
   [[ -f $f ]] || continue
@@ -190,7 +195,7 @@ section "rc.d scripts from no package and not from base"
 remove_rcd() { # script name rcvar
   service "$2" onestop >/dev/null 2>&1
   rc_set "$3" NO || return 1
-  unflag "$1"; backup_file "$1"; rm -f -- "$1"
+  remove_file "$1"
 }
 n=0
 for f in /usr/local/etc/rc.d/* /etc/rc.d/*; do
@@ -231,42 +236,64 @@ done < <(service -e 2>/dev/null)
 
 # ---------- boot-time shell files ----------
 section "/etc/rc.local, /etc/rc.shutdown.local, rc.conf (rc.conf is a shell script: commands in it run at boot)"
-drop_if_empty() { rewrite_stripped "$1" || return 1; has_active_lines "$1" || rm -f -- "$1"; return 0; }
+drop_if_empty() { # file: without its backdoor lines; deleted when nothing else is in it
+  local t rc; t=$(mktemp) || return 1; strip_backdoor_stream "$1" >"$t" || { rm -f "$t"; return 1; }; has_active_lines "$t"; rc=$?; rm -f "$t"
+  if (( rc )); then remove_file "$1"; else rewrite_stripped "$1"; fi
+}
 for f in /etc/rc.local /etc/rc.shutdown.local; do
   [[ -f $f ]] || continue
   if backdoor_lines "$f" >/dev/null; then
     backdoor_lines "$f" | show_lines
     if [[ ${RCLOCAL_FIX,,} == no ]]; then report "$f starts a listener (lines above) - RCLOCAL_FIX=no"
     elif ! is_apply; then would "remove the listener line(s) above from $f (and the file, if nothing else is left; stock FreeBSD has none)"
-    elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f (file deleted if nothing else is left)" drop_if_empty "$f"; fi
+    elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f (file deleted if nothing else is left)" drop_if_empty "$f"; left_report "$f"; fi
   fi
   [[ -f $f ]] && while IFS= read -r l; do report "$f runs: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)' "$f" | grep -Ev "$BACKDOOR_RE")
 done
-for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/*; do
-  [[ -f $f ]] || continue
+rc_owner() { # NAME of a setting (cron_program -> cron): prints its rc.d script when that is the system's or a package's
+  local n rc; for n in "$1" "${1//_/-}"; do rc=$(svc_script "$n") && { is_pkg_file "$rc" || base_stock "$rc"; } && { echo "$rc"; return 0; }; done; return 1
+}
+rc_subst_fix() { local t; t=$(mktemp) || return 1; line_replace_stream "$@" >"$t" && sh -n "$t" && backup_file "$1" && put_back "$t" "$1" || { rm -f "$t"; return 1; }; }
+while IFS= read -r f; do
   if backdoor_lines "$f" >/dev/null; then
     backdoor_lines "$f" | show_lines
     if [[ ${RCLOCAL_FIX,,} == no ]]; then report "$f starts a listener (lines above)"
     elif ! is_apply; then would "remove the listener line(s) above from $f"
-    elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f" rewrite_stripped "$f"; fi
+    elif forensics_gate "edit $f"; then fix "remove listener line(s) from $f (settings on the same line stay)" rewrite_stripped "$f"; left_report "$f"; fi
   fi
   # Anything other than var=value lines is a command that runs every time rc.conf is read (every rc script at boot
   # sources it). One that starts a program no package installed is commented out (RCLOCAL_FIX=no only reports).
   rc_bad=()
   while IFS= read -r l; do
     report "$f has a line that is not an assignment: $l"
-    while IFS= read -r p; do [[ -f $p && -x $p ]] && ! is_pkg_file "$p" && { rc_bad+=("$l"); break; }; done < <(grep -oE '/[A-Za-z0-9._/+-]+' <<<"$l")
-  done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|`$()]*)[[:space:]]*(#.*)?$' "$f" | grep -Ev "$BACKDOOR_RE")
+    unowned_prog "$l" >/dev/null && rc_bad+=("$l")
+  done < <(grep -Ev "^[[:space:]]*(#|$)|$RC_PLAIN_RE|$RC_SUBST_RE" "$f" | grep -Ev "$BACKDOOR_RE")
+  # NAME_program (and _command, _prepend) is started in the place of the service's own program.
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || continue
+    k=$(sed -E 's/^[[:space:]]*([A-Za-z0-9_]+)=.*/\1/' <<<"$l"); svc=${k%_*}
+    report "$f: $k makes $svc start $p (from no package): $l"
+    [[ $k == *_flags ]] || ! rc_owner "$svc" >/dev/null || is_protected_service "$svc" || is_protected_service "${svc//_/-}" || rc_bad+=("$l")
+  done < <(grep -E '^[[:space:]]*[A-Za-z0-9_]+_(program|command|prepend|flags)=' "$f" | grep -Ev "$BACKDOOR_RE")
   if (( ${#rc_bad[@]} )) && [[ ${RCLOCAL_FIX,,} != no ]]; then
-    rc_comment() { # $1 file, then the exact lines to comment out
-      local f=$1 t; shift; backup_file "$f"; t=$(mktemp) || return 1
-      CP_LINES=$(printf '%s\n' "$@") awk 'BEGIN { n = split(ENVIRON["CP_LINES"], L, "\n"); for (i = 1; i <= n; i++) if (L[i] != "") B[L[i]] = 1 }
-        ($0 in B) { print "# disabled by cp scripts: " $0; next } { print }' "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
-    }
     if ! is_apply; then would "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package"
-    elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" rc_comment "$f" "${rc_bad[@]}"; fi
+    elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" off_write sh "$f" "${rc_bad[@]}"; left_report "$f"; fi
   fi
-done
+  # A value with $(...) or backticks runs that command too. The setting may be needed, so its value is kept when it can be
+  # read from the line itself; the line goes when nothing reads the setting; else it is reported.
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || { report "$f runs a command for this setting: $l"; continue; }
+    report "$f runs $p (from no package) for this setting: $l"
+    [[ ${RCLOCAL_FIX,,} == no ]] && continue
+    k=$(sed -E 's/^[[:space:]]*([A-Za-z0-9_]+)=.*/\1/' <<<"$l")
+    if v=$(rc_subst_value "$l"); then
+      if ! is_apply; then would "$f: $k=\"$v\" without running $p"
+      elif forensics_gate "edit $f"; then fix "$f: $k=\"$v\" without running $p" rc_subst_fix "$f" "$l" "$k=\"$v\""; fi
+    elif rc_known "$k"; then info "write the value itself instead of the command, by hand"
+    elif ! is_apply; then would "comment out in $f: $l"
+    elif forensics_gate "edit $f"; then fix "$f: comment out '$l'" off_write sh "$f" "$l"; fi
+  done < <(grep -E "$RC_SUBST_RE" "$f" | grep -Ev "^[[:space:]]*#|$BACKDOOR_RE")
+done < <(rc_confs)
 if [[ -f /etc/inetd.conf ]]; then
   while IFS= read -r l; do report "/etc/inetd.conf service: $l (50-services.sh turns inetd off unless required)"; done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/inetd.conf)
 fi
@@ -279,17 +306,26 @@ for f in "${SHELL_RC[@]}"; do
     backdoor_lines "$f" | show_lines
     if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f starts a listener or reverse shell (lines above) - SHELL_RC_FIX=no"
     elif ! is_apply; then would "remove the listener/reverse-shell line(s) above from $f"
-    elif forensics_gate "edit $f"; then fix "remove listener/reverse-shell line(s) from $f" rewrite_stripped "$f"; fi
+    elif forensics_gate "edit $f"; then fix "remove listener/reverse-shell line(s) from $f" rewrite_stripped "$f"; left_report "$f"; fi
   fi
   # System-wide and root's start-up files: a line that runs an executable from no package (not under /etc or /home)
-  # starts it in every login shell, as root for root's files (MITRE ATT&CK T1546.004). Users' own files are left alone.
-  if [[ $f == /etc/* || $f == /usr/local/etc/* || $f == /usr/share/skel/* || $f == /root/* ]]; then
-    while IFS= read -r l; do
-      p=$(rc_unowned_exec "$l") || continue
-      if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f runs $p (from no package) in every shell: $l"
-      elif ! is_apply; then would "comment out in $f: $l ($p is from no package)"
-      elif forensics_gate "edit $f"; then fix "$f: comment out '$l' ($p is from no package)" rc_comment_exec "$f"; fi
-    done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
+  # starts it in every login shell, as root for root's files (MITRE ATT&CK T1546.004). In a user's own file only a
+  # script that opens a listener or a shell itself counts.
+  ls=() ps=""; sys=0
+  [[ $f == /etc/* || $f == /usr/local/etc/* || $f == /usr/share/skel/* || $f == /root/* ]] && sys=1
+  while IFS= read -r l; do
+    [[ $l == */* ]] || continue
+    p=$(bad_progs "$l" | head -1); [[ -z $p ]] && (( sys )) && p=$(rc_unowned_exec "$l")
+    if [[ -n $p ]]; then ls+=("$l"); [[ " $ps" == *" $p "* ]] || ps+="$p "
+    elif (( sys )) && p=$(unowned_prog "$l") && [[ $p == /home/* || $p == /usr/home/* ]]; then report "$f runs $p, a program in a user's home folder, in every shell: $l"
+    elif (( sys )) && p=$(unowned_prog "$l" source); then report "$f reads or runs $p (from no package) in every shell: $l"; fi
+    p=$(bad_progs "$l" maybe | tr '\n' ' '); [[ -n $p ]] && report "$f starts $p, which listens on the network, or runs a downloaded or decoded script - read it: $l"
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
+  if (( ${#ls[@]} )); then
+    why="${#ls[@]} line(s) that run $ps(from no package): $(printf '%s | ' "${ls[@]}")"
+    if [[ ${SHELL_RC_FIX,,} == no ]]; then report "$f has $why"
+    elif ! is_apply; then would "comment out in $f $why"
+    elif forensics_gate "edit $f"; then fix "$f: comment out $why" off_write sh "$f" "${ls[@]}"; left_report "$f"; fi
   fi
   while IFS= read -r l; do report "$f: suspicious: $l"; done < <(grep -nE "$SUS_RE" "$f" | grep -Ev '^[0-9]+:[[:space:]]*#' | grep -Ev "$BACKDOOR_RE")
   # A function or alias in the place of sudo, su, doas or passwd can keep the password typed into it.
@@ -304,7 +340,7 @@ for f in "${SHELL_RC[@]}"; do
   while IFS= read -r l; do report "$f: alias replaces a core command: $l"; done < <(
     grep -nE '^[[:space:]]*alias[[:space:]]+(sudo|doas|su|ssh|passwd|cd|cat|ps|sockstat|netstat|who|w|id|pkg|service|sysrc|pw|vi|ee|rm|find|ls|kill|top)([[:space:]]*=|[[:space:]])' "$f")
   while IFS= read -r l; do report "$f: PATH starts somewhere unusual: $l"; done < <(
-    grep -nE '^[[:space:]]*(export[[:space:]]+|setenv[[:space:]]+)?PATH[=[:space:]]+["'\''(]*(/tmp|/var/tmp|/dev/shm|\.[:/ ]|/home/)' "$f")
+    grep -nE '^[[:space:]]*((export[[:space:]]+|setenv[[:space:]]+)?PATH[=[:space:]]+|set[[:space:]]+path[[:space:]]*=[[:space:]]*)["'\''([:space:]]*(/tmp|/var/tmp|/dev/shm|\.[:/ ]|/home/)' "$f")
   while IFS= read -r l; do report "$f: hook that runs code at every prompt/exit: $l"; done < <(
     grep -nE '^[[:space:]]*(PROMPT_COMMAND=|trap[[:space:]].*(DEBUG|EXIT|0)|alias[[:space:]]+(precmd|postcmd|cwdcmd))' "$f")
 done
@@ -315,65 +351,88 @@ section "Programs from no package run by cron.d files, dhclient hooks, devd rule
 # A root cron.d line every ten minutes, or a mail alias "|/path" (sendmail runs the program for every message to
 # that address), keeps an attacker's program running after its account is gone. Lines that run a program installed
 # by no package are commented out (README-protected paths are kept). Option HOOK_FIX.
-hook_comment() { # file prefix: comment out active lines that run a program from no package
-  local f=$1 pre=${2:-#} t l; t=$(mktemp) || return 1
-  [[ -n $(ls -ol "$f" 2>/dev/null | awk '$5 ~ /schg|uchg|sappnd|uappnd/') ]] && chflags noschg,nouchg,nosappnd,nouappnd "$f"
-  backup_file "$f"
-  while IFS= read -r l || [[ -n $l ]]; do
-    if [[ ! $l =~ ^[[:space:]]*# && -n ${l//[[:space:]]/} ]] && unowned_prog "$l" >/dev/null; then echo "$pre disabled by cp scripts: $l"; else echo "$l"; fi
-  done <"$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
+hook_kind() { # file: how off_write has to treat it (files a shell reads, crontabs, the rest)
+  case $1 in /etc/dhclient-*|/etc/rc.resume|/etc/rc.suspend|/usr/share/skel/*|/etc/*.local|/etc/start_if.*|/etc/stop_if.*) echo sh ;;
+    /etc/crontab|*/cron.d/*|*newsyslog*|:include:*) echo line ;; *) echo plain ;; esac
 }
+alias_off() { local f=$1 t; t=$(mktemp) || return 1; alias_off_stream "$@" >"$t" && backup_file "$f" && put_back "$t" "$f" || { rm -f "$t"; return 1; }; }
+mailer_off() { local f=$1 t; t=$(mktemp) || return 1; mailer_off_stream "$@" >"$t" || { rm -f "$t"; return 1; }; has_active_lines "$t" || { rm -f "$t"; remove_file "$f"; return; }; backup_file "$f"; put_back "$t" "$f"; }
 nhk=0
 # dhclient-enter/exit-hooks run as root every time an address is leased (stock FreeBSD has none).
 # rc.resume/rc.suspend run as root on every sleep and wake; the skeleton dot files are copied into every new account.
 # devd rules run their action as root on every matching device or network event (a link coming up, a USB stick).
+# periodic(8) runs daily.local, weekly.local and monthly.local; netif reads start_if.IF and stop_if.IF as shell commands.
 for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-hooks /etc/dhclient-exit-hooks /etc/rc.resume /etc/rc.suspend /usr/share/skel/dot.* \
-         /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf; do
+         /etc/daily.local /etc/weekly.local /etc/monthly.local /etc/start_if.* /etc/stop_if.* /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
+  ls=() ps=""
   while IFS= read -r l; do
-    p=$(unowned_prog "$l") || continue
-    nhk=$((nhk+1))
-    if [[ ${HOOK_FIX,,} == no ]]; then report "$f runs $p (from no package): $l"
-    elif ! is_apply; then would "comment out in $f: $l ($p is from no package)"
-    elif forensics_gate "edit $f"; then fix "$f: comment out '$l' ($p is from no package)" hook_comment "$f"; fi
-  done < <(grep -Ev '^[[:space:]]*(#|$|[A-Za-z_]+=)' "$f")
+    p=$(unowned_prog "$l" source) || continue
+    nhk=$((nhk+1)); ls+=("$l"); [[ " $ps" == *" $p "* ]] || ps+="$p "
+  done < <(grep -Ev '^[[:space:]]*(#|$|[A-Za-z_]+=("[^"]*"|'\''[^'\'']*'\''|[^[:space:];&|]*)[[:space:]]*$)' "$f")
+  (( ${#ls[@]} )) || continue
+  why="${#ls[@]} line(s) that run $ps(from no package): $(printf '%s | ' "${ls[@]}")"
+  if [[ ${HOOK_FIX,,} == no ]]; then report "$f has $why"
+  elif ! is_apply; then would "comment out in $f $why"
+  elif forensics_gate "edit $f"; then fix "$f: comment out $why" off_write "$(hook_kind "$f")" "$f" "${ls[@]}"; left_report "$f"; fi
 done
 for f in /etc/mail/aliases /etc/aliases; do
   [[ -f $f && ! -L $f ]] || continue
-  while IFS= read -r l; do
-    p=$(unowned_prog "$l") || { report "$f pipes mail into a program: $l"; continue; }
+  done_al=0
+  while :; do   # one alias at a time: an edit moves the lines below it
+    again=0
+    while IFS=$'\t' read -r a b l; do
+      mapfile -t ps < <(while read -r p; do foreign "$p" && echo "$p"; done < <(while IFS= read -r r; do progs_run "$r"; done < <(alias_pipes "$l") | sort -u))
+      if (( ${#ps[@]} == 0 )); then (( done_al )) || report "$f pipes mail into a program: $l"; continue; fi
+      (( done_al )) || nhk=$((nhk+1))
+      if [[ ${HOOK_FIX,,} == no ]]; then report "$f pipes mail into ${ps[*]} (from no package): $l"
+      elif ! is_apply; then would "take ${ps[*]} (from no package) out of this alias in $f: $l"
+      elif forensics_gate "edit $f"; then
+        fix "$f: take ${ps[*]} (from no package) out of '$l'" alias_off "$f" "$a" "$b" "${ps[@]}" && { again=1; done_al=1; break; }
+      fi
+    done < <(alias_records "$f")
+    (( again )) || break
+  done
+  # ":include:/path" reads more recipients from that file
+  while IFS= read -r inc; do
+    [[ -f $inc ]] || continue
+    ls=(); while IFS= read -r l; do unowned_prog "$l" >/dev/null && ls+=("$l"); done < <(grep -E '^[^#]*[|]' "$inc")
+    (( ${#ls[@]} )) || continue
     nhk=$((nhk+1))
-    if [[ ${HOOK_FIX,,} == no ]]; then report "$f pipes mail into $p (from no package): $l"
-    elif ! is_apply; then would "comment out in $f: $l"
-    elif forensics_gate "edit $f"; then fix "$f: comment out '$l' (pipes mail into $p, from no package)" hook_comment "$f" && fix "rebuild the aliases database (newaliases)" newaliases; fi
-  done < <(grep -E '^[^#]*:[^#]*"?[|]' "$f")
+    if [[ ${HOOK_FIX,,} == no ]]; then report "$inc (read by $f) pipes mail into a program from no package: ${ls[*]}"
+    elif ! is_apply; then would "comment out in $inc (read by $f): ${ls[*]}"
+    elif forensics_gate "edit $inc"; then fix "$inc (read by $f): comment out ${ls[*]}" off_write line "$inc" "${ls[@]}"; fi
+  done < <(grep -Ev '^[[:space:]]*#' "$f" | grep -oE ':include:/[^",[:space:]]+' | cut -d: -f3- | sort -u)
+  (( done_al )) && fix "rebuild the aliases database (newaliases)" newaliases
 done
 # mailer.conf maps sendmail/mailq/newaliases to a mail program: one from no package gets every message sent from
-# this machine. Its line is commented out; the stock dma/sendmail line below it then applies.
-if [[ -f /etc/mail/mailer.conf ]]; then
+# this machine. mailwrapper reads /usr/local/etc/mail/mailer.conf and only without it the one in /etc/mail. The line is
+# commented out and the name goes back to this machine's own mail program.
+for f in /usr/local/etc/mail/mailer.conf /etc/mail/mailer.conf; do
+  [[ -f $f ]] || continue
+  ls=()
   while IFS= read -r l; do
-    p=$(awk '{print $2}' <<<"$l"); [[ $p == /* && -e $p ]] || continue
-    is_pkg_file "$p" && continue
+    p=$(awk '{print $2}' <<<"$l"); [[ $p == /* && -e $p ]] && foreign "$p" || continue
     case $p in /usr/libexec/dma|/usr/libexec/sendmail/sendmail|/usr/sbin/mailwrapper|/usr/bin/true) continue ;; esac   # stock, even without pkgbase
-    nhk=$((nhk+1))
-    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/mail/mailer.conf hands mail to $p (from no package): $l"
-    elif ! is_apply; then would "comment out in /etc/mail/mailer.conf: $l"
-    elif forensics_gate "edit /etc/mail/mailer.conf"; then fix "/etc/mail/mailer.conf: comment out '$l' ($p is from no package)" hook_comment /etc/mail/mailer.conf; fi
-  done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf)
-fi
-(( nhk )) || ok "no cron.d line, sleep/wake script, skeleton file, mail alias or mailer.conf entry runs a program from no package"
+    nhk=$((nhk+1)); ls+=("$l"); report "$f hands mail to $p (from no package): $l"
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
+  (( ${#ls[@]} )) && [[ ${HOOK_FIX,,} != no ]] || continue
+  if ! is_apply; then would "comment out ${#ls[@]} line(s) in $f and use the system's own mail program"
+  elif forensics_gate "edit $f"; then fix "$f: ${#ls[@]} line(s) commented out, the system's own mail program instead" mailer_off "$f" "${ls[@]}"; fi
+done
+(( nhk )) || ok "no cron.d line, start-up or sleep/wake script, skeleton file, mail alias or mailer.conf entry runs a program from no package"
 
 section "Single-user mode asks for the root password (/etc/ttys console insecure)"
-# "console ... secure" lets anyone at the console boot to single-user mode as root without a password.
-if grep -qE '^console[[:space:]].*[[:space:]]secure[[:space:]]*$' /etc/ttys 2>/dev/null; then
-  if [[ ${CONSOLE_FIX:-yes} == no ]]; then report "/etc/ttys: console is secure (single-user mode without a password)"
-  else
-    ttys_insecure() { local t; t=$(mktemp) || return 1; backup_file /etc/ttys
-      awk '/^console[ \t]/ && $NF == "secure" { sub(/secure[ \t]*$/, "insecure") } { print }' /etc/ttys >"$t" && put_back "$t" /etc/ttys || { rm -f "$t"; false; }; }
-    fix "/etc/ttys: console insecure (single-user mode asks for the root password)" ttys_insecure
-  fi
-else ok "/etc/ttys: console is insecure (or not listed)"; fi
+# "console ... secure" lets anyone at the console boot to single-user mode as root without a password; so does a ttys
+# without a console line (init asks for the password only when it finds the line and it is not secure).
+if [[ ! -f /etc/ttys ]]; then report "/etc/ttys is missing - single-user mode asks for no password"
+elif cs=$(console_state /etc/ttys); [[ $cs == insecure ]]; then ok "/etc/ttys: console is insecure (single-user mode asks for the root password)"
+elif [[ ${CONSOLE_FIX,,} == no ]]; then report "/etc/ttys: console is $cs (single-user mode without a password)"
+else
+  ttys_insecure() { edit_file_with /etc/ttys console_insecure_stream /etc/ttys && [[ $(console_state /etc/ttys) == insecure ]]; }
+  fix "/etc/ttys: console insecure (it was $cs; single-user mode asks for the root password)" ttys_insecure
+fi
 
 section "Base programs that differ from their package (trojans; pkgbase)"
 # On a pkgbase system every base program has a recorded checksum: pkg check -s finds a replaced sockstat/ps/w,
@@ -430,30 +489,43 @@ done
 (( ntr )) || ok "no trust file, stored log-in or mail program found"
 
 section "Other persistence spots (report only)"
-for k in /root/.ssh/authorized_keys /root/.ssh/authorized_keys2 /home/*/.ssh/authorized_keys /home/*/.ssh/authorized_keys2 /usr/home/*/.ssh/authorized_keys; do
-  [[ -s $k && ! -L $k ]] || continue
-  nk=$(grep -cEv '^[[:space:]]*(#|$)' "$k"); ku=$(file_owner "$k")
-  report "SSH keys allowed in $k: $nk key(s): $(awk '!/^[[:space:]]*(#|$)/{print $NF}' "$k" | tr '\n' ' ')- does the README mention them?"
+declare -A KH=() KD=()                   # real home folder -> its accounts, and the folder as /etc/passwd writes it
+home_add() { local r; [[ $1 == /* && -d $1 ]] || return 0; r=$(realpath "$1" 2>/dev/null || echo "$1"); [[ -n $3 && -n ${KH[$r]:-} ]] && return 0; KH[$r]+="$2 "; [[ -n ${KD[$r]:-} ]] || KD[$r]=${1%/}; }
+while IFS=: read -r u _ _ _ _ h _; do [[ $u == '#'* ]] || home_add "$h" "$u" ""; done </etc/passwd
+for h in /root /home/* /usr/home/*; do home_add "$h" "${h##*/}" extra; done      # and folders no account has any more
+key_remove() { [[ -L $1 ]] && backup_file "$(realpath "$1")"; remove_file "$1"; }   # a link goes, what it points to stays
+while IFS= read -r r; do for k in "${KD[$r]}/.ssh/authorized_keys" "${KD[$r]}/.ssh/authorized_keys2"; do
+  [[ -f $k && -s $k ]] || continue
+  read -ra ku <<<"${KH[$r]}"; lnk=""; [[ -L $k ]] && lnk=$(realpath "$k")
+  # a linked .ssh folder may be another account's own: its file is judged there
+  if [[ -L ${k%/*} ]] && sd=$(realpath "${k%/*}") && [[ $sd != "$r/.ssh" && -n ${KH[${sd%/.ssh}]:-} ]]; then
+    report "${k%/*} is a link to $sd, so the keys of ${KH[${sd%/.ssh}]}let in ${ku[*]} too - take the link out if the README does not want that"; continue; fi
+  nk=$(grep -cEv '^[[:space:]]*(#|$)' "$k")
+  report "SSH keys allowed in $k${lnk:+ (a link to $lnk)}, account ${ku[*]}: $nk key(s): $(awk '!/^[[:space:]]*(#|$)/{print $NF}' "$k" | tr '\n' ' ')- does the README mention them?"
   (( nk )) || continue
   # SSH_KEYS_FIX (as on Linux): keys nobody in the README asked for are a way back in (a key in root's file was
   # scored). Users in SSH_KEYS_KEEP keep theirs; the file is moved to the backup folder, so a key can be put back.
-  if [[ ${SSH_KEYS_FIX:-yes} == [Nn][Oo] ]] || in_list "$ku" "${SSH_KEYS_KEEP[@]}"; then continue; fi
-  if ! is_apply; then would "remove $k ($nk key(s); $ku is not in SSH_KEYS_KEEP)"
-  elif forensics_gate "remove $k"; then unflag "$k"; backup_file "$k"; fix "remove $k ($nk key(s) the README does not mention; copy in the backup folder)" rm -f -- "$k"; fi
-done
-akf=$(sshd -T 2>/dev/null | awk 'tolower($1)=="authorizedkeysfile"{$1=""; print}')
+  keep=0; for u in "${ku[@]}"; do in_list "$u" "${SSH_KEYS_KEEP[@]}" && keep=1; done
+  if [[ ${SSH_KEYS_FIX:-yes} == [Nn][Oo] ]] || (( keep )); then continue; fi
+  # A home elsewhere belongs to a service, which may write this file itself (a git server does).
+  case $r in /root|/home/*|/usr/home/*) ;; *) [[ ${KD[$r]} == /home/* ]] || { info "$k is not removed: it is the home of a service account - take the key out by hand if the service did not put it there"; continue; } ;; esac
+  if ! is_apply; then would "remove $k ($nk key(s); ${ku[*]} not in SSH_KEYS_KEEP)"
+  elif forensics_gate "remove $k"; then fix "remove $k ($nk key(s) the README does not mention; copy in the backup folder)" key_remove "$k"; fi
+done; done < <(printf '%s\n' "${!KH[@]}" | sort)
+akf=$("$(ssh_prog)" -T 2>/dev/null | awk 'tolower($1)=="authorizedkeysfile"{$1=""; print}')      # the server in use: base, or the package's
 [[ -n $akf && $akf != *".ssh/authorized_keys"* ]] && report "sshd AuthorizedKeysFile is unusual:$akf"
-akc=$(sshd -T 2>/dev/null | awk 'tolower($1)=="authorizedkeyscommand"{print $2}')
+akc=$("$(ssh_prog)" -T 2>/dev/null | awk 'tolower($1)=="authorizedkeyscommand"{print $2}')
 [[ -n $akc && $akc != none ]] && report "sshd AuthorizedKeysCommand runs $akc"
 # ldconfig(8) reads every hints file in /usr/local/libdata/ldconfig (and ldconfig32) at boot: a folder listed in one
 # from no package is searched for shared libraries before the system's own, so a planted library replaces a real one.
+ldhint_remove() { remove_file "$1" && service ldconfig restart; }
 for f in /usr/local/libdata/ldconfig/* /usr/local/libdata/ldconfig32/*; do
   [[ -f $f ]] || continue
   is_pkg_file "$f" && continue
   report "ldconfig hints file from no package: $f ($(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' '))"
   [[ ${PERSIST_FIX:-yes} == [Nn][Oo] ]] && continue
   if ! is_apply; then would "remove $f (ldconfig hints from no package)"
-  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove $f (ldconfig hints from no package; copy in the backup folder; ldconfig re-read)" eval "rm -f -- '$f' && service ldconfig restart >/dev/null 2>&1"; fi
+  elif forensics_gate "remove $f"; then fix "remove $f (ldconfig hints from no package; copy in the backup folder; ldconfig re-read)" ldhint_remove "$f"; fi
 done
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
@@ -468,7 +540,7 @@ for f in /usr/local/lib/python3*/site-packages/*.pth /home/*/.local/lib/python3*
   report "Python .pth file from no package runs code at every python start: $f: $(grep -E '^[[:space:]]*import' "$f" | head -1 | cut -c1-120)"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove $f"
-  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove Python start-up hook $f (from no package; copy in the backup folder)" rm -f -- "$f"; fi
+  elif forensics_gate "remove $f"; then fix "remove Python start-up hook $f (from no package; copy in the backup folder)" remove_file "$f"; fi
 done
 for f in /usr/local/etc/libmap.d/* /etc/libmap.d/*; do
   [[ -f $f ]] || continue
@@ -477,54 +549,44 @@ for f in /usr/local/etc/libmap.d/* /etc/libmap.d/*; do
   report "libmap file from no package: $f: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove libmap file $f (from no package)"
-  elif forensics_gate "remove $f"; then backup_file "$f"; fix "remove libmap file $f (from no package; copy in the backup folder)" rm -f -- "$f"; fi
+  elif forensics_gate "remove $f"; then fix "remove libmap file $f (from no package; copy in the backup folder)" remove_file "$f"; fi
 done
-for f in /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
+for f in /etc/newsyslog.conf /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/*; do
   [[ -f $f ]] || continue
-  is_pkg_file "$f" && continue
   is_protected_path "$f" && continue
-  # The log path is an unpackaged file too, and it is the first path on the line. Only an executable counts.
-  # The file is the site's own log rotation, so only the lines that run such a program are commented out.
-  hit="" lns=()
-  n=0
-  while IFS= read -r l || [[ -n $l ]]; do
-    n=$((n+1))
-    [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
-    while read -r p; do
-      [[ -n $p && -f $p && -x $p ]] || continue
-      is_pkg_file "$p" && continue
-      is_protected_path "$p" && continue
-      hit=$p; lns+=("$n"); break
-    done < <(progs_in "$l")
-  done <"$f"
-  [[ -n $hit ]] || continue
-  report "newsyslog file from no package runs $hit: $f (line(s) ${lns[*]})"
+  # The log path, first on the line, is a file from no package too; the R flag runs a program after each rotation.
+  # The file is the system's or the site's own log rotation, so only the lines that run such a program are commented out.
+  ls=() ps=""
+  while IFS= read -r l; do
+    p=$(unowned_prog "$(awk '{ $1 = ""; print }' <<<"$l")") || continue
+    ls+=("$l"); [[ " $ps" == *" $p "* ]] || ps+="$p "
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$f")
+  (( ${#ls[@]} )) || continue
+  report "newsyslog runs $ps(from no package) after a log rotation: $f: $(printf '%s | ' "${ls[@]}")"
   [[ ${HOOK_FIX,,} == no ]] && continue
-  if ! is_apply; then would "comment out line(s) ${lns[*]} of newsyslog file $f (runs $hit, from no package)"
-  elif forensics_gate "edit $f"; then
-    backup_file "$f"
-    nl_comment() { local x; for x in "${lns[@]}"; do sed -i '' "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f" 2>/dev/null || sed -i "${x}s/^/# disabled by cp scripts (runs a program from no package): /" "$f"; done; }
-    fix "newsyslog file $f: comment out line(s) ${lns[*]} (run $hit; copy in the backup folder)" nl_comment
-  fi
+  if ! is_apply; then would "comment out ${#ls[@]} line(s) of newsyslog file $f (they run $ps)"
+  elif forensics_gate "edit $f"; then fix "newsyslog file $f: comment out ${#ls[@]} line(s) (they run $ps; copy in the backup folder)" off_write line "$f" "${ls[@]}"; fi
 done
 if [[ -f /etc/hosts.allow ]]; then
   while IFS= read -r l; do
     p=$(unowned_prog "$l") || continue
     if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/hosts.allow runs $p (from no package): $l"
     elif ! is_apply; then would "comment out in /etc/hosts.allow: $l"
-    elif forensics_gate "edit /etc/hosts.allow"; then fix "/etc/hosts.allow: comment out '$l' ($p is from no package)" hook_comment /etc/hosts.allow; fi
+    elif forensics_gate "edit /etc/hosts.allow"; then fix "/etc/hosts.allow: comment out '$l' ($p is from no package)" off_write plain /etc/hosts.allow "$l"; fi
   done < <(grep -E '^[^#]*(twist|spawn)' /etc/hosts.allow)
   # Stock FreeBSD hosts.allow starts with "ALL : ALL : allow" so the example rules below it stay inactive.
   # Commenting that line turns tcp-wrappers' default into deny. Leave it.
 fi
-if [[ -f /etc/login.access ]]; then
-  if grep -Eq '^[[:space:]]*\+[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL' /etc/login.access; then
-    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/login.access grants + : ALL : ALL"
-    elif ! is_apply; then would "comment out + : ALL : ALL in /etc/login.access"
-    elif forensics_gate "edit /etc/login.access"; then
-      fix "/etc/login.access: comment out + : ALL : ALL" safe_sed /etc/login.access true 's|^[[:space:]]*\+[[:space:]]*:[[:space:]]*ALL[[:space:]]*:[[:space:]]*ALL|# disabled by cp scripts: &|'
-    fi
-  fi
+# "+:ALL:ALL" makes every rule below it void. Without it those rules decide again: when one of them would turn away an
+# account the README names, or one a program runs as now (su, which starts many services, asks the same file), the line
+# stays and a person has to look.
+login_all_off() { sed -E "s/$LOGIN_ALL_RE/# disabled by cp scripts: &/" /etc/login.access; }
+if [[ -f /etc/login.access ]] && grep -Eq "$LOGIN_ALL_RE" /etc/login.access; then
+  shut=$(login_access_refused <(login_all_off) $(printf '%s\n' root "$SELF_USER" "$INVOKER" "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}" $(ps -axo user= 2>/dev/null) | sort -u) | tr '\n' ' ')
+  if [[ -n $shut ]]; then report "/etc/login.access grants + : ALL : ALL, but without that line the rules below it would refuse ${shut}- change those rules first, then take the line out: $(grep -E '^[[:space:]]*-' /etc/login.access | head -3 | tr '\n' ';')"
+  elif [[ ${HOOK_FIX,,} == no ]]; then report "/etc/login.access grants + : ALL : ALL"
+  elif ! is_apply; then would "comment out + : ALL : ALL in /etc/login.access"
+  elif forensics_gate "edit /etc/login.access"; then fix "/etc/login.access: comment out + : ALL : ALL" edit_file_with /etc/login.access login_all_off; fi
 fi
 grep -nE 'LD_PRELOAD|LD_LIBRARY_PATH|LD_32_PRELOAD' /etc/login.conf 2>/dev/null | while IFS= read -r l; do report "/etc/login.conf sets a loader variable: $l"; done
 for f in "${SHELL_RC[@]}"; do grep -nE '^[^#]*(LD_PRELOAD|LD_LIBRARY_PATH)' "$f" 2>/dev/null | while IFS= read -r l; do report "$f: $l"; done; done
@@ -548,14 +610,15 @@ done
 # ---------- kernel modules ----------
 section "Kernel modules (kldstat, loader.conf *_load, rc.conf kld_list)"
 mapfile -t LOADED < <(kldstat 2>/dev/null | awk 'NR > 1 {n = $5; sub(/\.ko$/, "", n); print n}')
-kl=$(rc_get kld_list 2>/dev/null)
+mapfile -t RCF < <(rc_confs); kl=""; (( ${#RCF[@]} )) && kl=$(kld_list_all "${RCF[@]}")
 info "loaded: ${LOADED[*]:-?}"; info "kld_list: ${kl:-(empty)}"
 kld_remove() { # module; fails when the module is still loaded afterwards (the boot settings are changed anyway)
-  local m=$1 cur unl=0
+  local m=$1 f unl=0
   if in_list "$m" "${LOADED[@]}"; then kldunload "$m" || { echo "kldunload $m failed (in use, or another module depends on it); it stays loaded until a reboot"; unl=1; }; fi
   yes_value "$(loader_get "${m}_load" 2>/dev/null)" && { loader_set "${m}_load" NO || return 1; }
-  cur=$(rc_get kld_list 2>/dev/null)
-  if [[ " $cur " =~ [[:space:]/]$m(\.ko)?[[:space:]] ]]; then rc_set kld_list "$(kld_list_without "$cur" "$m")" || return 1; fi
+  for f in "${RCF[@]}"; do   # every line that sets it: a later one often adds to the earlier value
+    cmp -s <(kld_off_stream "$f" "$m") "$f" || edit_file_with "$f" kld_off_stream "$f" "$m" || return 1
+  done
   return $unl
 }
 for m in "${KLD_REMOVE[@]}"; do
@@ -592,6 +655,10 @@ while IFS=$'\t' read -r proto addr cmd pid user; do
   [[ $pid =~ ^[0-9]+$ && $cmd =~ $LISTENER_PROG_RE ]] || continue
   [[ $seen == *" $pid "* ]] && continue; seen+="$pid "
   args=$(proc_args "$pid"); is_protected_path "$args" || is_protected_path "$(proc_exe "$pid")" && continue
+  scr=$(listener_script "$cmd" "$args")
+  if req=$(required_by "$pid" "$(proc_ppid "$pid")" "$scr"); then info "listener $cmd pid $pid on $addr belongs to $req, a required service"; continue; fi
+  local_listener "$pid" "$cmd" "$args" "$scr" && continue      # named above
+  if [[ $scr == /* ]] && { is_pkg_file "$scr" || base_stock "$scr"; }; then report "listener $cmd pid $pid on $addr runs $scr, which a package installed - not killed; stop its service if the README does not want it"; continue; fi
   left=1
   if [[ ${LISTENER_KILL,,} == no ]]; then report "listener $cmd pid $pid on $addr ($args) - LISTENER_KILL=no"
   elif ! is_apply; then would "kill listener $cmd pid $pid on $addr ($args) - asks first"
@@ -602,5 +669,5 @@ while IFS=$'\t' read -r proto addr cmd pid user; do
     fix "kill listener $cmd pid $pid on $addr" kill "$pid"
   fi
 done < <(listeners)
-(( left )) || ok "no netcat, socat, shell or interpreter listener is running"
+(( left )) || ok "no netcat, socat, shell or interpreter listener is running that is not a required service's or a package's"
 cp_done

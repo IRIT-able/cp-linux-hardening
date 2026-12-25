@@ -20,6 +20,12 @@ function Get-GpoFolder($Guid) {
     foreach ($p in @("$root\$dns\Policies\$Guid", "$env:windir\SYSVOL\domain\Policies\$Guid", "$env:windir\SYSVOL\sysvol\$dns\Policies\$Guid")) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
 }
 
+# Text for a directory filter in single quotes: an apostrophe in a name (o'neil) is doubled, or the whole step ends there.
+function ConvertTo-AdText($s) { "$s" -replace "'", "''" }
+# A member by its DN, or nothing. The directory cmdlets throw for an object they cannot find (a member from another domain)
+# whatever ErrorAction says, and that would end the step.
+function Get-DcObject($Dn) { try { Get-ADObject $Dn -Properties sAMAccountName, objectSid -ErrorAction Stop } catch { } }
+
 # Runs PowerShell as the SYSTEM account and returns what it printed. On a domain controller SYSTEM may write to
 # Group Policy objects and the forest configuration; a member of the built-in Administrators group who is not also a
 # Domain / Enterprise Admin may not ("Insufficient access rights"), and group membership added now only counts
@@ -82,9 +88,239 @@ function Set-GpoSecSection($Guid, $Section, [System.Collections.IDictionary]$Val
     $true
 }
 
+# --- every policy of the domain, not only the two default ones: a policy linked above them, or enforced, wins --------------
+function Get-GpoGuids {
+    $gp = Get-GpoFolder $DcPolicyGuid; if (-not $gp) { $gp = Get-GpoFolder $DomainPolicyGuid }; if (-not $gp) { return }
+    Get-ChildItem -LiteralPath (Split-Path $gp) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\{[0-9A-Fa-f-]{36}\}$' } | ForEach-Object { $_.Name }
+}
+function Get-GpoName($Guid) {
+    $n = try { (Get-GPO -Guid $Guid.Trim('{}') -ErrorAction Stop).DisplayName } catch { }
+    if ($n) { $n } elseif ($Guid -eq $DcPolicyGuid) { 'Default Domain Controllers Policy' } elseif ($Guid -eq $DomainPolicyGuid) { 'Default Domain Policy' } else { $Guid }
+}
+# What a policy's security template says in one section: key -> value (empty when it has no template or section).
+function Get-GpoValues($Guid, $Section) {
+    $h = @{}; $gp = Get-GpoFolder $Guid; if (-not $gp) { return $h }
+    $inf = Join-Path $gp 'MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf'; $in = $false
+    if (Test-Path -LiteralPath $inf) { foreach ($l in Get-Content -LiteralPath $inf) {
+        if ($l -match '^\s*\[(.+)\]\s*$') { $in = $matches[1] -eq $Section } elseif ($in -and $l -match '^\s*([^=]+?)\s*=\s*(.*?)\s*$') { $h[$matches[1]] = $matches[2] } } }
+    $h
+}
+# Changes keys that a policy's template already has in one section: key -> new value, or $null to drop the line. Keeps the
+# original once in C:\cp-quarantine and raises the policy's version. $true when the file was changed.
+function Edit-GpoValues($Guid, $Section, [System.Collections.IDictionary]$Values) {
+    if (-not $Values.Count) { return $false }
+    $name = Get-GpoName $Guid; $inf = Join-Path (Get-GpoFolder $Guid) 'MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf'; $in = $false; $did = @()
+    try {
+        $out = @(foreach ($l in Get-Content -LiteralPath $inf -ErrorAction Stop) {
+            if ($l -match '^\s*\[(.+)\]\s*$') { $in = $matches[1] -eq $Section }
+            elseif ($in -and $l -match '^(\s*([^=]+?)\s*=\s*)(.*?)\s*$' -and $Values.Contains($matches[2])) {
+                $new = $Values[$matches[2]]
+                if ($null -eq $new) { $did += "$($matches[2]) = $($matches[3]) taken out"; continue }
+                if ("$new" -ne $matches[3]) { $did += "$($matches[2]) = $new (was $($matches[3]))"; $l = "$($matches[1])$new" }
+            }
+            $l
+        })
+        if (-not $did) { return $false }
+        $q = 'C:\cp-quarantine'; New-Item -ItemType Directory -Force $q | Out-Null
+        $bak = Join-Path $q ("GPO-$($Guid.Trim('{}').Substring(0, 8))-GptTmpl.inf.before-cp"); if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $inf $bak -Force -ErrorAction Stop }
+        Set-Content -LiteralPath $inf -Value $out -Encoding Unicode -ErrorAction Stop
+    } catch { Warn "Domain policy '$name' could not be changed ($($_.Exception.Message)) - correct it in gpmc.msc > Security Settings: $($did -join '; ')"; return $false }
+    foreach ($d in $did) { Ok "Domain policy '$name': $d" }
+    [void](Step-GpoVersion $Guid)
+    $true
+}
+
+# Security-option registry values as a policy template names them: the safe value and a test for "weakened".
+$SecRegSafe = @{
+    'MACHINE\System\CurrentControlSet\Services\LanmanWorkstation\Parameters\EnablePlainTextPassword'  = @('0', { param($v) $v -ne '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\NoLMHash'                                          = @('1', { param($v) $v -ne '1' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\LmCompatibilityLevel'                              = @('5', { param($v) [int]$v -lt 3 })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymous'                                 = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\RestrictAnonymousSAM'                              = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Control\Lsa\EveryoneIncludesAnonymous'                         = @('0', { param($v) $v -ne '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RequireSecuritySignature'      = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanWorkstation\Parameters\RequireSecuritySignature' = @('1', { param($v) $v -eq '0' })
+    'MACHINE\System\CurrentControlSet\Services\LanmanServer\Parameters\RestrictNullSessAccess'        = @('1', { param($v) $v -eq '0' })
+    'MACHINE\Software\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA'                    = @('1', { param($v) $v -eq '0' })
+}
+# [Registry Values]: a refresh would write a weak value there back over the registry. Each gets the value this run set, or the
+# safe one of the list above; the Zerologon allow list has no safe value and goes.
+function Repair-GpoRegistry {
+    $want = @{}; $changed = $false
+    foreach ($d in $Desired) { if ($d.Kind -eq 'reg' -and $d.Path -match '^(HKLM:|Registry::HKEY_LOCAL_MACHINE)\\(.+?)\\?$') { $want["MACHINE\$($matches[2])\$($d.Name)"] = $d } }
+    foreach ($guid in @(Get-GpoGuids)) {
+        $have = Get-GpoValues $guid 'Registry Values'; $fix = @{}
+        foreach ($k in $have.Keys) {
+            if ($k -match '\\Netlogon\\Parameters\\VulnerableChannelAllowList$') { $fix[$k] = $null; continue }
+            $type, $data = "$($have[$k])" -split ',', 2; $data = "$data".Trim(); $d = $want[$k]
+            if ($d) {
+                if ($type -eq '4' -and $d.Type -eq 'DWord' -and "$($d.Value)" -match '^\d+$' -and $data -ne "$($d.Value)") { $fix[$k] = "4,$($d.Value)" }
+                elseif ($type -eq '1' -and $d.Type -eq 'String' -and $data.Trim('"') -ne "$($d.Value)") { $fix[$k] = "1,`"$($d.Value)`"" }
+            } elseif ($type -eq '4' -and $data -match '^\d+$' -and $SecRegSafe.ContainsKey($k) -and (& $SecRegSafe[$k][1] $data)) { $fix[$k] = "4,$($SecRegSafe[$k][0])" }
+        }
+        if (Edit-GpoValues $guid 'Registry Values' $fix) { $changed = $true }
+    }
+    $changed
+}
+
 # ------------------------------------------------------------------------------
 # Users and groups (the domain version of Invoke-UserAudit)
 # ------------------------------------------------------------------------------
+# What runs as an ordinary account: services, scheduled tasks and, when IIS is critical, its application pools.
+# Needed = something the README requires, so the account must stay; anything else is only named in the log (a planted
+# task or service must not save the account it runs as).
+function Get-DcRunAsAccounts {
+    $all = New-Object System.Collections.Generic.List[object]
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue)) {
+        if (-not $s.StartName -or $s.StartName -match '^(\.\\)?(LocalSystem$|NT AUTHORITY\\|NT SERVICE\\)') { continue }
+        $all.Add([pscustomobject]@{ Name = $s.StartName; What = "service $($s.Name) ($($s.DisplayName))"; Service = $true; Needed = [bool](Test-ServiceNeeded $s) })
+    }
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        if (-not $t.Principal.UserId) { continue }
+        # needed: what it starts is in the config's KeepPaths or RequiredApps, and Windows holds the account's password for it
+        $need = $t.TaskPath -notlike '\Microsoft\*' -and "$($t.Principal.LogonType)" -eq 'Password' -and @($t.Actions | Where-Object { Test-KeptCommand $t.TaskName "$($_.Execute) $($_.Arguments)" }).Count
+        $all.Add([pscustomobject]@{ Name = $t.Principal.UserId; What = "scheduled task $($t.TaskPath)$($t.TaskName)"; Service = $false; Needed = [bool]$need })
+    }
+    if (($IisCritical -or 'W3SVC' -in $GoodServices) -and $AppCmd -and (Test-Path -LiteralPath $AppCmd)) {
+        foreach ($n in @(& $AppCmd list apppool /text:processModel.userName)) { if ("$n".Trim()) { $all.Add([pscustomobject]@{ Name = "$n".Trim(); What = 'an IIS application pool'; Service = $false; Needed = -not (Test-AdminAccount "$n".Trim()) }) } }   # Set-IIS takes an administrator's account out of a pool
+    }
+    # CORP\name and name@corp.test both mean the domain account "name"
+    foreach ($a in $all) { $a.Name = "$($a.Name)" -replace '^.*\\' -replace '@.*$'; $a }
+}
+# Domain users the README does not name (never the built-in accounts, RIDs 500-504).
+function Get-DcExtraUsers($Names) { Get-ADUser -Filter * | Where-Object { $_.SamAccountName -notin $Names -and $_.SID.Value -notmatch '-(500|501|502|503|504)$' } }
+# The workstation's check in Test-CpConfig, for the directory: half of the accounts or more would go = probably the wrong README.
+# $Kept: accounts that stay anyway, because a required service runs as them.
+function Get-DcMassRemoval($Names, $Kept) {
+    $dir = @(Get-ADUser -Filter * | Where-Object { $_.SID.Value -notmatch '-(500|501|502|503|504)$' }); $gone = @(Get-DcExtraUsers $Names | Where-Object { $_.SamAccountName -notin @($Kept) })
+    if ($dir.Count -ge 4 -and $gone.Count -ge ($dir.Count - $gone.Count)) { "$($gone.Count) of $($dir.Count) domain users are not in the config - that looks like the wrong README or a short Users list" }
+}
+# Deletes an account; what is needed to make it again is kept in C:\cp-quarantine. One that cannot be deleted is disabled.
+function Remove-DcUser($u) {
+    $n = $u.SamAccountName; $dn = $u.DistinguishedName
+    try {
+        $q = 'C:\cp-quarantine'; New-Item -ItemType Directory -Force $q | Out-Null
+        Get-ADUser $dn -Properties MemberOf, ServicePrincipalName, Description, UserPrincipalName, DisplayName, HomeDirectory, ScriptPath -ErrorAction Stop |
+            Select-Object SamAccountName, DisplayName, UserPrincipalName, DistinguishedName, @{ n = 'SID'; e = { $_.SID.Value } }, Enabled, Description, HomeDirectory, ScriptPath, @{ n = 'MemberOf'; e = { $_.MemberOf -join ' | ' } }, @{ n = 'ServicePrincipalName'; e = { $_.ServicePrincipalName -join ' | ' } } |
+            Format-List | Out-String -Width 4000 | Add-Content -LiteralPath (Join-Path $q 'removed-domain-users.txt') -Encoding UTF8 -ErrorAction Stop
+    } catch { Warn "Could not note down the groups of $n before removing it: $($_.Exception.Message)" }
+    try { Remove-ADUser $u -Confirm:$false -ErrorAction Stop; Ok "Removed unauthorized user $n"; return } catch { $why = $_.Exception.Message }
+    # "Protect object from accidental deletion" makes the directory refuse the delete
+    try {
+        Set-ADObject $dn -ProtectedFromAccidentalDeletion $false -ErrorAction Stop
+        Remove-ADUser $u -Confirm:$false -ErrorAction Stop; Ok "Removed unauthorized user $n (it was protected from deletion)"; return
+    } catch { $why = $_.Exception.Message }
+    try { Disable-ADAccount $dn -ErrorAction Stop; Warn "Could not remove $n ($why) - disabled it instead; delete it in dsa.msc" } catch { Warn "Could not remove or disable ${n}: $why" }
+}
+# Everyone, Anonymous, Authenticated Users, Users, Guests, Domain Users / Guests / Computers: never in a privileged group.
+function Test-BroadSid($Sid) { "$Sid" -match '^\*?S-1-(1-0|5-7|5-11|5-32-545|5-32-546|5-21-[\d-]+-(513|514|515))$' }
+# The members the config's Groups gives a group (@() when it does not name the group).
+function Get-ReadmeMembers($Group) { if ($Cfg.Groups -is [System.Collections.IDictionary] -and $Cfg.Groups.Contains("$Group")) { @($Cfg.Groups["$Group"] | Where-Object { $_ }) } }
+# Why a member (from Get-ADObject) may not simply stay in a privileged group: 'user', 'broad', 'group' (one the README does
+# not name) or 'other' (computer, service account, someone from another domain); nothing when it may.
+function Get-DcMemberKind($m, $Allowed) {
+    $ms = "$($m.objectSid)"
+    if (Test-BroadSid $ms) { return 'broad' }
+    if ($m.ObjectClass -in 'user', 'inetOrgPerson') { if ($m.sAMAccountName -in $Allowed -or $ms -match '^S-1-5-21-.*-500$') { return }; return 'user' }
+    if ($m.ObjectClass -eq 'group') { if ($ms -match '^S-1-5-21-.*-(512|519)$' -or ($m.sAMAccountName -and $Cfg.Groups -is [System.Collections.IDictionary] -and $Cfg.Groups.Contains($m.sAMAccountName))) { return }; return 'group' }
+    'other'
+}
+# Everyone in a privileged group who is not a README administrator (or named for that group in the config's Groups).
+# A user's primary group is not in the group's member list: those are found by primaryGroupID (Kind 'primary').
+function Get-DcPrivMembers($admins) {
+    foreach ($g in $DcPrivGroups) {
+        $grp = Get-ADGroup -Filter "Name -eq '$g'" -Properties member -ErrorAction SilentlyContinue; if (-not $grp) { continue }
+        $ok = @($admins) + $env:USERNAME + @(Get-ReadmeMembers $g)
+        # .member, not Get-ADGroupMember: the latter fails on a group that holds an orphaned or foreign SID.
+        foreach ($dn in @($grp.member | Where-Object { $_ })) {
+            $m = Get-DcObject $dn; if (-not $m) { continue }
+            $kind = Get-DcMemberKind $m $ok; if (-not $kind) { continue }
+            $who = if ($m.sAMAccountName) { $m.sAMAccountName } else { switch ("$($m.objectSid)") { 'S-1-1-0' { 'Everyone' } 'S-1-5-7' { 'Anonymous' } 'S-1-5-11' { 'Authenticated Users' } default { "$_" } } }
+            [pscustomobject]@{ Group = $g; Grp = $grp; Member = $m; Who = $who; Kind = $kind }
+        }
+        if ("$($grp.SID)" -match '^S-1-5-21-[\d-]+-(\d+)$') {
+            foreach ($u in @(Get-ADUser -LDAPFilter "(primaryGroupID=$($matches[1]))" | Where-Object { $_ })) {
+                if ($u.SamAccountName -notin $ok -and $u.SID.Value -notmatch '-500$') { [pscustomobject]@{ Group = $g; Grp = $grp; Member = $u; Who = $u.SamAccountName; Kind = 'primary' } }
+            }
+        }
+    }
+}
+# An account the README does not name that something it requires runs as: it may need the group to do its work, as on a member server.
+function Get-DcServiceMember($x, $Needed) {
+    if ($x.Kind -notin 'user', 'primary' -or $x.Who -in @(@($Cfg.Admins) + @($Cfg.Users))) { return }
+    @($Needed | Where-Object { $_.Name -eq $x.Who } | ForEach-Object What) -join ', '
+}
+# Takes a member out by its DN: Remove-ADGroupMember does not accept Everyone or Authenticated Users (foreign principals).
+function Remove-DcMember($GroupDn, $MemberDn) {
+    try { Set-ADGroup $GroupDn -Remove @{ member = $MemberDn } -ErrorAction Stop }
+    catch {
+        $r = @(Invoke-AsSystem "Set-ADGroup '$($GroupDn -replace "'", "''")' -Remove @{ member = '$($MemberDn -replace "'", "''")' }; 'ok'")
+        if ($r -notcontains 'ok') { throw "$($r -join ' ')" }
+    }
+}
+# "Helpdesk (ann, bo)": a nested group with the people it brings in.
+function Get-DcNestedText($x) {
+    if ($x.Kind -ne 'group') { return "$($x.Who) ($($x.Member.ObjectClass))" }
+    $in = @(try { Get-ADGroupMember $x.Member.DistinguishedName -Recursive -ErrorAction Stop | ForEach-Object SamAccountName } catch { })
+    "group $($x.Who) ($(if ($in) { $in -join ', ' } else { 'no members' }))"
+}
+# [Group Membership] ("Restricted Groups") of the domain policies is applied at every refresh: "__Members" is a group's exact
+# list (whoever is missing is added, whoever is not on it leaves), "__Memberof" puts one account into groups. For the
+# privileged groups a list that names an outsider or leaves a README administrator out is dropped - dropping it takes nobody
+# out of the group - and an outsider's memberships are cut. -Show only reports. Groups.xml (Preferences) is always only reported.
+function Repair-GpoGroups($admins, [switch]$Show) {
+    $priv = @{}; $changed = $false; $ok = @($admins) + $env:USERNAME
+    foreach ($g in $DcPrivGroups) { $grp = Get-ADGroup -Filter "Name -eq '$g'" -ErrorAction SilentlyContinue; if ($grp) { $priv["$($grp.SID)"] = $g } }
+    # "*S-1-5-..." or "CORP\name" -> the directory object, or just the SID when nothing in the directory has it
+    $find = {
+        param($e)
+        $e = "$e".Trim(); $id = $e.TrimStart('*') -replace '^.*\\'
+        $m = try { Get-ADObject -Filter "$(if ($id -match '^S-1-') { 'objectSid' } else { 'sAMAccountName' }) -eq '$(ConvertTo-AdText $id)'" -Properties sAMAccountName, objectSid -ErrorAction Stop | Select-Object -First 1 } catch { }
+        if ($m) { $m } else { [pscustomobject]@{ sAMAccountName = $id; objectSid = $id; ObjectClass = '' } }
+    }
+    foreach ($guid in @(Get-GpoGuids)) {
+        $have = Get-GpoValues $guid 'Group Membership'; $fix = @{}; $name = Get-GpoName $guid
+        foreach ($k in $have.Keys) {
+            if ($k -notmatch '^(.+?)__(Members|Memberof)$') { continue }
+            $what = $matches[2]; $who = & $find $matches[1]; $list = @($have[$k] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            if ($what -eq 'Members') {
+                $g = $priv["$($who.objectSid)"]; if (-not $g) { continue }
+                $in = @($list | ForEach-Object { & $find $_ }); $gok = $ok + @(Get-ReadmeMembers $g)
+                $odd = @($in | Where-Object { Get-DcMemberKind $_ $gok } | ForEach-Object { $_.sAMAccountName })
+                $lost = @(if ($g -in 'Administrators', 'Domain Admins') { $admins | Where-Object { $_ -and $_ -notin $in.sAMAccountName } })
+                if (-not $odd -and -not $lost) { continue }
+                if ($Show) { Warn "Domain policy '$name' sets the members of $g at every refresh$(if ($odd) { ", also $($odd -join ', ')" })$(if ($lost) { ", without $($lost -join ', ')" }) (would be dropped)" } else { $fix[$k] = $null }
+            } else {
+                $bad = @($list | Where-Object { $g = $priv["$((& $find $_).objectSid)"]; $g -and (Get-DcMemberKind $who ($ok + @(Get-ReadmeMembers $g))) }); if (-not $bad) { continue }
+                $kind = Get-DcMemberKind $who $ok
+                $gs = @($bad | ForEach-Object { $priv["$((& $find $_).objectSid)"] }) -join ', '
+                if ($kind -eq 'group') { Warn "Domain policy '$name' puts the group $($who.sAMAccountName) into $gs - not in the README, decide by hand (gpmc.msc > Restricted Groups)"; continue }
+                if ($Show) { Warn "Domain policy '$name' puts $($who.sAMAccountName) into $gs at every refresh (would be dropped)" } else { $fix[$k] = @($list | Where-Object { $_ -notin $bad }) -join ',' }
+            }
+        }
+        if (Edit-GpoValues $guid 'Group Membership' $fix) { $changed = $true }
+        $xml = Join-Path (Get-GpoFolder $guid) 'MACHINE\Preferences\Groups\Groups.xml'
+        if (Test-Path -LiteralPath $xml) {
+            try {
+                foreach ($p in ([xml](Get-Content -LiteralPath $xml -Raw)).SelectNodes('//Group/Properties')) {
+                    $gn = "$($p.groupName)" -replace '\s*\(built-in\)$'; $g = if ($priv["$($p.groupSid)"]) { $priv["$($p.groupSid)"] } elseif ($gn -in $DcPrivGroups) { $gn }; if (-not $g) { continue }
+                    foreach ($m in $p.SelectNodes('Members/Member')) {
+                        if ("$($m.action)" -ne 'ADD' -or -not (Get-DcMemberKind (& $find $(if ("$($m.sid)") { "*$($m.sid)" } else { "$($m.name)" })) ($ok + @(Get-ReadmeMembers $g)))) { continue }
+                        Warn "Domain policy '$name' adds $($m.name) to $g at every refresh (gpmc.msc > Computer > Preferences > Control Panel Settings > Local Users and Groups) - remove that entry"
+                    }
+                }
+            } catch { Warn "Domain policy '$name': Groups.xml could not be read ($($_.Exception.Message))" }
+        }
+    }
+    if (-not $Show) { $changed }
+}
+# Enables an account and reads it back. One the directory refuses (no password that meets the policy) must not end the step.
+# By DN: the object read earlier would write its old account flags back.
+function Enable-DcAccount($u, $Done) {
+    try { Enable-ADAccount $u.DistinguishedName -ErrorAction Stop }
+    catch { Warn "Could not enable $($u.SamAccountName): $($_.Exception.Message) - set a password for it in dsa.msc, then enable it"; return }
+    if ((Get-ADUser $u.DistinguishedName).Enabled) { Ok $Done } else { Warn "Could not enable $($u.SamAccountName): still disabled - set a password for it in dsa.msc, then enable it" }
+}
 function Invoke-DomainUserAudit($admins, $users) {
     if (-not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)) { Warn 'Active Directory PowerShell module missing - manage users in dsa.msc'; return }
     $admins = @($admins | Where-Object { $_ }); $users = @($users | Where-Object { $_ })
@@ -96,44 +332,61 @@ function Invoke-DomainUserAudit($admins, $users) {
     Info "You are '$env:USERNAME' - you are always kept."
 
     Head 'Unauthorized domain users'
-    foreach ($u in Get-ADUser -Filter *) {
-        if ($u.SamAccountName -in $all -or $u.SID.Value -match '-(500|501|502)$') { continue }
-        if (CanDestroy "delete unauthorized domain user $($u.SamAccountName)") {
-            try { Remove-ADUser $u -Confirm:$false -ErrorAction Stop; Ok "Removed unauthorized user $($u.SamAccountName)" } catch { Warn "Could not remove $($u.SamAccountName): $($_.Exception.Message)" }
+    $extra = @(Get-DcExtraUsers $all); $runAs = @(if ($extra) { Get-DcRunAsAccounts })
+    $mass = Get-DcMassRemoval $all @($runAs | Where-Object Needed | ForEach-Object Name)
+    if ($mass) {
+        Warn "No user was removed: $mass"
+        Warn "Not in the config: $(($extra | ForEach-Object { $_.SamAccountName }) -join ', ') - correct Users and run again; if the config is right, delete them in dsa.msc or put 'DcUsers' in Fix (disables them)"
+        $extra = @()
+    }
+    foreach ($u in $extra) {
+        $n = $u.SamAccountName; $uses = @($runAs | Where-Object { $_.Name -eq $n })
+        if (@($uses | Where-Object Needed)) { Warn "Kept ${n}: not in the README, but it runs $((@($uses | Where-Object Needed) | ForEach-Object What) -join ', '), which the README needs - check this account by hand"; continue }
+        if (CanDestroy "delete unauthorized domain user $n") {
+            if ($uses) { Warn "$n also ran $(($uses | ForEach-Object What) -join ', ') - that stops working without the account; check it against the README" }
+            Remove-DcUser $u
+        }
+    }
+
+    # Before the groups: a README administrator created here becomes one in the same run.
+    Head 'Missing users'
+    foreach ($n in $all) {
+        if (Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'") { continue }
+        if (Ask "User '$n' is in the README but missing - create?" $true) {
+            try { New-ADUser -Name $n -SamAccountName $n -AccountPassword (Get-NewPassword) -Enabled $true -ErrorAction Stop; Ok "Created user account $n" } catch { Warn "Could not create ${n}: $($_.Exception.Message)" }
         }
     }
 
     Head 'Privileged groups (only README administrators)'
-    foreach ($g in $DcPrivGroups) {
-        $grp = Get-ADGroup -Filter "Name -eq '$g'" -Properties member -ErrorAction SilentlyContinue; if (-not $grp) { continue }
-        # .member, not Get-ADGroupMember: the latter fails on a group that holds an orphaned or foreign SID.
-        foreach ($dn in @($grp.member)) {
-            $m = Get-ADObject $dn -Properties sAMAccountName, objectSid -ErrorAction SilentlyContinue
-            if (-not $m -or $m.ObjectClass -ne 'user') { continue }
-            if ($m.sAMAccountName -in @($admins + $env:USERNAME) -or "$($m.objectSid)" -match '-500$') { continue }
-            try { Remove-ADGroupMember $grp -Members $m -Confirm:$false -ErrorAction Stop; Ok "Removed $($m.sAMAccountName) from $g" } catch { Warn "Could not remove $($m.sAMAccountName) from ${g}: $($_.Exception.Message)" }
-        }
+    [void](Repair-GpoGroups $admins)   # first: the policy refresh of a later step would put them back
+    $needed = @(Get-DcRunAsAccounts | Where-Object Needed)
+    foreach ($x in @(Get-DcPrivMembers $admins)) {
+        $g = $x.Group; $runs = Get-DcServiceMember $x $needed
+        if ($runs) { Warn "Kept in ${g}: $($x.Who) is not in the README, but it runs $runs, which the README needs - take it out in dsa.msc if that works without"; continue }
+        # a nested group may be how the README's people get their work done: a person decides
+        if ($x.Kind -in 'group', 'other') { Warn "$g also contains $(Get-DcNestedText $x) - not in the README: take it out in dsa.msc unless the README needs it"; continue }
+        try {
+            if ($x.Kind -eq 'primary') {   # nobody can leave their primary group: Domain Users becomes it first
+                try { Add-ADGroupMember "$sid-513" -Members $x.Who -ErrorAction Stop } catch { }   # already a member: the next line decides
+                Set-ADUser $x.Member.DistinguishedName -Replace @{ primaryGroupID = 513 } -ErrorAction Stop
+            }
+            if ($x.Kind -eq 'broad') { Remove-DcMember $x.Grp.DistinguishedName $x.Member.DistinguishedName } else { Remove-ADGroupMember $x.Grp -Members $x.Member -Confirm:$false -ErrorAction Stop }
+            Ok "Removed $($x.Who) from $g$(if ($x.Kind -eq 'primary') { ' (it was the primary group)' })"
+        } catch { Warn "Could not remove $($x.Who) from ${g}: $($_.Exception.Message)" }
     }
-    # A README administrator must actually be one: directly in Administrators or in Domain Admins.
-    $isAdmin = @(foreach ($g in 'Administrators', 'Domain Admins') { (Get-ADGroup $g -Properties member).member }) | ForEach-Object { (Get-ADObject $_ -Properties sAMAccountName -ErrorAction SilentlyContinue).sAMAccountName }
+    # A README administrator must actually be one: directly in Administrators or in Domain Admins (also as the primary group).
+    $isAdmin = @(@(foreach ($g in 'Administrators', 'Domain Admins') { (Get-ADGroup $g -Properties member).member }) | Where-Object { $_ } | ForEach-Object { (Get-DcObject $_).sAMAccountName }) +
+        @(Get-ADUser -LDAPFilter '(primaryGroupID=512)' | ForEach-Object SamAccountName)
     foreach ($n in $admins) {
-        if ($n -in $isAdmin -or -not (Get-ADUser -Filter "SamAccountName -eq '$n'")) { continue }
+        if ($n -in $isAdmin -or -not (Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'")) { continue }
         try { Add-ADGroupMember 'Domain Admins' -Members $n -ErrorAction Stop; Ok "Added $n to Domain Admins (README administrator)" } catch { Warn "Could not add $n to Domain Admins: $($_.Exception.Message)" }
-    }
-
-    Head 'Missing users'
-    foreach ($n in $all) {
-        if (Get-ADUser -Filter "SamAccountName -eq '$n'") { continue }
-        if (Ask "User '$n' is in the README but missing - create?" $true) {
-            try { New-ADUser -Name $n -SamAccountName $n -AccountPassword (Get-NewPassword) -Enabled $true -ErrorAction Stop; Ok "Created user account $n" } catch { Warn "Could not create ${n}: $($_.Exception.Message)" }
-        }
     }
 
     Head 'Account settings'
     # Every README account: the password is required and expires, is not stored reversibly, and Kerberos
     # pre-authentication is on (an account without it can be AS-REP roasted: its password cracked offline).
     foreach ($n in $all) {
-        $u = Get-ADUser -Filter "SamAccountName -eq '$n'" -Properties PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, CannotChangePassword
+        $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties PasswordNeverExpires, PasswordNotRequired, DoesNotRequirePreAuth, AllowReversiblePasswordEncryption, UseDESKeyOnly, TrustedForDelegation, CannotChangePassword
         if (-not $u) { continue }
         $bad = @('PasswordNotRequired', 'DoesNotRequirePreAuth', 'AllowReversiblePasswordEncryption', 'UseDESKeyOnly', 'TrustedForDelegation', 'CannotChangePassword' | Where-Object { $u.$_ })
         if ($u.PasswordNeverExpires -and $n -ne $env:USERNAME) { $bad += 'PasswordNeverExpires' }
@@ -151,16 +404,29 @@ function Invoke-DomainUserAudit($admins, $users) {
         } catch { Warn "Account flags on ${n}: $($_.Exception.Message)" }
     }
     if (Ask 'Set a secure password on all authorized users except you?' ($Cfg.ResetPasswords -ne $false)) {
-        $pw = Get-NewPassword
+        $pw = Get-NewPassword; $needed = @(Get-DcRunAsAccounts | Where-Object Needed)
         foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME -and $_ -notin @($Cfg.KeepPasswords) }) {
-            if (-not (Get-ADUser -Filter "SamAccountName -eq '$n'")) { continue }
-            try { Set-ADAccountPassword $n -Reset -NewPassword $pw -ErrorAction Stop; Ok "Changed password for $n" } catch { Warn "Password for ${n}: $($_.Exception.Message)" }
+            $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties PasswordLastSet; if (-not $u) { continue }
+            $marks = [bool](Get-Command Test-PasswordSetByRun -ErrorAction SilentlyContinue)   # in CyberPatriot-Toolkit.ps1
+            if ($marks -and (Test-PasswordSetByRun $n $u.PasswordLastSet)) { Say "  [=] Password of $n was set by an earlier run: kept" DarkGray; continue }
+            $uses = @($needed | Where-Object { $_.Name -eq $n })   # it holds the old password and would not start again
+            if ($uses) { Warn "Password of $n not changed: $(($uses | ForEach-Object What) -join ', ') logs on with it. Set a new one on the account AND there by hand."; continue }
+            try {
+                Set-ADAccountPassword $n -Reset -NewPassword $pw -ErrorAction Stop; Ok "Changed password for $n"
+                if ($marks) { Set-PasswordMark $n (Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties PasswordLastSet).PasswordLastSet }
+            } catch { Warn "Password for ${n}: $($_.Exception.Message)" }
         }
     }
-    foreach ($n in @($Cfg.ChangeAtLogon)) { try { Set-ADUser $n -ChangePasswordAtLogon $true -ErrorAction Stop; Ok "$n must change password at next logon (README)" } catch { Warn "$n : could not tick 'must change password at next logon'" } }
+    foreach ($n in @($Cfg.ChangeAtLogon)) { try { Set-ADUser $n -ChangePasswordAtLogon $true -ErrorAction Stop; if (Get-Command Set-PasswordMustChangeMark -ErrorAction SilentlyContinue) { Set-PasswordMustChangeMark $n }; Ok "$n must change password at next logon (README)" } catch { Warn "$n : could not tick 'must change password at next logon'" } }
     foreach ($n in $all) {
-        $u = Get-ADUser -Filter "SamAccountName -eq '$n'"
-        if ($u -and -not $u.Enabled -and (Ask "Authorized user '$n' is disabled - enable?" $true)) { Enable-ADAccount $u; Ok "Enabled $n" }
+        $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties AccountExpirationDate, LockedOut, LogonWorkstations, logonHours; if (-not $u) { continue }
+        if (-not $u.Enabled -and (Ask "Authorized user '$n' is disabled - enable?" $true)) { Enable-DcAccount $u "Enabled $n" }
+        if ($u.AccountExpirationDate -and $u.AccountExpirationDate -lt (Get-Date) -and (Ask "Authorized user '$n' expired on $($u.AccountExpirationDate.ToString('yyyy-MM-dd')) - clear the date?" $true)) {
+            try { Clear-ADAccountExpiration $u.DistinguishedName -ErrorAction Stop; Ok "Cleared the expiry date of $n ($($u.AccountExpirationDate.ToString('yyyy-MM-dd')))" } catch { Warn "Expiry date of ${n}: $($_.Exception.Message)" }
+        }
+        if ($u.LockedOut -and (Ask "Authorized user '$n' is locked out - unlock?" $true)) { try { Unlock-ADAccount $u.DistinguishedName -ErrorAction Stop; Ok "Unlocked $n" } catch { Warn "Could not unlock ${n}: $($_.Exception.Message)" } }
+        if ($u.LogonWorkstations) { Warn "$n may sign in only at: $($u.LogonWorkstations) (dsa.msc > Account > Log On To) - clear it unless the README says so" }
+        if (@($u.logonHours | ForEach-Object { $_ } | Where-Object { $null -ne $_ -and $_ -ne 255 }).Count) { Warn "$n may sign in only at certain hours (dsa.msc > Account > Logon Hours) - clear it unless the README says so" }
     }
 
     Head 'Built-in accounts'
@@ -168,11 +434,17 @@ function Invoke-DomainUserAudit($admins, $users) {
     foreach ($rid in '500', '501', '502') {
         $b = Get-ADUser "$sid-$rid" -Properties PasswordNeverExpires, PasswordNotRequired -ErrorAction SilentlyContinue; if (-not $b) { continue }
         if ($b.SamAccountName -eq $env:USERNAME) { continue }
+        $guestStays = $rid -eq '501' -and $Cfg.KeepGuest
+        # first: Guest has a blank password, and once "password required" is set the directory refuses to enable it
+        if ($guestStays -and -not $b.Enabled) { Enable-DcAccount $b 'Enabled Guest (README: guest stays enabled)' }
         if ($b.PasswordNeverExpires -or $b.PasswordNotRequired) {
-            try { Set-ADUser $b -PasswordNeverExpires $false -PasswordNotRequired $false -ErrorAction Stop; Ok "Built-in account $($b.SamAccountName): password required and expiring" } catch { Warn "Built-in account $($b.SamAccountName): $($_.Exception.Message)" }
+            try { Set-ADUser $b.DistinguishedName -PasswordNeverExpires $false -PasswordNotRequired $false -ErrorAction Stop; Ok "Built-in account $($b.SamAccountName): password required and expiring" } catch { Warn "Built-in account $($b.SamAccountName): $($_.Exception.Message)" }
         }
-        if ($rid -eq '501' -and $Cfg.KeepGuest) { if (-not $b.Enabled) { Enable-ADAccount $b; Ok 'Enabled Guest (README: guest stays enabled)' }; continue }
-        if ($rid -ne '502' -and $b.Enabled) { Disable-ADAccount $b; Ok "Disabled built-in account $($b.SamAccountName)" }
+        if ($guestStays) { continue }
+        if ($rid -eq '500' -and $b.SamAccountName -in $all) { Say "  [=] Built-in $($b.SamAccountName) stays enabled (the README lists it)" DarkGreen; continue }
+        if ($rid -ne '502' -and $b.Enabled) {
+            try { Disable-ADAccount $b.DistinguishedName -ErrorAction Stop; Ok "Disabled built-in account $($b.SamAccountName)" } catch { Warn "Could not disable built-in account $($b.SamAccountName): $($_.Exception.Message)" }
+        }
     }
     $meUser = Get-ADUser $env:USERNAME -Properties PasswordNeverExpires -ErrorAction SilentlyContinue
     if ($meUser.PasswordNeverExpires) { Warn "Your own account '$env:USERNAME' has 'Password never expires' ticked. Untick it by hand in dsa.msc once you know its password." }
@@ -183,16 +455,143 @@ function Invoke-DomainUserAudit($admins, $users) {
     Get-ADFineGrainedPasswordPolicy -Filter * -ErrorAction SilentlyContinue | ForEach-Object { Warn "Fine-grained password policy overrides the domain policy: $($_.Name) (minimum length $($_.MinPasswordLength)) - check it in dsac.exe" }
 }
 
+# Remote Desktop Users on a domain controller that needs Remote Desktop: the group holds the logon right, so only README
+# accounts may be in it. -Show only reports. Remote Management Users is reported in both cases.
+function Sync-DcRdpGroup([switch]$Show) {
+    $readme = @(@($Cfg.Admins) + @($Cfg.Users) | Where-Object { $_ }) + $env:USERNAME
+    foreach ($s in 'S-1-5-32-555', 'S-1-5-32-580') {
+        $grp = try { Get-ADGroup $s -Properties member -ErrorAction Stop } catch { }; if (-not $grp) { continue }
+        $g = $grp.Name; $list = @(Get-ReadmeMembers $g); $ok = if ($list) { $list } else { $readme }; $act = $s -like '*-555' -and -not $Show
+        $in = @($grp.member | Where-Object { $_ } | ForEach-Object { Get-DcObject $_ } | Where-Object { $_ })
+        foreach ($m in $in) {
+            $kind = Get-DcMemberKind $m $ok; if (-not $kind) { continue }
+            $who = if ($m.sAMAccountName) { $m.sAMAccountName } else { "$($m.objectSid)" -replace '^S-1-1-0$', 'Everyone' -replace '^S-1-5-11$', 'Authenticated Users' }
+            $x = [pscustomobject]@{ Member = $m; Who = $who; Kind = $kind }
+            if ($kind -in 'group', 'other') { Warn "$g contains $(Get-DcNestedText $x) - not in the README: take it out in dsa.msc unless the README's users get in through it"; continue }
+            if (-not $act) { Warn "$g contains $who, which the README does not name$(if ($s -like '*-555') { ' (would be taken out)' })"; continue }
+            try {
+                if ($kind -eq 'broad') {   # README users who got in through it are added by name first
+                    $no = 0
+                    foreach ($n in @($(if ($list) { $list } else { $Cfg.Users }) | Where-Object { $_ -and $_ -notin $in.sAMAccountName })) {
+                        if (-not (Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'")) { Warn "$n is not in the domain, so not added to $g"; continue }
+                        try { Add-ADGroupMember $s -Members $n -ErrorAction Stop; Ok "Added $n to $g (was in it through $who)" } catch { $no++; Warn "Could not add $n to ${g}: $($_.Exception.Message)" }
+                    }
+                    if ($no) { Warn "$who stays in $g, or $no README account(s) could no longer sign in: add them in dsa.msc, then take $who out"; continue }
+                    $in = @(@(Get-ADGroup $s -Properties member).member | ForEach-Object { Get-DcObject $_ })
+                    Remove-DcMember $grp.DistinguishedName $m.DistinguishedName
+                } else { Remove-ADGroupMember $grp -Members $m -Confirm:$false -ErrorAction Stop }
+                Ok "Removed $who from $g"
+            } catch { Warn "Could not take $who out of ${g}: $($_.Exception.Message)" }
+        }
+    }
+}
+
+# -Audit: the decisions of Invoke-DomainUserAudit, printed only.
+function Show-DcAccountPreview($admins, $users) {
+    if (-not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)) { Warn 'Active Directory PowerShell module missing - check users in dsa.msc'; return }
+    $names = @(@($admins) + @($users) | Where-Object { $_ }); $all = @($names + $env:USERNAME) | Sort-Object -Unique
+    $sid = (Get-ADDomain).DomainSID.Value
+    Head 'Domain accounts'
+    $needed = @(Get-DcRunAsAccounts | Where-Object Needed)
+    $mass = Get-DcMassRemoval $all @($needed | ForEach-Object Name); if ($mass) { Warn "$mass. The run would then remove no user at all: correct the config first" }
+    foreach ($u in @(Get-DcExtraUsers $all)) {
+        $uses = @($needed | Where-Object { $_.Name -eq $u.SamAccountName })
+        if ($uses) { Warn "Not in the README, would be kept because it runs $(($uses | ForEach-Object What) -join ', '): $($u.SamAccountName)" }
+        else { Warn "Not in the README $(if ($mass) { '(not removed, see above)' } else { '(would be removed)' }): $($u.SamAccountName)" }
+    }
+    foreach ($n in $names) {
+        $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'"
+        if (-not $u) { Warn "In the README but missing (would be created): $n" } elseif (-not $u.Enabled) { Warn "In the README but disabled (would be enabled): $n" }
+    }
+    foreach ($x in @(Get-DcPrivMembers $admins)) {
+        $runs = Get-DcServiceMember $x $needed; if ($runs) { Warn "Would be kept in $($x.Group), check it: $($x.Who) runs $runs"; continue }
+        if ($x.Kind -in 'group', 'other') { Warn "$($x.Group) also contains $(Get-DcNestedText $x) - not in the README, decide by hand" }
+        else { Warn "Would be taken out of $($x.Group) (not a README administrator): $($x.Who)" }
+    }
+    Repair-GpoGroups $admins -Show
+    foreach ($rid in '500', '501') {
+        $b = Get-ADUser "$sid-$rid" -ErrorAction SilentlyContinue
+        if (-not $b.Enabled -or $b.SamAccountName -eq $env:USERNAME -or ($rid -eq '500' -and $b.SamAccountName -in $all) -or ($rid -eq '501' -and $Cfg.KeepGuest)) { continue }
+        Warn "Would be disabled: built-in account $($b.SamAccountName)"
+    }
+    if ("$($Cfg.RemoteDesktop)" -match '^(y|req)') { Sync-DcRdpGroup -Show }
+}
+
 # ------------------------------------------------------------------------------
 # Password + lockout policy for the domain
 # ------------------------------------------------------------------------------
+# The values wanted, by their security template names (minutes and days): the toolkit's, or the config's PasswordPolicy.
+function Get-DomainPolicyValues {
+    $p = [ordered]@{ MinimumPasswordLength = 14; PasswordComplexity = 1; PasswordHistorySize = 24; ClearTextPassword = 0; MinimumPasswordAge = 1; MaximumPasswordAge = 60; LockoutBadCount = 5; LockoutDuration = 30; ResetLockoutCount = 30 }
+    $c = if ($Cfg.PasswordPolicy -is [hashtable]) { $Cfg.PasswordPolicy } else { @{} }
+    foreach ($k in @($p.Keys)) { if ($c.ContainsKey($k)) { try { $p[$k] = [int]$c[$k] } catch { Warn "config: PasswordPolicy '$k' = '$($c[$k])' is not a number - $($p[$k]) is used" } } }
+    foreach ($k in 'MaximumPasswordAge', 'LockoutDuration') { if ($p[$k] -le 0) { $p[$k] = -1 } }   # never expires / until an administrator unlocks
+    # The directory refuses the whole policy when the counter is kept longer than the lockout lasts.
+    if ($p.LockoutDuration -gt 0 -and $p.ResetLockoutCount -gt $p.LockoutDuration) { if ($c.ContainsKey('LockoutDuration')) { $p.ResetLockoutCount = $p.LockoutDuration } else { $p.LockoutDuration = $p.ResetLockoutCount } }
+    $p
+}
+# Is this value weaker than the wanted one? A value the config names must match it exactly.
+function Test-WeakPolicyValue($Name, $Value, $Want) {
+    $v = 0; if (-not $Want.Contains($Name) -or -not [int]::TryParse("$Value", [ref]$v)) { return $false }
+    $w = $Want[$Name]; if ($Name -in 'MaximumPasswordAge', 'LockoutDuration' -and $v -le 0) { $v = -1 }
+    if ($Cfg.PasswordPolicy -is [hashtable] -and $Cfg.PasswordPolicy.ContainsKey($Name)) { return $v -ne $w }
+    switch ($Name) {
+        { $_ -in 'MinimumPasswordLength', 'PasswordHistorySize', 'ResetLockoutCount' } { return $v -lt $w }
+        'MinimumPasswordAge' { return $v -lt $w -or ($Want.MaximumPasswordAge -gt 0 -and $v -ge $Want.MaximumPasswordAge) }
+        'MaximumPasswordAge' { return $w -ne -1 -and ($v -eq -1 -or $v -gt $w) }
+        'LockoutBadCount' { return $v -eq 0 -or ($w -gt 0 -and $v -gt $w) }
+        'LockoutDuration' { return $v -ne -1 -and $v -lt $w }
+        default { return $v -ne $w }
+    }
+}
+function Test-ReadmeBuiltinAdmin { try { (Get-ADUser "$((Get-ADDomain).DomainSID.Value)-500").SamAccountName -in @(@($Cfg.Admins) + @($Cfg.Users) + $env:USERNAME) } catch { $false } }
+# Password, lockout and Kerberos values in every domain policy: the one linked highest wins, whichever that is.
+function Repair-GpoAccountPolicy {
+    $want = Get-DomainPolicyValues; $changed = $false
+    $kerb = [ordered]@{ MaxTicketAge = 10; MaxRenewAge = 7; MaxServiceAge = 600; MaxClockSkew = 5; TicketValidateClient = 1 }
+    foreach ($guid in @(Get-GpoGuids)) {
+        $have = Get-GpoValues $guid 'System Access'; $fix = @{}
+        foreach ($k in $have.Keys) { if (Test-WeakPolicyValue $k $have[$k] $want) { $fix[$k] = $want["$k"] } }
+        # these two belong together (the counter may not outlast the lockout)
+        if ($fix.ContainsKey('LockoutDuration') -or $fix.ContainsKey('ResetLockoutCount')) { foreach ($k in 'LockoutDuration', 'ResetLockoutCount') { if ($have.ContainsKey($k)) { $fix[$k] = $want[$k] } } }
+        if ($have['LSAAnonymousNameLookup'] -eq '1') { $fix['LSAAnonymousNameLookup'] = 0 }
+        if ($have['EnableGuestAccount'] -eq '1' -and -not $Cfg.KeepGuest) { $fix['EnableGuestAccount'] = 0 }
+        # a README that lists the built-in Administrator (by its current name) needs it to stay on
+        if ($have['EnableAdminAccount'] -eq '0' -and (Test-ReadmeBuiltinAdmin)) { $fix['EnableAdminAccount'] = 1 }
+        if (Edit-GpoValues $guid 'System Access' $fix) { $changed = $true }
+        $have = Get-GpoValues $guid 'Kerberos Policy'; $fix = @{}
+        foreach ($k in @($kerb.Keys)) { $v = 0; if ($have.ContainsKey($k) -and [int]::TryParse($have[$k], [ref]$v) -and ($v -le 0 -or $v -gt $kerb[$k])) { $fix[$k] = $kerb[$k] } }
+        if (Edit-GpoValues $guid 'Kerberos Policy' $fix) { $changed = $true }
+    }
+    $changed
+}
+# What the domain really uses now, after the policies were applied; names the policy that holds a weak value.
+function Test-DomainPasswordPolicy {
+    $d = try { Get-ADDefaultDomainPasswordPolicy -ErrorAction Stop } catch { Warn "Domain password policy could not be read back: $($_.Exception.Message)"; return }
+    $want = Get-DomainPolicyValues
+    # "never" can come back as 0 or as the smallest time span there is, too large for a number of minutes
+    $num = { param($t, $unit) if (-not $t -or $t.Ticks -le 0) { 0 } else { [int][Math]::Min($t.$unit, [int]::MaxValue) } }
+    $now = [ordered]@{ MinimumPasswordLength = $d.MinPasswordLength; PasswordComplexity = [int][bool]$d.ComplexityEnabled; PasswordHistorySize = $d.PasswordHistoryCount; ClearTextPassword = [int][bool]$d.ReversibleEncryptionEnabled
+        MinimumPasswordAge = & $num $d.MinPasswordAge 'TotalDays'; MaximumPasswordAge = & $num $d.MaxPasswordAge 'TotalDays'; LockoutBadCount = $d.LockoutThreshold
+        LockoutDuration = & $num $d.LockoutDuration 'TotalMinutes'; ResetLockoutCount = & $num $d.LockoutObservationWindow 'TotalMinutes' }
+    $weak = @($now.Keys | Where-Object { Test-WeakPolicyValue $_ $now[$_] $want })
+    foreach ($k in $weak) {
+        $from = @(foreach ($guid in @(Get-GpoGuids)) { $v = (Get-GpoValues $guid 'System Access')[$k]; if ($null -ne $v -and (Test-WeakPolicyValue $k $v $want)) { "'$(Get-GpoName $guid)'" } })
+        Warn "Domain password policy: $k is $($now[$k]), wanted $($want[$k])$(if ($from) { " - set by $($from -join ', ')" }) - correct it in gpmc.msc, then gpupdate /force"
+    }
+    if (-not $weak) { Ok "Checked: domain password policy in effect (length $($now.MinimumPasswordLength), lockout after $($now.LockoutBadCount))" }
+}
 function Set-DomainPasswordPolicy {
+    $p = Get-DomainPolicyValues
+    $new = @{ MinPasswordLength = $p.MinimumPasswordLength; ComplexityEnabled = [bool]$p.PasswordComplexity; PasswordHistoryCount = $p.PasswordHistorySize; ReversibleEncryptionEnabled = [bool]$p.ClearTextPassword
+        MaxPasswordAge = [TimeSpan]::FromDays([Math]::Max(0, $p.MaximumPasswordAge)); MinPasswordAge = [TimeSpan]::FromDays($p.MinimumPasswordAge)
+        LockoutThreshold = $p.LockoutBadCount; LockoutDuration = [TimeSpan]::FromMinutes([Math]::Max(0, $p.LockoutDuration)); LockoutObservationWindow = [TimeSpan]::FromMinutes($p.ResetLockoutCount) }
     try {
-        Set-ADDefaultDomainPasswordPolicy -Identity (Get-ADDomain) -MinPasswordLength 14 -ComplexityEnabled $true -PasswordHistoryCount 24 `
-            -MaxPasswordAge '60.00:00:00' -MinPasswordAge '1.00:00:00' -LockoutThreshold 5 -LockoutDuration '00:30:00' -LockoutObservationWindow '00:30:00' `
-            -ReversibleEncryptionEnabled $false -ErrorAction Stop
-        Ok 'Domain password policy: length 14, complexity, history 24, age 1-60 days; lockout after 5 for 30 minutes'
+        Set-ADDefaultDomainPasswordPolicy -Identity (Get-ADDomain) @new -ErrorAction Stop
+        Ok "Domain password policy: length $($p.MinimumPasswordLength), complexity $(if ($p.PasswordComplexity) { 'on' } else { 'off' }), history $($p.PasswordHistorySize), age $($p.MinimumPasswordAge)-$($p.MaximumPasswordAge) days; lockout after $($p.LockoutBadCount) for $($p.LockoutDuration) minutes"
     } catch { Warn "Domain password policy: $($_.Exception.Message) - set it in gpmc.msc > Default Domain Policy" }
+    if (Repair-GpoAccountPolicy) { gpupdate /target:computer /force | Out-Null }
+    Test-DomainPasswordPolicy
     # Kerberos policy lives in the same GPO; these are the Windows defaults and the secure values.
     if (Set-GpoSecSection $DomainPolicyGuid 'Kerberos Policy' ([ordered]@{ MaxTicketAge = 10; MaxRenewAge = 7; MaxServiceAge = 600; MaxClockSkew = 5; TicketValidateClient = 1 })) {
         if (Step-GpoVersion $DomainPolicyGuid) { Ok 'Kerberos policy: ticket 10 h, renewal 7 days, service ticket 600 min, clock skew 5 min, logon restrictions enforced' }
@@ -213,7 +612,7 @@ function Get-DcUserRights {
         SeSystemtimePrivilege = "$LS,$A"; SeTimeZonePrivilege = "$LS,$A"; SeCreatePagefilePrivilege = $A
         SeCreateSymbolicLinkPrivilege = $A; SeDebugPrivilege = $A; SeLoadDriverPrivilege = $A; SeSecurityPrivilege = $A
         SeSystemEnvironmentPrivilege = $A; SeManageVolumePrivilege = $A; SeProfileSingleProcessPrivilege = $A
-        SeTakeOwnershipPrivilege = $A; SeUndockPrivilege = $A
+        SeTakeOwnershipPrivilege = $A; SeUndockPrivilege = $A; SeDelegateSessionUserImpersonatePrivilege = $A
         SeIncreaseQuotaPrivilege = "$LS,$NS,$A"; SeAuditPrivilege = "$LS,$NS"; SeAssignPrimaryTokenPrivilege = "$LS,$NS"
         SeCreateGlobalPrivilege = "$LS,$NS,$A,$SVC"; SeImpersonatePrivilege = "$LS,$NS,$A,$SVC"
         SeIncreaseBasePriorityPrivilege = "$A,*S-1-5-90-0"
@@ -222,6 +621,10 @@ function Get-DcUserRights {
     }
     if ("$($Cfg.RemoteDesktop)" -match '^(y|req)') { $r.SeRemoteInteractiveLogonRight = "$A,*S-1-5-32-555" }
     if ($Cfg.KeepGuest) { $r.SeDenyInteractiveLogonRight = '' }
+    # IIS needs its worker processes' group (IIS_IUSRS) here, as Set-UserRightsIIS gives it on a member server
+    if ($IisCritical) { foreach ($k in 'SeBatchLogonRight', 'SeImpersonatePrivilege') { $r[$k] += ',*S-1-5-32-568' } }
+    # an ordinary account that a task the config keeps logs on with, as Set-UserRights gives it elsewhere
+    if (Get-Command Get-TaskLogonSids -ErrorAction SilentlyContinue) { $r.SeBatchLogonRight += Get-TaskLogonSids }
     $r
 }
 # Current user rights as secedit reports them: name -> sorted, comma-joined list.
@@ -231,9 +634,30 @@ function Get-EffectiveRights {
     foreach ($l in Get-Content -LiteralPath $f -ErrorAction SilentlyContinue) { if ($l -match '^(Se\w+)\s*=\s*(.*)$') { $h[$matches[1]] = $matches[2].Trim() } }
     Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; $h
 }
-function ConvertTo-RightList($s) { (("$s" -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Sort-Object) -join ',' }
+# secedit writes some accounts by name ("svc-db"), others as *SID: the same account must compare as equal.
+function ConvertTo-RightSid($e) {
+    $e = "$e".Trim(); if (-not $e -or $e -match '^\*?S-1-') { return $(if ($e) { "*$($e.TrimStart('*'))" }) }
+    $o = try { Get-ADObject -Filter "sAMAccountName -eq '$(ConvertTo-AdText ($e -replace '^.*\\'))'" -Properties objectSid -ErrorAction Stop | Select-Object -First 1 } catch { }
+    if ($o) { "*$($o.objectSid)" } else { try { "*$(([Security.Principal.NTAccount]$e).Translate([Security.Principal.SecurityIdentifier]).Value)" } catch { $e } }
+}
+function ConvertTo-RightList($s) { (("$s" -split ',') | ForEach-Object { ConvertTo-RightSid $_ } | Sort-Object -Unique) -join ',' }
+# "Log on as a service" has no fixed list: services with an account of their own need it. Returns the list without Everyone,
+# Users and the like ($null when none of them has it), with the accounts services use now and NT SERVICE\ALL SERVICES in it.
+function Get-DcServiceRight($Current) {
+    $list = @("$Current" -split ',' | ForEach-Object { ConvertTo-RightSid $_ } | Sort-Object -Unique)
+    $svc = @(Get-DcRunAsAccounts | Where-Object Service | ForEach-Object { ConvertTo-RightSid $_.Name } | Where-Object { $_ -like '`*S-1-*' })
+    foreach ($x in $list) {
+        if ($x -notmatch '^\*S-1-5-21-' -or (Test-BroadSid $x) -or $x -in $svc) { continue }
+        $o = try { Get-ADObject -Filter "objectSid -eq '$($x.TrimStart('*'))'" -Properties sAMAccountName -ErrorAction Stop } catch { }
+        Warn "$(if ($o) { $o.sAMAccountName } else { $x }) may log on as a service, but no service uses it - take it out in gpmc.msc > Default Domain Controllers Policy unless the README needs it"
+    }
+    if (-not @($list | Where-Object { (Test-BroadSid $_) -or $_ -eq 'Everyone' })) { return }
+    (@($list | Where-Object { -not (Test-BroadSid $_) -and $_ -ne 'Everyone' }) + $svc + '*S-1-5-80-0' | Sort-Object -Unique) -join ','
+}
 function Set-DcUserRights {
     $want = Get-DcUserRights; $before = Get-EffectiveRights
+    $s = Get-DcServiceRight (@($before['SeServiceLogonRight'], (Get-GpoValues $DcPolicyGuid 'Privilege Rights')['SeServiceLogonRight'] | Where-Object { $_ }) -join ',')
+    if ($s) { $want['SeServiceLogonRight'] = $s }
     foreach ($k in $want.Keys) { if ((ConvertTo-RightList $before[$k]) -ne (ConvertTo-RightList $want[$k])) { Say "  [was] $k = $($before[$k])" DarkGray } }
     if (-not (Set-GpoSecSection $DcPolicyGuid 'Privilege Rights' $want)) { return }
     $v = Step-GpoVersion $DcPolicyGuid
@@ -254,7 +678,12 @@ function Set-DcUserRights {
         [void](Step-GpoVersion $DcPolicyGuid); Start-Sleep 5; gpupdate /target:computer /force | Out-Null
         $after = Get-EffectiveRights; $left = @($want.Keys | Where-Object { (ConvertTo-RightList $after[$_]) -ne (ConvertTo-RightList $want[$_]) })
     }
-    if ($left) { foreach ($k in $left) { Warn "User right $k is still '$($after[$k])' - set it in gpmc.msc > Default Domain Controllers Policy" } }
+    if ($left) {
+        foreach ($k in $left) {   # another policy that sets the same right and is linked above, or enforced, wins
+            $from = @(foreach ($guid in @(Get-GpoGuids)) { if ($guid -ne $DcPolicyGuid) { $v = (Get-GpoValues $guid 'Privilege Rights')[$k]; if ($null -ne $v -and (ConvertTo-RightList $v) -ne (ConvertTo-RightList $want[$k])) { "'$(Get-GpoName $guid)' ($v)" } } })
+            Warn "User right $k is still '$($after[$k])' - set it in gpmc.msc > $(if ($from) { "the policy that also sets it: $($from -join ', ')" } else { 'Default Domain Controllers Policy' })"
+        }
+    }
     else { Ok "User rights: all $($want.Count) set in the Default Domain Controllers Policy$(if ($v) { " (version $v)" })" }
 }
 
@@ -262,25 +691,31 @@ function Set-DcUserRights {
 # Audit policy: a GPO audit.csv overrides auditpol at every refresh
 # ------------------------------------------------------------------------------
 function Set-DcAuditPolicy {
+    # Per-user settings can exclude an account from auditing whatever the categories say. auditpol lists them by account.
+    $peruser = @(auditpol /list /user 2>$null | Where-Object { "$_" -match 'S-1-5-|\\' } | ForEach-Object { "$_".Trim() })
+    if ($peruser) { Warn "Accounts with an audit setting of their own (removed): $($peruser -join ', ')" }
+    auditpol /remove /allusers 2>$null | Out-Null
     auditpol /set /category:* /success:enable /failure:enable | Out-Null
-    $changed = $false
-    foreach ($guid in $DcPolicyGuid, $DomainPolicyGuid) {
+    $changed = $false; $guids = @(Get-GpoGuids); if (-not $guids) { $guids = @($DcPolicyGuid, $DomainPolicyGuid) }
+    foreach ($guid in $guids) {
         $gp = Get-GpoFolder $guid; if (-not $gp) { continue }
         $csv = Join-Path $gp 'MACHINE\Microsoft\Windows NT\Audit\audit.csv'
         if (-not (Test-Path -LiteralPath $csv)) { continue }   # this GPO sets no audit policy: nothing to override ours
         $bk = Join-Path $env:TEMP 'cp-audit-backup.csv'; Remove-Item $bk -ErrorAction SilentlyContinue; auditpol /backup /file:$bk | Out-Null
-        $rows = @(Get-Content $bk -ErrorAction SilentlyContinue | Where-Object { $_ -match ',\{0CCE9' } | ForEach-Object { $_ -replace '^[^,]*,', ',' })
+        $rows = @(Get-Content $bk -ErrorAction SilentlyContinue | Where-Object { $_ -match ',\{0CCE9' -and $_ -notmatch '^[^,]*,"?S-1-' } | ForEach-Object { $_ -replace '^[^,]*,', ',' })
         Remove-Item $bk -ErrorAction SilentlyContinue
         if (-not $rows) { Warn 'Could not read the audit policy back (auditpol /backup) - set it in gpmc.msc > Advanced Audit Policy'; continue }
+        $new = @('Machine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value') + $rows
+        if ((@(Get-Content -LiteralPath $csv -ErrorAction SilentlyContinue) -join "`n") -eq ($new -join "`n")) { continue }   # already ours
         $q = 'C:\cp-quarantine'; New-Item -ItemType Directory -Force $q | Out-Null
         $bak = Join-Path $q ("GPO-$($guid.Trim('{}').Substring(0, 8))-audit.csv.before-cp"); if (-not (Test-Path $bak)) { Copy-Item -LiteralPath $csv $bak -Force }
-        @('Machine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value') + $rows | Set-Content -LiteralPath $csv -Encoding ASCII
+        try { $new | Set-Content -LiteralPath $csv -Encoding ASCII -ErrorAction Stop } catch { Warn "Audit policy of '$(Get-GpoName $guid)': $($_.Exception.Message) - set it in gpmc.msc > Advanced Audit Policy"; continue }
         if (Step-GpoVersion $guid) { $changed = $true }
     }
     if ($changed) { gpupdate /target:computer /force | Out-Null }
     $none = @(auditpol /get /category:* | Where-Object { $_ -match 'No Auditing\s*$' })
     if ($none) { Warn "Auditing is still off for: $(($none | ForEach-Object { $_.Trim() -replace '\s{2,}.*$', '' }) -join ', ') - set it in gpmc.msc > Advanced Audit Policy" }
-    else { Ok "Auditing: success + failure for every subcategory$(if ($changed) { ' (written to the domain controller policy as well)' })" }
+    else { Ok "Auditing: success + failure for every subcategory$(if ($changed) { ' (written to the domain policies that set it as well)' })" }
 }
 
 # ------------------------------------------------------------------------------
@@ -308,6 +743,12 @@ function Set-DcSecurity {
         if ('RemoteRegistry' -in $deps) { sc.exe config Dfs depend= (@($deps | Where-Object { $_ -ne 'RemoteRegistry' }) -join '/') | Out-Null; Ok 'DFS Namespace no longer depends on Remote Registry' }
         if ($dfs.Status -ne 'Running') { Start-Service Dfs -ErrorAction SilentlyContinue }
     }
+    if (Repair-GpoRegistry) { gpupdate /target:computer /force | Out-Null }
+}
+# At the end of the run: the values the later steps set, and whatever was written into the policies again meanwhile.
+function Repair-DomainPolicies {
+    $a = Repair-GpoRegistry; $b = Repair-GpoAccountPolicy
+    if ($a -or $b) { gpupdate /target:computer /force | Out-Null } else { Say '  [=] No domain policy puts a weak value back' DarkGreen }
 }
 
 # File sharing must work on a domain controller: clients read Group Policy and logon scripts from SYSVOL / NETLOGON.
@@ -321,5 +762,25 @@ function Test-DcHealth {
     elseif (-not (Test-Path '\\localhost\SYSVOL')) { Warn 'SYSVOL share is not reachable (\\localhost\SYSVOL) - Group Policy cannot be read' }
     else { Ok 'Checked: SYSVOL reachable over file sharing' }
     foreach ($s in 'NTDS', 'DNS', 'Netlogon', 'Kdc', 'DFSR') { $x = Get-Service $s -ErrorAction SilentlyContinue; if ($x -and $x.Status -ne 'Running') { Warn "Domain controller service $s is $($x.Status) - start it (services.msc)" } }
-    try { [void](Get-ADDomain -ErrorAction Stop); Ok 'Checked: Active Directory answers' } catch { Warn "Active Directory does not answer: $($_.Exception.Message)" }
+    try { [void](Get-ADDomain -ErrorAction Stop); Ok 'Checked: Active Directory answers' } catch { Warn "Active Directory does not answer: $($_.Exception.Message)"; return }
+    Test-DcAccounts
+    Test-DomainPasswordPolicy
+}
+# README accounts exist and can sign in, and nobody else is in a privileged group (again): something may have put them back.
+function Test-DcAccounts {
+    if (-not @($Cfg.Admins | Where-Object { $_ }) -or -not (Get-Command Get-ADUser -ErrorAction SilentlyContinue)) { return }
+    $bad = 0
+    foreach ($n in @(@($Cfg.Admins) + @($Cfg.Users) | Where-Object { $_ })) {
+        $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties AccountExpirationDate, LockedOut
+        if (-not $u) { $bad++; Warn "README account $n does not exist in the domain" }
+        elseif (-not $u.Enabled) { $bad++; Warn "README account $n is disabled   fix: Enable-ADAccount $n" }
+        elseif ($u.LockedOut) {   # the new lockout policy counted failed sign-ins from elsewhere: one run must leave the account usable
+            if ($CheckOnly) { $bad++; Warn "README account $n is locked out   fix: Unlock-ADAccount $n"; continue }   # CP-Run.ps1 -Verify changes nothing
+            try { Unlock-ADAccount $u.DistinguishedName -ErrorAction Stop; Ok "Unlocked README account $n (locked during the run: failed sign-ins from elsewhere counted against the new lockout limit)" }
+            catch { $bad++; Warn "README account $n is locked out and could not be unlocked: $($_.Exception.Message)   fix: Unlock-ADAccount $n" }
+        }
+        elseif ($u.AccountExpirationDate -and $u.AccountExpirationDate -lt (Get-Date)) { $bad++; Warn "README account $n has expired   fix: Clear-ADAccountExpiration $n" }
+    }
+    foreach ($x in @(Get-DcPrivMembers $Cfg.Admins)) { $bad++; Warn "$($x.Group) contains $(if ($x.Kind -in 'group', 'other') { Get-DcNestedText $x } else { $x.Who }), not a README administrator" }
+    if (-not $bad) { Ok 'Checked: README accounts can sign in, privileged groups hold only README administrators' }
 }

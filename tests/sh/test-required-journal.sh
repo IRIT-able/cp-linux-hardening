@@ -16,7 +16,8 @@ run() { # state-of-qadaemon -> output of the step
         "is-active qadaemon") echo "$QA_STATE"; [[ $QA_STATE == active ]] ;;
         "is-active --quiet") [[ $QA_STATE == active ]] ;;
         "is-enabled qadaemon") echo enabled ;;
-        "enable --now") [[ $QA_STATE == failed ]] && return 1; QA_STATE=active; return 0 ;;
+        "enable qadaemon"|"reset-failed qadaemon") return 0 ;;
+        "start qadaemon") [[ $QA_STATE == failed ]] && return 1; QA_STATE=active; return 0 ;;
         *) return 1 ;;
       esac
     }
@@ -24,6 +25,7 @@ run() { # state-of-qadaemon -> output of the step
     REQUIRED_SERVICES=(qadaemon)
     eval "$(sed -n "/^unit_exists() {/,/^resolve_unit() {/p" "$1" | sed "\$d")"
     eval "$(sed -n "/^resolve_unit() {/,/^}/p" "$1")"
+    eval "$(sed -n "/^svc_up() {/,/^# A required service that is not running/p" "$1")"
     eval "$(sed -n "/^unit_journal() {/,/^}/p" "$1")"
     eval "$(sed -n "/^# ---------- required services ----------/,/^# ---------- software the README/p" "$0" | sed "\$d")"
   ' "$REPO/50-services.sh" "$REPO/lib/common.sh"

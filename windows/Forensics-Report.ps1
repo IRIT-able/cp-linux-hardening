@@ -27,19 +27,28 @@ function W($t = '') { $lines.Add("$t") }
 
 function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
 
-# Full paths of every file on the searched drives except C:\Windows, read once. "dir /s /b" is many times
-# faster than Get-ChildItem -Recurse, which took 10+ minutes on a VM with no output.
+# Full paths of every file on the searched drives except C:\Windows, read once. Folders are read with .NET: Get-ChildItem -Recurse
+# took 10+ minutes on a VM, and "cmd /c dir" lost folders with & and every name outside the console's code page. They are opened as
+# \\?\C:\...: without that, a folder named "..." or "x." is read as the folder above it or as "x", which goes round for ever.
 $script:AllFiles = $null
 function Get-AllFiles {
     if ($null -eq $script:AllFiles) {
-        $list = New-Object Collections.Generic.List[string]
+        $list = New-Object Collections.Generic.List[string]; $stack = New-Object Collections.Generic.Stack[string]
         foreach ($r in $SearchRoots) {
             foreach ($d in @(Get-ChildItem -LiteralPath $r -Force)) {
                 if (-not $d.PSIsContainer) { $list.Add($d.FullName); continue }
-                if ($d.Name -match '^(Windows|System Volume Information)$') { continue }
+                if ($d.Name -match '^(Windows|System Volume Information)$' -or $d.LinkType) { continue }
                 Say "indexing $($d.FullName) ..."
-                $found = @(cmd /c dir /s /b /a-d $d.FullName 2>$null)
-                if ($found) { $list.AddRange([string[]]@($found -notmatch $skip)) }
+                $stack.Push($d.FullName); $pre = if ($d.FullName -match '^[A-Za-z]:') { '\\?\' } else { '' }
+                while ($stack.Count) {
+                    try { $entries = (New-Object IO.DirectoryInfo "$pre$($stack.Pop())").GetFileSystemInfos() } catch { continue }
+                    foreach ($e in $entries) {
+                        $p = $e.FullName.Substring($pre.Length)
+                        if ($e -isnot [IO.DirectoryInfo]) { if ($p -notmatch $skip) { $list.Add($p) } }
+                        # links are left out; a OneDrive folder has the same attribute and is none
+                        elseif ("$p\" -notmatch $skip -and -not ($e.Attributes -band [IO.FileAttributes]::ReparsePoint -and $e.LinkType)) { $stack.Push($p) }
+                    }
+                }
             }
         }
         Say "indexed $($list.Count) files"
@@ -47,21 +56,96 @@ function Get-AllFiles {
     }
     $script:AllFiles
 }
+# Text from bytes: a byte order mark decides, then UTF-16 without one, then UTF-8 when the bytes are valid UTF-8, else the ANSI code
+# page. Get-Content in Windows PowerShell takes every file without a mark for ANSI, which garbles what Notepad saves (UTF-8, no mark).
+function ConvertTo-Text([byte[]]$Bytes) {
+    if (-not $Bytes) { return '' }
+    $sr = New-Object IO.StreamReader((New-Object IO.MemoryStream(, $Bytes)), [Text.Encoding]::GetEncoding(28591), $true)
+    $t = $sr.ReadToEnd()
+    if ($sr.CurrentEncoding.CodePage -ne 28591) { return $t }
+    if ($Bytes.Length % 2 -eq 0 -and $t.Substring(0, [Math]::Min(2000, $t.Length)) -match '^(?:[^\0]\0)+$') { return [Text.Encoding]::Unicode.GetString($Bytes) }
+    try { (New-Object Text.UTF8Encoding $false, $true).GetString($Bytes) } catch { [Text.Encoding]::Default.GetString($Bytes) }
+}
+# Read shared, so a file another program has open can be read too.
+function Read-Bytes($Path) {
+    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try { $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); , $ms.ToArray() } finally { $fs.Close() }
+}
+function Read-Text($Path) { try { ConvertTo-Text (Read-Bytes $Path) } catch { '' } }
+function Read-Lines($Path) { $t = Read-Text $Path; if ($t) { $t.TrimEnd("`r", "`n") -split "`r?`n" } }
+# The longest start of a text that exists as a path, '' when none does. A path in a question can hold spaces and the sentence goes on
+# after it ("C:\Program Files\X was changed"), so the end is taken off word by word. -Prefix 'Registry::HKEY_LOCAL_MACHINE' for keys.
+function Get-ExistingPath([string]$Text, [string]$Prefix = '') {
+    $t = ($Text -split '["<>|?*\r\n]', 2)[0]
+    while ($t.Length -gt 3) {
+        $t = $t.TrimEnd(' ', "`t", '.', '\')
+        foreach ($c in @($t, $t.TrimEnd(',', ';', ':', '!', ')', "'", '.', '\')) | Select-Object -Unique) {
+            if ($c.Length -gt 3 -and (Test-Path -LiteralPath "$Prefix$c")) { return $c }
+        }
+        $cut = $t.LastIndexOfAny([char[]]" `t,;()'"); if ($cut -lt 1) { break }
+        $t = $t.Substring(0, $cut)
+    }
+    ''
+}
+# Deleted files: the Recycle Bin keeps each one as $R<random> with a record $I<random> beside it (original path, size, time of
+# deletion) in a folder named after the SID of the account that deleted it. $Info is the full path of the $I file.
+function Read-RecycleInfo($Info) {
+    try {
+        $b = [IO.File]::ReadAllBytes($Info); if ($b.Length -lt 28) { return }
+        $v = [BitConverter]::ToInt64($b, 0)   # 1 = up to Windows 8.1 (fixed 520-byte path), 2 = Windows 10 and later (length, path)
+        $at, $len = if ($v -eq 1) { 24, ($b.Length - 24) } elseif ($v -eq 2) { 28, ([BitConverter]::ToInt32($b, 24) * 2) } else { return }
+        $path = [Text.Encoding]::Unicode.GetString($b, $at, [Math]::Min($len, $b.Length - $at)).Split([char]0)[0]
+        $sid = Split-Path (Split-Path $Info) -Leaf
+        $who = try { ([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value } catch { "unknown or deleted account $sid" }
+        [pscustomobject]@{ Path = $path; Size = [BitConverter]::ToInt64($b, 8); Deleted = [DateTime]::FromFileTime([BitConverter]::ToInt64($b, 16)); By = $who
+                           Kept = Join-Path (Split-Path $Info) ('$R' + (Split-Path $Info -Leaf).Substring(2)) }
+    } catch { }
+}
+$script:Deleted = $null
+function Get-DeletedFiles {
+    if ($null -eq $script:Deleted) { $script:Deleted = @(@(Get-AllFiles) -match '\\\$Recycle\.Bin\\S-[\d-]+\\\$I[^\\]*$' | ForEach-Object { Read-RecycleInfo $_ } | Sort-Object Deleted) }
+    $script:Deleted
+}
+function Show-DeletedFile($d) { W "    DELETED $($d.Path) ($($d.Size) bytes) deleted $($d.Deleted) by $($d.By), kept as $($d.Kept)$(if (-not (Test-Path -LiteralPath $d.Kept)) { ' (gone)' })" }
+# The first lines of a text, and how many there are when some are left out.
+function Show-Lines([string[]]$Text, [int]$Max, [string]$Indent) {
+    foreach ($l in $Text | Select-Object -First $Max) { W "$Indent$(if ($l.Length -gt 1000) { "$($l.Substring(0, 1000)) ... ($($l.Length) characters in this line)" } else { $l })" }
+    if ($Text.Count -gt $Max) { W "$Indent(first $Max of $($Text.Count) lines)" }
+}
 function Get-Owner($p) { (Get-Acl -LiteralPath $p).Owner }
 function Show-File($f, [switch]$Hashes) {
     W "    FILE  $($f.FullName)"
     W "          size $($f.Length) bytes | created $($f.CreationTime) | modified $($f.LastWriteTime) | owner $(Get-Owner $f.FullName)"
     if ($Hashes) { foreach ($a in 'MD5', 'SHA1', 'SHA256', 'SHA384', 'SHA512', 'RIPEMD160') { W ("          {0,-6} {1}" -f $a, (Get-FileHash -LiteralPath $f.FullName -Algorithm $a).Hash) } }
-    # Small text files: show the contents and decode anything encoded in them (questions like "decode the message in notes.txt").
-    if ($f.Length -lt 20KB -and $f.Extension -match '^\.(txt|log|csv|ini|cfg|conf|xml|json|md|cmd|bat|ps1|vbs|html?)$') {
-        $body = Get-Content -LiteralPath $f.FullName -Raw
-        W '          contents:'; $body -split "`r?`n" | Select-Object -First 25 | ForEach-Object { W "            $_" }
-        foreach ($m in [regex]::Matches("$body", '[A-Za-z0-9+/]{8,}={0,2}|\b[0-9a-fA-F]{16,}\b|\b[01]{8}(?: [01]{8}){3,}')) { Show-Decoded $m.Value }
-        $rot = -join ("$body".ToCharArray() | ForEach-Object { $n = [int]$_; if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })
-        W "          rot13 of contents: $(($rot -replace '\s+', ' ').Trim())"
+    # Text files: show the contents and decode anything encoded in them (questions like "decode the message in notes.txt").
+    $isText = $f.Extension -match '^\.(txt|log|csv|tsv|ini|cfg|conf|config|inf|reg|xml|json|ya?ml|md|cmd|bat|ps1|psm1|vbs|vbe|jse?|wsf|hta|html?|css|php\d?|phtml|aspx?|ashx|jsp|py|pl|rb|sh|sql|url|rdp)$'
+    if (($isText -or $f.Extension -match '^(\.(bak|old|dat|out))?$') -and $f.Length -gt 0) {   # the second kind is shown only when it holds text
+        $long = $f.Length -ge 20KB
+        if ($f.Length -ge 5MB) { if ($isText) { W "          (too long to print: $($f.Length) bytes)" } }
+        else {
+            $body = Read-Text $f.FullName
+            if ($isText -or $body -notmatch '[\x00-\x08\x0E-\x1F]') {
+                W '          contents:'; Show-Lines ($body -split "`r?`n") 40 '            '
+                $at = $lines.Count; $clock = [Diagnostics.Stopwatch]::StartNew()
+                foreach ($e in Get-EncodedRuns $(if ($body.Length -gt 500KB) { $body.Substring(0, 500KB) } else { $body }) $(if ($long) { 16 } else { 8 })) {
+                    Show-Decoded $e
+                    if ($lines.Count -ge $at + 40) { W '          (more encoded text in this file, not shown)'; break }
+                    if ($clock.Elapsed.TotalSeconds -gt 5) { W '          (only the first part of this file was searched for encoded text)'; $clock = $null; break }
+                }
+                if ($clock -and $body.Length -gt 500KB) { W '          (only the first 500 KB were searched for encoded text)' }
+                if (-not $long) {
+                    $rot = -join ("$body".ToCharArray() | ForEach-Object { $n = [int]$_; if ($n -ge 65 -and $n -le 90) { [char](($n - 52) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 84) % 26 + 97) } else { $_ } })
+                    W "          rot13 of contents: $(($rot -replace '\s+', ' ').Trim())"
+                }
+            }
+        }
     }
     $streams = @(Get-Item -LiteralPath $f.FullName -Stream * | Where-Object { $_.Stream -notin ':$DATA', 'Zone.Identifier' })
     foreach ($s in $streams) { W "          hidden stream '$($s.Stream)': $((Get-Content -LiteralPath $f.FullName -Stream $s.Stream -Raw) -replace '\s+', ' ')" }
+    if (Get-Item -LiteralPath $f.FullName -Stream 'Zone.Identifier') {
+        $zone = @(Get-Content -LiteralPath $f.FullName -Stream 'Zone.Identifier' | Where-Object { $_ -match '^(HostUrl|ReferrerUrl|HostIpAddress)=' })
+        W "          downloaded from: $(if ($zone) { $zone -join ' | ' } else { '(marked as downloaded, no address kept)' })"
+    }
     if ($f.Extension -match '^\.(gz|gzip)$') { Show-Gzip $f.FullName }
     if ($f.Extension -eq '.zip') { Show-Zip $f.FullName }
     if ($f.Extension -match '^\.(cer|crt|der|pem)$') { Show-Cert $f.FullName }
@@ -72,8 +156,8 @@ function Show-Gzip($p) {
     try {
         $fs = [IO.File]::OpenRead($p); $sr = New-Object IO.StreamReader((New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)))
         $text = New-Object Collections.Generic.List[string]; $l = $sr.ReadLine()
-        while ($null -ne $l -and $text.Count -lt 200) { $text.Add($l); $l = $sr.ReadLine() }
-        W '          decompressed:'; $text | Select-Object -First 60 | ForEach-Object { W "            $_" }
+        while ($null -ne $l -and $text.Count -lt 5000) { $text.Add($l); $l = $sr.ReadLine() }
+        W '          decompressed:'; Show-Lines $text 60 '            '
         Show-PublicIps ($text -join "`n")
     } catch { W "          (could not decompress: $($_.Exception.Message))" } finally { if ($fs) { $fs.Close() } }
 }
@@ -85,9 +169,10 @@ function Show-Zip($p) {
                 W "          zip entry $($e.FullName) ($($e.Length) bytes, $($e.LastWriteTime))"
                 if ($e.Length -lt 20KB -and $e.Name -match '\.(txt|log|csv|ini|cfg|conf|xml|json|md)$') {
                     $sr = New-Object IO.StreamReader($e.Open()); $t = $sr.ReadToEnd(); $sr.Close()
-                    $t -split "`r?`n" | Select-Object -First 20 | ForEach-Object { W "            $_" }; Show-PublicIps $t
+                    Show-Lines ($t -split "`r?`n") 40 '            '; Show-PublicIps $t
                 }
             }
+            if ($z.Entries.Count -gt 30) { W "          (first 30 of $($z.Entries.Count) entries)" }
         } finally { $z.Dispose() }
     } catch { W "          (could not open the zip: $($_.Exception.Message))" }
 }
@@ -106,16 +191,24 @@ function Show-Cert($p) {
         W "          issuer: $($c.Issuer) | valid $($c.NotBefore) - $($c.NotAfter) | thumbprint $($c.Thumbprint)"
     } catch { W "          (not a certificate Windows can read: $($_.Exception.Message))" }
 }
-# Registry values under a key, and under its subkeys.
+# Registry values under a key, and under its subkeys. Subkeys are opened one at a time, nearest first: listing them all beforehand
+# stalls the report on a key like HKLM\SOFTWARE\Microsoft\Windows.
 function Show-RegValues($Key, [int]$Max = 60) {
-    $n = 0
-    foreach ($k in @(Get-Item -LiteralPath $Key) + @(Get-ChildItem -LiteralPath $Key -Recurse -ErrorAction SilentlyContinue)) {
+    $n = 0; $seen = 0; $queue = New-Object Collections.Generic.Queue[object]
+    $k = Get-Item -LiteralPath $Key; if ($k) { $queue.Enqueue($k) }
+    while ($queue.Count) {
+        $k = $queue.Dequeue()
         foreach ($v in $k.GetValueNames()) {
             if ($n++ -ge $Max) { W '      ... (more values)'; return }
             $val = $k.GetValue($v); W "    REG $($k.Name)\$(if ($v) { $v } else { '(default)' }) = $val"
             if ($val -is [string] -and $val.Length -ge 16) { Show-Decoded $val.Trim() }   # a note stored as hex or base64 text
         }
+        foreach ($c in $k.GetSubKeyNames()) {
+            if (++$seen -gt 3000) { break }
+            try { $o = $k.OpenSubKey($c); if ($o) { $queue.Enqueue($o) } } catch { }   # a key this account may not read
+        }
     }
+    if ($seen -gt 3000) { W '      ... (more subkeys, not read)' }
     if (-not $n) { W "    REG $Key : (no values)" }
 }
 function Unprotect-GppPassword([string]$cpassword) {
@@ -129,19 +222,65 @@ function Unprotect-GppPassword([string]$cpassword) {
         [Text.Encoding]::Unicode.GetString($aes.CreateDecryptor().TransformFinalBlock($data, 0, $data.Length))
     } catch { "(could not decrypt)" }
 }
-function Show-Decoded($s) {
-    try { $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s)); if ($t -match '^[\x20-\x7E\r\n\t]+$') { W "    base64 '$s' -> $t" } } catch { }
-    if ($s -match '^([0-9a-fA-F]{2}){8,}$' -and $s.Length -notin 32, 40, 64, 128) { W "    hex '$s' -> $(-join ($s -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToByte($_, 16) }))" }
-    if ($s -match '^[01]{8}( [01]{8})+$') { W "    binary -> $(-join ($s -split ' ' | ForEach-Object { [char][Convert]::ToByte($_, 2) }))" }
+# Encoded runs in a text: binary in groups of 8, hex pairs (0x, \x, spaces or colons between them), long hex, base64 from $Min characters.
+function Get-EncodedRuns([string]$Text, [int]$Min = 12) {
+    $b = '(?<![A-Za-z0-9+/])'; $e = '(?![A-Za-z0-9+/=])'
+    $seen = New-Object 'Collections.Generic.HashSet[string]'
+    @([regex]::Matches($Text, "$b[01]{8}(?:[ ,]?[01]{8}){2,}$e|$b(?:0x)?[0-9a-fA-F]{2}(?:[ :,-]{1,2}(?:0x)?[0-9a-fA-F]{2}){3,}$e|(?:\\x[0-9a-fA-F]{2}){4,}|$b(?:0x)?[0-9a-fA-F]{12,}$e|[A-Za-z0-9+/]{$Min,}={0,2}") |
+        ForEach-Object { if ($seen.Add($_.Value)) { $_.Value } })
+}
+# What an encoded run says (Kind, Text), nothing when the bytes are not readable text. UTF-16, as in powershell -EncodedCommand, is read too.
+function Get-DecodedText([string]$s) {
+    $plain = '^[\x20-\x7E\r\n\t]+$'; $digits = $s -replace '0x|\\x|[\s:,-]'
+    if ($digits -match '^(?:[01]{8})+$') { $kind = 'binary'; $n = 8; $base = 2 } elseif ($digits -match '^(?:[0-9a-fA-F]{2})+$') { $kind = 'hex'; $n = 2; $base = 16 } else { $n = 0 }
+    if ($n) {
+        $bytes = [byte[]]@(for ($i = 0; $i -lt $digits.Length; $i += $n) { [Convert]::ToByte($digits.Substring($i, $n), $base) })
+        $t = (ConvertTo-Text $bytes).TrimEnd([char]0)
+        if ($t -match $plain) { return [pscustomobject]@{ Kind = $kind; Text = $t } }
+        # letters with accents: only as valid UTF-8 with plain letters around them, chance does not make that
+        $t = try { (New-Object Text.UTF8Encoding $false, $true).GetString($bytes).TrimEnd([char]0) } catch { '' }
+        if ($t -match '^[\x20-\x7E\r\n\t\u00A1-\u024F\u2010-\u2026]+$' -and $t -match '[A-Za-z ]{4}') { return [pscustomobject]@{ Kind = $kind; Text = $t } }
+    }
+    if ($s -match '^[A-Za-z0-9+/]+={0,2}$' -and $s.Length % 4 -eq 0) {
+        $t = try { ConvertTo-Text ([Convert]::FromBase64String($s)) } catch { '' }
+        if ($t -match $plain) { [pscustomobject]@{ Kind = 'base64'; Text = $t } }
+    }
+}
+function Show-Decoded($s, [int]$Depth = 0) {
+    $d = Get-DecodedText $s; if (-not $d) { return }
+    $cut = { param($x) if ($x.Length -gt 4000) { "$($x.Substring(0, 4000)) ... ($($x.Length) characters)" } else { $x } }
+    W "    $($d.Kind) '$(& $cut $s)' -> $(& $cut $d.Text)"
+    # encoded twice: what came out is itself one encoded run
+    $t = $d.Text.Trim(); if ($Depth -lt 4 -and $t.Length -lt 100KB -and @(Get-EncodedRuns $t 8) -contains $t) { Show-Decoded $t ($Depth + 1) }
+}
+# Text moved along the alphabet (Caesar, ROT13): the quoted or coded line of a question that speaks of decoding, moved back 1 to 25
+# letters. The result that reads as English comes first; all 25 are listed when the question names this kind of cipher.
+function Get-ShiftedText([string]$Text) {
+    $named = $Text -match '(?i)\brot[ -]?\d*\b|caesar|\bcipher(?!\s+suite)|\bshift(s|ed)?\s+(by|cipher|back|forwards?|left|right|\d)|\bshift(s|ed)?\b.{0,40}\b(letters?|alphabet)|\b(letters?|alphabet)\b.{0,40}\bshift'
+    if (-not $named -and $Text -notmatch '(?i)\b(decode|decrypt|decipher|unscramble|encoded|encrypted|scrambled)') { return }
+    $word = '(?i)\b(the|and|you|your|this|that|with|from|for|are|was|has|not|under|password|file|user|key|flag|secret|admin|what|which|message)\b'
+    $cand = @([regex]::Matches($Text, '"([^"\r\n]{4,})"|:\s+(\S[^\r\n]*)') | ForEach-Object { "$($_.Groups[1].Value)$($_.Groups[2].Value)".Trim().Trim('"') })
+    $cand += @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $l = $_; -not @($cand | Where-Object { $l.Contains($_) }).Count } | ForEach-Object { "`n$_" })   # whole lines: only when English comes out
+    foreach ($c in $cand | Select-Object -Unique) {
+        $line = $c.StartsWith("`n"); $c = $c.Trim()
+        if ($c -notmatch '(?:[A-Za-z][^A-Za-z]*){4}' -or $c -match $word -or $c -match '\\|\.\w{2,5}$|://' -or (Get-DecodedText $c)) { continue }
+        $all = foreach ($k in 1..25) {
+            $t = -join ($c.ToCharArray() | ForEach-Object { $n = [int]$_; if ($n -ge 65 -and $n -le 90) { [char](($n - 65 + 26 - $k) % 26 + 65) } elseif ($n -ge 97 -and $n -le 122) { [char](($n - 97 + 26 - $k) % 26 + 97) } else { $_ } })
+            [pscustomobject]@{ Shift = $k; Text = $t; Words = [regex]::Matches($t, $word).Count }
+        }
+        $best = $all | Sort-Object @{ Expression = 'Words'; Descending = $true }, Shift | Select-Object -First 1
+        if ($best.Words) { "'$c' moved back $($best.Shift) letters$(if ($best.Shift -eq 13) { ' (ROT13)' }) -> $($best.Text)" }
+        if ($named -and -not $line) { "all shifts of '$c':"; $all | ForEach-Object { "  {0,2}  {1}" -f $_.Shift, $_.Text } }
+    }
 }
 
 # Same as Get-AccountNames / Test-CredentialLines / Get-CredentialDumps in CyberPatriot-Toolkit.ps1 (this script runs on its own):
-# the run quarantines exactly the files listed here.
-$IsDC = (Get-CimInstance Win32_OperatingSystem).ProductType -eq 2
+# the run quarantines the files listed here, and password-hash dumps in the user folders.
+$IsDC = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\ProductOptions' -ErrorAction SilentlyContinue).ProductType)" -eq 'LanmanNT'   # not from WMI: it may not answer
 $TextExt = 'txt', 'csv', 'tsv', 'log', 'ini', 'cfg', 'conf', 'xml', 'json', 'yml', 'yaml', 'md', 'rtf', 'bak', 'old', 'sql'
 $CredDumpRoots = 'C:\ProgramData', 'C:\Users\Public', 'C:\Windows\Temp', 'C:\PerfLogs'
 $CredDumpTop = 'C:\', 'C:\Windows', 'C:\Windows\System32', 'C:\Windows\SysWOW64'
-$CredLineRe = '^(?:\[\+\]\s*)?(?:[\w.-]+\\)?([\w.$-]+)\s*[:;,|\t]\s*\S+'
+$CredLineRe = '^(?:\[\+\]\s*)?(?:[\w.-]+\\)?([\w.$-]+)\s*(?::\s*\S+|[;,|\t]\s*[^\s;,|]+\s*$)'
 function Get-AccountNames {
     $n = @(Get-LocalUser -ErrorAction SilentlyContinue | ForEach-Object Name)
     if ($IsDC) { $n += @(Get-ADUser -Filter * -ErrorAction SilentlyContinue | ForEach-Object SamAccountName) }
@@ -184,36 +323,262 @@ function Get-ScoredPart($Text) {
     }
     $Text.Substring($at)
 }
+# A script that a task, Run key or service starts from outside Windows is printed (up to 40 lines of a file up to 16 KB):
+# questions ask what it does ("on which port does it listen", "which host does it contact"). -EncodedCommand is decoded.
+function Get-StartedScripts([string]$CommandLine) {
+    foreach ($m in [regex]::Matches($CommandLine, '(?i)(?:"([^"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py))"|([A-Za-z]:\\[^\s"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py)))')) {
+        $f = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        if ($f -notmatch '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|Bluefire)\\') { $f }
+    }
+}
+function Show-StartedScript([string]$CommandLine) {
+    if ($CommandLine -match '(?i)[-/]e(?:c|n[a-z]*)?\s+"?([A-Za-z0-9+/=]{16,})') {
+        try { W "      encoded command: $([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($matches[1])))" } catch { } }
+    foreach ($f in @(Get-StartedScripts $CommandLine) | Select-Object -Unique) {
+        $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        if (-not $i) { W "      script $f (not found)"; continue }
+        if ($i.Length -gt 16KB) { W "      script $f ($($i.Length) bytes, too long to print)"; continue }
+        W "      script $f ($($i.Length) bytes):"
+        Show-Lines @(Read-Lines $f) 40 '        '
+    }
+}
+# What starts a task, and when: "Daily start 2026-01-05T03:15:00, repeats every PT15M".
+function Get-TriggerText($t) {
+    $x = "$($t.CimClass.CimClassName)" -replace '^MSFT_Task|Trigger$', ''; if (-not $x) { $x = 'Monthly or other' }
+    if ($t.UserId) { $x += " of $($t.UserId)" }
+    if ($t.StartBoundary) { $x += " start $($t.StartBoundary)" }
+    if ($t.DaysInterval -gt 1) { $x += ", every $($t.DaysInterval) days" }
+    if ($t.WeeksInterval -gt 1) { $x += ", every $($t.WeeksInterval) weeks" }
+    if ($t.DaysOfWeek) { $x += ', on ' + (@(0..6 | Where-Object { $t.DaysOfWeek -band (1 -shl $_) } | ForEach-Object { [DayOfWeek]$_ }) -join ' ') }
+    if ($t.Delay) { $x += ", delay $($t.Delay)" }
+    if ($t.Repetition.Interval) { $x += ", repeats every $($t.Repetition.Interval)" }
+    if ($t.Enabled -eq $false) { $x += ' (switched off)' }
+    $x
+}
+$script:Tasks = $null
+function Get-Tasks { if ($null -eq $script:Tasks) { $script:Tasks = @(Get-ScheduledTask) }; $script:Tasks }
+function Show-Task($t) {
+    # Questions ask "runs as SYSTEM at every logon": show who it runs as and what starts it.
+    $trig = ($t.Triggers | ForEach-Object { Get-TriggerText $_ }) -join '; '
+    W "  $($t.TaskPath)$($t.TaskName) -> $($t.Actions.Execute) $($t.Actions.Arguments)   [runs as $($t.Principal.UserId)$($t.Principal.GroupId) $($t.Principal.RunLevel); trigger $trig]"
+    foreach ($a in @($t.Actions)) { Show-StartedScript "$($a.Execute) $($a.Arguments)" }
+}
+# A command line that names a file outside Windows and Program Files (Windows' folders anyone may write to count as outside), a file on
+# another computer, or an encoded command; also PowerShell and the like, or a web address: none of Windows' own tasks under \Microsoft\ has one.
+function Test-OutsideWindows([string]$CommandLine) {
+    $c = [Environment]::ExpandEnvironmentVariables($CommandLine)
+    foreach ($m in [regex]::Matches($c, '(?i)(?<![A-Z])[A-Z]:\\(?=([^"]*))')) {
+        if ($m.Groups[1].Value -notmatch '(?i)^(Windows(?!\\(Temp|Tasks|Tracing|Debug|System32\\Tasks|System32\\spool\\drivers\\color)\\)(\\|\s|$)|Program Files( \(x86\))?\\|ProgramData\\Microsoft\\Windows Defender\\)') { return $true }
+    }
+    $c -match '(?i)\b(https?|ftp)://|\b(powershell|pwsh|mshta|certutil|bitsadmin|curl|ncat|nc)(\.exe)?\b' -or $c -match '(?<![\w\\:])\\\\[\w.-]+\\' -or $c -match '(?i)[-/]e(?:c|n[a-z]*)?\s+"?[A-Za-z0-9+/=]{16,}'
+}
+# Run, RunOnce and Policies\Explorer\Run of the computer and of every user. Value names come from the key itself: the properties
+# of Get-ItemProperty mix in PowerShell's own (PSPath, ...), and leaving out PS* hid values named that way.
+function Show-RunKeys {
+    $roots = [ordered]@{ 'HKLM' = 'Registry::HKEY_LOCAL_MACHINE' }; $loaded = @()
+    foreach ($h in Get-ChildItem 'Registry::HKEY_USERS' | Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' }) {
+        $sid = $h.PSChildName; $loaded += $sid
+        $who = try { ([Security.Principal.SecurityIdentifier]$sid).Translate([Security.Principal.NTAccount]).Value } catch { "unknown account $sid" }
+        $roots["HKU $who"] = "Registry::HKEY_USERS\$sid"
+    }
+    foreach ($r in $roots.Keys) {
+        foreach ($s in 'Software\Microsoft', 'Software\WOW6432Node\Microsoft') {
+            foreach ($k in 'Run', 'RunOnce', 'Policies\Explorer\Run') {
+                $key = Get-Item -LiteralPath "$($roots[$r])\$s\Windows\CurrentVersion\$k"; if (-not $key) { continue }
+                foreach ($v in $key.GetValueNames()) { $d = "$($key.GetValue($v))"; W "  $r $k$(if ($s -match 'WOW') { ' (32-bit)' }) : $v = $d"; Show-StartedScript $d }
+            }
+        }
+    }
+    $away = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' -and $_.PSChildName -notin $loaded } |
+        ForEach-Object { "$($_.GetValue('ProfileImagePath'))".Split('\')[-1] })
+    if ($away) { W "  (not signed in, so their own Run keys were not read: $($away -join ', '))" }
+}
+# Automatic sign-in: the account, and the password Windows keeps for it as plain text.
+function Show-AutoLogon {
+    $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
+    if ("$($w.AutoAdminLogon)" -eq '1' -or $w.DefaultPassword) { W "Automatic sign-in (Winlogon): AutoAdminLogon = $($w.AutoAdminLogon)  DefaultUserName = $($w.DefaultUserName)  DefaultPassword = $($w.DefaultPassword)" }
+}
+# Every program that listens, also a second one on the same port. A script host says nothing by its path: its command line does.
+function Show-ListeningPorts {
+    foreach ($c in Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort, LocalAddress, OwningProcess -Unique) {
+        $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; $cmd = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine)"
+        W ("  {0,-6} {1,-16} {2,-20} {3}" -f $c.LocalPort, $c.LocalAddress, $p.ProcessName, $(if ($cmd) { $cmd } else { $p.Path }))
+    }
+}
+# A file in a Startup folder: a shortcut's target, the first lines of a script or text, the size of anything else.
+function Show-StartupFile($f) {
+    if ($f.Extension -eq '.lnk') {
+        $l = (New-Object -ComObject WScript.Shell).CreateShortcut($f.FullName); $c = "$($l.TargetPath) $($l.Arguments)".Trim()
+        W "  $($f.FullName)   -> $c"; Show-StartedScript $c   # nothing after the arrow: it points to something that is not a file
+    }
+    elseif ($f.Extension -match '^\.(txt|url|cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|py|ini|reg)$') { W "  $($f.FullName)   -> $((Read-Lines $f.FullName | Select-Object -First 5) -join ' | ')" }
+    else { W "  $($f.FullName)   ($($f.Length) bytes)" }
+}
+# Browser history databases store each page's URL with its title right after it (SQLite record), often in the -wal file.
+# Rows are read as records (Read-BrowserRows). What is left, such as deleted rows, is shown as raw text: the printable text
+# that follows a URL is kept with it, spaces included, up to a sensible length ("Uploaded: recipes.zip" is a page title).
+function Get-HistoryEntries([string]$Text) {
+    [regex]::Matches($Text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}[ -~]{0,160}') | ForEach-Object { $_.Value.TrimEnd() }
+}
+# Rows of the tables that matter in a History (Chrome, Edge) or places.sqlite (Firefox) file or its -wal, found by their shape on the
+# database's leaf pages. Rows go into $Found; their bytes are cleared, so the raw search afterwards finds only what is not in a row.
+function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
+    if ($b.Length -lt 512) { return }
+    $wal = $b[0] -eq 0x37 -and $b[1] -eq 0x7F -and $b[2] -eq 0x06
+    if ($wal) { $size = $b[8] * 16777216 + $b[9] * 65536 + $b[10] * 256 + $b[11]; $first = 56; $step = $size + 24 }
+    elseif ([Text.Encoding]::ASCII.GetString($b, 0, 15) -eq 'SQLite format 3') { $size = $b[16] * 256 + $b[17]; if ($size -eq 1) { $size = 65536 }; $first = 0; $step = $size }
+    else { return }
+    if ($size -lt 512 -or $size -gt 65536) { return }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    for ($pg = $first; $pg + $size -le $b.Length; $pg += $step) {
+        if ($b[$pg] -ne 13) { continue }   # only leaf pages of tables hold rows
+        if ($clock.Elapsed.TotalSeconds -gt 60) { W '    (a very big file: the rest of it is only shown as raw text)'; return }
+        # Pages of an earlier round of the log (other salt than its header) are older than the database: they only add rows it lost.
+        $old = $wal -and [BitConverter]::ToInt64($b, $pg - 16) -ne [BitConverter]::ToInt64($b, 16)
+        $cells = $b[$pg + 3] * 256 + $b[$pg + 4]; if (8 + 2 * $cells -gt $size) { continue }
+        for ($i = 0; $i -lt $cells; $i++) {
+            $c = $start = $pg + $b[$pg + 8 + 2 * $i] * 256 + $b[$pg + 9 + 2 * $i]
+            [long]$len = 0; do { $x = $b[$c++]; $len = ($len -shl 7) -bor ($x -band 127) } while ($x -band 128)
+            [long]$row = 0; do { $x = $b[$c++]; $row = ($row -shl 7) -bor ($x -band 127) } while ($x -band 128)
+            # a long row keeps only its first part on this page
+            $local = $len
+            if ($len -gt $size - 35) { $min = [Math]::Floor(($size - 12) * 32 / 255) - 23; $local = $min + ($len - $min) % ($size - 4); if ($local -gt $size - 35) { $local = $min } }
+            $end = [Math]::Min($c + $local, $pg + $size); $p = $c
+            [long]$hl = 0; do { $x = $b[$p++]; $hl = ($hl -shl 7) -bor ($x -band 127) } while ($x -band 128)
+            $he = $c + $hl; if ($hl -lt 4 -or $hl -gt 200 -or $he -gt $end) { continue }
+            $types = @(while ($p -lt $he) { [long]$t = 0; do { $x = $b[$p++]; $t = ($t -shl 7) -bor ($x -band 127) } while ($x -band 128 -and $p -lt $he); $t })
+            $n = $types.Count
+            if (-not ($n -eq 3 -and $types[2] -ge 13) -and -not ($n -ge 7 -and ($types[1] -ge 13 -or $types[3] -ge 13))) { continue }
+            $v = @(foreach ($t in $types) {
+                $w = if ($t -ge 12) { [Math]::Floor(($t - 12) / 2) } else { (0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0)[$t] }
+                if ($t -ge 13 -and $t % 2) { if ($p -lt $end) { [Text.Encoding]::UTF8.GetString($b, $p, [Math]::Min($w, $end - $p)) } else { '' } }
+                elseif ($t -ge 1 -and $t -le 6) { [long]$num = 0; for ($j = $p; $j -lt $p + $w; $j++) { $num = ($num -shl 8) -bor $b[$j] }; $num }
+                elseif ($t -eq 9) { 1 } elseif ($t -eq 8) { 0 } else { $null }
+                $p += $w
+            })
+            $url = '^(https?|ftp|file)://'
+            if ($old -and ($Found.Visits["$row $($v[1])"] -or $Found.Downloads["$row $($v[1])"] -or $Found.Saved["$row"])) { }
+            elseif ($n -in 7, 8 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[3]; Time = $v[5] } }
+            elseif ($n -ge 10 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[4]; Time = if ($v[8]) { $v[8] + 11644473600000000 } }; $Found.Places["$row"] = $v[1] }
+            elseif ($n -ge 15 -and "$($v[2])|$($v[3])" -match '(^|\|)([A-Za-z]:\\|\\\\)') {
+                $Found.Downloads["$row $($v[1])"] = @{ Row = "$row"; Path = $(if ($v[3]) { $v[3] } else { $v[2] }); Time = $v[4]; Pages = @($v | Where-Object { "$_" -match $url } | Select-Object -Unique) } }
+            elseif ($n -eq 3 -and "$($v[2])" -match $url) { $Found.Chains["$($v[0])"] = @(@($Found.Chains["$($v[0])"]) + $v[2] | Where-Object { $_ } | Select-Object -Unique) }
+            elseif ($n -eq 9 -and "$($v[3])" -match '^file:///') { $Found.Saved["$row"] = @{ Place = "$($v[1])"; Path = $v[3]; Time = if ($v[7]) { $v[7] + 11644473600000000 } } }
+            else { continue }
+            [Array]::Clear($b, $start, $end - $start)
+        }
+    }
+}
+function Show-BrowserHistory([string]$Database) {
+    W "  $Database"
+    $found = @{ Visits = @{}; Downloads = @{}; Chains = @{}; Places = @{}; Saved = @{} }
+    # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.
+    $raw = foreach ($f in @($Database, "$Database-wal", "$Database-journal")) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        try { $b = Read-Bytes $f; try { Read-BrowserRows $b $found } catch { W "    (rows of $(Split-Path $f -Leaf) could not all be read, see the raw text: $($_.Exception.Message))" }; Get-HistoryEntries ([Text.Encoding]::ASCII.GetString($b)) } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
+    }
+    # Times count microseconds from 1601 (Firefox: from 1970, converted above).
+    $when = { param($t) try { if ($t -gt 0) { [DateTime]::FromFileTime($t * 10).ToString('yyyy-MM-dd HH:mm:ss') } else { '(no time)' } } catch { '(no time)' } }
+    foreach ($x in @($found.Visits.Values | Sort-Object { $_.Time }, { $_.Url })) { W "    $(& $when $x.Time)  $($x.Url)   title '$($x.Title)'   visits $($x.Count)" }
+    foreach ($x in @($found.Downloads.Values | Sort-Object { $_.Time })) {
+        $from = @($found.Chains[$x.Row] | Where-Object { $_ }); $pages = @($x.Pages | Where-Object { $_ -notin $from })
+        W "    $(& $when $x.Time)  DOWNLOAD $($x.Path)$(if ($from) { "   from $($from -join ' -> ')" })$(if ($pages) { "   on page $($pages -join ', ')" })"
+    }
+    foreach ($x in @($found.Saved.Values | Sort-Object { $_.Time })) { W "    $(& $when $x.Time)  DOWNLOAD $([Uri]::UnescapeDataString($x.Path))   from $($found.Places[$x.Place])" }
+    # Left over: rows that were deleted or lie elsewhere in the file. An index repeats the exact URL, with a few bytes after it.
+    $known = New-Object 'Collections.Generic.HashSet[string]'; foreach ($x in $found.Visits.Values) { [void]$known.Add($x.Url) }
+    $left = @($raw | Sort-Object -Unique | Where-Object { $e = $_; -not @(0..3 | Where-Object { $e.Length -gt $_ -and $known.Contains($e.Substring(0, $e.Length - $_)) }).Count })
+    if ($left) { W '    other addresses in the file (raw text: the page title or other text can follow the address without a space):'; $left | ForEach-Object { W "      $_" } }
+}
+function Get-AccountSid([string]$Name) { try { ([Security.Principal.NTAccount]$Name).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '(unknown)' } }
+# Every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
+function Show-PsHistory([string]$Files = 'C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*_history.txt') {
+    $n = 0
+    foreach ($h in Get-ChildItem $Files -Force -ErrorAction SilentlyContinue) {
+        $hl = @(Read-Lines $h.FullName); $n++
+        W "    HISTORY $((($h.FullName -split '\\Users\\')[-1] -split '\\')[0]) ($($hl.Count) commands$(if ($hl.Count -gt 40) { ', the last 40 shown' }), last written $($h.LastWriteTime)): $($h.FullName)"
+        $hl | Select-Object -Last 40 | ForEach-Object { W "      $_" }
+        $hosts = @([regex]::Matches(($hl -join "`n"), '(?i)\b(?:https?|ftp|sftp|ftps)://([^/\s"'':]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+        if ($hosts) { W "      hosts in URLs: $($hosts -join ', ')" }
+    }
+    if (-not $n) { W '    (no PowerShell history files)' }
+}
+# The entries of the hosts file, in the folder Windows is told to read it from.
+function Show-HostsFile([string]$Path) {
+    if (-not $Path) {
+        $d = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name DataBasePath).DataBasePath; if (-not $d) { $d = "$env:windir\System32\drivers\etc" }
+        $Path = Join-Path ([Environment]::ExpandEnvironmentVariables($d)) 'hosts'
+    }
+    $e = @(Read-Lines $Path | Where-Object { $_ -match '^\s*[^#\s]' })
+    W "    HOSTS FILE $Path ($($e.Count) entries)"
+    foreach ($l in $e) { W "      $($l.Trim())" }
+}
+function Test-Elevated { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+# The event IDs in a question: "event ID 4720", "event IDs 4720 and 4726", "events 4624, 4625", "4625 events".
+function Get-EventIds([string]$Text) {
+    $n = '\d{1,5}(?:\s*(?:,\s*(?:and|or)|,|/|&|and|or)\s*(?:(?:event\s*)?id\s*)?\d{2,5}\b)*'
+    @([regex]::Matches($Text, "(?i)\b(?:events?(?:\s*(?:ids?|id'?s|codes?|numbers?))?|ids?)\s*(?:(?:is|are|of)\b)?\s*[:#=]?\s*($n)\b|\b(\d{4})\s+events?\b") |
+        ForEach-Object { [regex]::Matches($_.Groups[1].Value + $_.Groups[2].Value, '\d+') } | ForEach-Object { [int]$_.Value } | Sort-Object -Unique)
+}
+# The logs to search: first those the question names as a log ("the System log", "System and Application logs", "Security" in quotes),
+# not the word alone ("on this system"); second the others, the operational ones only when the question's words or IDs fit them.
+function Get-EventLogsFor([string]$Text, [int[]]$Ids) {
+    $main = 'Application', 'System', 'Security', 'Setup', 'Windows PowerShell'; $any = $main -join '|'
+    $ops = [ordered]@{ 'Microsoft-Windows-PowerShell/Operational'                                   = @('powershell|script ?block', 4100, 4103, 4104)
+                       'Microsoft-Windows-TaskScheduler/Operational'                                = @('\btasks?\b|schedul', 106, 140, 141, 200, 201)
+                       'Microsoft-Windows-Windows Defender/Operational'                             = @('defender|malware|virus|quarantin|threat', 1006, 1007, 1116, 1117, 5001, 5007)
+                       'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'         = @('remote desktop|\bRDP\b|terminal services', 21, 23, 24, 25)
+                       'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational'     = @('remote desktop|\bRDP\b|terminal services', 1149) }
+    $named = @($main | Where-Object { $Text -match "(?i)`"$_`"|'$_'|\b$_\b(?:\s*(?:,|and|or|&|/)+\s*(?:the\s+)?(?:$any))*\s+(?:event\s*)?logs?\b|\blogs?\s*(?:named|called|:|>|\\|/)?\s*$_\b" })
+    $named += @($ops.Keys | Where-Object { $Text -match [regex]::Escape($_) })
+    $others = @($main) + @($ops.Keys | Where-Object { $w, $i = $ops[$_]; $Text -match "(?i)$w" -or @($Ids | Where-Object { $_ -in $i }).Count }) | Where-Object { $_ -notin $named }
+    , $named; , @($others)
+}
 $questions = @(Get-ChildItem -LiteralPath $QuestionDir -File | Where-Object { $_.Name -match '^Forensics?\s*Question' } | Sort-Object Name)
 if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir" -ForegroundColor Yellow }
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
 
 foreach ($q in $questions) {
     Say "--- $($q.Name)"
-    $text = Get-ScoredPart (Get-Content -LiteralPath $q.FullName -Raw)
+    $text = Get-ScoredPart (Read-Text $q.FullName)
     W ('=' * 100); W $q.Name; W ('=' * 100)
     # The question itself (comment lines kept - they often hold the example answer format).
     $text -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { W "  $_" }
     W ''; W '  EVIDENCE'
     $body = Get-QuestionText $text   # no ANSWER lines, no example answer (its hash would send a whole-drive search)
+    # Curly quotes around a name are quotes; a curly apostrophe inside a word stays.
+    $body = $body -replace '[\u201C\u201D\u201E\u201F]', '"' -replace '\u2018([^\u2018\r\n]{1,260}?)\u2019(?!\w)', "'`$1'"
     $wantHash = $body -match '(?i)\b(hash|sum|checksum|md5|sha-?1|sha-?256|sha-?384|sha-?512|ripemd-?160)\b'
 
-    # Files the question names: quoted text and anything that looks like name.ext
-    $names = @([regex]::Matches($body, '"([^"]{2,80})"|''([^'']{2,80})''|\b([\w\-]+\.[A-Za-z][A-Za-z0-9]{1,4})\b') |
-        ForEach-Object { ($_.Groups[1..3] | Where-Object Success | Select-Object -First 1).Value.Trim() } | Where-Object { $_ } | Sort-Object -Unique)
+    # Files and folders the question gives with their full path, C:\Windows included. Folders are listed further down.
+    $rest = $body; $given = @()
+    foreach ($m in [regex]::Matches($body, '(?<![A-Za-z0-9])[A-Za-z]:\\(?=([^\r\n]+))')) {
+        $p = Get-ExistingPath ($m.Value + $m.Groups[1].Value)
+        if ($p -and $p -notin $given) { $given += $p; $rest = $rest.Replace($p, '  ') }
+    }
+    $folders = @($given | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+    foreach ($p in $given) { if ($p -notin $folders) { Show-File (Get-Item -LiteralPath $p -Force) -Hashes:$wantHash } }
+
+    # Files it names without a path: quoted text and anything that looks like name.ext
+    $names = @([regex]::Matches($rest, '"([^"\r\n]{2,260})"|(?<!\w)''((?:[^''\r\n]|(?<=\w)''(?=\w)){2,260})''(?!\w)|\b([\w\-]+\.[A-Za-z][A-Za-z0-9]{1,4})\b') |
+        ForEach-Object { ($_.Groups[1..3] | Where-Object Success | Select-Object -First 1).Value.Trim() } |
+        Where-Object { $_ -match '\.\w{2,5}$' -and $_ -notmatch '^(HK(LM|CU|U|CR|CC|EY_[A-Z_]+):?\\|Registry:)' } | ForEach-Object { ($_ -split '[\\/]')[-1] } | Sort-Object -Unique)
     foreach ($n in $names) {
-        if ($n -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $n)) { $hits = @(Get-Item -LiteralPath $n -Force) }
-        elseif ($n -match '\.\w{2,5}$') {
-            Say "looking for files named like '$n'"
-            $hits = @(@((Get-AllFiles) -match ('\\[^\\]*' + [regex]::Escape($n) + '[^\\]*$')) | Select-Object -First 10 | ForEach-Object { Get-Item -LiteralPath $_ -Force })
+        Say "looking for files named like '$n'"
+        $hits = @(@((Get-AllFiles) -match ('\\[^\\]*' + ([regex]::Escape($n) -replace "'", "['\u2018\u2019]") + '[^\\]*$')) | Where-Object { $_ -notin $given } | Select-Object -First 10)
+        foreach ($h in $hits) { Show-File (Get-Item -LiteralPath $h -Force) -Hashes:$wantHash }
+        # ...and in the Recycle Bin, by the name it had before it was deleted
+        $gone = @(Get-DeletedFiles | Where-Object { ($_.Path -split '\\')[-1] -match ([regex]::Escape($n) -replace "'", "['\u2018\u2019]") } | Select-Object -First 10)
+        foreach ($d in $gone) {
+            Show-DeletedFile $d
+            if ($d.Kept -notin $hits -and (Test-Path -LiteralPath $d.Kept -PathType Leaf)) { Show-File (Get-Item -LiteralPath $d.Kept -Force) -Hashes:$wantHash }
         }
-        else { $hits = @() }
-        foreach ($h in $hits) { if ($h -is [IO.FileInfo]) { Show-File $h -Hashes:$wantHash } else { W "    FOLDER $($h.FullName)  owner $(Get-Owner $h.FullName)" } }
-        if ($n -match '\.\w{2,5}$' -and -not $hits) { W "    (no file named like '$n' found)" }
+        if (-not $hits -and -not $gone -and -not ($given -match ('\\' + [regex]::Escape($n) + '$'))) { W "    (no file named like '$n' found; C:\Windows was not searched)" }
     }
 
     # Hashes given IN the question: find the file that has it
     foreach ($m in [regex]::Matches($body, '\b([0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\b')) {
+        if ($m.Value -match '^[01]+$' -or (Get-DecodedText $m.Value)) { continue }   # not a hash but text in hex or binary: decoded below
         $h = $m.Value; $alg = @{ 32 = 'MD5'; 40 = 'SHA1'; 64 = 'SHA256' }[$h.Length]
         W "    Looking for a file with $alg $h ..."
         # Likeliest places first: user folders, then everything else outside Program Files, then Program Files.
@@ -229,31 +594,44 @@ foreach ($q in $questions) {
         if ($match) { Show-File $match } else { W '    (no file with that hash outside C:\Windows)' }
     }
 
-    # Encoded strings: long base64 / hex / binary runs
-    foreach ($m in [regex]::Matches($body, '[A-Za-z0-9+/]{12,}={0,2}|\b[01]{8}(?: [01]{8}){3,}')) { Show-Decoded $m.Value }
+    # Encoded strings: base64 / hex / binary runs, and text moved along the alphabet
+    foreach ($e in Get-EncodedRuns $body) { Show-Decoded $e }
+    foreach ($l in @(Get-ShiftedText $body)) { W "    $l" }
 
     # SIDs
     foreach ($m in [regex]::Matches($body, 'S-1-5-[\d-]+')) {
         W "    SID $($m.Value) = $(try { ([Security.Principal.SecurityIdentifier]$m.Value).Translate([Security.Principal.NTAccount]).Value } catch { 'unknown / deleted account' })"
     }
 
-    # Event log questions: the event ID(s) and/or the source the question names. Logs named in the question are searched,
-    # else Application and System. Without an ID or a source that exists in the log, nothing is listed (too noisy).
+    # Event log questions: the event ID(s) and/or the source the question names. A log the question names comes first; the others are
+    # searched when it holds nothing. Without an ID or a source that exists in the log, nothing is listed (too noisy).
     if ($body -match '(?i)\bevents?\b|event log|event viewer') {
-        $ids = @([regex]::Matches($body, '(?i)\b(?:event\s*(?:id)?|id)\s*[:#]?\s*(\d{1,5})\b') | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
+        $ids = @(Get-EventIds $body)
         $quoted = @([regex]::Matches($body, '"([^"]{2,80})"') | ForEach-Object { $_.Groups[1].Value.Trim() })
-        $logs = @('Application', 'System', 'Security', 'Windows PowerShell', 'Setup') | Where-Object { $body -match "(?i)\b$([regex]::Escape($_))\b" }
-        if (-not $logs) { $logs = @('Application', 'System') }
-        foreach ($log in $logs) {
-            $flt = @{ LogName = $log }; if ($ids) { $flt.Id = $ids }
-            $ev = @(Get-WinEvent -FilterHashtable $flt -MaxEvents 3000 -ErrorAction SilentlyContinue)
-            $bySrc = @($ev | Where-Object { $evProv = $_.ProviderName; $quoted | Where-Object { $_ -eq $evProv } })
-            if ($bySrc) { $ev = $bySrc } elseif (-not $ids) { continue }
-            foreach ($e in $ev | Select-Object -First 8) {
-                $msg = "$($e.Message)"; if (-not $msg) { $msg = ($e.Properties | ForEach-Object { "$($_.Value)" }) -join ' | ' }
-                W "    EVENT $log $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) id $($e.Id) source '$($e.ProviderName)': $(($msg -replace '\s+', ' ').Trim())"
+        $named, $others = Get-EventLogsFor $body $ids
+        foreach ($set in $named, $others) {
+            if (-not $ids -and -not $quoted) { break }   # nothing to look for
+            $none = @(); $shown = $false
+            foreach ($log in $set) {
+                $flt = @{ LogName = $log }; if ($ids) { $flt.Id = $ids }; $evErr = $null
+                $ev = @(Get-WinEvent -FilterHashtable $flt -MaxEvents 3000 -ErrorAction SilentlyContinue -ErrorVariable evErr)
+                if (-not $ev -and "$($evErr | ForEach-Object { $_.FullyQualifiedErrorId })" -match 'NoMatchingLogsFound') { continue }   # no such log here
+                $bySrc = @($ev | Where-Object { $evProv = $_.ProviderName; $quoted | Where-Object { $_ -eq $evProv } })
+                if ($bySrc) { $ev = $bySrc } elseif (-not $ids) { continue }
+                if (-not $ev) { $none += $log; continue }
+                $shown = $true; $pick = @($ev | Select-Object -First 8)
+                if ($ev.Count -gt 8) { W "    $($ev.Count)$(if ($ev.Count -ge 3000) { ' or more' }) matching events in $log, the newest 8 and the oldest of them:"
+                    $first = if ($ev.Count -ge 3000 -and -not $bySrc) { Get-WinEvent -FilterHashtable $flt -MaxEvents 1 -Oldest -ErrorAction SilentlyContinue }
+                    $pick += $(if ($first) { $first } else { $ev[-1] }) }
+                foreach ($e in $pick) {
+                    $msg = "$($e.Message)"; if (-not $msg) { $msg = ($e.Properties | ForEach-Object { "$($_.Value)" }) -join ' | ' }
+                    W "    EVENT $log $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) id $($e.Id) source '$($e.ProviderName)': $(($msg -replace '\s+', ' ').Trim())"
+                }
             }
-            if (-not $ev) { W "    (no matching events in $log)" }
+            if ($none) { W "    (no matching events in: $($none -join ', '))" }
+            # Windows answers "no events" for a Security log it does not let this account read.
+            if ('Security' -in $none -and -not (Test-Elevated)) { W '    (the Security log can only be read as administrator: run the report elevated)' }
+            if ($shown) { break }
         }
     }
 
@@ -261,10 +639,12 @@ foreach ($q in $questions) {
     # ...and shares it names by name (NETLOGON = the domain's logon scripts, SYSVOL, or any other share on this machine)
     $named = @(foreach ($sh in @(Get-SmbShare -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Name -notmatch '\$$' })) {
         if ($body -match "(?i)\b$([regex]::Escape($sh.Name))\b" -or ($sh.Name -eq 'NETLOGON' -and $body -match '(?i)logon scripts?')) { $sh.Path } })
-    foreach ($d in @(@([regex]::Matches($body, '\b[A-Za-z]:\\[^\s"''<>|?*,;()]+') | ForEach-Object { $_.Value.TrimEnd('.', ':', '\') }) + $named | Select-Object -Unique)) {
+    foreach ($d in @($folders + $named | Select-Object -Unique)) {
         if ($d.Length -le 3 -or -not (Test-Path -LiteralPath $d -PathType Container)) { continue }
         W "    FOLDER $d  owner $(Get-Owner $d)"
-        foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 25)) { Show-File $f -Hashes:$wantHash }
+        $fs = @(Get-ChildItem -LiteralPath $d -Recurse -File -Force -ErrorAction SilentlyContinue | Select-Object -First 26)
+        foreach ($f in $fs | Select-Object -First 25) { Show-File $f -Hashes:$wantHash }
+        if ($fs.Count -gt 25) { W "    (only the first 25 files of $d are shown)" }
     }
 
     # A user's profile folder named in words ("brannock's handover note in his Documents folder"): open what is in it.
@@ -280,6 +660,11 @@ foreach ($q in $questions) {
         }
     }
 
+    # Scheduled tasks it names, Windows' own included.
+    if ($body -match '(?i)\btasks?\b|schedul') {
+        foreach ($t in Get-Tasks | Where-Object { $_.TaskName.Length -gt 3 -and $body -match "(?i)(?<![\w-])$([regex]::Escape($_.TaskName))(?![\w-])" }) { Show-Task $t }
+    }
+
     # What every NEW account gets: the Default profile hive (C:\Users\Default\NTUSER.DAT, copied at first sign-in).
     if ($body -match '(?i)new (user )?accounts?|accounts? created|created on this (PC|computer|machine|server)|from now on|default (user )?profile|new users?\b|first sign.?in') {
         $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_ReportDefault'
@@ -291,7 +676,7 @@ foreach ($q in $questions) {
                 foreach ($k in 'Environment', 'Software\Microsoft\Windows\CurrentVersion\Run', 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
                                'Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Control Panel\Desktop') {
                     $p = Get-ItemProperty "$r\$k" -ErrorAction SilentlyContinue; if (-not $p) { continue }
-                    foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' -and ($k -notmatch 'Desktop|Winlogon|Environment|CurrentVersion\\Windows$' -or $_.Name -match '(?i)^(SCRNSAVE\.EXE|ScreenSaverIsSecure|Shell|UserInitMprLogonScript|Load|Run)$' -or ($k -eq 'Environment' -and $_.Name -notmatch '^(TEMP|TMP|Path)$')) }) {
+                    foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and ($k -notmatch 'Desktop|Winlogon|Environment|CurrentVersion\\Windows$' -or $_.Name -match '(?i)^(SCRNSAVE\.EXE|ScreenSaverIsSecure|Shell|UserInitMprLogonScript|Load|Run)$' -or ($k -eq 'Environment' -and $_.Name -notmatch '^(TEMP|TMP|Path)$')) }) {
                         W "    DEFAULT PROFILE $k\$($v.Name) = $($v.Value)"
                     }
                 }
@@ -309,24 +694,29 @@ foreach ($q in $questions) {
     }
 
     # Command history: every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
-    if ($body -match '(?i)PowerShell history|PSReadLine|ConsoleHost_history|command history|commands? (?:that )?(?:were|was) (?:typed|run|entered)') {
-        foreach ($h in Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\*_history.txt' -Force -ErrorAction SilentlyContinue) {
-            $hl = @(Get-Content -LiteralPath $h.FullName -ErrorAction SilentlyContinue)
-            W "    HISTORY $(($h.FullName -split '\\')[2]) ($($hl.Count) commands, last written $($h.LastWriteTime)):"
-            $hl | Select-Object -Last 40 | ForEach-Object { W "      $_" }
-            $hosts = @([regex]::Matches(($hl -join "`n"), '(?i)\b(?:https?|ftp|sftp|ftps)://([^/\s"'':]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-            if ($hosts) { W "      hosts in URLs: $($hosts -join ', ')" }
-        }
-    }
+    if ($body -match '(?i)PSReadLine|ConsoleHost_history|command history|commands? (?:that )?(?:were|was) (?:typed|run|entered)' -or
+        ($body -match '(?i)powershell' -and $body -match '(?i)\b(history|commands?|typed?|typing|ran|runs?|entered|executed?|download(s|ed)?)\b')) { Show-PsHistory }
+
+    # The hosts file (names given an address on this computer).
+    if ($body -match '(?i)\bhosts?[- ]file|\betc\\hosts|\bhosts entr') { Show-HostsFile }
 
     # Registry keys the question names. A hive root (HKEY_USERS\.DEFAULT, HKLM\SOFTWARE) is too big to list: only its
     # Software subkeys that are not Windows' own are shown.
-    foreach ($m in [regex]::Matches($body, '(?i)\b(HKEY_[A-Z_]+|HKLM|HKCU|HKU|HKCR)(\\[^\s"''<>|?*,;()]*)?')) {
-        $root = @{ HKLM = 'HKEY_LOCAL_MACHINE'; HKCU = 'HKEY_CURRENT_USER'; HKU = 'HKEY_USERS'; HKCR = 'HKEY_CLASSES_ROOT' }[$m.Groups[1].Value.ToUpper()]
+    foreach ($m in [regex]::Matches($body, '(?i)\b(HKEY_[A-Z_]+|HKLM|HKCU|HKU|HKCR|HKCC)\b:?(?=(\\[^\r\n]*))')) {
+        $root = @{ HKLM = 'HKEY_LOCAL_MACHINE'; HKCU = 'HKEY_CURRENT_USER'; HKU = 'HKEY_USERS'; HKCR = 'HKEY_CLASSES_ROOT'; HKCC = 'HKEY_CURRENT_CONFIG' }[$m.Groups[1].Value.ToUpper()]
         if (-not $root) { $root = $m.Groups[1].Value.ToUpper() }
-        $rel = $m.Groups[2].Value.TrimEnd('.', '\'); $key = "Registry::$root$rel"; $depth = @($rel -split '\\' | Where-Object { $_ }).Count
-        if (-not $depth -or -not (Test-Path -LiteralPath $key)) { if ($depth) { W "    (registry key $root$rel not found)" }; continue }
-        if ($depth -ge 2) { Show-RegValues $key; continue }
+        # Key names hold spaces ("Windows NT", "Terminal Server"): the longest existing key is taken, and only when the whole key is there.
+        $said = ($m.Groups[2].Value -split '(?i)["<>|?]|\b(?:HKEY_[A-Z_]+|HKLM|HKCU|HKU|HKCR|HKCC)\b', 2)[0]
+        $rel = Get-ExistingPath $said "Registry::$root"
+        if (-not $rel -or $said.Substring($rel.Length) -match '^\s+[^\s\\]*\\') {
+            $full = ([regex]::Match($said, '^.*\\[^\s\\]*').Value -replace '[\s.,;:!()'']+$').TrimEnd('\')
+            $rel = if ($full.LastIndexOf('\') -gt 0) { $full.Substring(0, $full.LastIndexOf('\')) } else { '' }
+            if ($full.Length -lt 2) { continue }
+            if (($rel -split '\\').Count -lt 3 -or -not (Test-Path -LiteralPath "Registry::$root$rel")) { W "    (registry key $root$full not found)"; continue }
+            W "    ($root$full is not a key: the key above it)"   # the last part is often a value's name
+        }
+        $key = "Registry::$root$rel"; $depth = @($rel -split '\\' | Where-Object { $_ }).Count
+        if ($depth -ge 2 -or $rel -eq '\Environment') { Show-RegValues $key; continue }
         $sw = if (Test-Path -LiteralPath "$key\Software") { "$key\Software" } else { $key }
         foreach ($c in Get-ChildItem -LiteralPath $sw -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -notmatch '^(Microsoft|Classes|Policies|Wow6432Node|AppDataLow|RegisteredApplications|Clients|ODBC|Intel|Realtek|VMware, Inc\.|Red Hat)$' }) {
             Show-RegValues $c.PSPath 30
@@ -335,7 +725,7 @@ foreach ($q in $questions) {
 
     # Accounts the question mentions
     foreach ($u in $users | Where-Object { $body -match "\b$([regex]::Escape($_))\b" }) {
-        W "    ACCOUNT $u :"
+        W "    ACCOUNT $u : SID $(Get-AccountSid $u)"
         net user $u | Where-Object { $_ -match 'Full Name|Comment|Account active|Password last set|Last logon|Group Memberships|^\s+\*' } | ForEach-Object { W "      $($_.Trim())" }
     }
     W ''
@@ -344,8 +734,8 @@ foreach ($q in $questions) {
 # ---- Short system summary: what most questions end up asking about ----
 Say '--- system summary'
 W ('=' * 100); W 'SYSTEM SUMMARY'; W ('=' * 100)
-W 'Local users (name, enabled, last logon, password last set, description):'
-Get-LocalUser | ForEach-Object { W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}" -f $_.Name, $_.Enabled, $_.LastLogon, $_.PasswordLastSet, $_.Description) }
+W 'Local users (name, enabled, last logon, password last set, SID, description):'
+Get-LocalUser | ForEach-Object { W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.Name, $_.Enabled, $_.LastLogon, $_.PasswordLastSet, $_.SID, $_.Description) }
 W 'Groups with members:'
 Get-LocalGroup | ForEach-Object {
     $m = @(([ADSI]"WinNT://$env:COMPUTERNAME/$($_.Name),group").psbase.Invoke('Members') | ForEach-Object { $_.GetType().InvokeMember('Name', 'GetProperty', $null, $_, $null) })
@@ -353,51 +743,21 @@ Get-LocalGroup | ForEach-Object {
 }
 W 'Shares:'
 Get-SmbShare | ForEach-Object { W ("  {0,-14} {1,-30} {2}" -f $_.Name, $_.Path, ((Get-SmbShareAccess -Name $_.Name | ForEach-Object { "$($_.AccountName)=$($_.AccessRight)" }) -join '; ')) }
-# A script that a task, Run key or service starts from outside Windows is printed (up to 40 lines of a file up to 16 KB):
-# questions ask what it does ("on which port does it listen", "which host does it contact"). -EncodedCommand is decoded.
-# Browser history databases store each page's URL with its title right after it (SQLite record), often in the -wal file.
-# The URL alone can leave out what a question needs (the page title "Uploaded: recipes.zip"), so the printable text that
-# follows the URL is kept with it, spaces included, up to a sensible length.
-function Get-HistoryEntries([string]$Text) {
-    [regex]::Matches($Text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}[ -~]{0,160}') | ForEach-Object { $_.Value.TrimEnd() }
-}
-function Get-StartedScripts([string]$CommandLine) {
-    foreach ($m in [regex]::Matches($CommandLine, '(?i)(?:"([^"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py))"|([A-Za-z]:\\[^\s"]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py)))')) {
-        $f = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
-        if ($f -notmatch '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|Bluefire)\\') { $f }
-    }
-}
-function Show-StartedScript([string]$CommandLine) {
-    if ($CommandLine -match '(?i)-e(nc(odedcommand)?)?\s+([A-Za-z0-9+/=]{16,})') {
-        try { W "      encoded command: $([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($matches[3])))" } catch { } }
-    foreach ($f in @(Get-StartedScripts $CommandLine) | Select-Object -Unique) {
-        $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-        if (-not $i) { W "      script $f (not found)"; continue }
-        if ($i.Length -gt 16KB) { W "      script $f ($($i.Length) bytes, too long to print)"; continue }
-        W "      script $f ($($i.Length) bytes):"
-        foreach ($l in @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue) | Select-Object -First 40) { W "        $l" }
-    }
-}
-W 'Scheduled tasks outside \Microsoft\:'
-Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' } | ForEach-Object {
-    # Questions ask "runs as SYSTEM at every logon": show who it runs as and what starts it.
-    $trig = ($_.Triggers | ForEach-Object { $_.CimClass.CimClassName -replace '^MSFT_Task|Trigger$', '' }) -join ','
-    W "  $($_.TaskPath)$($_.TaskName) -> $($_.Actions.Execute) $($_.Actions.Arguments)   [runs as $($_.Principal.UserId) $($_.Principal.RunLevel); trigger $trig]"
-    foreach ($a in @($_.Actions)) { Show-StartedScript "$($a.Execute) $($a.Arguments)" }
-}
-W 'Run keys:'
-foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce',
-               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run') {
-    (Get-ItemProperty $k).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { W "  $($_.Name) = $($_.Value)"; Show-StartedScript "$($_.Value)" }
-}
+W 'Scheduled tasks outside \Microsoft\, and those inside it that start something from outside Windows and Program Files, PowerShell or a web address:'
+$own = 0
+foreach ($t in Get-Tasks) { if ($t.TaskPath -notlike '\Microsoft\*' -or (Test-OutsideWindows (($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' "" '))) { Show-Task $t } else { $own++ } }
+W "  ($own more under \Microsoft\ name only files of Windows and Program Files, or components)"
+Show-AutoLogon
+W 'Run keys (computer, and every user whose registry is loaded):'
+Show-RunKeys
 foreach ($sk in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnceEx' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue })) {
-    (Get-ItemProperty -LiteralPath $sk.PSPath).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } |
+    (Get-ItemProperty -LiteralPath $sk.PSPath).PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } |
         ForEach-Object { W "  RunOnceEx\$($sk.PSChildName)\$($_.Name) = $($_.Value)"; Show-StartedScript (($_.Value -replace '^\|+', '').Trim()) }
 }
 # Questions ask for "the script in the all-users Startup folder" and "the name of the WMI event filter".
 W 'Startup folders (all users and each user):'
 Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force |
-    Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { W "  $($_.FullName)   -> $((Get-Content -LiteralPath $_.FullName -TotalCount 3) -join ' | ')" }
+    Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { Show-StartupFile $_ }
 W 'WMI event subscriptions (root\subscription; "SCM Event Log" is a Windows default):'
 Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | ForEach-Object { W "  filter   $($_.Name)   [$($_.Query)]" }
 Get-CimInstance -Namespace root/subscription -ClassName __EventConsumer | ForEach-Object { W "  consumer $($_.Name)   [$($_.CommandLineTemplate)$($_.ScriptText)]" }
@@ -425,7 +785,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
     Import-Module ActiveDirectory -ErrorAction SilentlyContinue
     $d = Get-ADDomain
     W "DOMAIN $($d.DNSRoot) ($($d.NetBIOSName))  level $($d.DomainMode)"
-    W 'Domain users (name, enabled, last logon, password set, flags, description):'
+    W 'Domain users (name, enabled, last logon, password set, SID, flags, description):'
     Get-ADUser -Filter * -Properties LastLogonDate, PasswordLastSet, Description, userAccountControl, adminCount, servicePrincipalName, 'msDS-AllowedToDelegateTo', memberOf, scriptPath, profilePath, homeDirectory, altSecurityIdentities, info, comment |
         Sort-Object SamAccountName | ForEach-Object {
             $u = $_.userAccountControl; $fl = @()
@@ -434,7 +794,7 @@ if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -Li
             if ($_.servicePrincipalName) { $fl += "SPN(kerberoastable): $($_.servicePrincipalName -join ',')" }
             if ($_.'msDS-AllowedToDelegateTo') { $fl += "delegates-to: $($_.'msDS-AllowedToDelegateTo' -join ',')" }
             if ($_.adminCount -eq 1) { $fl += 'adminCount=1' }
-            W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, ($fl -join ' '), $_.Description)
+            W ("  {0,-16} {1,-6} {2,-22} {3,-22} {4}  {5}  {6}" -f $_.SamAccountName, $_.Enabled, $_.LastLogonDate, $_.PasswordLastSet, $_.SID, ($fl -join ' '), $_.Description)
             if ($_.scriptPath) { W "      logon script: $($_.scriptPath)" }
             # a roaming profile or home folder on another computer receives the user's sign-in there
             if ($_.profilePath) { W "      roaming profile: $($_.profilePath)" }
@@ -469,47 +829,81 @@ $lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 foreach ($k in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  $k = $(@($lsa.$k) -join ', ')" }
 W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ')  processes=$(@((Get-MpPreference).ExclusionProcess) -join ', ')  extensions=$(@((Get-MpPreference).ExclusionExtension) -join ', ')"
 # Mail folders of Thunderbird (mbox files: Inbox, Sent, Drafts...) and other mbox/.eml files in profiles: each message's
-# headers and body; a base64 or quoted-printable body is decoded, so a message "sent encoded" can be read.
+# headers and body; base64 and quoted-printable are decoded, part by part when a message has attachments.
+function ConvertFrom-MailBytes([byte[]]$Bytes, [string]$Charset) {
+    if ($Charset -and $Charset -notmatch '^(utf-?8|us-ascii)$') { try { return [Text.Encoding]::GetEncoding($Charset).GetString($Bytes) } catch { } }
+    ConvertTo-Text $Bytes
+}
+function ConvertFrom-QuotedPrintable([string]$Text) {
+    $latin = [Text.Encoding]::GetEncoding(28591); $t = $latin.GetString([Text.Encoding]::UTF8.GetBytes(($Text -replace '=[ \t]*\r?\n', '')))
+    , $latin.GetBytes([regex]::Replace($t, '=([0-9A-Fa-f]{2})', { param($x) [char][Convert]::ToByte($x.Groups[1].Value, 16) }))
+}
+# Header words like =?UTF-8?B?...?=
+function ConvertFrom-MailHeader([string]$Value) {
+    [regex]::Replace(($Value -replace '\?=\s+=\?', '?==?'), '=\?([\w-]+)(?:\*[\w-]+)?\?([BbQq])\?([^?]*)\?=', {
+        param($m) $v = $m.Groups[3].Value
+        try { ConvertFrom-MailBytes $(if ($m.Groups[2].Value -eq 'B') { [Convert]::FromBase64String($v) } else { ConvertFrom-QuotedPrintable ($v -replace '_', ' ') }) $m.Groups[1].Value } catch { $m.Value } })
+}
+# A message or one part of it: its headers, the readable text and the names of the files in it.
+function Read-MailPart([string]$Text, [int]$Depth = 0) {
+    $head, $body = if ($Text -match '^\r?\n') { '', $Text } else { $Text -split '\r?\n\r?\n', 2 }
+    $h = @{}; foreach ($l in ($head -replace '\r?\n[ \t]+', ' ') -split '\r?\n') { if ($l -match '^([\w-]+):\s*(.*)$') { $h[$matches[1].ToLower()] = $matches[2] } }
+    $type = "$($h['content-type'])"; $files = @(); $out = "$body"
+    if ($type -match '(?i)^multipart/' -and $type -match '(?i)boundary="?([^";]+)"?' -and $Depth -lt 6) {
+        $parts = @(@($out -split "(?m)^--$([regex]::Escape($matches[1].Trim()))(?:--)?[ \t]*\r?(?:\n|\z)" | Select-Object -Skip 1 | Where-Object { $_.Trim() }) | ForEach-Object { Read-MailPart $_ ($Depth + 1) })
+        # the same text twice, as plain text and as a web page: the plain one
+        if ($type -match '(?i)^multipart/alternative') { $plain = @($parts | Where-Object { $_.Type -notmatch '(?i)^text/html' -and $_.Text.Trim() }); if ($plain) { $parts = $plain } }
+        return [pscustomobject]@{ Headers = $h; Type = $type; Text = ($parts | ForEach-Object Text) -join "`n"; Files = @($parts | ForEach-Object Files) }
+    }
+    if ($type -match '(?i)^message/rfc822' -and $Depth -lt 6) { $in = Read-MailPart $out.TrimStart() ($Depth + 1); return [pscustomobject]@{ Headers = $h; Type = $type; Text = "[message inside: $(ConvertFrom-MailHeader $in.Headers['subject'])] $($in.Text)"; Files = $in.Files } }
+    $charset = if ($type -match '(?i)charset="?([\w-]+)') { $matches[1] }; $bytes = $null
+    switch -Regex ("$($h['content-transfer-encoding'])") {
+        '(?i)base64' { try { $bytes = [Convert]::FromBase64String(($out -replace '\s', '')) } catch { } }
+        '(?i)quoted-printable' { $bytes = ConvertFrom-QuotedPrintable $out }
+    }
+    if ($null -ne $bytes) { $out = ConvertFrom-MailBytes $bytes $charset }
+    $name = if ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name\*(?:0\*)?=[^'';]*''[^'']*''([^;]+)') { [Uri]::UnescapeDataString($matches[1].Trim()) }
+            elseif ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name="?([^";]+)"?') { ConvertFrom-MailHeader $matches[1].Trim() }
+    if ($name) { $files += "$name ($(if ($null -ne $bytes) { $bytes.Length } else { $out.Trim().Length }) bytes)" }
+    if ($type -and $type -notmatch '(?i)^text/') { if (-not $name) { $files += "($(($type -split ';')[0]))" }; $out = '' }
+    elseif ($type -match '(?i)^text/html') { $out = [Net.WebUtility]::HtmlDecode(($out -replace '(?s)<(style|script)\b.*?</\1>|<!--.*?-->|<[^>]+>', ' ')) }
+    if ($name -and $out.Trim()) { $out = "[$name] $out" }
+    [pscustomobject]@{ Headers = $h; Type = $type; Text = $out; Files = $files }
+}
 function Get-MailMessages([string]$Text) {
     foreach ($m in ($Text -split '(?m)^From (?=\S.*\d{4}\s*$)') | Where-Object { $_.Trim() }) {
-        $parts = $m -split '\r?\n\r?\n', 2; $head = $parts[0]; $body = if ($parts.Count -gt 1) { $parts[1] } else { '' }
-        $h = @{}; foreach ($l in ($head -replace '\r?\n[ \t]+', ' ') -split '\r?\n') { if ($l -match '^([\w-]+):\s*(.*)$') { $h[$matches[1].ToLower()] = $matches[2] } }
-        if ("$($h['content-transfer-encoding'])" -match '(?i)base64') { try { $body = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(($body -replace '\s', ''))) } catch { } }
-        elseif ("$($h['content-transfer-encoding'])" -match '(?i)quoted-printable') { $body = [regex]::Replace(($body -replace '=\r?\n', ''), '=([0-9A-Fa-f]{2})', { param($x) [char][Convert]::ToByte($x.Groups[1].Value, 16) }) }
-        [pscustomobject]@{ From = $h['from']; To = $h['to']; Date = $h['date']; Subject = $h['subject']; Body = ($body.Trim() -replace '\s+', ' ') }
+        $p = Read-MailPart $m; $h = $p.Headers
+        [pscustomobject]@{ From = ConvertFrom-MailHeader $h['from']; To = ConvertFrom-MailHeader $h['to']; Date = $h['date']; Subject = ConvertFrom-MailHeader $h['subject']
+                           Body = ($p.Text.Trim() -replace '\s+', ' '); Files = $p.Files }
     }
+}
+function Show-MailFile($f) {
+    if ($f.Length -ge 25MB) { W "  $($f.FullName)   (skipped: $([int]($f.Length / 1MB)) MB)"; return }
+    $t = Read-Text $f.FullName; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { return }
+    W "  $($f.FullName)"
+    $msgs = @(Get-MailMessages $t)
+    foreach ($msg in $msgs | Select-Object -First 20) {
+        W "    $($msg.Date) | from $($msg.From) | to $($msg.To) | $($msg.Subject)"
+        if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(2000, $msg.Body.Length)))$(if ($msg.Body.Length -gt 2000) { " ... (first 2000 of $($msg.Body.Length) characters)" })" }
+        if ($msg.Files) { W "      attachments: $($msg.Files -join ', ')" }
+    }
+    if ($msgs.Count -gt 20) { W "    (first 20 of $($msgs.Count) messages)" }
 }
 W 'Mail folders (Thunderbird mbox and .eml files in profiles; encoded bodies decoded):'
 foreach ($f in @(Get-FilesUnder 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\Mail', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\ImapMail' |
-                 Where-Object { $_.Extension -in '', '.eml' -and $_.Length -gt 0 -and $_.Length -lt 2MB }) +
-              @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.eml | Where-Object Length -lt 2MB)) {
-    $t = try { [IO.File]::ReadAllText($f.FullName) } catch { $null }; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { continue }
-    W "  $($f.FullName)"
-    foreach ($msg in @(Get-MailMessages $t) | Select-Object -First 20) {
-        W "    $($msg.Date) | from $($msg.From) | to $($msg.To) | $($msg.Subject)"
-        if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(300, $msg.Body.Length)))" }
-    }
-}
+                 Where-Object { $_.Extension -in '', '.eml' -and $_.Length -gt 0 }) +
+              @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.eml)) { Show-MailFile $f }
 W 'Saved Remote Desktop connection files (.rdp) in the user folders (where they connect, and as whom):'
 foreach ($f in @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C:\Users\*\Downloads' -Filter *.rdp -Depth 2)) {
-    $l = @(Get-Content -LiteralPath $f.FullName -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(full address|alternate full address|username|gatewayhostname|remoteapplicationprogram|alternate shell)\s*:' })
+    $l = @(Read-Lines $f.FullName | Where-Object { $_ -match '^(full address|alternate full address|username|gatewayhostname|remoteapplicationprogram|alternate shell)\s*:' })
     W "  $($f.FullName)   $(($l | ForEach-Object { $_.Trim() }) -join ' | ')"
 }
-W 'Browser history (Edge, Chrome, Firefox, including unused profiles):' 
-Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object {
-    W "  $($_.FullName)"
-    # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.
-    # Read shared, so a browser that is open does not stop it.
-    $urls = foreach ($f in @($_.FullName, "$($_.FullName)-wal", "$($_.FullName)-journal")) {
-        if (-not (Test-Path -LiteralPath $f)) { continue }
-        try {
-            $fs = [IO.File]::Open($f, 'Open', 'Read', 'ReadWrite, Delete'); $ms = New-Object IO.MemoryStream; $fs.CopyTo($ms); $fs.Close()
-            $text = [Text.Encoding]::ASCII.GetString($ms.ToArray())
-            Get-HistoryEntries $text
-        } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
-    }
-    @($urls) | Sort-Object -Unique | ForEach-Object { W "    $_" }
-}
+W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
+Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object { Show-BrowserHistory $_.FullName }
+W 'PowerShell history of every account (also of accounts that were deleted, when their profile folder is still there):'
+Show-PsHistory
+W 'Hosts file entries (Windows ships none):'
+Show-HostsFile
 W 'Winlogon values (Windows sets Userinit and Shell; Taskman, AppSetup, GinaDLL and per-user Shell are not set by a normal install):'
 $wl = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
 foreach ($n in 'Userinit', 'Shell', 'Taskman', 'AppSetup', 'GinaDLL', 'VMApplet', 'System', 'UIHost') { if ($wl.$n) { W "  $n = $($wl.$n)" } }
@@ -521,14 +915,11 @@ foreach ($k in $envKeys) { $e = Get-ItemProperty $k -ErrorAction SilentlyContinu
 W 'Service failure commands (run when a service fails):'
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue | ForEach-Object {
     $c = (Get-ItemProperty $_.PSPath -Name FailureCommand -ErrorAction SilentlyContinue).FailureCommand
-    if ($c) {
-        W "  $($_.PSChildName): $c"
-        foreach ($m in [regex]::Matches($c, '-EncodedCommand\s+(\S+)')) { Show-Decoded $m.Groups[1].Value }
-    }
+    if ($c) { W "  $($_.PSChildName): $c"; Show-StartedScript $c }
 }
 W 'Group Policy preference passwords (cpassword, Microsoft published the key):'
 Get-ChildItem 'C:\Windows\SYSVOL','C:\ProgramData\Microsoft\Group Policy\History' -Recurse -Filter *.xml -Force -ErrorAction SilentlyContinue | ForEach-Object {
-    foreach ($m in [regex]::Matches((Get-Content -LiteralPath $_.FullName -Raw), 'cpassword="([^"]+)"')) {
+    foreach ($m in [regex]::Matches((Read-Text $_.FullName), 'cpassword="([^"]+)"')) {
         W "  $($_.FullName) -> $(Unprotect-GppPassword $m.Groups[1].Value)"
     }
 }
@@ -550,11 +941,14 @@ Get-ItemProperty $uk -ErrorAction SilentlyContinue |
 W 'Services not from Windows (unknown names can be backdoors):'
 Get-CimInstance Win32_Service | Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender|VMware' } |
     ForEach-Object { W "  $($_.Name) [$($_.State)/$($_.StartMode)] $($_.PathName)" }
-W 'Listening TCP ports:'
-Get-NetTCPConnection -State Listen | Sort-Object LocalPort -Unique | ForEach-Object { $p = Get-Process -Id $_.OwningProcess; W ("  {0,-6} {1,-20} {2}" -f $_.LocalPort, $p.ProcessName, $p.Path) }
+W 'Listening TCP ports (port, address, program, command line):'
+Show-ListeningPorts
 W 'Account:password lines outside the user folders (spray / brute-force output, password logs) - the account is often a forensics answer:'
 Say 'looking for account:password lines'
 foreach ($h in @(Get-CredentialDumps)) { W "  $($h.File.FullName)  ->  account $(([regex]::Match($h.Line, $CredLineRe)).Groups[1].Value)  ($($h.Line))" }
+W ''
+W 'Deleted files in the Recycle Bin (all users):'
+foreach ($d in @(Get-DeletedFiles)) { Show-DeletedFile $d }
 W ''
 W 'Files changed in the last 14 days (outside Windows, Program Files, AppData):'
 Say 'checking recently changed files'

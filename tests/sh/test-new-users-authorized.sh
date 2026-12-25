@@ -5,6 +5,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 eval "$(grep -E '^in_list\(\)' "$REPO/lib/common.sh")"
+config_tidy() { :; }   # tests/sh/test-config-tidy.sh
 eval "$(awk '/^authorize_new_users\(\)/ {on=1} on {print} on && /^}/ {exit}' "$REPO/lib/common.sh")"
 set -u
 AUTHORIZED_ADMINS=(me oriel); AUTHORIZED_USERS=(pell)

@@ -20,14 +20,21 @@ log_family() {
   [[ -f $d/$b ]] && echo "$d/$b"
 }
 
-# ids_parse: stdin "freebsd-update IDS" output -> "path<TAB>what" (what: hash, uid, gid, mode, flags, type, link, other)
+# ids_parse: stdin "freebsd-update IDS" output -> "path<TAB>what" (what: hash, uid, gid, mode, suid, flags, type, link,
+# other). suid: the file has a set-user or set-group bit the release does not give it.
 ids_parse() {
   awk '
+    function special(m) { while (length(m) < 4) m = "0" m; return int(substr(m, length(m) - 3, 1) / 2) }
     /^\// && /, but should/ {
       p = $1; w = "other"
       if ($0 ~ /has SHA256 hash/) w = "hash"
-      else if ($0 ~ /has uid/) w = "uid"
-      else if ($0 ~ /has gid/) w = "gid"
+      else if ($0 ~ /has uid|is owned by user id/) w = "uid"
+      else if ($0 ~ /has gid|is owned by group id/) w = "gid"
+      else if (match($0, /has [0-7]+ permissions/)) {
+        a = substr($0, RSTART + 4, RLENGTH - 16); b = "0"
+        if (match($0, /should have [0-7]+/)) b = substr($0, RSTART + 12, RLENGTH - 12)
+        w = (special(a) > 0 && special(a) != special(b)) ? "suid" : "mode"
+      }
       else if ($0 ~ /has perm|has mode/) w = "mode"
       else if ($0 ~ /has flags/) w = "flags"
       else if ($0 ~ /is a (regular file|directory|symlink)/) w = "type"
@@ -40,6 +47,112 @@ ids_parse() {
 failed_login_ips() {
   grep -E 'Failed (password|keyboard-interactive/pam|publickey|none)|Invalid user|[Aa]uthentication error for|Disconnected from (invalid|authenticating) user|maximum authentication attempts|Connection closed by (invalid|authenticating) user' |
     grep -oE ' from [0-9a-fA-F:.]+' | awk '{print $2}' | sed 's/[.:]$//' | sort | uniq -c | sort -rn
+}
+
+# accepted_logins: stdin auth.log text -> the lines of accepted SSH logins. sshd 9.8 and later logs them as sshd-session.
+accepted_logins() { grep -E 'sshd(-session|-auth)?\[[0-9]+\]: Accepted '; }
+
+# web_attacks: stdin a web server's access log -> the requests that look like a web shell, a scan or an injection
+web_attacks() {
+  grep -iE '[?&](cmd|command|exec|shell|execute)=|[?&]c=(id|whoami|uname|ls|cat|ps|pwd|nc|sh)([^a-z0-9]|$)|/[^ "?]*(shell|c99|r57|b374k|wso|backdoor)[^ "?/]*\.(php|phtml|cgi|pl|jsp|asp)|\.\./|%2e%2e|/etc/(master\.)?passwd|union([+ ]|%20)+(all([+ ]|%20)+)?select|base64_|[=;|][^ "]*(wget|curl|fetch)([+]|%20)|nikto|sqlmap|nmap|masscan|gobuster|dirbuster|wpscan|hydra'
+}
+
+# sudoers_active FILE: its active lines. "#1001 ALL=..." is a rule for a user id and "#include" an include, not comments.
+sudoers_active() { grep -Ev '^[[:space:]]*(#($|[^i0-9])|$)|^[[:space:]]*#[0-9][^=]*$' "$1"; }   # a rule has "=", "#1 note" is a comment
+# sudoers_files FILE...: these files and every file they include, once each ("FILE<TAB>the file that includes it").
+sudoers_files() {
+  local -a q=() d; local f by l t seen=$'\n' n=0
+  for f; do q+=("$f"$'\t'); done
+  while (( n < ${#q[@]} && n < 200 )); do
+    f=${q[n]%%$'\t'*}; by=${q[n]#*$'\t'}; n=$((n+1))
+    [[ -f $f && $seen != *$'\n'"$f"$'\n'* ]] || continue
+    seen+="$f"$'\n'; printf '%s\t%s\n' "$f" "$by"
+    while IFS= read -r l; do
+      t=$(sed -E 's/^[[:space:]]*[@#]include(dir)?[[:space:]]+//; s/[[:space:]]+$//; s/^"(.*)"$/\1/' <<<"$l")
+      t=${t//%h/$(hostname -s 2>/dev/null)}; [[ $t == /* ]] || t=${f%/*}/$t
+      if [[ $l =~ ^[[:space:]]*[@#]includedir ]]; then
+        d=("$t"/*); for t in "${d[@]}"; do case ${t##*/} in *.*|*~) ;; *) q+=("$t"$'\t'"$f") ;; esac; done   # sudo skips these names
+      else q+=("$t"$'\t'"$f"); fi
+    done < <(grep -E '^[[:space:]]*[@#]include(dir)?[[:space:]]' "$f")
+  done
+}
+
+# sshd_text_values FILE: "key value" (key in lower case) of the settings outside Match blocks, Include files read where
+# they stand and the first value kept, as sshd does. For a config "sshd -T" refuses to load.
+sshd_text_values() { _sshd_text "$1" 0 | awk '{ k = $1; if (k != "port" && k != "listenaddress" && k in s) next; s[k] = 1; print }'; }
+_sshd_text() {
+  local f=$1 k v g; (( $2 < 8 )) && [[ -f $f ]] || return 0
+  while read -r k v; do
+    v=${v#=}; v=${v# }; k=${k,,}
+    case $k in
+      ''|'#'*) ;;
+      match) return 0 ;;
+      include) for k in $v; do k=${k//\"/}; [[ $k == /* ]] || k=${1%/*}/$k; for g in $k; do _sshd_text "$g" $(( $2 + 1 )); done; done ;;
+      *) printf '%s %s\n' "$k" "$v" ;;
+    esac
+  done < <(tr '=' ' ' <"$f"; echo)
+}
+# akf_expand PATTERN USER HOME UID: an AuthorizedKeysFile entry as sshd resolves it for that account
+akf_expand() {
+  local p=$1 o="" c
+  while [[ -n $p ]]; do
+    c=${p:0:2}
+    case $c in %%) o+=%; p=${p:2} ;; %h) o+=$3; p=${p:2} ;; %u) o+=$2; p=${p:2} ;; %U) o+=$4; p=${p:2} ;; *) o+=${p:0:1}; p=${p:1} ;; esac
+  done
+  [[ $o == /* ]] && printf '%s\n' "$o" || printf '%s\n' "$3/$o"
+}
+
+# proc_rows: stdin "ps -axww -o pid,ppid,jid,user,lstart,args" -> "pid<TAB>ppid<TAB>jid<TAB>user<TAB>start<TAB>args" without
+# kernel processes (children of process 0 other than init). "[name]" in args proves nothing: a program can empty its args.
+proc_rows() {
+  awk '$1 !~ /^[0-9]+$/ || $1 == 0 || ($2 == 0 && $1 != 1) { next }
+       { l = $0; for (i = 0; i < 9; i++) sub(/^[ \t]*[^ \t]+/, "", l); sub(/^[ \t]+/, "", l)
+         print $1 "\t" $2 "\t" $3 "\t" $4 "\t" $5 " " $6 " " $7 " " $8 " " $9 "\t" l }'
+}
+# procstat_paths: stdin "procstat -hab" -> "pid<TAB>program file". No row, or "-": the file is gone or was replaced.
+procstat_paths() { awk '$1 ~ /^[0-9]+$/ && match($0, /[0-9][ \t]+\/.*$/) { p = substr($0, RSTART + 1); sub(/^[ \t]+/, "", p); print $1 "\t" p }'; }
+# proc_script ARGS: the script file a shell or interpreter was started with (its first argument that is no option)
+proc_script() { awk '{ for (i = 2; i <= NF; i++) { if ($i ~ /^-[a-zA-Z]*c$/ || ($i ~ /^-[a-zA-Z]*e$/ && $1 !~ /sh$/)) exit; if ($i !~ /^-/) { print $i; exit } } }' <<<"$1"; }
+
+# not_assignments FILE: the active lines of an rc.conf style file that hold more than settings (name=value, several on a
+# line, escaped quotes and values over several lines included): they are commands, run as root every time a start script
+# reads the file.
+not_assignments() {
+  awk '
+    { s = $0; join = 0; bad = 0
+      while (1) {
+        if (!word) {                       # between two words
+          sub(/^[ \t]+/, "", s)
+          if (s == "" || s ~ /^#/) break
+          if (s ~ /^;/) { s = substr(s, 2); continue }
+          if (s ~ /^(export|readonly)[ \t]/) { sub(/^[a-z]+/, "", s); continue }
+          if (!match(s, /^[A-Za-z_][A-Za-z0-9_]*=/)) { bad = 1; break }
+          s = substr(s, RLENGTH + 1); word = 1; q = ""
+        }
+        fin = 0; n = length(s)
+        for (i = 1; i <= n; i++) {
+          c = substr(s, i, 1)
+          if (q == "\047") { if (c == q) q = ""; continue }
+          if (c == "\\") { if (i == n) join = 1; i++; continue }
+          if (c == "`" || (c == "$" && substr(s, i + 1, 1) == "(" && substr(s, i + 2, 1) != "(")) { bad = 1; break }
+          if (q != "") { if (c == q) q = ""; continue }
+          if (c == "\"" || c == "\047") q = c
+          else if (c ~ /[ \t;]/) { fin = 1; break }
+          else if (c ~ /[&|<>()]/) { bad = 1; break }
+        }
+        if (bad) break
+        if (fin) { word = 0; s = substr(s, i); continue }
+        if (q == "" && !join) word = 0     # else the value goes on in the next line
+        break
+      }
+      if (bad) { print; word = 0; q = "" } }' "$1"
+}
+
+# fs_split WHAT: stdin "mount -p"; WHAT is "read" (mount points the whole-disk pass reads) or "left" (the others)
+fs_split() {
+  awk -v w="$1" '$3 ~ /^(ufs|zfs|tmpfs|ext2fs)$/ { if (w == "read") print $2; next }
+    $3 ~ /^(devfs|procfs|fdescfs|linprocfs|linsysfs|autofs|mqueuefs)$/ { next }
+    w == "left" { print $2 " (" $3 ")" }' | sort -u
 }
 
 # doas_rule_parse LINE -> "action<TAB>options<TAB>identity<TAB>target<TAB>cmd" (empty for comments/blank lines)

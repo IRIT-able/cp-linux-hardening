@@ -177,8 +177,10 @@ Describe 'Uninstall-App' {
         $Started[0] | Should -BeLike '*/quiet*'
     }
     It 'waits for an MSI uninstall, and does not wait for a graphical uninstaller in an automatic run' {
+        $script:Polls = 0
+        function Start-Process { [CmdletBinding()] param($FilePath, $ArgumentList, [switch]$PassThru, [switch]$Wait) $script:Started.Add("$FilePath $ArgumentList wait=$($Wait.IsPresent)"); [pscustomobject]@{ ExitCode = 0 } | Add-Member ScriptProperty HasExited { $script:Polls++; $script:Polls -gt 2 } -PassThru }
         Uninstall-App ([pscustomobject]@{ DisplayName = 'T'; UninstallString = 'MsiExec.exe /I{12345678-90AB-CDEF-1234-567890ABCDEF}'; QuietUninstallString = $null })
-        $Started[0] | Should -BeLike '*wait=True'
+        $Polls | Should -BeGreaterThan 2
         $Started.Clear()
         Uninstall-App ([pscustomobject]@{ DisplayName = 'T'; UninstallString = '"C:\x\setup-remove.exe"'; QuietUninstallString = $null })
         $Started[0] | Should -BeLike '*wait=False'

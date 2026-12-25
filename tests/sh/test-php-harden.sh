@@ -44,6 +44,21 @@ eq "allowed clients from the README" 1 "$(grep -c '^listen.allowed_clients = 10.
 eq "limit_extensions only .php" 1 "$(grep -c '^security.limit_extensions = .php$' <<<"$out")"
 eq "auto_prepend_file and allow_url_include overrides commented out" 2 "$(grep -cE '^; php_admin_(value\[auto_prepend|flag\[allow_url)' <<<"$out")"
 eq "error_log and memory_limit kept" 2 "$(grep -cE '^php_(admin_)?value\[(error_log|memory_limit)\]' <<<"$out")"
+cat >"$T/own.conf" <<'C'
+[own]
+listen = /run/php/own.sock
+php_admin_value[disable_functions] = exec,system
+php_admin_value[open_basedir] = /srv/shop:/tmp
+php_admin_value[auto_prepend_file] =
+php_admin_flag[display_errors] = off
+php_admin_value[allow_url_fopen] = 1
+php_admin_value[session.cookie_httponly] = 1
+C
+eq "a pool's own protection stays" "" "$(diff <(php_fpm_pool_stream "$T/own.conf" "") "$T/own.conf")"
+printf '[p]\nphp_admin_value[disable_functions] =\nphp_value[open_basedir] = none\nphp_flag[session.cookie_httponly] = off\nphp_value[cgi.fix_pathinfo] = 1\n' >"$T/weak.conf"
+eq "what takes protection away goes" 4 "$(php_fpm_pool_stream "$T/weak.conf" "" | grep -c '^; php_')"
+eq "Apache with PHP-FPM: cgi.fix_pathinfo stays" ";cgi.fix_pathinfo=1" "$(PHP_PATHINFO_KEEP=1 php_ini_stream "$T/php.ini" | grep fix_pathinfo)"
+eq "... in a pool too" "php_value[cgi.fix_pathinfo] = 1" "$(PHP_PATHINFO_KEEP=1 php_fpm_pool_stream "$T/weak.conf" "" | grep fix_pathinfo)"
 out=$(php_fpm_pool_stream "$T/www.conf" "")
 eq "without the README's clients the list is left" 1 "$(grep -c '203.0.113.66' <<<"$out")"
 printf '[api]\nlisten = 127.0.0.1:9001\n' >"$T/api.conf"

@@ -12,7 +12,12 @@ printf '%s\n' '[server]' 'threads = -1' '[http]' 'enabled = true' 'doc_root = /'
   'source = tcp://0.0.0.0:4953?name=guest&mode=server' 'source = tcp://192.0.2.4:4953?name=mixer&mode=client' >"$T/s.conf"
 act() { snapserver_conf_stream "$1" | grep -Ev '^[[:space:]]*(#|$)'; }
 eq "control port local" 1 "$(act "$T/s.conf" | grep -cx 'bind_to_address = 127.0.0.1')"
-eq "web root is the web player" 1 "$(act "$T/s.conf" | grep -cx 'doc_root = /usr/share/snapserver/snapweb')"
+eq "web root is the web player" 1 "$(act "$T/s.conf" | grep -cx "doc_root = $([[ ! -d /usr/share/snapserver/snapweb && -d /usr/share/snapserver ]] && echo /usr/share/snapserver || echo /usr/share/snapserver/snapweb)")"
+printf '%s\n' '[http]' 'doc_root = /var/www/snapweb' '[tcp]' '#bind_to_address = 0.0.0.0' '[stream]' 'source = tcp://127.0.0.1:4953?name=player&mode=server' 'source = tcp://localhost?name=b' >"$T/l.conf"
+eq "a player on this machine and its own web folder stay" 3 "$(act "$T/l.conf" | grep -cE '^(source = tcp|doc_root = /var/www/snapweb)')"
+eq "no bind_to_address (every address): added in [tcp]" "bind_to_address = 127.0.0.1" "$(act "$T/l.conf" | grep -A1 '^\[tcp\]' | tail -1)"
+eq "... not with SNAPSERVER_CONTROL_ANY=yes" 0 "$(SNAPSERVER_CONTROL_ANY=yes act "$T/l.conf" | grep -c bind_to)"
+snapserver_conf_stream "$T/l.conf" >"$T/l2.conf"; eq "added once" "" "$(snapserver_conf_stream "$T/l2.conf" | diff - "$T/l2.conf")"
 eq "process:// stream off" 0 "$(act "$T/s.conf" | grep -c 'process://')"
 eq "server-mode tcp:// stream off" 0 "$(act "$T/s.conf" | grep -c 'mode=server')"
 eq "pipe stream and client-mode tcp:// kept" 2 "$(act "$T/s.conf" | grep -cE 'pipe:///tmp/snapfifo|mode=client')"
@@ -24,7 +29,7 @@ if (( EUID == 0 )) && [[ -f /etc/snapserver.conf ]]; then
   W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
   printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(snapserver)\n' >>"$W/config.conf"
   export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
-  mkdir -p "$W/stub"; printf '#!/bin/sh\n[ "$1" = is-active ] && [ -n "$QA_DOWN" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
+  mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
   chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
   (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
   eq "installed: control port local" 1 "$(grep -cx 'bind_to_address = 127.0.0.1' $M)"

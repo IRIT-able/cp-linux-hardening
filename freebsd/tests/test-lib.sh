@@ -145,6 +145,29 @@ if command -v openssl >/dev/null; then
   pw_matches alice wrong; eq "pw_matches no" 1 $?
 fi
 pw_matches ottilie ""; eq "pw_matches empty hash" 1 $?
+pw_matches toor '*'; eq "pw_matches locked" 1 $?
+# an old DES hash is a password somebody can log in with
+if command -v python3 >/dev/null && d=$(python3 -W ignore -c 'import crypt; print(crypt.crypt("qwerty", "ab") or "")' 2>/dev/null) && [[ ${#d} == 13 ]]; then
+  printf 'dora:%s:1005:1005::0:0::/home/dora:/bin/sh\n' "$d" >>"$T/master.passwd"
+  pw_matches dora qwerty; eq "pw_matches DES yes" 0 $?; pw_matches dora other; eq "pw_matches DES no" 1 $?
+fi
+hash_usable 'abJnggxhB/yWI'; eq "a DES hash is usable" 0 $?
+hash_usable '*'; eq "* is not" 1 $?; hash_usable '*LOCKED*abJnggxhB/yWI'; eq "a locked one is not" 1 $?
+( mp_install() { cat "$1" >"$MASTER_PASSWD"; rm -f "$1"; }; pwd_mkdb() { :; }; backup_accounts() { :; }
+  cp "$T/master.passwd" "$T/mp2"; MASTER_PASSWD=$T/mp2
+  master_passwd_drop ghost >/dev/null; echo $? >"$T/r1"; cmp -s "$T/master.passwd" "$T/mp2"; echo $? >>"$T/r1"
+  master_passwd_drop ottilie; echo $? >>"$T/r1"; grep -c '^ottilie:' "$T/mp2" >>"$T/r1" )
+eq "master_passwd_drop: a name that is not there fails, one that is goes" "1 0 0 0" "$(paste -sd' ' - <"$T/r1")"
+
+# ---------- periodic.conf and loader.conf: every file, blanks around = in loader.conf ----------
+mkdir -p "$T/boot/loader.conf.d"; PERIODIC_FILES=("$T/pdef" "$T/pconf" "$T/plocal" "$T/plast"); LDR_FILES=("$T/boot/def" "$T/boot/loader.conf" "$T/boot/loader.conf.d/*.conf" "$T/boot/loader.conf.local")
+echo 'daily_output="root"' >"$T/pdef"; echo 'daily_output="/dev/null"' >"$T/plast"
+eq "periodic_get: the file read last wins" /dev/null "$(periodic_get daily_output)"
+periodic_set daily_output root; eq "periodic_set changes that one too" "root root" "$(periodic_get daily_output) $(sh_get "$T/pconf" daily_output)"
+eq "and makes no file that was not there" no "$([[ -e $T/plocal ]] && echo yes || echo no)"
+printf 'if_tap_load = "YES"\nautoboot_delay="3"\n' >"$T/boot/loader.conf"; printf 'if_tap_load="YES" # x\n' >"$T/boot/loader.conf.d/a.conf"
+eq "loader_get with blanks" YES "$(loader_get if_tap_load)"
+loader_set if_tap_load NO; eq "loader_set: every file, one line each" "NO 1 1 3" "$(loader_get if_tap_load) $(grep -c if_tap "$T/boot/loader.conf") $(grep -c if_tap "$T/boot/loader.conf.d/a.conf") $(loader_get autoboot_delay)"
 
 # ---------- backup_file clears immutable flags before an edit ----------
 ( CP_MODE=apply; is_apply() { true; }; CHFLAGS_FIX=yes

@@ -41,6 +41,7 @@ report() { echo "REPORT $*" >>"$LOG"; }; info() { :; }; ok() { echo "OK $*" >>"$
 fix() { local m=$1; shift; echo "FIX $m" >>"$LOG"; "$@"; }
 section() { :; }; forensics_gate() { return 0; }; is_apply() { return 0; }; backup_file() { :; }
 systemctl() { case $1 in is-enabled) return 1 ;; *) return 0 ;; esac; }
+eval "$(sed -n '/^CF_DIR=""/,/^# ---------- required services/p' "$REPO/50-services.sh")"
 eval "$(sed -n '/^pr_key_mode() {/,/^}$/p' "$REPO/50-services.sh")"
 eval "$(sed -n '/^section "Prosody chat server settings/,/^section "apt-cacher-ng settings/p' "$REPO/50-services.sh" | sed '$d')"
 eq "registration off in the real file" 1 "$(grep -c '^allow_registration = false;' "$P")"

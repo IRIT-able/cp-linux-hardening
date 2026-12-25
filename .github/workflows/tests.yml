@@ -25,7 +25,7 @@ jobs:
       - name: ShellCheck (errors fail the job; warnings are listed)
         run: |
           sudo apt-get install -y shellcheck >/dev/null
-          shellcheck -S error -e SC1087 $(git ls-files '*.sh')   # SC1087 flags "$k[[:space:]]" as an array index: a false positive
+          shellcheck -S error $(git ls-files '*.sh')
           shellcheck -S warning -f gcc $(git ls-files '*.sh') | tail -n 40 || true
       - name: No file is world-writable or has Windows line endings
         run: |

@@ -24,7 +24,7 @@ key=$(doveconf -h ssl_key 2>/dev/null); key=${key#<}; key=$(readlink -f "$key");
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(dovecot)\nDOVECOT_PROTOCOLS="imap"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
-mkdir -p "$W/stub"; printf '#!/bin/sh\n[ "$1" = is-active ] && [ -n "$QA_DOWN" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
+mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./110-apps-desktop.sh --apply >"$W/out" 2>&1)
 eq "ssl required" required "$(doveconf -h ssl)"
@@ -66,6 +66,43 @@ printf 'first_valid_uid = %s\nmail_uid = vmail\n' "$vu" >$D/conf.d/90-qa.conf
 CP_TS=qa4; (cd "$W" && yes | bash ./110-apps-desktop.sh --apply >"$W/out4" 2>&1)
 eq "first_valid_uid already at the mail UID: left" "$vu" "$(doveconf -h first_valid_uid)"
 rm -rf $D; tar -C / -xf /root/qa-dovecot.tar
+# virtual users in a passwd-file with a system UID, a webmail host in login_trusted_networks, "ssl = yes" written out in a
+# listener, and a key another server reads through its own group
+getent group qa-mta >/dev/null || groupadd -r qa-mta
+mkdir -p /var/vmail/pat/new /var/vmail/pat/cur /var/vmail/pat/tmp; chown -R "$vu" /var/vmail; printf 'pat:{PLAIN}Qa-1:%s:%s::/var/vmail/pat::\n' "$vu" "$(id -g vmail)" >$D/users; chmod 644 $D/users
+cat >$D/conf.d/90-qa.conf <<C
+passdb {
+  driver = passwd-file
+  args = scheme=CRYPT username_format=%u $D/users
+}
+userdb {
+  driver = passwd-file
+  args = username_format=%u $D/users
+}
+mail_location = maildir:~/
+first_valid_uid = $vu
+login_trusted_networks = 0.0.0.0/0 10.47.0.9 0.0.0.0/1
+disable_plaintext_auth = no
+service imap-login {
+  inet_listener imaps {
+    port = 993
+    ssl = yes
+  }
+}
+protocol pop3 {
+  disable_plaintext_auth = no
+}
+C
+key=$(doveconf -h ssl_key); key=$(readlink -f "${key#<}"); chgrp qa-mta "$key"; chmod 644 "$key"
+CP_TS=qa6; (cd "$W" && yes | bash ./110-apps-desktop.sh --apply >"$W/out6" 2>&1)
+eq "UIDs of a passwd-file userdb count" "$vu" "$(doveconf -h first_valid_uid)"
+eq "the webmail host stays trusted, the internet does not" 10.47.0.9 "$(doveconf -h login_trusted_networks)"
+eq "and is reported" 1 "$(grep -c 'login_trusted_networks = 10.47.0.9 stays' "$W/out6")"
+eq "a listener with ssl = yes does not stop the fix" "yes required" "$(doveconf -h disable_plaintext_auth) $(doveconf -h ssl)"
+eq "the listener keeps its own ssl" 1 "$(grep -c '^    ssl = yes' $D/conf.d/90-qa.conf)"
+eq "a weak protocol block is reported" 1 "$(grep -c 'in the block protocol pop3: disable_plaintext_auth = no' "$W/out6")"
+eq "the other server keeps read on the key" "qa-mta 640" "$(stat -c '%G %a' "$key")"
+chgrp root "$key"; chmod 600 "$key"; rm -rf /var/vmail $D; tar -C / -xf /root/qa-dovecot.tar
 # no readable backup: nothing is changed and the folder is never removed
 printf 'ssl = no\n' >$D/conf.d/90-qa.conf
 mkdir -p "$W/stub3"; printf '#!/bin/sh\ncase "$*" in *-cf*) exit 2 ;; esac\nexec /bin/tar "$@"\n' >"$W/stub3/tar"; chmod +x "$W/stub3/tar"

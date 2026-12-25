@@ -58,7 +58,7 @@ MEDIA_KEEP_PATHS=(/srv /var/www)
 
 # ---- Firewall ----
 # Ports for REQUIRED_SERVICES are allowed automatically. Add anything else here, in ufw syntax.
-UFW_ALLOW=()                     # e.g. ("8080/tcp")
+UFW_ALLOW=()                     # ufw syntax: ("8080/tcp" "https" "from 10.0.0.0/8 to any port 5432")
 UFW_CLOSE=()                     # ports the README says stay closed although a required service uses them, e.g. ("139/tcp")
 
 # ---- Policy values (defaults satisfy every key read so far) ----
@@ -83,7 +83,7 @@ PASS_MIN_CLASS=3                 # with PASS_CLASSES: minclass, how many of the 
 ENABLE_LOCKOUT="ask"             # ask | yes | no   (pam_faillock; test on a snapshot first)
 SYSCTL_EXTRA="yes"               # also apply the hardening values suggested in Ubuntu's stock /etc/sysctl.conf
 SYSCTL_PER_INTERFACE="yes"       # redirects, source routing, martians on EVERY interface, now and at boot (oneshot unit) and in /etc/ufw/sysctl.conf
-ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
+ALLOW_IP_FORWARD="no"            # "yes" if the README says this machine routes traffic, or a VPN server or containers need it; "off" = off even then
 SYSCTL_SYSRQ="0"                 # kernel.sysrq: "0" = magic SysRq key off; "" leaves it; a README may give another value
 SYSCTL_TCP_TIMESTAMPS=""         # "0" when the README says not to reveal the uptime through TCP timestamps; "" leaves them
 
@@ -91,7 +91,7 @@ SYSCTL_TCP_TIMESTAMPS=""         # "0" when the README says not to reveal the up
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
 SUDOERS_FIX="yes"
 # A sudo rule that gives every command to a group with members who are not in AUTHORIZED_ADMINS is commented out.
-SUDO_GROUPS_KEEP=()              # groups the README gives full sudo rights to, e.g. (helpdesk)
+SUDO_GROUPS_KEEP=()              # groups or users the README gives sudo rights or single sudo commands to, e.g. (helpdesk)
 # New accounts are locked 30 days after their password ran out; group passwords are removed.
 LOGIN_FIX="yes"
 SHELL_TMOUT=900                  # an idle log-in shell closes after this many seconds; 0 = never
@@ -120,9 +120,9 @@ CUPS_WEB_INTERFACE=""            # "no" when the README says the CUPS web pages 
 CUPS_SERVER_ALIAS=""             # "no" when the README says CUPS answers only to its own name (every ServerAlias line goes; "ServerAlias *" always goes)
 CUPS_PRESERVE_JOB_FILES=""       # the README's PreserveJobFiles value (e.g. "No": printed jobs' files are not kept); "" leaves it
 CUPS_BACKEND_FIX="yes"           # move CUPS backends that no package installed to the backup folder (after forensics)
-# Planted persistence: listener lines in rc.local and shell rc files, sudo/su aliases and PATH hijacks, profile.d
-# hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package sources, a Firefox
-# policies.json from no package. Each edit is backed up; evidence waits for FORENSICS_DONE.
+# Planted persistence: listener lines in rc.local, cron tables and shell rc files, sudo/su aliases and PATH hijacks,
+# profile.d hijack scripts, ld.so.preload and pam_exec entries from no package, trusted=yes package
+# sources. Each edit is backed up; evidence waits for FORENSICS_DONE.
 PERSIST_FIX="yes"
 # Give system accounts (UID 1-999) that have an interactive shell /usr/sbin/nologin (not root, not README users).
 SYSTEM_SHELL_FIX="yes"
@@ -151,6 +151,7 @@ MEDIA_AUTORUN_FIX="yes"
 AUTOLOGIN_OTHERS_FIX="yes"
 # Delete database dumps and backup archives under the web roots (/var/www, /srv/www, /usr/share/nginx/html).
 WEB_BACKUP_FIX="yes"
+WEB_BACKUP_KEEP=()               # files or folders in a web root the README keeps, e.g. ("/var/www/html/downloads"); MEDIA_KEEP_PATHS entries count too
 # Move aside authorized_keys files of users (and root) the README does not say use SSH keys (copy kept in the backup).
 SSH_KEYS_FIX="yes"
 # Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
@@ -158,7 +159,7 @@ PII_FILES_FIX="yes"
 # sshd: PermitUserEnvironment no, MaxAuthTries 3, HostbasedAuthentication no, IgnoreRhosts yes, and an
 # AuthorizedKeysFile with an extra (hidden) location reset - in sshd_config and the sshd_config.d drop-ins.
 SSH_EXTRA="yes"
-SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels
+SSH_FORWARDING="no"              # "no": DisableForwarding yes, AllowTcpForwarding/GatewayPorts/PermitTunnel/AllowStreamLocalForwarding no. "yes" only if the README needs SSH tunnels. With x2goserver required, TCP forwarding stays on by itself. X11 over SSH: SSH_EXTRA="no", then DisableForwarding is not set
 SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed every log message to a program no package installed
 TINYPROXY_FIX="yes"              # tinyproxy: no Upstream, XTinyproxy No, DisableViaHeader Yes, User/Group tinyproxy, LogLevel >= Connect, ConnectPort 443 563 only
 TINYPROXY_ALLOW=()               # the networks the README lets use the proxy, e.g. ("10.0.0.0/24"); 127.0.0.1 and ::1 are added
@@ -218,8 +219,9 @@ TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelP
 TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
 JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
 RADIUS_FIX="yes"                 # FreeRADIUS: no passwords in the log, attempts logged, reject_delay, max_attributes, EAP TLS 1.2, no DEFAULT Accept, clients.conf 640
-COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no extra Origins or trusted proxy headers, LoginTo false, idle limit, port 9090 only
+COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no Origins with *, no trusted proxy headers (named Origins, and headers when a web server here hands requests on, stay), LoginTo false, idle limit, port COCKPIT_PORT only
 COCKPIT_PROXY="no"               # "yes" when the README puts Cockpit behind a proxy (Origins and ProtocolHeader then stay)
+COCKPIT_PORT=""                  # the port the README gives Cockpit; empty: 9090, and with Cockpit required another port is only reported
 COCKPIT_IDLE=15                  # minutes before Cockpit logs an idle user out (0 or a longer limit is lowered to this)
 NSD_FIX="yes"                    # nsd: username nsd, hide-version/hide-identity/refuse-any yes, no provide-xfr/allow-notify for every address without a key, key files 640
 MUNIN_FIX="yes"                  # munin-node: no allow for every address, no [*] user root, plugins from no package removed, plugin-conf.d 640
@@ -260,7 +262,7 @@ SPAMD_ALLOWED_IPS=()             # the mail gateway(s) the README names; spamd t
 MEMCACHED_REMOTE="no"            # "yes" when the README says other machines use this memcached
 CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, allow-all and unnamed servers
 CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
-CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): other server/pool/peer lines go
+CHRONY_SERVERS=()                # the README's time servers, e.g. ("10.0.0.2" "2.debian.pool.ntp.org"): added when missing, other server/pool/peer lines go
 CHRONY_LOCAL_KEEP="no"           # "yes" only when the README wants chrony to serve its own clock with no source (a "local" line)
 DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
 DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
@@ -271,7 +273,8 @@ SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
 PAM_PERMIT_FIX="yes"
 # Programs from no package run by systemd generators, udev rules, APT hooks, unit drop-ins, anacron; library
-# search paths in data/temp directories (ld.so.conf.d), LD_PRELOAD/LD_AUDIT in a unit: disabled.
+# search paths in data/temp directories (ld.so.conf.d), LD_PRELOAD/LD_AUDIT in a unit: disabled. A script in cron.daily and the
+# like that only starts a program from no package goes too, and is named at the end of the run: "no" when the README names such a job.
 HOOK_FIX="yes"
 # login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).
 UMASK_FIX="yes"
@@ -279,7 +282,7 @@ UMASK_FIX="yes"
 MOZ_CFG_FIX="yes"
 # System programs that differ from their package (a trojaned ss, last, ps ...): reinstalled from the package.
 TROJAN_FIX="yes"
-# ufw's own files: IPv6 filtered too, no forwarding (unless ALLOW_IP_FORWARD), logging on, ACCEPT lines added to before.rules off.
+# ufw's own files: IPv6 filtered too, no forwarding (unless ALLOW_IP_FORWARD, or a required VPN or container service), logging on, ACCEPT lines added to before.rules off.
 UFW_HARDEN="yes"
 # rsyslog, AppArmor and a time service switched back on when they were turned off.
 LOG_FIX="yes"
@@ -356,11 +359,11 @@ APACHE_HARDEN="yes"
 WEB_USER_FIX="yes"               # nginx or Apache workers running as root run as www-data
 WEBSHELL_FIX="yes"               # delete web pages that run what a visitor sends (web shells); copies are kept
 NFS_FIX="yes"                    # /etc/exports: no_root_squash -> root_squash, no insecure ports
-MYSQL_HARDEN="yes"               # required MariaDB/MySQL: bind-address 127.0.0.1, local-infile 0, drop anonymous and remote root accounts
-MYSQL_NETWORK="no"               # "yes" only when the README says other machines use the database (bind-address is then left alone)
+MYSQL_HARDEN="yes"               # required MariaDB/MySQL: bind-address 127.0.0.1, local-infile 0, skip-grant-tables off, drop anonymous and remote root accounts; "no" leaves all of it
+MYSQL_NETWORK="no"               # "yes" only when the README says other machines use the database (bind-address is then left alone, and root from a named network is only reported)
 PG_HARDEN="yes"                  # required PostgreSQL: listen on localhost, scram-sha-256, log_connections, no pg_hba trust for network clients
 PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL
-# Postfix: an open mynetworks (0.0.0.0/0 and the like) is replaced with this list. Add the README's LAN if it says
+# Postfix: an open mynetworks (0.0.0.0/0 and the like) is taken out and this list added; other networks already there stay. Add the README's LAN if it says
 # local machines send mail through this server, e.g. "127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128 10.0.0.0/24".
 POSTFIX_MYNETWORKS="127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"
 POSTFIX_HARDEN="yes"             # installed postfix: smtpd_helo_required, disable_vrfy_command, no always_bcc/sender_bcc_maps/recipient_bcc_maps
@@ -382,7 +385,7 @@ REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mod
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept
 SQUID_HARDEN="yes"               # installed squid: comment out "http_access allow all" (-> allow localnet) and helpers from no package
-FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out)
+FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out; with "no" a proxy in Firefox's policies.json is taken out)
 FIREFOX_BLOCK_ABOUT_CONFIG="no"  # "yes" when the README says about:config must be blocked (policy BlockAboutConfig)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
 # snmpd: rw communities/users made read-only, extend/exec/pass lines running a program from no package off, files 600.
@@ -390,7 +393,7 @@ SNMP_HARDEN="yes"
 SNMP_WRITE="no"                  # "yes" only when the README says an SNMP manager must change settings (rw lines stay)
 FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
-FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing.
+FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing or empty; when other files are there it stays, and FTP_ROOT itself is used unless FTP_ROOT is empty.
 VSFTPD_HARDEN="yes"              # vsftpd in any FTP_MODE: anonymous read-only, transfers logged, max_login_fails 3, no ls -R, no FXP/bounce, uploads not world-writable
 VSFTPD_ANON_UPLOAD="no"          # "yes" when the README keeps an anonymous upload drop box
 VSFTPD_USER_ROOTS=()             # the README's per-account folders, e.g. ("dropuser=/srv/ftp/incoming"): local_root in user_config_dir

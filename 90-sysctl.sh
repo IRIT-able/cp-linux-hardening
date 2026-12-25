@@ -7,32 +7,51 @@ cp_init "SYSCTL" "$@"
 F=/etc/sysctl.conf
 [[ -f $F ]] || { is_apply && touch "$F"; }
 NEED_LOAD=0
+FR=$(readlink -f "$F")
+pkg_cache_load   # once here: late_files asks for a package inside $(...), where a loaded list would be lost for every key
 
-# Files that systemd-sysctl applies AFTER /etc/sysctl.conf (99-sysctl.conf): any *.conf in /etc, /run, /usr/lib,
-# /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
+# A key's line in a sysctl file: dots or slashes between the parts, and an optional leading "-" (sysctl.d(5): errors ignored).
+key_re() { printf '^[[:space:]]*-?[[:space:]]*%s[[:space:]]*=' "${1//./[./]}"; }
+key_get() { grep -E "$(key_re "$2")" "$1" 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]'; }   # file key -> last value
+key_set() { # file key value: every spelling of the key gets the value, so no other line further down wins
+  if grep -Eq "$(key_re "$2")" "$1"; then backup_file "$(readlink -f "$1")"; sed -E -i --follow-symlinks "s|$(key_re "$2").*|$2=$3|" "$1"
+  else kv_eq_set "$(readlink -f "$1")" "$2" "$3"; fi
+}
+SL=/etc/sysctl.d/99-sysctl.conf   # systemd's link to /etc/sysctl.conf: the only way that file is read at boot
+vendor_file() { [[ $1 == "$SL" && ! -L $1 ]] && return 1; is_pkg_file "$1"; }
+
+# Files that systemd-sysctl applies AFTER /etc/sysctl.conf (99-sysctl.conf): any *.conf in /etc, /run, /usr/local/lib,
+# /usr/lib, /lib sysctl.d whose name sorts after it. One that sets a key to another value wins at every boot (practice images
 # planted zz-*.conf). Lines in such files from no package are commented out (backup first).
 # A file from no package that sets the key to another value counts too, whatever its name: sysctl.conf wins at boot,
 # but the wrong line stays where anyone who reads that file finds it, and a later package update or a sysctl --system
 # run with another order can bring it back (sysctl.d(5)).
 late_files() { # key -> files that set it: any whose name sorts after 99-sysctl.conf, and any from no package
-  local k=$1 f
-  for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
-    [[ -f $f && ! -L $f ]] || continue
-    [[ $(basename "$f") > 99-sysctl.conf ]] || ! is_pkg_file "$f" || continue
-    grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" && echo "$f"
+  local re f n dup seen=/; re=$(key_re "$1")
+  for f in /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/local/lib/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
+    [[ -e $f ]] || continue
+    n=${f##*/}; dup=0; [[ $seen == *"/$n/"* ]] && dup=1; seen+="$n/"   # dup: a file of the same name in an earlier folder replaces it
+    [[ -f $f ]] && grep -Eq "$re" "$f" || continue
+    [[ -L $f && $(readlink -f "$f") == "$FR" ]] && continue              # a link to sysctl.conf itself
+    if vendor_file "$f"; then [[ $n > 99-sysctl.conf ]] && (( ! dup )) || continue; fi
+    echo "$f"
   done | sort -u
 }
 late_fix() { # key value
-  local k=$1 v=$2 f t
+  local k=$1 v=$2 f t re; re=$(key_re "$1")
   while read -r f; do
-    [[ $(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$f" | tail -1 | cut -d= -f2 | tr -d '[:space:]') == "$v" ]] && continue
-    if is_pkg_file "$f"; then report "$f (package $(pkg_owner "$f")) sets $k after sysctl.conf - check it by hand"; continue; fi
-    backup_file "$f"; t=$(mktemp) || return 1
+    [[ $(key_get "$f" "$k") == "$v" ]] || vendor_file "$f" && continue
+    backup_file "$(readlink -f "$f")"; t=$(mktemp) || return 1
     # The old line is kept as a comment and the right value follows it, so the file itself says the right thing to
     # anyone who reads it, not only the running kernel (and a reordered sysctl --system still gives the right value).
-    sed -E "s|^([[:space:]]*${k//./[./]}[[:space:]]*=.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
+    sed -E "s|^(${re#^}.*)$|# disabled by cp scripts: \1\n$k = $v|" "$f" >"$t" && put_back "$t" "$f" || { rm -f "$t"; return 1; }
     echo "set $k = $v in $f (old line commented; the file was applied after sysctl.conf or is from no package)"
   done < <(late_files "$k")
+}
+weak_set() { # key value-regex -> true when sysctl.conf or another sysctl file sets the key to such a value
+  local f re; re="$(key_re "$1")[[:space:]]*($2)[[:space:]]*\$"
+  while read -r f; do grep -Eqs "$re" "$f" && return 0; done < <(printf '%s\n' "$F" /etc/sysctl.d/*.conf; late_files "$1")
+  return 1
 }
 want() { # key value source [explicit]
   # "explicit" (the three settings the keys scored) also writes the line when the running value is already
@@ -40,24 +59,53 @@ want() { # key value source [explicit]
   local k=$1 v=$2 src=$3 explicit=${4:-} cur fv
   cur=$(sysctl -n "$k" 2>/dev/null)
   if [[ -z $cur ]]; then info "$k does not exist on this kernel (e.g. IPv6 disabled) - skipped"; return; fi
-  fv=$(kv_eq_get "$F" "$k")
+  fv=$(key_get "$F" "$k")
   local late lf lv; late=""
   while read -r lf; do
-    lv=$(grep -E "^[[:space:]]*${k//./[./]}[[:space:]]*=" "$lf" | tail -1 | cut -d= -f2 | tr -d '[:space:]')
-    [[ -n $lf && $lv != "$v" ]] && late+="$lf=$lv "
+    lv=$(key_get "$lf" "$k")
+    [[ -n $lf && $lv != "$v" ]] || continue
+    if vendor_file "$lf"; then report "$lf (package $(pkg_owner "$lf")) sets $k = $lv after sysctl.conf, so that value is back after a restart - check it by hand"
+    else late+="$lf=$lv "; fi
   done < <(late_files "$k")
   [[ -n $late ]] && { fix "$k: set $v in file(s) from no package or applied after sysctl.conf: $late" late_fix "$k" "$v" && is_apply && NEED_LOAD=1; }
   if [[ $cur == "$v" && ( $fv == "$v" || ( -z $fv && -z $explicit ) ) ]]; then ok "$k = $v"; return; fi
-  fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" kv_eq_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
+  fix "$k = $v in $F (file: ${fv:-not set}, running: $cur) [$src]" key_set "$F" "$k" "$v" && is_apply && NEED_LOAD=1
   local other
-  other=$(grep -El "^[[:space:]]*${k//./\\.}[[:space:]]*=" /etc/sysctl.d/*.conf 2>/dev/null | grep -v '99-sysctl.conf' | tr '\n' ' ')
+  other=$(grep -El "$(key_re "$k")" /etc/sysctl.d/*.conf 2>/dev/null | grep -v '99-sysctl.conf' | tr '\n' ' ')
   [[ -n $other ]] && info "$k is also set in: $other(sysctl.conf is applied last and wins)"
   local uv
-  uv=$(grep -E "^[[:space:]]*${k//.//}[[:space:]]*=" /etc/ufw/sysctl.conf 2>/dev/null | tail -1 | cut -d= -f2 | tr -d '[:space:]')
+  uv=$(key_get /etc/ufw/sysctl.conf "$k")
   if [[ -n $uv && $uv != "$v" ]]; then
     report "$k is set to $uv in /etc/ufw/sysctl.conf, which ufw applies when it starts - change that line to ${k//.//}=$v"
   fi
 }
+
+# What is written to /etc/sysctl.conf only lasts when systemd-sysctl.service runs at boot and its link points there.
+section "Settings applied at boot (systemd-sysctl)"
+boot_link() { # a file or link in its place moves to a name read just before sysctl.conf, so its other settings stay
+  local to=/etc/sysctl.d/98-sysctl-kept.conf n=0
+  [[ -L $SL || -e $SL ]] && mkdir -p "$CP_BACKUP${SL%/*}" && cp -a "$SL" "$CP_BACKUP$SL"
+  if [[ -e $SL && ! -c $SL ]]; then
+    while [[ -e $to || -L $to ]]; do n=$((n+1)); to=/etc/sysctl.d/98-sysctl-kept$n.conf; done
+    mv "$SL" "$to" || return 1; echo "the old $SL is now $to"
+  fi
+  ln -sfn ../sysctl.conf "$SL" && [[ $(readlink -f "$SL") == "$FR" ]]
+}
+boot_unit_state() { systemctl is-enabled systemd-sysctl.service 2>/dev/null | head -1; }
+boot_unit() {
+  systemctl unmask systemd-sysctl.service; systemctl unmask --runtime systemd-sysctl.service
+  [[ $(boot_unit_state) == disabled ]] && systemctl enable systemd-sysctl.service
+  case $(boot_unit_state) in masked*|disabled) return 1 ;; esac
+}
+if [[ -n ${_DPKG_FILES[$SL]:-} && $(readlink -f "$SL") != "$FR" ]]; then
+  if [[ -L $SL ]]; then was="a link to $(readlink "$SL")"; elif [[ -e $SL ]]; then was="a file of its own"; else was=missing; fi
+  fix "$SL -> ../sysctl.conf again (it was $was, so $F was not read at boot; a file in its place is kept as 98-sysctl-kept.conf)" boot_link && is_apply && NEED_LOAD=1
+fi
+st=$(boot_unit_state)
+case $st in
+  masked*|disabled) fix "systemd-sysctl.service on again (was $st: no sysctl file was applied at boot)" boot_unit ;;
+  static|enabled*) ok "the sysctl files are applied at boot" ;;
+esac
 
 section "Settings scored in the answer keys"
 want net.ipv4.tcp_syncookies 1 "answer keys" explicit
@@ -68,15 +116,21 @@ want net.ipv4.tcp_rfc1337 1 "answer key (CP19 Mint Training 2: TIME-WAIT assassi
 [[ -n ${SYSCTL_SYSRQ:-} ]] && want kernel.sysrq "$SYSCTL_SYSRQ" "magic SysRq key (SYSCTL_SYSRQ; KSPP recommends 0)" explicit
 # Without SYSCTL_SYSRQ, a planted 1 (every SysRq function, kill and reboot from the console included) goes back to 176,
 # the Ubuntu default (sync, remount read-only, reboot; no kill or memory dump). Any other value stays.
-if [[ -z ${SYSCTL_SYSRQ:-} ]] && { [[ $(sysctl -n kernel.sysrq 2>/dev/null) == 1 ]] ||
-     grep -Eqs '^[[:space:]]*kernel\.sysrq[[:space:]]*=[[:space:]]*1[[:space:]]*$' /etc/sysctl.conf /etc/sysctl.d/*.conf; }; then
+if [[ -z ${SYSCTL_SYSRQ:-} ]] && { [[ $(sysctl -n kernel.sysrq 2>/dev/null) == 1 ]] || weak_set kernel.sysrq 1; }; then
   want kernel.sysrq 176 "every magic SysRq function was allowed (1); 176 keeps sync, read-only remount and reboot" explicit
 fi
 # SYSCTL_TCP_TIMESTAMPS: "0" when the README says the machine must not reveal its uptime through TCP timestamps
 # ("" leaves the kernel default 1, which high-speed links use).
 [[ -n ${SYSCTL_TCP_TIMESTAMPS:-} ]] && want net.ipv4.tcp_timestamps "$SYSCTL_TCP_TIMESTAMPS" "TCP timestamps (SYSCTL_TCP_TIMESTAMPS; 0 hides the uptime)" explicit
-if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then
+# A VPN server or container service the README requires passes its clients' traffic on. When forwarding is on (now or in
+# a file) and such a service is required, it stays as it is; ALLOW_IP_FORWARD="off" switches it off all the same.
+fwd_on() { local k; for k in net.ipv4.ip_forward net.ipv4.conf.all.forwarding net.ipv6.conf.all.forwarding; do
+  [[ $(sysctl -n "$k" 2>/dev/null) == 1 ]] && return 0; weak_set "$k" 1 && return 0; done; return 1; }
+FWD_KEEP=0
+if [[ ${ALLOW_IP_FORWARD,,} == yes ]]; then FWD_KEEP=1
   skip "IP forwarding left alone (ALLOW_IP_FORWARD=yes)"
+elif [[ ${ALLOW_IP_FORWARD,,} != off ]] && svc=$(fwd_service) && fwd_on; then FWD_KEEP=1
+  end_warn "IP forwarding is on and left on: the README requires $svc, whose clients may need it. If they only reach this machine itself, set ALLOW_IP_FORWARD=\"off\" and run 90-sysctl.sh again; if it routes for them, \"yes\""
 else
   want net.ipv4.ip_forward 0 "answer key" explicit
   # ip_forward sets every interface's forwarding now; the default.* value is what a new interface (a VPN or USB
@@ -86,10 +140,17 @@ else
   command -v docker >/dev/null && report "docker is installed; it needs IP forwarding - if the README requires docker set ALLOW_IP_FORWARD=\"yes\""
 fi
 
+# A machine whose only way out is a route the kernel took from an IPv6 router advertisement loses its network without them.
+if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_ACCEPT_RA:-no} != [Yy][Ee][Ss] ]] && [[ -z $(ip -4 route show default 2>/dev/null) ]] &&
+   ip -6 route show default 2>/dev/null | grep -Eq 'proto (ra|kernel)'; then
+  SYSCTL_ACCEPT_RA=yes
+  end_warn "IPv6 router advertisements left on: this machine's only default route comes from one. If it has another way to its network, set a fixed address first"
+fi
+
 section "Extra hardening suggested in Ubuntu's stock /etc/sysctl.conf (not in the keys; untested for score)"
 if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   S="Ubuntu sysctl.conf comments"
-  [[ ${ALLOW_IP_FORWARD,,} == yes ]] || { want net.ipv6.conf.all.forwarding 0 "$S"; want net.ipv6.conf.default.forwarding 0 "$S" explicit; }
+  (( FWD_KEEP )) || { want net.ipv6.conf.all.forwarding 0 "$S"; want net.ipv6.conf.default.forwarding 0 "$S" explicit; }
   want net.ipv4.conf.all.rp_filter 1 "$S"
   want net.ipv4.conf.default.rp_filter 1 "$S"
   want net.ipv4.conf.all.accept_redirects 0 "$S"
@@ -147,8 +208,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   # The ICMP error rate limit (ms between replies; kernel default 1000). Below 100 the host can be used to flood with
   # ICMP errors: back to the default.
   irl=$(sysctl -n net.ipv4.icmp_ratelimit 2>/dev/null)
-  if [[ $irl =~ ^[0-9]+$ ]] && (( irl >= 100 )) &&
-     ! grep -Eq '^[[:space:]]*net[./]ipv4[./]icmp_ratelimit[[:space:]]*=[[:space:]]*[0-9]{1,2}[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+  if [[ $irl =~ ^[0-9]+$ ]] && (( irl >= 100 )) && ! weak_set net.ipv4.icmp_ratelimit '[0-9]{1,2}'; then
     ok "net.ipv4.icmp_ratelimit = $irl"
   elif [[ -n $irl ]]; then want net.ipv4.icmp_ratelimit 1000 "$N (ICMP error rate limit, kernel default)" explicit; fi
   want vm.mmap_min_addr 65536 "$K (KSPP: no mapping page zero, so a kernel NULL dereference cannot run user code)" explicit
@@ -157,10 +217,15 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   want vm.unprivileged_userfaultfd 0 "$K (userfaultfd only for privileged users)" explicit
   # core_pattern "|program": the kernel runs that program as root for every crash. One from no package (apport and
   # systemd-coredump are packaged) goes back to the kernel default "core".
-  cpat=$(sysctl -n kernel.core_pattern 2>/dev/null); cprog=${cpat#|}; cprog=${cprog%% *}
-  if [[ $cpat == '|'* && -n $cprog ]] && ! is_pkg_file "$cprog"; then
-    want kernel.core_pattern core "$K (crash handler $cprog is from no package)" explicit
+  # Started through a shell or an interpreter, the script it names decides: packaged handlers are called by their own path.
+  cpat=$(sysctl -n kernel.core_pattern 2>/dev/null); cprog=""
+  if [[ $cpat == '|'* ]]; then
+    read -ra cw <<<"${cpat#|}"
+    case $(basename -- "${cw[0]:-}") in sh|bash|dash|ash|ksh|zsh|env|busybox|python*|perl*|ruby*|php*|lua*) cprog=${cw[*]} ;; esac
+    [[ -n ${cw[0]:-} ]] && ! is_pkg_file "${cw[0]}" && cprog=${cw[0]}
+    for x in "${cw[@]:1}"; do [[ $x == /* && -f $x ]] && ! is_pkg_file "$x" && cprog=$x; done
   fi
+  [[ -n $cprog ]] && want kernel.core_pattern core "$K (crash handler $cprog: from no package, or started through a shell or interpreter)" explicit
   # kexec_load_disabled cannot be switched back off until a reboot (KSPP): a desktop or small server loads no new kernel.
   # Crash dumps (kdump) load their capture kernel with kexec: with kdump-tools or kexec-tools installed and named
   # in REQUIRED_SERVICES the setting is left alone.
@@ -173,8 +238,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   # Unprivileged BPF: at least 1. Never lowered when the kernel already has 2.
   bpf=$(sysctl -n kernel.unprivileged_bpf_disabled 2>/dev/null)
   if [[ -n $bpf ]]; then
-    if [[ $bpf =~ ^[0-9]+$ ]] && (( bpf >= 1 )) &&
-       ! grep -Eq '^[[:space:]]*kernel[./]unprivileged_bpf_disabled[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+    if [[ $bpf =~ ^[0-9]+$ ]] && (( bpf >= 1 )) && ! weak_set kernel.unprivileged_bpf_disabled 0; then
       ok "kernel.unprivileged_bpf_disabled = $bpf"
     else want kernel.unprivileged_bpf_disabled "$( [[ $bpf =~ ^[0-9]+$ ]] && (( bpf > 1 )) && echo "$bpf" || echo 1)" "$K" explicit; fi
   fi
@@ -184,8 +248,7 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   if [[ $(uname -m) == x86_64 ]]; then
     for kb in "vm.mmap_rnd_bits 28 32" "vm.mmap_rnd_compat_bits 16 16"; do
       read -r k lo hi <<<"$kb"; cur=$(sysctl -n "$k" 2>/dev/null) || continue
-      if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= lo )) &&
-         ! grep -Eq "^[[:space:]]*${k//./[./]}[[:space:]]*=[[:space:]]*([0-9]|1[0-9]|2[0-7])[[:space:]]*\$" "$F" /etc/sysctl.d/*.conf 2>/dev/null; then
+      if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= lo )) && ! weak_set "$k" '[0-9]|1[0-9]|2[0-7]'; then
         ok "$k = $cur"
       else want "$k" "$hi" "$K (KSPP: full address randomisation strength)" explicit; fi
     done
@@ -195,15 +258,13 @@ if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
   # yama ptrace_scope: at least 1 (one process may not read another's memory); never lowered (2/3 stay).
   pt=$(sysctl -n kernel.yama.ptrace_scope 2>/dev/null)
   if [[ -n $pt ]]; then
-    if [[ $pt =~ ^[0-9]+$ ]] && (( pt >= 1 )) && [[ -z $(late_files kernel.yama.ptrace_scope | xargs -r grep -hE '^[[:space:]]*kernel[./]yama[./]ptrace_scope[[:space:]]*=[[:space:]]*0[[:space:]]*$' 2>/dev/null) ]] &&
-       ! grep -Eq '^[[:space:]]*kernel[./]yama[./]ptrace_scope[[:space:]]*=[[:space:]]*0[[:space:]]*$' "$F" 2>/dev/null; then
+    if [[ $pt =~ ^[0-9]+$ ]] && (( pt >= 1 )) && ! weak_set kernel.yama.ptrace_scope 0; then
       ok "kernel.yama.ptrace_scope = $pt"
     else want kernel.yama.ptrace_scope "$( [[ $pt =~ ^[0-9]+$ ]] && (( pt > 1 )) && echo "$pt" || echo 1)" "$K" explicit; fi
   fi
   # perf_event_paranoid: at least 2 (Debian ships 3, Ubuntu 4 - never lowered).
   pe=$(sysctl -n kernel.perf_event_paranoid 2>/dev/null)
-  if [[ $pe =~ ^-?[0-9]+$ ]] && (( pe >= 2 )) && [[ -z $(late_files kernel.perf_event_paranoid | xargs -r grep -hE '^[[:space:]]*kernel[./]perf_event_paranoid[[:space:]]*=[[:space:]]*(-1|0|1)[[:space:]]*$') ]] &&
-     ! grep -Eq '^[[:space:]]*kernel[./]perf_event_paranoid[[:space:]]*=[[:space:]]*(-1|0|1)[[:space:]]*$' "$F" 2>/dev/null; then
+  if [[ $pe =~ ^-?[0-9]+$ ]] && (( pe >= 2 )) && ! weak_set kernel.perf_event_paranoid '-1|0|1'; then
     ok "kernel.perf_event_paranoid = $pe"
   else want kernel.perf_event_paranoid "$( [[ $pe =~ ^[0-9]+$ ]] && (( pe > 3 )) && echo "$pe" || echo 3)" "$K" explicit; fi
 else
@@ -214,34 +275,47 @@ fi
 # kernel default), and a scorer that reads every /proc/sys/net/ipv4/conf/*/ entry sees them. On a State-round Mint
 # image send_redirects only scored once every interface was 0, and it fell back after a reboot until a boot-time
 # unit set each interface after the network was up. So: the running values, a oneshot unit, and ufw's sysctl.conf.
-section "Per-interface settings (every /proc/sys/net/ipv4/conf/*)"
+section "Per-interface settings (every /proc/sys/net/ipv4/conf/* and ipv6/conf/*)"
+PN=${CP_PROC_NET:-/proc/sys/net}   # another folder only for testing
 IFACE_KEYS=(send_redirects=0 accept_redirects=0 secure_redirects=0 accept_source_route=0 log_martians=1)
 [[ ${SYSCTL_EXTRA,,} == yes ]] && IFACE_KEYS+=(rp_filter=1)
+# IPv6 has no copy from "all" either: the kernel asks the interface itself about redirects and router advertisements.
+IFACE6_KEYS=()
+if [[ ${SYSCTL_EXTRA,,} == yes ]]; then
+  IFACE6_KEYS=(accept_redirects=0)
+  [[ ${SYSCTL_ACCEPT_RA:-no} == [Yy][Ee][Ss] ]] || IFACE6_KEYS+=(accept_ra=0 accept_ra_pinfo=0 accept_ra_defrtr=0)
+fi
 if [[ ${SYSCTL_PER_INTERFACE,,} != no ]]; then
-  bad=()
-  for d in /proc/sys/net/ipv4/conf/*/; do
-    i=$(basename "$d")
-    for kv in "${IFACE_KEYS[@]}"; do
-      [[ -f $d${kv%%=*} ]] || continue
-      [[ $(cat "$d${kv%%=*}") == "${kv#*=}" ]] || bad+=("$i/${kv%%=*}")
-    done
-  done
+  iface_bad() { # ipv4|ipv6 key=value... -> interface/key of each other value
+    local v=$1 d kv; shift
+    for d in "$PN/$v"/conf/*/; do for kv; do
+      [[ ! -f $d${kv%%=*} || $(cat "$d${kv%%=*}") == "${kv#*=}" ]] || echo "$v/$(basename "$d")/${kv%%=*}"
+    done; done
+  }
+  mapfile -t bad < <(iface_bad ipv4 "${IFACE_KEYS[@]}"; iface_bad ipv6 "${IFACE6_KEYS[@]}")
   UNIT=/etc/systemd/system/cp-sysctl-interfaces.service
   SCRIPT=/usr/local/sbin/cp-sysctl-interfaces
+  iface_script() {
+    local v kv
+    echo '#!/bin/sh'
+    echo '# Written by cp-linux-hardening 90-sysctl.sh: the per-interface values sysctl.conf cannot reach.'
+    for v in ipv4 ipv6; do
+      [[ $v == ipv4 ]] && set -- "${IFACE_KEYS[@]}" || set -- "${IFACE6_KEYS[@]}"
+      (( $# )) || continue
+      echo "for d in $PN/$v/conf/*/; do"
+      for kv; do echo "  [ -w \"\${d}${kv%%=*}\" ] && echo ${kv#*=} > \"\${d}${kv%%=*}\""; done
+      echo 'done'
+    done
+    echo 'exit 0'
+  }
   write_iface_unit() {
-    {
-      echo '#!/bin/sh'
-      echo '# Written by cp-linux-hardening 90-sysctl.sh: the per-interface values sysctl.conf cannot reach.'
-      echo 'for d in /proc/sys/net/ipv4/conf/*/; do'
-      for kv in "${IFACE_KEYS[@]}"; do echo "  [ -w \"\${d}${kv%%=*}\" ] && echo ${kv#*=} > \"\${d}${kv%%=*}\""; done
-      echo 'done'; echo 'exit 0'
-    } >"$SCRIPT" && chmod 755 "$SCRIPT"
-    printf '[Unit]\nDescription=Per-interface IPv4 hardening (cp-linux-hardening)\nAfter=network-online.target ufw.service\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\nRemainAfterExit=yes\n\n[Install]\nWantedBy=multi-user.target\n' "$SCRIPT" >"$UNIT"
+    iface_script >"$SCRIPT" && chmod 755 "$SCRIPT" || return 1
+    printf '[Unit]\nDescription=Per-interface network hardening (cp-linux-hardening)\nAfter=network-online.target ufw.service\nWants=network-online.target\n\n[Service]\nType=oneshot\nExecStart=%s\nRemainAfterExit=yes\n\n[Install]\nWantedBy=multi-user.target\n' "$SCRIPT" >"$UNIT"
     systemctl daemon-reload && systemctl enable cp-sysctl-interfaces.service && "$SCRIPT"
   }
-  if (( ${#bad[@]} )) || [[ ! -f $UNIT ]]; then
-    fix "set ${IFACE_KEYS[*]} on every interface now and at every boot ($UNIT) [State-round Mint]; was off: ${bad[*]:-none}" write_iface_unit
-  else ok "every interface has ${IFACE_KEYS[*]}, and $UNIT keeps it after a reboot"; fi
+  if (( ${#bad[@]} )) || [[ ! -f $UNIT ]] || ! cmp -s <(iface_script) "$SCRIPT"; then
+    fix "set ${IFACE_KEYS[*]}${IFACE6_KEYS[*]:+ and for IPv6 ${IFACE6_KEYS[*]}} on every interface now and at every boot ($UNIT) [State-round Mint]; was off: ${bad[*]:-none}" write_iface_unit
+  else ok "every interface has ${IFACE_KEYS[*]}${IFACE6_KEYS[*]:+ and for IPv6 ${IFACE6_KEYS[*]}}, and $UNIT keeps it after a reboot"; fi
   for kv in "${IFACE_KEYS[@]}"; do want "net.ipv4.conf.all.${kv%%=*}" "${kv#*=}" "per-interface" explicit; want "net.ipv4.conf.default.${kv%%=*}" "${kv#*=}" "per-interface" explicit; done
   U=/etc/ufw/sysctl.conf
   if [[ -f $U ]]; then
@@ -269,7 +343,7 @@ grub_stream() {
     }
     { print }' "$1"
 }
-grub_files=(); for f in /etc/default/grub /etc/default/grub.d/*.cfg; do [[ -f $f && -n $(grub_stream "$f" | diff - "$f") ]] && grub_files+=("$f"); done
+grub_files=(); for f in /etc/default/grub /etc/default/grub.d/*.cfg; do [[ -f $f && -n $(grub_stream "$f" | diff - <(awk 1 "$f")) ]] && grub_files+=("$f"); done
 grub_fix() {
   local f; for f in "${grub_files[@]}"; do edit_file_with "$f" grub_stream "$f" || return 1; done
   if command -v update-grub >/dev/null; then update-grub; else echo "update-grub is not installed; the files are changed"; fi
@@ -301,7 +375,7 @@ else fix "no core dumps ($CL: * hard core 0${core_files[*]:+; lines that allowed
 section "Kernel modules nobody needs (MODULES_OFF)"
 MB=/etc/modprobe.d/cp-modules-off.conf; mod_new=()
 for x in "${MODULES_OFF[@]}"; do
-  grep -rqsE "^[[:space:]]*install[[:space:]]+$x[[:space:]]+/(usr/)?bin/(true|false)" /etc/modprobe.d /usr/lib/modprobe.d && continue
+  grep -rqsE "^[[:space:]]*install[[:space:]]+${x}[[:space:]]+/(usr/)?bin/(true|false)" /etc/modprobe.d /usr/lib/modprobe.d && continue
   if grep -qsE "^${x//-/_} " "${CP_MODULES:-/proc/modules}"; then report "kernel module $x is loaded, so something uses it - not switched off"; continue; fi
   mod_new+=("$x")
 done

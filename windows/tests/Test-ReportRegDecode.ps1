@@ -3,9 +3,13 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-ReportRegDecode.ps1   (no admin rights, changes nothing)
 param([string]$ReportFile = (Join-Path (Split-Path $PSScriptRoot) 'Forensics-Report.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ReportFile, [ref]$null, [ref]$null)
-foreach ($n in 'Show-RegValues', 'Show-Decoded') {
-    $f = $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $n }, $true) | Select-Object -First 1
-    if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
+# the two functions under test and every function of the report that they call
+$all = @{}; foreach ($d in $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $all[$d.Name] = $d }
+$todo = [System.Collections.Generic.Queue[string]]::new(); 'Show-RegValues', 'Show-Decoded' | ForEach-Object { if (-not $all[$_]) { throw "$_ not found" }; $todo.Enqueue($_) }
+$have = @{ W = 1 }
+while ($todo.Count) {
+    $n = $todo.Dequeue(); if ($have[$n] -or -not $all[$n]) { continue }; $have[$n] = 1; . ([scriptblock]::Create($all[$n].Extent.Text))
+    $all[$n].FindAll({ param($a) $a -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { if ($_.GetCommandName()) { $todo.Enqueue($_.GetCommandName()) } }
 }
 $lines = [System.Collections.Generic.List[string]]::new()
 function W($t = '') { $lines.Add("$t") }
@@ -14,6 +18,7 @@ $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('plain text samp
 $script:vals = [ordered]@{ Note = $hex; Other = $b64; Plain = 'Daily backup at 18:00'; Hash = '0123456789abcdef0123456789abcdef' }
 $script:regKey = [pscustomobject]@{ Name = 'HKEY_LOCAL_MACHINE\SOFTWARE\T' }
 $script:regKey | Add-Member ScriptMethod GetValueNames { @($script:vals.Keys) }
+$script:regKey | Add-Member ScriptMethod GetSubKeyNames { @() }
 $script:regKey | Add-Member ScriptMethod GetValue { param($n) $script:vals[$n] }
 function Get-Item { param($LiteralPath) $script:regKey }
 function Get-ChildItem { param($LiteralPath, [switch]$Recurse, $ErrorAction) @() }

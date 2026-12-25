@@ -11,16 +11,33 @@ cp_init "DISPLAY-MANAGER" "$@"
 
 PY=$(command -v python3 2>/dev/null || ls /usr/local/bin/python3.[0-9]* 2>/dev/null | grep -E 'python3\.[0-9]+$' | tail -1)
 LE=${CP_LOCALETC:-/usr/local/etc}   # override only to test the script against sample files
+STOCK=/var/db/etcupdate/current; REF=$(base_ref_mtime); REF=${REF:-0}   # for foreign (lib/persist.sh): what is stock
+pkg_list_ready
+# Every fix keeps the files it edits as they were just before it. The backup folder holds them as they were before the
+# whole session: going back to that would also undo earlier fixes and what was changed by hand since.
+RB=""
+rb_drop() { [[ -n $RB && -d $RB ]] && rm -rf -- "${RB:?}"; RB=""; }
+rb_save() { [[ -f $1 ]] || return 0; [[ -n $RB ]] || RB=$(mktemp -d) || return 1; [[ -e $RB$1 ]] || { mkdir -p "$RB${1%/*}" && cp -p "$1" "$RB$1"; }; }
+eval "$(declare -f fix | sed '1s/^fix /_cp_fix /')"
+fix() { local rc; rb_drop; _cp_fix "$@"; rc=$?; rb_drop; return $rc; }
 edit_with() { # file function args... : function prints the new content of file on stdout; written in place
   local f=$1 t; shift; t=$(mktemp) || return 1
-  "$@" >"$t" || { rm -f "$t"; return 1; }
+  "$@" >"$t" && rb_save "$f" || { rm -f "$t"; return 1; }
+  [[ -L $f ]] && backup_file "$(realpath "$f")"      # the text is what counts, not the link
   backup_file "$f"; put_back "$t" "$f"; local rc=$?; rm -f "$t"; return $rc
 }
-restore() { local f; for f in "$@"; do [[ -e "$CP_BACKUP$f" ]] && cp -p "$CP_BACKUP$f" "$f"; done; return 0; }
+restore() { local f; for f in "$@"; do [[ -n $RB && -f $RB$f ]] && cp -p "$RB$f" "$f"; done; return 0; }
+SVC_WAS=" "
 svc_restart_ok() { # name [reload|restart|graceful] : only if it was running; it must still run afterwards
   svc_running "$1" || return 0
+  SVC_WAS+="$1 "
   service "$1" "${2:-restart}" || return 1
   sleep 2; svc_running "$1"
+}
+svc_back() { # name [action] : after restore: the service takes the old files again, and is started when the failed try stopped it
+  if svc_running "$1"; then service "$1" "${2:-restart}"
+  elif [[ $SVC_WAS == *" $1 "* ]]; then service "$1" start || service "$1" onestart; fi
+  svc_running "$1"
 }
 reviewed() { # rc.d name, label : settings are edited only for required, or installed-and-enabled, services
   is_protected_service "$1" && return 0
@@ -36,35 +53,46 @@ dms=()
 for s in lightdm gdm sddm slim xdm; do yes_value "$(rc_get "${s}_enable" 2>/dev/null)" && dms+=("$s"); done
 grep -Eq '^[^#]*xdm.*[[:space:]]on[[:space:]]' /etc/ttys 2>/dev/null && dms+=("xdm (from /etc/ttys)")
 info "display manager(s) enabled in rc.conf: ${dms[*]:-none} (the README may say it must stay as it is)"
+# Auto-login for an account other than the README's own (CURRENT_USER) is a way into a desktop session without a
+# password: commented out. The image's own auto-login is deliberate. Option AUTOLOGIN_OTHERS_FIX.
+dm_autologin_off() { # kind (lightdm, sddm, gdm) file name
+  local al oth=""; mapfile -t al < <(dm_autologin "$1" "$2" | sort -u); (( ${#al[@]} )) || return 0
+  for u in "${al[@]}"; do [[ $u == "${CURRENT_USER:-}" ]] || oth+="${oth:+, }$u"; done
+  if [[ -n $oth && -n ${CURRENT_USER:-} && ${AUTOLOGIN_OTHERS_FIX,,} != no ]]; then
+    fix "$2: $3 auto-login for '$oth' commented out (only $CURRENT_USER logs in on its own; AUTOLOGIN_OTHERS_FIX)" edit_with "$2" dm_autologin "$1" "$2" "$CURRENT_USER"
+  elif [[ -n $oth ]]; then report "$2: $3 logs in '$oth' without a password"
+  else info "$2: $3 auto-logs in '${al[*]}' - the practice images do this on purpose; leave it unless the README says otherwise"; fi
+}
 LD=$LE/lightdm
 if [[ -d $LD ]]; then
   LFILES=("$LD/lightdm.conf"); for f in "$LD"/lightdm.conf.d/*.conf; do [[ -f $f ]] && LFILES+=("$f"); done
-  for f in "${LFILES[@]}"; do
+  for f in "${LFILES[@]}" "${LE%/etc}"/share/lightdm/lightdm.conf.d/*.conf; do
     [[ -f $f ]] || continue
-    al=$(ini_get "$f" 'Seat:*' autologin-user)
-    # Auto-login for an account other than the README's own (CURRENT_USER) is a way into a desktop session without a
-    # password: commented out. The image's own auto-login is deliberate. Option AUTOLOGIN_OTHERS_FIX.
-    if [[ -n $al && -n ${CURRENT_USER:-} && $al != "$CURRENT_USER" && ${AUTOLOGIN_OTHERS_FIX,,} != no ]]; then
-      fix "$f: LightDM auto-login for '$al' commented out (only $CURRENT_USER logs in on its own; AUTOLOGIN_OTHERS_FIX)" edit_with "$f" autologin_off_stream "$f"
-    elif [[ -n $al ]]; then info "$f: LightDM auto-logs in '$al' - the practice images do this on purpose; leave it unless the README says otherwise"; fi
+    dm_autologin_off lightdm "$f" LightDM
     [[ $(ini_get "$f" 'Seat:*' greeter-show-manual-login) == false ]] && report "$f: greeter-show-manual-login=false"
   done
   LDC=$LD/lightdm.conf
   for kv in allow-guest=false greeter-allow-guest=false greeter-hide-users=true greeter-show-remote-login=false xserver-allow-tcp=false; do
-    k=${kv%%=*}; want=${kv#*=}; bad=()
+    k=${kv%%=*}; want=${kv#*=}; bad=()   # "file<TAB>section" of every other place that says something else
     for f in "${LFILES[@]}"; do
-      [[ -f $f && $f != "$LDC" ]] || continue
-      v=$(ini_get "$f" 'Seat:*' "$k"); [[ -n $v && ${v,,} != "$want" ]] && bad+=("$f")
+      [[ -f $f ]] || continue
+      while IFS= read -r s; do
+        [[ $f == "$LDC" && $s == 'Seat:*' ]] && continue
+        v=$(ini_get "$f" "$s" "$k"); [[ -n $v && ${v,,} != "$want" ]] && bad+=("$f"$'\t'"$s")
+      done < <(seat_sections "$f")
     done
     cur=""; [[ -f $LDC ]] && cur=$(ini_get "$LDC" 'Seat:*' "$k")
     if [[ ${cur,,} == "$want" && ${#bad[@]} -eq 0 ]]; then ok "LightDM $k=$want"; continue; fi
-    if [[ ${DM_HARDEN,,} == no ]]; then report "LightDM $k is ${cur:-unset}${bad:+ (also set in ${bad[*]})} - DM_HARDEN=no"; continue; fi
-    lset() { local f; for f in "$@"; do [[ -f $f ]] || : >"$f"; edit_with "$f" ini_kv_set_stream "$f" 'Seat:*' "$k" "$want" || return 1; done; }
-    fix "LightDM: $k=$want in [Seat:*] of $LDC${bad:+ and ${bad[*]}} (was ${cur:-unset}; applies at the next greeter)" lset "$LDC" "${bad[@]}"
+    if [[ ${DM_HARDEN,,} == no ]]; then report "LightDM $k is ${cur:-unset}${bad:+ (also set in ${bad[*]//$'\t'/ })} - DM_HARDEN=no"; continue; fi
+    lset() { local e f; for e in "$@"; do f=${e%%$'\t'*}; [[ -f $f ]] || : >"$f"; edit_with "$f" ini_kv_set_stream "$f" "${e#*$'\t'}" "$k" "$want" || return 1; done; }
+    fix "LightDM: $k=$want in [Seat:*] of $LDC${bad:+ and ${bad[*]//$'\t'/ }} (was ${cur:-unset}; applies at the next greeter)" lset "$LDC"$'\t''Seat:*' "${bad[@]}"
   done
 else
   info "LightDM is not installed ($LD missing)"
 fi
+
+for f in "$LE"/sddm.conf "$LE"/sddm.conf.d/*.conf; do [[ -f $f ]] && dm_autologin_off sddm "$f" SDDM; done
+for f in "$LE"/gdm/custom.conf "$LE"/gdm/daemon.conf; do [[ -f $f ]] && dm_autologin_off gdm "$f" GDM; done
 
 # A getty class with al= in /etc/gettytab logs its user in on a text console without a password (stock has al.Pc for root).
 section "Auto-login on text consoles (/etc/ttys, /etc/gettytab)"
@@ -77,7 +105,18 @@ if [[ -f /etc/ttys && -f /etc/gettytab ]]; then
     else tal+=("$t"); report "/etc/ttys: $t logs in $u without a password"; fi
   done < <(ttys_al /etc/ttys /etc/gettytab)
 fi
-if (( ${#tal[@]} )); then fix "/etc/ttys: ${tal[*]} ask for a user name and password again (from the next restart)" edit_with /etc/ttys ttys_al_stream /etc/ttys "${tal[@]}"
+tal_others() { ttys_al /etc/ttys /etc/gettytab | awk -v me="${CURRENT_USER:-}" '$NF != me { print $1 }'; }
+tal_off() { # al= out of the entries plain consoles use (default, Pc, 3wire), then the plain class for what still logs in; judged by the result
+  local t
+  if ! cmp -s <(gettytab_al_stream /etc/gettytab "${CURRENT_USER:-}") /etc/gettytab; then
+    edit_with /etc/gettytab gettytab_al_stream /etc/gettytab "${CURRENT_USER:-}" || return 1
+    [[ ! -f /etc/gettytab.db ]] || cap_mkdb /etc/gettytab
+  fi
+  mapfile -t t < <(tal_others)
+  if (( ${#t[@]} )); then edit_with /etc/ttys ttys_al_stream /etc/ttys "${t[@]}" || return 1; fi
+  [[ -z $(tal_others) ]]
+}
+if (( ${#tal[@]} )); then fix "/etc/ttys, /etc/gettytab: ${tal[*]} ask for a user name and password again (from the next restart)" tal_off
 else ok "no text console logs another account in by itself"; fi
 
 # ---------- browsers ----------
@@ -216,7 +255,7 @@ for d in "${FFDIRS[@]}"; do
 done
 while IFS= read -r f; do
   while IFS= read -r l; do report "$f: $l"; done < <(grep -E 'user_pref\("(browser\.safebrowsing\.(malware|phishing|downloads)\.enabled", false|dom\.disable_open_during_load", false|xpinstall\.signatures\.required", false|network\.proxy\.(type|http|socks)"|browser\.startup\.homepage"|security\.tls\.version\.min"|signon\.rememberSignons", true)' "$f")
-done < <(find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) -path '*/.mozilla/*' 2>/dev/null)
+done < <(find /home /root -maxdepth 6 \( -name prefs.js -o -name user.js \) \( -path '*/.mozilla/*' -o -path '*/.config/mozilla/*' \) 2>/dev/null)
 
 # ---------- application servers ----------
 CP_CAT="APP-CONFIG"
@@ -230,12 +269,15 @@ else
   sn_todo=()
   for f in "${SNF[@]}"; do
     is_protected_path "$f" && continue
-    [[ ${SNMP_WRITE,,} != yes ]] && grep -Eq '^[[:space:]]*rw(community6?|user)[[:space:]]' "$f" && { sn_todo+=("rw:$f"); report "$f gives write access"; }
+    if [[ ${SNMP_WRITE,,} != yes ]]; then
+      [[ -n $(snmp_writes "$f") ]] && { sn_todo+=("rw:$f"); report "$f gives write access"; }
+      while IFS= read -r l; do report "$f: this group may write (the write view is not none) - read it: $l"; done < <(awk 'tolower($1) == "access" && NF >= 8 && tolower($8) != "none"' "$f")
+    fi
     nl=()
-    while IFS=$'\t' read -r n prog; do
-      is_pkg_file "$prog" && continue
+    while IFS=$'\t' read -r n l; do   # the program itself, or the script a shell in front of it runs
+      prog=$(unowned_prog "$l") || { prog=$(awk '{ for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print $i; exit } }' <<<"$l"); [[ -n $prog && ! -e $prog ]] && ! is_pkg_file "$prog"; } || continue
       nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
-    done < <(snmp_prog_lines "$f")
+    done < <(snmp_prog_text "$f")
     (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
     (( 8#$(stat -f %Lp "$f") & 8#077 )) && sn_todo+=("mode:$f")
   done
@@ -244,15 +286,15 @@ else
     for t in "${sn_todo[@]}"; do
       k=${t%%:*}; rest=${t#*:}; f=${rest%%:*}
       case $k in
-        rw) edit_with "$f" snmp_rw_to_ro_stream "$f" || return 1 ;;
+        rw) edit_with "$f" snmp_ro_stream "$f" || return 1 ;;
         prog) # shellcheck disable=SC2086
               edit_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
-        mode) chmod 600 "$f" || return 1 ;;
+        mode) rb_save "$f" && chmod 600 "$f" || return 1 ;;
       esac
     done
     svc_restart_ok snmpd && return 0
     for t in "${sn_todo[@]}"; do rest=${t#*:}; restore "${rest%%:*}"; done
-    service snmpd restart; echo "snmpd did not come back; the old files were put back"; return 1
+    svc_back snmpd restart; echo "snmpd did not come back; the old files were put back"; return 1
   }
   if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
   elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
@@ -263,29 +305,32 @@ section "apache24"
 A=$LE/apache24
 if [[ -f $A/httpd.conf ]] && reviewed apache24 apache24; then
   declare -A AP_WANT=([ServerTokens]=Prod [ServerSignature]=Off [TraceEnable]=Off)
-  AFILES=("$A/httpd.conf")
-  for f in "$A"/Includes/*.conf "$A"/modules.d/*.conf; do [[ -f $f ]] && AFILES+=("$f"); done
-  while read -r inc; do   # extra/*.conf files httpd.conf actually includes
-    inc=${inc#etc/apache24/}; inc=${inc#/usr/local/etc/apache24/}
-    for f in "$A"/$inc; do [[ -f $f ]] && AFILES+=("$f"); done
-  done < <(awk 'tolower($1) ~ /^include(optional)?$/ && $2 ~ /extra\// {print $2}' "$A/httpd.conf")
-  ap_files() { local f; for f in "${AFILES[@]}"; do grep -Eqi "^[[:space:]]*$1[[:space:]]" "$f" && echo "$f"; done; }
+  # Every file httpd.conf includes, at any depth: the value read last counts, and a site's own file counts for that site.
+  AROOT=$(flat_get "$A/httpd.conf" ServerRoot); [[ $LE == /usr/local/etc && $AROOT == /* ]] || AROOT=${LE%/etc}
+  mapfile -t AFILES < <(conf_tree "$A/httpd.conf" "$AROOT")
+  ap_state() { local f; for f in "${AFILES[@]}"; do ap_occ "$f" "$1"; done; }
+  ap_good() { # key: every active line is good, and one of them counts for the whole server
+    ap_state "$1" | awk -v want="${AP_WANT[$1],,}" '{ v = tolower($2); if (v == "productonly") v = "prod"; if (v != want) bad = 1; else if ($1 == "top") top = 1 } END { exit !(top && !bad) }'
+  }
   ap_todo=()
   for k in ServerTokens ServerSignature TraceEnable; do
-    mapfile -t fs < <(ap_files "$k")
-    v=""; for f in "${fs[@]}"; do v=$(flat_get "$f" "$k"); done
-    if [[ ${v,,} == "${AP_WANT[$k],,}" ]]; then ok "apache24: $k ${AP_WANT[$k]}"; else ap_todo+=("$k"); info "apache24: $k = ${v:-unset (the default is the insecure value)}"; fi
+    if ap_good "$k"; then ok "apache24: $k ${AP_WANT[$k]}"
+    else v=$(ap_state "$k" | awk '{ print $2 }' | sort -u | tr '\n' ' '); ap_todo+=("$k"); info "apache24: $k = ${v:-unset (the default is the insecure value)}"; fi
   done
   ap_apply() {
-    local k f fs touched=() before=1
+    local k f touched=() before=1
     http_ok || before=0
     for k in "$@"; do
-      mapfile -t fs < <(ap_files "$k"); (( ${#fs[@]} )) || fs=("$A/httpd.conf")
-      for f in "${fs[@]}"; do edit_with "$f" flat_set_stream "$f" "$k" "$k ${AP_WANT[$k]}" || return 1; touched+=("$f"); done
+      for f in "${AFILES[@]}"; do
+        [[ -n $(ap_occ "$f" "$k") ]] && ! cmp -s <(ap_set_stream "$f" "$k" "${AP_WANT[$k]}") "$f" || continue
+        edit_with "$f" ap_set_stream "$f" "$k" "${AP_WANT[$k]}" || return 1; touched+=("$f")
+      done
+      ap_state "$k" | grep -q '^top' || { edit_with "$A/httpd.conf" ap_set_stream "$A/httpd.conf" "$k" "${AP_WANT[$k]}" add || return 1; touched+=("$A/httpd.conf"); }
+      ap_good "$k" || echo "$k is still not ${AP_WANT[$k]} everywhere - check by hand"
     done
     if apachectl configtest && svc_restart_ok apache24 graceful && { (( ! before )) || http_ok; }; then return 0; fi
     echo "apachectl configtest, the graceful restart or the site check failed; restoring ${touched[*]}"
-    restore "${touched[@]}"; svc_restart_ok apache24 graceful; return 1
+    restore "${touched[@]}"; svc_back apache24 graceful; return 1
   }
   if (( ${#ap_todo[@]} )) && [[ ${APACHE_HARDEN,,} != no ]]; then
     fix "apache24: ${ap_todo[*]} -> Prod/Off/Off, configtest, graceful restart, site check (rolled back on failure)" ap_apply "${ap_todo[@]}"
@@ -297,15 +342,23 @@ else info "apache24 is not installed or not reviewed"; fi
 section "nginx"
 N=$LE/nginx/nginx.conf
 if [[ -f $N ]] && reviewed nginx nginx; then
-  if nginx_tokens_off "$N" && ! grep -Eq '^[^#]*server_tokens[[:space:]]+(on|build)' "$N"; then ok "nginx: server_tokens off"
+  mapfile -t NFILES < <(conf_tree "$N" "$LE/nginx")      # nginx.conf and every file it includes
+  ng_state() { nginx_state "$N" "$LE/nginx"; }
+  ng_good() { ng_state | awk '$2 != "off" { bad = 1 } $1 == "top" { top = 1 } END { exit !(top && !bad) }'; }
+  if ng_good; then ok "nginx: server_tokens off"
   elif [[ ${NGINX_HARDEN,,} == no ]]; then report "nginx: server_tokens is not off (NGINX_HARDEN=no)"
   else
     ng_apply() {
-      edit_with "$N" nginx_tokens_stream "$N" || return 1
+      local f add=0 touched=(); ng_state | grep -q '^top' || add=1
+      for f in "${NFILES[@]}"; do
+        [[ $f == "$N" ]] || { grep -q server_tokens "$f" && ! cmp -s <(nginx_tokens_stream "$f" 0) "$f"; } || continue
+        edit_with "$f" nginx_tokens_stream "$f" "$([[ $f == "$N" ]] && echo $add || echo 0)" || return 1; touched+=("$f")
+      done
+      if ! ng_good; then echo "server_tokens is still not off (no http block found, or a line the edit does not know); restoring"; restore "${touched[@]}"; return 1; fi
       if nginx -t && svc_restart_ok nginx reload; then return 0; fi
-      echo "nginx -t or reload failed; restoring $N"; restore "$N"; svc_restart_ok nginx reload; return 1
+      echo "nginx -t or reload failed; restoring ${touched[*]}"; restore "${touched[@]}"; svc_back nginx reload; return 1
     }
-    fix "nginx: server_tokens off in $N, nginx -t, reload (rolled back on failure)" ng_apply
+    fix "nginx: server_tokens off in $N and the files it includes, nginx -t, reload (rolled back on failure)" ng_apply
   fi
   grep -rnE '^[^#]*autoindex[[:space:]]+on' "$LE/nginx" 2>/dev/null | while IFS= read -r l; do report "nginx directory listing on: $l"; done
 else info "nginx is not installed or not reviewed"; fi
@@ -320,35 +373,51 @@ if [[ -f $PI || -f $LE/php.ini-production ]]; then
   # The same rules as on Linux (php_harden_run in lib/common.sh): php.ini and the PHP-FPM pools.
   bsd_php_reload() { svc_restart_ok php_fpm reload || svc_restart_ok php-fpm reload || true
     svc_running apache24 && { apachectl configtest && service apache24 graceful; }; return 0; }
-  php_harden_run bsd_php_reload "$PI" -- "$LE"/php-fpm.d/*.conf
+  # PHP reads every $LE/php/*.ini after php.ini, so a value there wins: the ones they set are fixed, none is added.
+  eval "$(declare -f php_ini_stream | sed '1s/^php_ini_stream /_php_ini_all /')"
+  php_ini_stream() {
+    if [[ $1 != "$LE"/php/* ]]; then _php_ini_all "$1"; return; fi
+    _php_ini_all "$1" | awk 'FILENAME == ARGV[1] { O[n = FNR] = $0; next } FNR <= n { print (O[FNR] ~ /^[ \t]*;/ ? O[FNR] : $0) }' "$1" -
+  }
+  php_harden_run bsd_php_reload "$PI" "$LE"/php/*.ini -- "$LE"/php-fpm.d/*.conf
 else info "PHP is not installed"; fi
 
 section "vsftpd"
 VF=$LE/vsftpd.conf
 if [[ -f $VF ]] && reviewed vsftpd vsftpd; then
-  vs_get() { local v; v=$(flat_get "$VF" "$1"); echo "${v^^}"; }
+  vs_get() { # setting: YES or NO as vsftpd reads it (YES, TRUE and 1 are the same; unset: its own default, YES for anonymous_enable)
+    local v; v=$(flat_get "$VF" "$1"); v=${v^^}
+    case $v in TRUE|1) v=YES ;; FALSE|0) v=NO ;; "") case $1 in anonymous_enable) v=YES ;; *_enable|chroot_local_user) v=NO ;; esac ;; esac
+    echo "$v"
+  }
   vs_apply() { # key=value ...
     local kv
     for kv in "$@"; do edit_with "$VF" flat_set_stream "$VF" "${kv%%=*}" "$kv" || return 1; done
     if svc_restart_ok vsftpd restart; then return 0; fi
-    echo "vsftpd did not come back with the new settings; restoring $VF"; restore "$VF"; svc_restart_ok vsftpd restart; return 1
+    echo "vsftpd did not come back with the new settings; restoring $VF"; restore "$VF"; svc_back vsftpd restart; return 1
   }
-  todo=()
+  todo=(); vs_only=0
   if [[ ${FTP_MODE,,} == anonymous-only ]]; then
     [[ $(vs_get anonymous_enable) == YES ]] || todo+=(anonymous_enable=YES)
     [[ $(vs_get local_enable) == NO ]] || todo+=(local_enable=NO)
     [[ -n $FTP_ROOT && -d $FTP_ROOT && $(flat_get "$VF" anon_root) != "$FTP_ROOT" ]] && todo+=("anon_root=$FTP_ROOT")
   else
-    [[ $(vs_get anonymous_enable) == YES ]] && todo+=(anonymous_enable=NO)
+    if [[ $(vs_get anonymous_enable) == YES && $(vs_get local_enable) == NO ]]; then
+      vs_only=1; report "vsftpd: anonymous log-in is on and is the only way in (local_enable is NO; with both off vsftpd does not start) - set FTP_MODE=anonymous-only if the README wants that, else local_enable=YES and anonymous_enable=NO"
+    elif [[ $(vs_get anonymous_enable) == YES ]]; then todo+=(anonymous_enable=NO); fi
     if [[ $(vs_get local_enable) != NO && $(vs_get chroot_local_user) != YES ]]; then
       # allow_writeable_chroot: vsftpd refuses a chroot into a writable home ("500 OOPS"), which would lock users out.
       todo+=(chroot_local_user=YES allow_writeable_chroot=YES)
+      # The list named the users who are locked in; with chroot_local_user=YES it would name those who are not.
+      [[ $(vs_get chroot_list_enable) == YES ]] && todo+=(chroot_list_enable=NO)
+    elif [[ $(vs_get chroot_local_user) == YES && $(vs_get chroot_list_enable) == YES ]]; then
+      vl=$(flat_get "$VF" chroot_list_file); report "vsftpd: the users in ${vl:-/etc/vsftpd.chroot_list} are not locked into their home (chroot_list_enable=YES with chroot_local_user=YES) - set it to NO unless the README wants that"
     fi
   fi
   [[ $(vs_get anon_upload_enable) == YES ]] && todo+=(anon_upload_enable=NO)
   [[ $(vs_get anon_mkdir_write_enable) == YES ]] && todo+=(anon_mkdir_write_enable=NO)
   [[ $(vs_get anon_other_write_enable) == YES ]] && todo+=(anon_other_write_enable=NO)
-  if (( ${#todo[@]} == 0 )); then ok "vsftpd: anonymous access and uploads are as the config wants (FTP_MODE=${FTP_MODE:-normal})"
+  if (( ${#todo[@]} == 0 )); then (( vs_only )) || ok "vsftpd: anonymous access and uploads are as the config wants (FTP_MODE=${FTP_MODE:-normal})"
   elif [[ ${VSFTPD_HARDEN,,} == no ]]; then report "vsftpd would need: ${todo[*]} (VSFTPD_HARDEN=no)"
   else fix "vsftpd: ${todo[*]} in $VF, restart (rolled back if it does not come up)" vs_apply "${todo[@]}"; fi
   info "vsftpd, decide by hand: write_enable=$(vs_get write_enable) ssl_enable=$(vs_get ssl_enable) xferlog_enable=$(vs_get xferlog_enable) local_umask=$(vs_get local_umask) anon_umask=$(vs_get anon_umask)"
@@ -358,59 +427,82 @@ else info "vsftpd is not installed"; fi
 section "Samba"
 SC=$LE/smb4.conf
 if [[ -f $SC ]] && reviewed samba_server samba; then
-  smb_sections() { awk '/^[ \t]*\[/ { t = $0; sub(/^[ \t]*\[/, "", t); sub(/\].*$/, "", t); print t }' "$SC"; }
-  todo=()
-  [[ $(ini_get "$SC" global "restrict anonymous") == 2 ]] || todo+=("global|restrict anonymous|2")
-  mp=$(ini_get "$SC" global "server min protocol"); [[ ${mp^^} == SMB2* || ${mp^^} == SMB3* ]] || todo+=("global|server min protocol|SMB2")
-  mg=$(ini_get "$SC" global "map to guest"); [[ -z $mg || ${mg,,} == never ]] || todo+=("global|map to guest|never")
-  while IFS= read -r s; do
-    [[ ${s,,} == global ]] && continue
-    for k in "guest ok" public; do v=$(ini_get "$SC" "$s" "$k"); [[ ${v,,} == yes || ${v,,} == true ]] && todo+=("$s|$k|no"); done
-  done < <(smb_sections)
+  mapfile -t SFILES < <(smb_files "$SC")
+  todo=(); seen=" "      # "file<TAB>section<TAB>name as smb_occ prints it<TAB>new line"
+  for f in "${SFILES[@]}"; do
+    while IFS=$'\t' read -r s k v; do
+      seen+="$k "
+      case $k in
+        restrictanonymous) [[ $v == 2 ]] || todo+=("$f"$'\t'"$s"$'\t'"$k"$'\trestrict anonymous = 2') ;;
+        serverminprotocol) [[ ${v^^} == SMB2* || ${v^^} == SMB3* ]] || todo+=("$f"$'\t'"$s"$'\t'"$k"$'\tserver min protocol = SMB2') ;;
+        servermaxprotocol) [[ ${v^^} == NT1 || ${v^^} == LANMAN* || ${v^^} == CORE* ]] && todo+=("$f"$'\t'"$s"$'\t'"$k"$'\tserver max protocol = SMB3') ;;   # with nothing below SMB2 left, no client could connect
+        maptoguest) [[ -z $v || ${v,,} == never ]] || todo+=("$f"$'\t'"$s"$'\t'"$k"$'\tmap to guest = never') ;;
+        guestok) smb_true "$v" && todo+=("$f"$'\t'"$s"$'\t'"$k"$'\tguest ok = no') ;;      # in [global] it is the default of every share
+      esac
+    done < <(smb_occ "$f")
+  done
+  mapfile -t todo < <(printf '%s\n' "${todo[@]}" | awk 'NF && !S[$0]++')
+  [[ $seen == *" restrictanonymous "* ]] || todo+=("$SC"$'\tglobal\t-\trestrict anonymous = 2')
+  [[ $seen == *" serverminprotocol "* ]] || todo+=("$SC"$'\tglobal\t-\tserver min protocol = SMB2')
   smb_apply() {
-    local e t; t=$(mktemp) || return 1; cp -p "$SC" "$t"
-    for e in "$@"; do IFS='|' read -r s k v <<<"$e"; ini_kv_set_stream "$t" "$s" "$k" "$v" " = " >"$t.n" && mv "$t.n" "$t"; done
-    if ! testparm -s "$t" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; left unchanged"; rm -f "$t"; return 1; fi
-    backup_file "$SC"; put_back "$t" "$SC"
-    svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "$SC"; svc_restart_ok samba_server restart; return 1; }
+    local e f s k l touched=()
+    for e in "$@"; do
+      IFS=$'\t' read -r f s k l <<<"$e"; touched+=("$f")
+      if [[ $k == - ]]; then edit_with "$f" smb_add_stream "$f" "$l"
+      else edit_with "$f" smb_set_stream "$f" "$s" "$k" "$l"; fi || { restore "${touched[@]}"; return 1; }
+    done
+    if ! testparm -s "$SC" >/dev/null 2>&1; then echo "testparm rejects the edited smb4.conf; restored"; restore "${touched[@]}"; return 1; fi
+    svc_restart_ok samba_server restart || { echo "samba did not come back; restoring"; restore "${touched[@]}"; svc_back samba_server restart; return 1; }
   }
   if (( ${#todo[@]} == 0 )); then ok "samba: no guest shares, anonymous restricted, SMB1 off"
-  elif [[ ${SAMBA_HARDEN,,} == no ]]; then report "samba would need: ${todo[*]} (SAMBA_HARDEN=no)"
+  elif [[ ${SAMBA_HARDEN,,} == no ]]; then report "samba would need: ${todo[*]//$'\t'/ } (SAMBA_HARDEN=no)"
   else
     report "samba: guest access is turned off on shares too; if the README says a share is public, set SAMBA_HARDEN=no and fix the rest by hand"
-    fix "samba: $(printf '[%s] ' "${todo[@]}") in $SC (testparm checked, restart, rolled back on failure)" smb_apply "${todo[@]}"
+    fix "samba: $(for e in "${todo[@]}"; do IFS=$'\t' read -r f s _ l <<<"$e"; printf '%s [%s] %s; ' "$f" "$s" "$l"; done)(testparm checked, restart, rolled back on failure)" smb_apply "${todo[@]}"
   fi
-  grep -nEi '^[[:space:]]*(path|writ(e)?able|read only|valid users|force user)[[:space:]]*=' "$SC" | while IFS= read -r l; do info "samba: $l"; done
+  grep -nEi '^[[:space:]]*(path|writ(e)?able|read only|valid users|force user)[[:space:]]*=' "${SFILES[@]}" | while IFS= read -r l; do info "samba: $l"; done
 elif [[ -f $SC ]]; then :
 else info "Samba is not installed"; fi
 
 section "MySQL / MariaDB"
-MYF=()
-for f in $LE/mysql/my.cnf $LE/mysql/conf.d/*.cnf $LE/my.cnf; do [[ -f $f ]] && MYF+=("$f"); done
+mapfile -t MYF < <(my_files "$([[ $LE == /usr/local/etc ]] && echo /etc/my.cnf)" "$([[ $LE == /usr/local/etc ]] && echo /etc/mysql/my.cnf)" "$LE/mysql/my.cnf" "$LE"/mysql/conf.d/*.cnf "$LE/my.cnf")
 if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
-  my_files_with() { local f; for f in "${MYF[@]}"; do [[ -n $(ini_get "$f" mysqld "$1") ]] && echo "$f"; done; }
   main=""; for f in "${MYF[@]}"; do grep -Eq '^[[:space:]]*\[mysqld\]' "$f" && main=$f; done; main=${main:-${MYF[0]}}
-  todo=()
-  for k in local-infile local_infile; do for f in $(my_files_with "$k"); do [[ $(ini_get "$f" mysqld "$k") == 0 ]] || todo+=("$f|$k|0"); done; done
-  [[ -z $(my_files_with local-infile)$(my_files_with local_infile) ]] && todo+=("$main|local-infile|0")
-  for f in $(my_files_with skip-grant-tables); do report "$f: skip-grant-tables is set - anyone can log in to the database as anyone"; todo+=("$f|skip-grant-tables|DROP"); done
-  ba=""; for f in $(my_files_with bind-address); do ba=$(ini_get "$f" mysqld bind-address); done
+  todo=(); li=0; ba=""      # "file|name|value"
+  for f in "${MYF[@]}"; do
+    while IFS=$'\t' read -r k v; do
+      case $k in
+        local-infile) li=1; my_off "$v" || todo+=("$f|local-infile|0") ;;
+        skip-grant-tables) my_off "$v" || { report "$f: skip-grant-tables is set - anyone can log in to the database as anyone"; todo+=("$f|skip-grant-tables|DROP"); } ;;
+        bind-address) ba=$v ;;
+      esac
+    done < <(my_occ "$f")
+  done
+  (( li )) || todo+=("$main|local-infile|0")
+  ma=$(rc_get mysql_args 2>/dev/null)       # options rc.d hands to the server win over every file
+  mn=$(sed -E 's/--(loose[-_])?(skip[-_]grant[-_]tables|local[-_]infile)(=(1|[Oo][Nn]|[Tt][Rr][Uu][Ee]))?([[:space:]]+|$)//g' <<<"$ma")
+  [[ $ma == "$mn" ]] || { report "mysql_args in rc.conf turns a protection off: $ma"; todo+=("rc.conf|mysql_args|$mn"); }
   if [[ $ba != 127.0.0.1 && $ba != localhost && $ba != ::1 ]]; then
     # A required database may serve other machines (the README decides), so bind-address is only changed when the
     # service is not required.
     if is_protected_service mysql-server; then report "mysql bind-address = ${ba:-unset (all addresses)} - the README requires the database; if only this machine uses it, set bind-address = 127.0.0.1 by hand"
-    else todo+=("$main|bind-address|127.0.0.1"); fi
+    else
+      n=${#todo[@]}; for f in "${MYF[@]}"; do my_occ "$f" | grep -q '^bind-address' && todo+=("$f|bind-address|127.0.0.1"); done
+      (( n < ${#todo[@]} )) || todo+=("$main|bind-address|127.0.0.1")
+    fi
   fi
+  mapfile -t todo < <(printf '%s\n' "${todo[@]}" | awk 'NF && !S[$0]++')
   my_apply() {
-    local e f k v touched=()
+    local e f k v touched=() rc=0
     for e in "$@"; do
       IFS='|' read -r f k v <<<"$e"
-      if [[ $v == DROP ]]; then edit_with "$f" awk -v k="$k" '{t = $0; gsub(/[ \t]/, "", t)} t == k || index(t, k "=") == 1 {print "# disabled by cp scripts: " $0; next} {print}' "$f" || return 1
-      else edit_with "$f" ini_kv_set_stream "$f" mysqld "$k" "$v" " = " || return 1; fi
+      if [[ $f == rc.conf ]]; then rc_set mysql_args "$v" || rc=1; continue; fi
       touched+=("$f")
+      if my_occ "$f" | grep -q "^$k"$'\t'; then edit_with "$f" my_set_stream "$f" "$k" "$v" || rc=1
+      else edit_with "$f" ini_kv_set_stream "$f" mysqld "$k" "$v" " = " || rc=1; fi
     done
-    if svc_restart_ok mysql-server restart; then return 0; fi
-    echo "the database did not come back; restoring ${touched[*]}"; restore "${touched[@]}"; svc_restart_ok mysql-server restart; return 1
+    if svc_restart_ok mysql-server restart; then return $rc; fi
+    echo "the database did not come back; restoring ${touched[*]}"; restore "${touched[@]}"; [[ $ma == "$mn" ]] || rc_set mysql_args "$ma"; svc_back mysql-server restart; return 1
   }
   if (( ${#todo[@]} == 0 )); then ok "mysql: local-infile off, no skip-grant-tables, bind-address ${ba:-?}"
   elif [[ ${MYSQL_HARDEN,,} == no ]]; then report "mysql would need: ${todo[*]} (MYSQL_HARDEN=no)"
@@ -422,12 +514,46 @@ section "Application settings files the README names (APP_CONF_FILES)"
 # keep its settings (secret key) from other users.
 # Each file listed: debug off, secure/HttpOnly cookies, admin allow-lists back to 127.0.0.1, mode no wider than 640.
 # listen/bind/port lines are left alone. Restart the app afterwards if the README says it re-reads its settings.
+# The app must still be able to read the file afterwards, so it gets the group of the account the app runs as. When that
+# account cannot be found, a file of root's keeps its read bit and is reported.
+app_account() { # file -> the account of the app: its service's NAME_user, the owner of a process started with the file or from its folder, www for a web app, or an account with the folder's name
+  local f=$1 d=${1%/*} b rc n u
+  b=${d##*/}; [[ $d == "$LE" || $b == conf || $b == etc || $b == config ]] && { b=${d%/*}; b=${b##*/}; }; [[ $d == "$LE" ]] && { b=${f##*/}; b=${b%%.*}; }
+  for rc in "$LE"/rc.d/*; do
+    [[ -f $rc ]] || continue; n=${rc##*/}
+    [[ $n == "$b" ]] || { [[ $d != "$LE" ]] && grep -v '^[[:space:]]*#' "$rc" | grep -qF -- "$d/"; } || names_prog "$rc" "$f" || continue
+    n=${n//[-.]/_}; u=$(rc_get "${n}_user" 2>/dev/null)
+    [[ -n $u ]] || u=$(grep -v '^[[:space:]]*#' "$rc" | grep -oE "${n}_user:?[-=]+[\"']?[a-z_][A-Za-z0-9_-]*" | head -1 | sed -E "s/^${n}_user:?[-=]+[\"']?//")
+    [[ -n $u ]] && id "$u" >/dev/null 2>&1 && { echo "$u"; return 0; }
+  done
+  u=$(ps -axww -o user= -o args= 2>/dev/null | awk -v f="$f" -v d="$d/" -v shared="$LE/" '$1 != "root" && $2 !~ /(^|\/)(vi|vim|nano|ee|less|more|cat|grep)$/ && (index($0, f) || (d != shared && index($0, d))) { print $1; exit }')
+  [[ -n $u ]] && id "$u" >/dev/null 2>&1 && { echo "$u"; return 0; }
+  [[ $f == /usr/local/www/* ]] && id www >/dev/null 2>&1 && { echo www; return 0; }
+  [[ -n $b ]] && id "$b" >/dev/null 2>&1 && { echo "$b"; return 0; }
+  return 1
+}
+app_conf_run() { # file account ("" when unknown): the settings, then mode and group
+  local f=$1 u=$2 g m
+  cmp -s <(app_conf_fix_stream "$f") "$f" || edit_with "$f" app_conf_fix_stream "$f" || return 1
+  backup_file "$f"
+  if [[ -z $u ]] && app_open_kept "$f"; then chmod go-w "$f"; return; fi
+  m=$(file_mode "$f")
+  if [[ -n $u && $u != root && $u != "$(file_owner "$f")" ]] && (( 8#$m & 8#004 )); then      # it reads the file as one of the others now
+    in_group "$u" "$(stat -f %Sg "$f")" || { g=$(id -gn "$u") && chgrp "$g" "$f" || return 1; }
+    chmod g+r "$f"
+  fi
+  chmod g-w,o-rwx "$f"
+}
+app_open_kept() { [[ $(file_owner "$1") == root && $(stat -f %Sg "$1") =~ ^(wheel|root|0)$ ]] && (( 8#$(file_mode "$1") & 8#004 )); }   # only "others may read" lets an app of its own account in
 for f in "${APP_CONF_FILES[@]}"; do
   [[ -f $f ]] || { report "APP_CONF_FILES entry $f does not exist"; continue; }
+  acc=$(app_account "$f")
+  if [[ -L $f ]]; then f=$(realpath "$f"); [[ -n $acc ]] || acc=$(app_account "$f"); fi      # stat and the backup must see the file, not the link
   d=$(diff <(cat "$f") <(app_conf_fix_stream "$f") | grep '^>' | sed 's/^> //' | tr '\n' ';')
-  m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f")
-  if [[ -z $d ]] && (( (8#$m & 8#027) == 0 )); then ok "$f: no debug, secure cookies, admin local, mode $m"; continue; fi
-  fix "$f: ${d:+set $d }mode ${m} -> no access for others [README]" app_conf_apply "$f"
+  m=$(file_mode "$f"); want=27
+  if [[ -z $acc ]] && app_open_kept "$f"; then want=22; report "$f can be read by every user (mode $m), and the account its app runs as is not known - once it is: chgrp ITS-GROUP $f; chmod 640 $f; then restart the app"; fi
+  if [[ -z $d ]] && (( (8#$m & 8#$want) == 0 )); then ok "$f: no debug, secure cookies, admin local, mode $m"; continue; fi
+  fix "$f: ${d:+set $d }mode ${m} -> no $([[ $want == 27 ]] && echo access || echo changes) for others${acc:+, readable for $acc} [README]" app_conf_run "$f" "$acc"
 done
 (( ${#APP_CONF_FILES[@]} )) || info "APP_CONF_FILES is empty (list the settings files the README names for an app)"
 
@@ -508,7 +634,7 @@ if [[ -f $IX && ${INFLUXDB_FIX,,} != no ]]; then
     fi
     if svc_restart_ok influxd restart; then return 0; fi
     echo "influxd did not come back with the new settings; restoring"; restore "$IX"; [[ $ix_user == root ]] && rc_set influxd_user root
-    svc_restart_ok influxd restart; return 1
+    svc_back influxd restart; return 1
   }
   ch=$(diff <(influx_conf_stream "$IX") "$IX" | grep -c '^>')
   (( 8#$(file_mode "$IX") & 8#022 )) && ch=$((ch + 1))
@@ -535,7 +661,7 @@ if [[ -n $GI && ${GITEA_FIX,,} != no ]]; then
     edit_with "$GI" gitea_ini_stream "$GI" || return 1
     local t; for t in "${gt_tmpl[@]}"; do edit_with "$t" gitea_template_stream "$t" || return 1; done
     if svc_restart_ok gitea restart; then return 0; fi
-    echo "gitea did not come back with the new settings; restoring"; restore "$GI" "${gt_tmpl[@]}"; svc_restart_ok gitea restart; return 1
+    echo "gitea did not come back with the new settings; restoring"; restore "$GI" "${gt_tmpl[@]}"; svc_back gitea restart; return 1
   }
   ch=$(diff <(gitea_ini_stream "$GI") "$GI" | grep -c '^<')
   for t in "${gt_tmpl[@]}"; do ch=$((ch + $(diff <(gitea_template_stream "$t") "$t" | grep -c '^>'))); done
@@ -558,7 +684,7 @@ if [[ -f $THF && ${THTTPD_FIX,,} != no ]]; then
   th_apply() {
     edit_with "$THF" thttpd_stream "$THF" "$thweb" || return 1
     if svc_restart_ok thttpd restart; then return 0; fi
-    echo "thttpd did not come back with the new settings; restoring $THF"; restore "$THF"; svc_restart_ok thttpd restart; return 1
+    echo "thttpd did not come back with the new settings; restoring $THF"; restore "$THF"; svc_back thttpd restart; return 1
   }
   ch=$(diff <(thttpd_stream "$THF" "$thweb") "$THF" | grep -c '^<')
   if (( ch == 0 )); then ok "thttpd: own folder, chroot, CGI only from /cgi-bin/, logging, not root"
@@ -586,7 +712,7 @@ if [[ -f $TF && ${TOR_FIX,,} != no ]]; then
     if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then rm -f "$t"; echo "tor --verify-config refused the new settings"; return 1; fi
     rm -f "$t"; edit_with "$TF" torrc_stream "$TF" || return 1
     if svc_restart_ok tor restart; then return 0; fi
-    echo "tor did not come back with the new settings; restoring $TF"; restore "$TF"; svc_restart_ok tor restart; return 1
+    echo "tor did not come back with the new settings; restoring $TF"; restore "$TF"; svc_back tor restart; return 1
   }
   ch=$(diff <(torrc_stream "$TF") "$TF" | grep -c '^<')
   if (( ch == 0 )); then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
@@ -599,39 +725,54 @@ fi
 
 section "rsync daemon (RSYNC_HARDEN)"
 # The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
-# pre/post-xfer exec of a program from no package off, no module as root, use chroot / strict modes / transfer logging
+# pre/post-xfer exec of a program from no package off, no module as root (unless only root can do its work), use chroot / strict modes / transfer logging
 # yes, RSYNC_HOSTS_ALLOW as "hosts allow", "list = no" (RSYNC_LIST). rsyncd is restarted and the file restored if it
 # does not come back. The secrets files become root-owned 600 and the config not writable by others.
 RSF=""; for f in "$LE/rsync/rsyncd.conf" "$LE/rsyncd.conf"; do [[ -f $f ]] && { RSF=$f; break; }; done
 if [[ -n $RSF && ${RSYNC_HARDEN,,} != no ]] && reviewed rsyncd rsyncd; then
+  mapfile -t RSI < <(rsyncd_files "$RSF" | tail -n +2)      # what &include and &merge lines read
   rs_apply() {
-    edit_with "$RSF" rsyncd_stream "$RSF" || return 1
-    if svc_restart_ok rsyncd restart; then return 0; fi
-    echo "rsyncd did not come back with the new settings; restoring $RSF"; restore "$RSF"; svc_restart_ok rsyncd restart; return 1
+    local before="" now m f touched=("$RSF"); svc_running rsyncd && before=$(rsync_live "$RSF")
+    edit_with "$RSF" cat "$RSN" || return 1
+    for f in "${RSI[@]}"; do cmp -s <(rsyncd_stream "$f") "$f" || { touched+=("$f"); edit_with "$f" rsyncd_stream "$f" || { restore "${touched[@]}"; return 1; }; }; done
+    if ! svc_restart_ok rsyncd restart; then echo "rsyncd did not come back with the new settings; restoring ${touched[*]}"; restore "${touched[@]}"; svc_back rsyncd restart; return 1; fi
+    # with the README's network in RSYNC_HOSTS_ALLOW this machine itself may be refused, so there is nothing to compare
+    [[ -n $before && -z ${RSYNC_HOSTS_ALLOW:-} ]] || return 0
+    now=$(rsync_live "$RSF")
+    while IFS= read -r m; do
+      grep -qxF -- "$m" <<<"$now" || ! rsync_mods "$RSF" | grep -qF -- "$m"$'\037' || { echo "module [$m] answered before and does not now; restoring ${touched[*]}"; restore "${touched[@]}"; svc_back rsyncd restart; return 1; }
+    done <<<"$before"
   }
-  ch=$(diff <(rsyncd_stream "$RSF") "$RSF" | grep -c '^<')
+  RSN=$(mktemp); rsync_new "$RSF" "$RSN" || { report "rsyncd: $RSF could not be read - left alone"; cat "$RSF" >"$RSN"; RSI=(); }
+  rs_diff() { diff "$RSN" "$RSF"; local f; for f in "${RSI[@]}"; do diff <(rsyncd_stream "$f") "$f"; done; }
+  ch=$(rs_diff | grep -c '^<')
   if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on, unlisted"
   else
-    diff <(rsyncd_stream "$RSF") "$RSF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
-    rs_dropped=$(diff <(rsyncd_stream "$RSF") "$RSF" | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
-    fix "rsyncd: $ch line(s) in $RSF (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, list ${RSYNC_LIST:-no}, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged}); restart, rolled back if it does not come up" rs_apply
+    rs_diff | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
+    rs_dropped=$(rs_diff | sed -n 's/^< # disabled by cp scripts (module offers a system folder): *\[\(.*\)\][[:space:]]*$/\1/p')
+    fix "rsyncd: $ch line(s) in $RSF${RSI:+ and ${RSI[*]}} (system-folder modules off, foreign exec off, no root module, chroot/strict modes/transfer logging, list ${RSYNC_LIST:-no}, hosts allow ${RSYNC_HOSTS_ALLOW:-unchanged}); restart, rolled back if it does not come up" rs_apply
     while IFS= read -r mod; do
       [[ -n $mod ]] && end_warn "rsyncd: module [$mod] offers a system folder, so it is commented out - if the README needs it, add it to RSYNC_MODULES_KEEP and run again"
     done <<<"$rs_dropped"
   fi
+  rm -f "$RSN"
+  for mod in "${RS_ROOT[@]}"; do end_warn "rsyncd: module [$mod] still runs as root: no other account can read (or, for uploads, write) all of its folder - give the folder to the account that should, and run again"; done
+  (( RS_GLOBAL )) && end_warn "rsyncd: uid/gid = root above the modules of $RSF stays, because modules in ${RSI[*]} may need it: give each of them its own uid and gid, then set the line to nobody"
   [[ -z $RSYNC_HOSTS_ALLOW ]] && info "RSYNC_HOSTS_ALLOW is not set - if the README names the network that may use rsync, set it (hosts allow)"
   m=$(file_mode "$RSF"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSF (was $m)" chmod go-w "$RSF"
   while read -r sf; do
     [[ -f $sf ]] || continue
     m=$(file_mode "$sf"); [[ $m == 600 || $m == 400 ]] && [[ $(file_owner "$sf") == root ]] && continue
     fix "secrets file $sf: root-owned, mode 600 (was $m, $(file_owner "$sf"))" sh -c 'chown root "$1" && chmod 600 "$1"' _ "$sf"
-  done < <(grep -Ei '^[[:space:]]*secrets file[[:space:]]*=' "$RSF" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
+  done < <(grep -hEi '^[[:space:]]*secrets file[[:space:]]*=' "$RSF" "${RSI[@]}" | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//' | sort -u)
 fi
 
 section "Mail and other servers (report only)"
 if [[ -d /etc/mail ]]; then
-  [[ -f /etc/mail/mailer.conf ]] && grep -Ev '^[[:space:]]*(#|$)' /etc/mail/mailer.conf | grep -Ev '/usr/libexec/(sendmail/sendmail|dma)|/usr/local/sbin/sendmail' |
-    while IFS= read -r l; do report "/etc/mail/mailer.conf points mail programs somewhere unusual: $l"; done
+  for f in /etc/mail/mailer.conf /usr/local/etc/mail/mailer.conf; do   # the second one wins when it is there
+    [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | grep -Ev '/usr/libexec/(sendmail/sendmail|dma)|/usr/local/sbin/sendmail' |
+      while IFS= read -r l; do report "$f points mail programs somewhere unusual: $l"; done
+  done
   for f in /etc/mail/*.mc; do
     [[ -f $f ]] || continue
     grep -nE "^[^d]*FEATURE\(\`?(promiscuous_relay|relay_entire_domain|relay_hosts_only|accept_unresolvable_domains|loose_relay_check)" "$f" | while IFS= read -r l; do report "sendmail $f: $l (relays mail it should not)"; done
@@ -645,4 +786,5 @@ fi
 for F in /var/db/postgres/data*/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*[[:space:]]trust([[:space:]]|$)' "$F" | while IFS= read -r l; do report "postgresql trusts without a password: $F:$l"; done
 done
+rb_drop
 cp_done

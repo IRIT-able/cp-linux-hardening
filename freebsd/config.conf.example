@@ -15,8 +15,12 @@ AUTHORIZED_USERS=(dagny ferris ottilie)
 # loses wheel, its password is never changed.
 CURRENT_USER="wren"
 
-# ---- "Critical Services": rc.d script names. sshd/ssh, apache/apache24, mysql/mariadb, samba/smbd are all understood.
+# ---- "Critical Services": rc.d script names; the README's word or the package's name is understood too (ssh, apache, mariadb,
+# samba, rsync, openldap, php-fpm, mysql84-server). A name that finds no script is an entry in the list at the end of the run.
 # Never stopped or disabled; started and enabled if found off. Their ports stay open in the firewall.
+# A web app or script of the business's own that listens on the network goes here too (its rc.d name, or the name of its
+# folder): an unpackaged script that listens and is not named here looks like a backdoor to 100-persistence.sh.
+# For FTP name the daemon itself (vsftpd, proftpd, pure-ftpd, ftpd); services inetd runs (tftpd, telnetd) are understood.
 REQUIRED_SERVICES=(sshd)
 # ---- Software that must stay installed (pkg names; globs allowed, quote them). Authorized "hacking" tools go here.
 REQUIRED_PACKAGES=(nmap)
@@ -40,7 +44,7 @@ FORENSICS_DONE="no"
 DISABLE_SERVICES=()              # rc.d names to disable without asking (others found are offered one by one)
 REMOVE_PACKAGES=()               # pkg names to delete without asking
 REMOVE_FILES=()                  # absolute paths of tools/archives to delete
-MEDIA_KEEP_PATHS=(/usr/local/www /srv /var/ftp /home/ftp)   # media here is reported, never deleted
+MEDIA_KEEP_PATHS=(/usr/local/www /srv /var/ftp /home/ftp)   # folders or single files; media here is reported, never deleted
 
 # =====================================================================================================================
 # 10-users.sh
@@ -53,7 +57,8 @@ ADMIN_GROUP_FIX="yes"            # wheel holds exactly the authorized admins (pw
 ADMIN_ONLY_GROUPS=(operator)     # other groups only admins may be in (operator can read disks and shut down)
 DOAS_FIX="yes"                   # doas.conf: drop nopass/keepenv, comment out rules for non-admins (doas -C checked)
 SUDOERS_FIX="yes"                # sudoers: drop NOPASSWD/!authenticate, comment out rules for non-admins (visudo -c checked)
-ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins use sudo/doas)
+ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins use sudo/doas), or a generated one (in /root/cp-state) when no admin can use sudo or doas
+SUDO_GROUPS_KEEP=()              # groups the README gives full sudo rights to, e.g. (helpdesk)
 
 # =====================================================================================================================
 # 20-passwords-pam.sh
@@ -63,8 +68,8 @@ PASS_MAX_DAYS=90                 # login.conf passwordtime, and each user's pass
 PASS_WARN_AGE=7                  # login.conf warnpassword (days of warning before a password expires; raised only)
 PASS_CLASSES="yes"               # pam_passwdqc: refuse passwords with fewer than three character classes
 LOGIN_CONF_FIX="yes"             # /etc/login.conf default class: passwd_format=sha512, minpasswordlen, passwordtime; cap_mkdb
-PASSWDQC_ENABLE="yes"            # /etc/pam.d/passwd: pam_passwdqc.so requisite, enforce=everyone
-NULLOK_FIX="yes"                 # remove nullok from pam_unix.so in /etc/pam.d/* (empty passwords refused)
+PASSWDQC_ENABLE="yes"            # /etc/pam.d/passwd, system and sshd: pam_passwdqc.so requisite, enforce=everyone
+NULLOK_FIX="yes"                 # remove nullok from pam_unix.so in /etc/pam.d and /usr/local/etc/pam.d (waits while an account you keep has an empty password)
 PASSWORD_EXPIRY_FIX="yes"        # users whose password never expires get a change date PASS_MAX_DAYS ahead
 WEAK_PW_FIX="yes"                # empty or guessable passwords (not yours) get a generated one, saved in /root/cp-state
 # Not used on FreeBSD (no equivalent): PASS_MIN_DAYS, PASS_REMEMBER, ENABLE_LOCKOUT.
@@ -82,8 +87,8 @@ SYSLOG_PIPE_FIX="yes"            # comment out syslog/rsyslog actions that feed 
 # =====================================================================================================================
 FIREWALL="pf"                    # pf | ipfw (only when the README asks for ipfw) | none (leave the firewall alone)
 FIREWALL_ENABLE="yes"            # pf_enable=YES (or firewall_enable=YES), pflog_enable=YES, and start it
-PF_REWRITE="yes"                 # write a default-deny-in /etc/pf.conf (old one backed up) allowing only required services
-FW_ALLOW=()                      # extra inbound ports, e.g. ("8080/tcp" "53/udp")
+PF_REWRITE="yes"                 # default-deny-in /etc/pf.conf (old one backed up) allowing only required services; one with nat, rdr, anchors, tables or jail rules is edited, not written anew
+FW_ALLOW=()                      # extra inbound ports, e.g. ("8080/tcp" "53/udp" "6000:6010/tcp")
 
 # =====================================================================================================================
 # 50-services.sh
@@ -92,13 +97,13 @@ REQUIRED_SERVICES_START="yes"    # required services: <rcvar>=YES and service st
 SYSLOGD_NO_NETWORK="yes"         # syslogd_flags="-ss" (no network socket)
 SENDMAIL_DISABLE="yes"           # sendmail_enable=NONE and the submit/outbound/msp_queue daemons off (unless required)
 INETD_DISABLE="yes"              # inetd_enable=NO (telnetd, ftpd and friends run from it) unless required
-NFS_FIX="yes"                    # NFS server: mountd and nfsd only from reserved ports, /etc/exports without -maproot=root lines (mountd reloaded)
-NFS_EXPORTS=()                   # the README's exported folders, e.g. (/var/data/share): other export lines are commented out
+NFS_FIX="yes"                    # NFS server: mountd and nfsd only from reserved ports, /etc/exports without lines that map a client to root (mountd reloaded)
+NFS_EXPORTS=()                   # the README's exported folders, e.g. (/var/data/share): other folders and export lines go
 NFS_MAPROOT_KEEP="no"            # "yes" only when the README wants a client's root to keep root rights on an export
-INETD_KEEP=()                    # when inetd is required: the README's inetd services, e.g. (tftp); every other line is commented out
+INETD_KEEP=()                    # the README's inetd services, e.g. (tftp): inetd stays on for them; every other line is commented out
 INETD_FLAGS=()                   # the README's exact options for a kept service, e.g. ("ftp=-l -l -h"); the program name stays
-INETD_TFTP_DIR="/tftpboot"       # the folder a kept tftp line is locked into (-s) when it serves / today
-TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload over TFTP (keeps -w)
+INETD_TFTP_DIR="/tftpboot"       # the folder a kept tftp line is locked into (-s) when it serves / today; the folder must exist
+TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload over TFTP (keeps -w and -W)
 
 # =====================================================================================================================
 # 60-software.sh
@@ -119,18 +124,20 @@ WORLD_WRITABLE_FIX="yes"         # chmod o-w on world-writable files under /etc 
 SUID_FIX="yes"                   # remove SUID/SGID from shells/interpreters and from files no package or base owns
 CHFLAGS_FIX="yes"                # clear schg/sappnd/uchg/uappnd on system and user config files (securelevel must be <= 0)
 CUPS_BROWSING=""               # README says CUPS must not advertise printers ("no") or printer sharing stays on ("yes"); "" leaves it
-HOME_PERM_FIX="yes"              # home directories: group-write and every "other" bit removed (750 or stricter)
+HOME_PERM_FIX="yes"              # people's home directories: group-write and every "other" bit removed (750 or stricter); other folders in /home only reported
 SYSTEM_SHELL_FIX="yes"           # a service account with a login shell (and nothing else odd) gets nologin; toor is left alone
+SYSTEM_SHELL_KEEP=()             # more service accounts that keep their login shell (postgres, git, jenkins and others whose port sets one always do)
 
 # =====================================================================================================================
 # 90-sysctl.sh
 # =====================================================================================================================
 SYSCTL_FIX="yes"                 # security.bsd.* and net.inet.* hardening in /etc/sysctl.conf, applied now
 SYSCTL_EXTRA="yes"               # also the ASLR sysctls (kern.elf64.aslr.*) and kern.randompid
-SYSCTL_WX="yes"                  # kern.elf64/elf32.allow_wx=0 (W^X); "no" if the README needs a program whose JIT writes and runs one mapping
+SYSCTL_WX="yes"                  # kern.elf64/elf32.allow_wx=0 (W^X); "no" if the README needs Java, Node.js, .NET or another program that compiles while it runs
 LOADER_FIX="yes"                 # /boot/loader.conf: security.bsd.allow_destructive_dtrace=0 and friends
 RC_HARDEN="yes"                  # rc.conf: clear_tmp_enable, icmp_drop_redirect, icmp_log_redirect ... (sysrc)
-ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic
+ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine routes traffic. "no" leaves it on for a
+                                 # required VPN server, jails or virtual machines when it is on; "off" never does
 
 # =====================================================================================================================
 # 100-persistence.sh
@@ -170,7 +177,7 @@ DOVECOT_HARDEN="yes"             # dovecot: TLS required, no plaintext/logged pa
 DOVECOT_PROTOCOLS=""             # the README's protocols, e.g. "imap" (POP3 off); "" leaves them
 DEVFS_FIX="yes"                  # devfs.conf/devfs.rules lines that open bpf, mem, kmem, io or pf to other users commented out; those devices 600
 AUDITD_ENABLE="yes"              # rc.conf auditd_enable=YES (security audit daemon)
-BLACKLISTD_ENABLE="yes"          # rc.conf blacklistd_enable=YES (blocks addresses that keep failing to log in)
+BLACKLISTD_ENABLE="yes"          # rc.conf blocklistd_enable=YES (blacklistd_enable before 15): the daemon only; it blocks nobody until sshd_config and pf.conf name it, which is reported
 INFLUXDB_FIX="yes"               # InfluxDB 1.x influxd.conf: auth-enabled, no pprof, no Flux, log-enabled, subscriber insecure-skip-verify false; file not group/other-writable
 INFLUXDB_AUTH="yes"              # "no" when the README says InfluxDB clients do not log in
 GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
@@ -225,7 +232,7 @@ HOOK_FIX="yes"
 # Move aside authorized_keys files (root's included) of users not in SSH_KEYS_KEEP (copy kept in the backup).
 SSH_KEYS_FIX="yes"
 SSH_KEYS_KEEP=()                 # users the README says log in with SSH keys, e.g. (deploy)
-# Delete database dumps and backup archives under the web roots (/usr/local/www, /var/www).
+# Delete database dumps and backup archives under the web roots (/usr/local/www, /var/www); databases, .env and keys are reported.
 WEB_BACKUP_FIX="yes"
 # Delete CSV/TSV files in home directories whose header names 2+ personal columns (SSN, card, phone, address ...).
 PII_FILES_FIX="yes"

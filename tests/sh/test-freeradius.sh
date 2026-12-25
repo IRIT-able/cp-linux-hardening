@@ -33,8 +33,22 @@ eq "the password is not printed" 0 "$(grep -c 'Qa-Secret-77' "$W/out")"
 eq "clients.conf 640" 640 "$(stat -c %a $RD/clients.conf)"
 eq "freeradius -C accepts the result" 0 "$(freeradius -C >/dev/null 2>&1; echo $?)"
 eq "second run: nothing left" 1 "$(cd "$W" && CP_TS=qa1 yes | bash ./50-services.sh --apply 2>&1 | grep -c 'FreeRADIUS: no passwords logged')"
+# An entry for one device stays; "=" and an included file count; eap linked in from elsewhere is changed there.
+U=$(readlink -f $RD/users); mkdir -p /srv/qa-radius; cat >>"$U" <<'C'
+DEFAULT Calling-Station-Id == "00-11-22-33-44-55", Auth-Type := Accept
+	Reply-Message = "printer"
+
+$INCLUDE qa-staff
+C
+printf 'DEFAULT Auth-Type = Accept # helpdesk\n\tReply-Message = "all"\n' >"$(dirname "$U")/qa-staff"; chown freerad: "$(dirname "$U")/qa-staff"
+sed -E 's/^([[:space:]]*)tls_min_version = .*/\1tls_min_version = "1.0"/' $RD/mods-available/eap >/srv/qa-radius/eap.conf; chown -R freerad: /srv/qa-radius; ln -sfn /srv/qa-radius/eap.conf $RD/mods-enabled/eap
+eq "freeradius -C accepts it" 0 "$(freeradius -C >/dev/null 2>&1; echo $?)"
+(cd "$W" && CP_TS=qa3 yes | bash ./50-services.sh --apply >"$W/out3" 2>&1)
+eq "the device entry stays and is reported" "1 1" "$(act "$U" | grep -c '^DEFAULT Calling-Station-Id') $(grep -c 'without a password: DEFAULT Calling-Station-Id' "$W/out3")"
+eq "the included entry goes, with its reply line" 0 "$(act "$(dirname "$U")/qa-staff" | wc -l)"
+eq "eap outside the folder: TLS 1.2, still a link" "1 /srv/qa-radius/eap.conf" "$(grep -c '^[[:space:]]*tls_min_version = "1.2"' /srv/qa-radius/eap.conf) $(readlink $RD/mods-enabled/eap)"
 printf '\tauth = no\n\tbogus_qa {\n' >>$RD/radiusd.conf; cp -a $RD/radiusd.conf $W/before
 (cd "$W" && CP_TS=qa2 yes | bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "files put back when freeradius -C refuses" 1 "$(cmp -s $RD/radiusd.conf $W/before && echo 1)"
-rm -rf $RD; cp -a /root/qa-radius $RD
+rm -rf /srv/qa-radius $RD; cp -a /root/qa-radius $RD
 echo "freeradius: $pass passed, $fail failed"; (( fail == 0 ))

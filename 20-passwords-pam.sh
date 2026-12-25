@@ -8,6 +8,94 @@ cp_init "PAM" "$@"
 CA=/etc/pam.d/common-auth
 CPW=/etc/pam.d/common-password
 
+# ---------- what an auth stack does ----------
+# pam_auth_sim FILE wrong|right: "grant" or "deny", what libpam's rules make of the file's auth lines when the password is
+# wrong or right (pam.conf(5): jumps, done, die). @include common-auth counts as one line that checks the password.
+# Required modules that check no password (pam_env, pam_nologin ...) are taken as passed, as sufficient ones as not passed.
+# Any other module (pam_userdb, pam_mysql, pam_radius ...) is taken to check the password itself: a virtual user's log-in.
+pam_auth_sim() {
+  awk -v right="$([[ $2 == right ]] && echo 1)" '
+    function act(c, ret,   a, k, i, d) {
+      if (c == "sufficient") return ret == "success" ? "done" : "ignore"
+      if (c == "optional") return ret == "success" ? "ok" : "ignore"
+      if (c == "required" || c == "requisite") return ret == "success" ? "ok" : ret == "ignore" ? "ignore" : c == "required" ? "bad" : "die"
+      d = "bad"; k = split(c, a, /[ \t]+/)
+      for (i = 1; i <= k; i++) { if (index(a[i], ret "=") == 1 || (ret == "fail" && a[i] ~ /^(auth_err|user_unknown)=/)) { sub(/^[^=]*=/, "", a[i]); return a[i] }
+        if (a[i] ~ /^default=/) d = substr(a[i], 9) }
+      return d
+    }
+    BEGIN { PASS = "^pam_(env|nologin|faildelay|securetty|shells|group|cap|gnome_keyring|kwallet5?|ecryptfs|fscrypt|mount|listfile|succeed_if|localuser|access|time|limits|tally2?|exec|echo|warn|debug|issue|motd|lastlog|mail|umask|selinux|sepermit|systemd|loginuid|keyinit|xauth|namespace|mkhomedir|tmpdir|ck_connector)\\.so$" }
+    /^[ \t]*(#|$)/ { next }
+    /^[ \t]*@include[ \t]+common-auth/ { C[++n] = "requisite"; M[n] = "common-auth"; next }
+    { l = tolower($0); if (l !~ /^[ \t]*-?auth[ \t]/) next
+      sub(/^[ \t]*-?auth[ \t]+/, "", l); n++
+      if (substr(l, 1, 1) == "[") { i = index(l, "]"); C[n] = substr(l, 2, i - 2); l = substr(l, i + 1) } else { C[n] = l; sub(/[ \t].*/, "", C[n]); sub(/^[^ \t]+/, "", l) }
+      sub(/^[ \t]+/, "", l); A[n] = l; sub(/[ \t].*/, "", l); sub(/.*\//, "", l); M[n] = l
+      if (C[n] == "include" || C[n] == "substack") { C[n] = "requisite"; M[n] = "common-auth" } }
+    END {
+      if (!n) { print right ? "grant" : "deny"; exit }   # libpam uses /etc/pam.d/other
+      for (i = 1; i <= n; i++) {
+        if (M[i] == "pam_unix.so" || M[i] == "common-auth") ret = right ? "success" : "fail"
+        else if (M[i] == "pam_permit.so") ret = "success"
+        else if (M[i] == "pam_faillock.so") ret = A[i] ~ /authfail/ ? "ignore" : "success"
+        else if (M[i] ~ /^pam_(deny|rootok|sss|winbind|krb5|ldap|fprintd|u2f|wheel)\.so$/) ret = "fail"
+        else if (C[i] !~ /^(required|requisite|optional)$/) ret = "fail"
+        else ret = (right || (M[i] ~ PASS && A[i] !~ /expose_authtok/)) ? "success" : "fail"
+        x = act(C[i], ret)
+        if (x == "ok" || x == "done") { if ((imp == "" || (imp == "+" && st)) && ret != "ignore") { imp = "+"; st = (ret == "success") }; if (x == "done" && imp == "+") break }
+        else if (x == "bad" || x == "die") { imp = "-"; if (x == "die") break }
+        else if (x == "reset") imp = ""
+        else if (x ~ /^[0-9]+$/) { i += x; if (i > n) { imp = "-"; break } }
+      }
+      print (imp == "+" && st) ? "grant" : "deny"
+    }' "$1"
+}
+# pam_auth_rebuild FILE: the auth part as pam-auth-update writes it. A pam_permit line other than the stock "required" one
+# goes, "requisite pam_deny" stands before that one, and a correct password jumps from its module to the required
+# pam_permit whatever lines are in between.
+pam_auth_rebuild() {
+  awk '
+    function put(t, a) { O[++o] = t; ON[o] = a }
+    { L[NR] = $0; l = tolower($0); if (l !~ /^[ \t]*-?auth[ \t]/) next
+      sub(/^[ \t]*-?auth[ \t]+/, "", l); if (substr(l, 1, 1) == "[") { c = "["; sub(/^[^]]*\][ \t]*/, "", l) } else { c = l; sub(/[ \t].*/, "", c); sub(/^[^ \t]+[ \t]+/, "", l) }
+      sub(/[ \t].*/, "", l); sub(/.*\//, "", l); A[NR] = 1
+      if (l == "pam_permit.so") { if (c == "required") { if (last && !P) P = NR } else A[NR] = 2 }
+      else if (l ~ /^pam_(unix|sss|winbind|krb5|ldap|fprintd)\.so$/) { last = NR; W[NR] = 1; P = deny = 0; tail = NR }
+      else if (l == "pam_faillock.so" && last && !P) tail = NR
+      else if (l == "pam_deny.so" && last && !P && c ~ /^requi/) { deny = NR; tail = NR } }
+    END {
+      if (!last) { for (i = 1; i <= NR; i++) print L[i]; exit }
+      for (i = 1; i <= NR; i++) {
+        if (i == P && !deny) put("auth\trequisite\t\t\tpam_deny.so", 1)
+        if (i == P) end = o + 1
+        if (A[i] == 2) put("# disabled by cp scripts: " L[i], 0); else put(L[i], A[i])
+        if (W[i]) J[o] = 1
+        if (!P && i == tail) { if (!deny) put("auth\trequisite\t\t\tpam_deny.so", 1); put("auth\trequired\t\t\tpam_permit.so", 1); end = o }
+      }
+      for (i = o; i > 0; i--) {
+        if (J[i] && i < end) { if (O[i] ~ /success=[0-9]/) sub(/success=[0-9]+/, "success=" (k + 0), O[i]); sub(/default=[0-9]+/, "default=ignore", O[i]) }
+        if (i < end && ON[i]) k++
+      }
+      for (i = 1; i <= o; i++) print O[i]
+    }' "$1"
+}
+# pam_auth_edit FILE COMMAND ARGS...: COMMAND prints the new text. A wrong password must be refused by the result, and a
+# right one accepted if it was before. If the jump counts no longer fit, the auth part is rebuilt; if that does not help
+# either, FILE is left as it is (a wrong one may still work only when it did before, for another reason).
+pam_auth_edit() {
+  local f=$1 t was open; shift
+  t=$(mktemp) || return 1; was=$(pam_auth_sim "$f" right); open=$(pam_auth_sim "$f" wrong)
+  "$@" >"$t" || { rm -f "$t"; return 1; }
+  if ! pam_auth_good "$t" "$was" && grep -Eq '^[[:space:]]*-?auth[[:space:]].*pam_unix\.so' "$t"; then pam_auth_rebuild "$t" >"$t.n" && cat "$t.n" >"$t"; rm -f "$t.n"; fi
+  if ! pam_auth_good "$t" "$was" "$open"; then rm -f "$t"; echo "$f: no safe edit found (a right password must work, a wrong one must not); left unchanged"; return 1; fi
+  backup_file "$f"; put_back "$t" "$f"
+}
+pam_auth_good() { # FILE RIGHT_BEFORE [WRONG_BEFORE]
+  pam_sane "$1" && { [[ ${3:-} == grant ]] || [[ $(pam_auth_sim "$1" wrong) == deny ]]; } &&
+    { [[ $2 != grant ]] || [[ $(pam_auth_sim "$1" right) == grant ]]; }
+}
+pam_comment_out() { sed -E "s/^(${2#^}.*)\$/# disabled by cp scripts: \\1/I" "$1"; }   # FILE ERE (libpam takes "AUTH Sufficient" too)
+
 # ---------- account lockout (pam_faillock via pam-auth-update) ----------
 CP_CAT="LOCKOUT"
 section "Account lockout"
@@ -31,14 +119,31 @@ install_faillock() {
     write_profile faillock_notify 'Name: Notify on failed login attempts\nDefault: no\nPriority: 1024\nAuth-Type: Primary\nAuth:\n\trequisite\tpam_faillock.so preauth\n' || return 1
   fi
   DEBIAN_FRONTEND=noninteractive pam-auth-update --enable "${profiles[@]}" || return 1
-  if ! grep -q 'pam_faillock\.so' "$CA" || ! pam_sane "$CA"; then
+  if ! fl_has preauth || ! fl_has authfail || ! pam_sane "$CA" || [[ $(pam_auth_sim "$CA" right) != grant ]]; then
     echo "pam-auth-update did not produce a usable common-auth; restoring the backup"
-    cp -a "$CP_BACKUP$CA" "$CA"
+    cat "$CP_BACKUP$CA" >"$CA"
     return 1
   fi
 }
-if grep -Eq '^[^#]*pam_faillock\.so' "$CA"; then
-  ok "pam_faillock is in $CA"
+# It locks only with two lines: "authfail" counts the wrong passwords, "preauth" refuses the locked account.
+fl_has() { grep -Eq "^[[:space:]]*-?auth[[:space:]].*pam_faillock\.so([[:space:]].*)?[[:space:]]$1([[:space:]]|\$)" "$CA"; }
+fl_complete() { # the missing line of the two, around the modules that check the password
+  local t; t=$(mktemp) || return 1
+  awk -v pre="$(fl_has preauth || echo 1)" -v af="$(fl_has authfail || echo 1)" '
+    { L[NR] = $0 } /^[ \t]*-?auth[ \t].*pam_(unix|sss|winbind|krb5|ldap|fprintd)\.so/ { if (!first) first = NR; last = NR }
+    END { for (i = 1; i <= NR; i++) {
+      if (pre && i == first) print "auth\trequisite\t\t\tpam_faillock.so preauth"
+      print L[i]
+      if (af && i == last) print "auth\t[default=die]\t\t\tpam_faillock.so authfail" } }' "$CA" >"$t" && pam_auth_rebuild "$t"
+  rm -f "$t"
+}
+fl_complete_set() { pam_auth_edit "$CA" fl_complete && fl_has preauth && fl_has authfail; }
+if fl_has preauth && fl_has authfail; then
+  ok "pam_faillock is in $CA (preauth and authfail)"
+elif grep -Eq '^[^#]*pam_faillock\.so' "$CA"; then
+  flm="$CA has only one of the two pam_faillock lines (preauth and authfail), so no account is ever locked"
+  if [[ ${ENABLE_LOCKOUT,,} == no ]]; then report "$flm (ENABLE_LOCKOUT=no)"
+  elif ! is_apply || [[ ${ENABLE_LOCKOUT,,} == yes ]] || confirm_strict "$flm. Add the missing line? A mistake here can block every login. Is a second root shell open?"; then fix "$flm: add the missing line" fl_complete_set; fi
 elif [[ -z $(find /lib /usr/lib -name pam_faillock.so 2>/dev/null | head -1) ]]; then
   report "pam_faillock.so is not on this system - no lockout policy can be set this way"
 elif [[ ${ENABLE_LOCKOUT,,} == no ]]; then
@@ -67,71 +172,90 @@ if [[ -f $FLC ]]; then
   cur=$(flc_get unlock_time)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur == 0 || cur >= ul )); then ok "$FLC: unlock_time = $cur"
   else fix "$FLC: unlock_time = $ul (was ${cur:-unset})" flc_set unlock_time "$ul"; fi
+  # fail_interval: the seconds within which the failures are counted (900 when unset). A short one never adds up.
+  cur=$(flc_get fail_interval)
+  [[ -n $cur ]] && { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 900 )) || fix "$FLC: fail_interval = 900 (was $cur)" flc_set fail_interval 900; }
 fi
-# deny= on a pam_faillock.so line wins over faillock.conf: one larger than LOCKOUT_DENY is lowered.
+# Options on a pam_faillock.so line win over faillock.conf, on each line for itself: a deny= larger than LOCKOUT_DENY (or 0)
+# is lowered, a shorter unlock_time= or fail_interval= raised, and conf= (another file) goes. authfail stops counting at its
+# own number, so with a larger one on preauth no account is ever locked: every line gets the smallest.
+fl_opts() { grep -E '^[^#]*pam_faillock\.so' "$1" | grep -oE "[[:space:]]$2=[0-9]+" | cut -d= -f2 | sort -un; }
+fl_opt_set() { # FILE KEY NEW BAD...
+  local f=$1 k=$2 n=$3 v e=""; shift 3
+  for v in "$@"; do e+="/^[^#]*pam_faillock\.so/ s/([[:space:]])$k=$v([[:space:]]|\$)/\1$k=$n\2/;"; done
+  safe_sed "$f" pam_sane "$e"
+}
 for f in "$CA" /etc/pam.d/common-account; do
   [[ -f $f ]] || continue
-  cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^deny=/) v=substr($i,6)} END{print v}' "$f")
-  [[ $cur =~ ^[0-9]+$ ]] && (( cur > LOCKOUT_DENY || cur == 0 )) &&
-    fix "$f: deny=$LOCKOUT_DENY on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/deny=[0-9]+/deny=$LOCKOUT_DENY/"
-  # unlock_time= on the line wins over faillock.conf too: a shorter lock is raised to LOCKOUT_UNLOCK.
+  grep -Eq '^[^#]*pam_faillock\.so.*[[:space:]]conf=' "$f" &&
+    fix "$f: conf= off pam_faillock.so ($FLC applies)" safe_sed "$f" pam_sane '/^[^#]*pam_faillock\.so/ s/[[:space:]]+conf=[^[:space:]]+//g'
+  dn=$LOCKOUT_DENY; for v in $(fl_opts "$f" deny); do (( 10#$v >= 1 && 10#$v < dn )) && dn=$((10#$v)); done
+  if [[ -n $(fl_opts "$f" deny) && -f $FLC ]] && grep -E '^[[:space:]]*-?auth[[:space:]].*pam_faillock\.so' "$f" | grep -qv 'deny='; then   # that line reads the file
+    v=$(flc_get deny)
+    if [[ $v =~ ^[0-9]+$ ]] && (( 10#$v >= 1 && 10#$v < dn )); then dn=$((10#$v))
+    elif [[ $v != "$dn" ]]; then fix "$FLC: deny = $dn (as on the pam_faillock.so line that has its own number)" flc_set deny "$dn"; fi
+  fi
+  bad=(); for v in $(fl_opts "$f" deny); do (( 10#$v != dn )) && bad+=("$v"); done
+  (( ${#bad[@]} )) && fix "$f: deny=$dn on pam_faillock.so (was ${bad[*]})" fl_opt_set "$f" deny "$dn" "${bad[@]}"
   ul=${LOCKOUT_UNLOCK:-900}; [[ $ul =~ ^[0-9]+$ ]] || ul=900
-  cur=$(awk '/^[[:space:]]*#/ {next} /pam_faillock\.so/ {for (i=1;i<=NF;i++) if ($i ~ /^unlock_time=/) v=substr($i,13)} END{print v}' "$f")
-  [[ $cur =~ ^[0-9]+$ ]] && (( cur != 0 && cur < ul )) &&
-    fix "$f: unlock_time=$ul on pam_faillock.so (was $cur)" safe_sed "$f" pam_sane "/^[^#]*pam_faillock\.so/ s/unlock_time=[0-9]+/unlock_time=$ul/"
+  bad=(); for v in $(fl_opts "$f" unlock_time); do (( 10#$v != 0 && 10#$v < ul )) && bad+=("$v"); done
+  (( ${#bad[@]} )) && fix "$f: unlock_time=$ul on pam_faillock.so (was ${bad[*]})" fl_opt_set "$f" unlock_time "$ul" "${bad[@]}"
+  bad=(); for v in $(fl_opts "$f" fail_interval); do (( 10#$v < 900 )) && bad+=("$v"); done
+  (( ${#bad[@]} )) && fix "$f: fail_interval=900 on pam_faillock.so (was ${bad[*]})" fl_opt_set "$f" fail_interval 900 "${bad[@]}"
 done
 
 # ---------- null passwords ----------
 CP_CAT="PAM"
 section "Authentication that lets anyone in (pam_permit)"
 # "auth sufficient pam_permit.so" ends the auth stack with success: su/sudo/login without a password. Stock stacks only
-# use pam_permit as "required" after pam_deny. Scored on practice images (su). Commented out, pam_sane-checked.
+# use pam_permit as "required" after pam_deny. Scored on practice images (su). Commented out; pam_auth_edit checks what
+# the stack does afterwards. Also when pam_deny is missing or was turned into pam_permit, or a failed pam_unix jumps on.
 npp=0
-for f in /etc/pam.d/*; do
-  [[ -f $f ]] || continue
-  while IFS= read -r l; do
-    npp=$((npp+1))
-    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets authentication through without a password: $l"; continue; fi
-    fix "$f: comment out '$l' (authentication succeeds without a password)" safe_sed "$f" pam_sane \
-      's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so.*)$/# disabled by cp scripts: \1/'
-  done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_permit\.so' "$f")
-done
-# pam_listfile "sense=allow" marked sufficient: every user named in the list signs in with ANY password.
-for f in /etc/pam.d/*; do
-  [[ -f $f ]] || continue
-  while IFS= read -r l; do
-    npp=$((npp+1))
-    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets listed users in without a password: $l"; continue; fi
-    fix "$f: comment out '$l' (users in its list sign in with any password)" safe_sed "$f" pam_sane \
-      's/^([[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow.*)$/# disabled by cp scripts: \1/'
-  done < <(grep -E '^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_listfile\.so.*sense=allow' "$f")
-done
+pam_any='([^[:space:]]*[^[:alnum:]_])?'   # an optional path before the module
+pam_ends="^[[:space:]]*-?auth[[:space:]]+(sufficient|\\[[^]]*success=(done|ok)[^]]*\\])[[:space:]]+$pam_any"
+ppm_ere="^[[:space:]]*-?auth[[:space:]]+(sufficient|\\[[^]]*success=(done|ok|[0-9]+)[^]]*\\])[[:space:]]+${pam_any}pam_permit\\.so"
+# "auth sufficient pam_listfile.so ... sense=allow": every user named in the list signs in with ANY password.
+plf_ere="${pam_ends}pam_listfile\\.so.*sense=allow"
 # "auth sufficient pam_wheel.so trust" (su): members of the group (wheel, or group=NAME) become root with no password at
 # all (pam_wheel(8) "trust"). Commented out; the plain "auth required pam_wheel.so" that limits su to a group stays.
-pwt_ere='^[[:space:]]*auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+pam_wheel\.so([[:space:]].*)?[[:space:]]trust([[:space:]]|$)'
-for f in /etc/pam.d/*; do
-  [[ -f $f ]] || continue
-  while IFS= read -r l; do
-    npp=$((npp+1))
-    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets a group become root without a password: $l"; continue; fi
-    fix "$f: comment out '$l' (pam_wheel trust: a group gets root with no password)" safe_sed "$f" pam_sane \
-      "s/^(${pwt_ere#^}.*)$/# disabled by cp scripts: \\1/"
-  done < <(grep -E "$pwt_ere" "$f")
-done
-(( npp )) || ok "no auth stack ends with pam_permit"
+pwt_ere='^[[:space:]]*-?auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+([^[:space:]]*[^[:alnum:]_])?pam_wheel\.so([[:space:]].*)?[[:space:]]trust([[:space:]]|$)'
 # "auth sufficient pam_succeed_if.so ... user ingroup NAME" lets that group in with any password.
-for f in /etc/pam.d/*; do
+psi_ere="^[[:space:]]*-?auth[[:space:]]+sufficient[[:space:]]+${pam_any}pam_succeed_if\\.so"
+pam_open_lines() { # FILE ERE WHAT
+  local l; l=$(grep -Ei "$2" "$1" | paste -sd';'); [[ -n $l ]] || return 1
+  npp=$((npp+1))
+  if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$1: $3: $l"
+  else fix "$1: comment out '$l' ($3)" pam_auth_edit "$1" pam_comment_out "$1" "$2"; fi
+}
+for f in "$CA" /etc/pam.d/*; do   # common-auth first: the other files include it
   [[ -f $f ]] || continue
-  while IFS= read -r l; do
+  [[ $f == "$CA" ]] && { (( ${ca_done:-0} )) && continue; ca_done=1; }
+  n=$npp
+  pam_open_lines "$f" "$ppm_ere" "authentication succeeds without a password"
+  pam_open_lines "$f" "$plf_ere" "users in its list sign in with any password"
+  pam_open_lines "$f" "$pwt_ere" "pam_wheel trust: a group gets root with no password"
+  pam_open_lines "$f" "$psi_ere" "a group signs in with any password"
+  if (( npp > n )) && { ! is_apply || [[ ${PAM_PERMIT_FIX,,} == no ]]; }; then continue; fi   # named above
+  [[ $(pam_auth_sim "$f" wrong) == grant ]] || continue
+  if grep -Eiq '^[[:space:]]*-?auth[[:space:]].*pam_unix\.so' "$f"; then
     npp=$((npp+1))
-    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f lets a group in without a password: $l"; continue; fi
-    fix "$f: comment out '$l' (a group signs in with any password)" safe_sed "$f" pam_sane \
-      's/^([[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_succeed_if\.so.*)$/# disabled by cp scripts: \1/'
-  done < <(grep -E '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_succeed_if\.so' "$f")
+    if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$f accepts a wrong password: no pam_deny stops it after pam_unix"
+    else fix "$f accepts a wrong password: put 'auth requisite pam_deny.so' back after pam_unix" pam_auth_edit "$f" pam_auth_rebuild "$f"; fi
+  elif grep -Eiq '^[[:space:]]*-?auth[[:space:]].*pam_permit\.so' "$f"; then
+    case $f in *autologin*|*greeter*|*launch-environment*) ;;   # their stock files ask no password
+      *) npp=$((npp+1)); report "$f lets everyone in (pam_permit, and nothing checks the password) - compare it with the package's file" ;; esac
+  fi
 done
+(( npp )) || ok "no auth stack accepts a wrong password (pam_permit, pam_listfile, pam_wheel, pam_succeed_if)"
 
 section "Null passwords, minimum length, history"
-if grep -Eq '^[^#]*pam_unix\.so.*\bnullok' "$CA"; then
+# Without nullok an account with a blank password cannot sign in or use sudo any more. When that is your own account
+# it stays until you have set a password.
+self_blank=""
+for u in "$SELF_USER" "$INVOKER"; do [[ $u != root ]] && getent shadow "$u" | grep -q '^[^:]*::' && self_blank=$u; done
+if grep -Eq '^[^#]*pam_unix\.so.*\bnullok' "$CA" && [[ -n $self_blank ]]; then
+  end_warn "nullok stays in $CA: your account $self_blank has a BLANK password and could not use sudo without it. Set one (passwd $self_blank), then run this module again"
+elif grep -Eq '^[^#]*pam_unix\.so.*\bnullok' "$CA"; then
   fix "remove nullok from pam_unix.so in $CA" safe_sed "$CA" pam_sane '/^[^#]*pam_unix\.so/ s/[[:space:]]+nullok(_secure)?\b//g'
 else
   ok "no nullok on pam_unix.so in $CA"
@@ -197,13 +321,29 @@ if [[ -f $PWQ ]]; then
   cur=$(pwq_get maxrepeat)
   if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= PASS_MAXREPEAT )); then ok "$PWQ: maxrepeat = $cur"
   else fix "$PWQ: maxrepeat = $PASS_MAXREPEAT (was ${cur:-unset}): no character repeated more than that many times in a row" pwq_set maxrepeat "$PASS_MAXREPEAT"; fi
-  for kv in "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
+  # enforcing = 0 only prints a warning and takes the bad password. A file in pwquality.conf.d counts when this one is silent.
+  for kv in "enforcing 1" "dictcheck 1" "usercheck 1" "enforce_for_root 1"; do
     set -- $kv; cur=$(pwq_get "$1")
     if [[ $1 == enforce_for_root ]]; then pwq_root_on && { ok "$PWQ: enforce_for_root"; continue; }
       fix "$PWQ: enforce_for_root (the rules apply to root too)" pwq_root_set; continue; fi
+    [[ -z $cur ]] && cur=$(cat "$PWQ".d/*.conf 2>/dev/null | sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p" | tail -1)
     [[ $cur == 0 ]] && fix "$PWQ: $1 = 1 (was 0)" pwq_set "$1" 1
   done
 fi
+# Options on the pam_pwquality.so line win over pwquality.conf: the ones that switch a check off, or are weaker than the
+# config, are taken out so that the file applies.
+pwq_weak=()
+for o in $(grep -E '^[^#]*pam_pwquality\.so' "$CPW" | grep -oE '(enforcing|dictcheck|usercheck|minclass|difok|maxrepeat)=[0-9]+' | sort -u); do
+  v=$((10#${o#*=}))
+  case ${o%%=*} in
+    enforcing|dictcheck|usercheck) (( v == 0 )) ;;
+    minclass) mc=${PASS_MIN_CLASS:-3}; [[ $mc =~ ^[1-4]$ ]] || mc=3; [[ ${PASS_CLASSES,,} != no ]] && (( v < mc )) ;;
+    difok) (( v < PASS_DIFOK )) ;;
+    maxrepeat) (( v == 0 || v > PASS_MAXREPEAT )) ;;
+  esac && pwq_weak+=("$o")
+done
+e=""; for o in "${pwq_weak[@]}"; do e+="/^[^#]*pam_pwquality\.so/ s/[[:space:]]+$o([[:space:]]|\$)/\1/g;"; done
+[[ -n $e ]] && fix "$CPW: ${pwq_weak[*]} off pam_pwquality.so ($PWQ applies)" safe_sed "$CPW" pam_sane "$e"
 set_pam_opt 'pam_pwquality\.so' pam_pwquality.so minlen "$PASS_MINLEN" \
   || info "pam_pwquality is not in use (libpam-pwquality not installed); length is set on pam_unix.so only"
 set_pam_opt 'pam_unix\.so' pam_unix.so minlen "$PASS_MINLEN" || err "no pam_unix.so line in $CPW"
@@ -238,8 +378,10 @@ else fix "PASS_MIN_LEN $PASS_MINLEN (was ${cur:-unset})" kv_space_set $LD PASS_M
 cur=$(kv_space_get $LD PASS_MAX_DAYS)
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= PASS_MAX_DAYS )); then ok "PASS_MAX_DAYS $cur"
 else fix "PASS_MAX_DAYS $PASS_MAX_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MAX_DAYS "$PASS_MAX_DAYS"; fi
+# The minimum age stays below the maximum, or nobody could change a password in time.
+(( PASS_MIN_DAYS < PASS_MAX_DAYS )) || { report "PASS_MIN_DAYS=$PASS_MIN_DAYS is not below PASS_MAX_DAYS=$PASS_MAX_DAYS - using $((PASS_MAX_DAYS-1))"; PASS_MIN_DAYS=$((PASS_MAX_DAYS-1)); }
 cur=$(kv_space_get $LD PASS_MIN_DAYS)
-if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= 7 )); then ok "PASS_MIN_DAYS $cur"
+if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= PASS_MIN_DAYS && (cur <= 7 || cur == PASS_MIN_DAYS) )); then ok "PASS_MIN_DAYS $cur"
 else fix "PASS_MIN_DAYS $PASS_MIN_DAYS (was ${cur:-unset})" kv_space_set $LD PASS_MIN_DAYS "$PASS_MIN_DAYS"; fi
 cur=$(kv_space_get $LD PASS_WARN_AGE); wa=${PASS_WARN_AGE:-7}
 if [[ $cur =~ ^[0-9]+$ ]] && (( cur >= wa )); then ok "PASS_WARN_AGE $cur"
@@ -361,63 +503,7 @@ while IFS=: read -r g h _; do
   else backup_file /etc/gshadow; fix "remove the password of group $g (anyone who knows it could join with newgrp)" gpasswd -r "$g"; fi
 done < <(cat /etc/gshadow 2>/dev/null)
 
-# ---------- root and empty passwords ----------
-section "Root account and empty passwords"
-rh=$(getent shadow root | cut -d: -f2)
-if ! getent shadow root >/dev/null; then
-  err "cannot read the shadow entry for root"
-elif [[ -z $rh ]]; then
-  backup_file /etc/shadow
-  fix "lock root: its password is blank (passwd -l root)" passwd -l root
-elif [[ $rh == \$* ]]; then
-  report "root has a usable password. If the README says nobody logs in as root, lock it: passwd -l root"
-else
-  ok "root password is locked"
-fi
-while IFS=: read -r u h _; do
-  [[ $u == root ]] && continue
-  [[ -z $h ]] || continue
-  if is_self "$u"; then info "$u (you) has an EMPTY password - the README says you need not change it"; continue; fi
-  # A blank shadow field is a password of nothing. Locking it is the fix; reporting it left an easy image short of full marks.
-  backup_file /etc/shadow
-  fix "lock $u: its password is blank (passwd -l $u)" passwd -l "$u"
-done </etc/shadow
-
-# ---------- per-user maximum age ----------
-section "Minimum age and warning per user"
-# login.defs only applies to accounts created later. A State-round Mint image scored "user X has a minimum password
-# age" separately, which reads that user's own shadow field.
-while read -r u; do
-  IFS=: read -r _ _ _ min _ warn _ < <(getent shadow "$u")
-  todo=()
-  [[ $min =~ ^[0-9]+$ ]] && (( min >= 1 )) || todo+=(-m "$PASS_MIN_DAYS")
-  [[ $warn =~ ^[0-9]+$ ]] && (( warn >= 7 )) || todo+=(-W 7)
-  if (( ${#todo[@]} )); then backup_file /etc/shadow; fix "chage ${todo[*]} $u (min ${min:-unset}, warn ${warn:-unset})" chage "${todo[@]}" "$u"
-  else ok "$u: minimum age $min, warning $warn days"; fi
-done < <(human_users)
-
-section "Maximum password age per user"
-today=$(( $(date +%s) / 86400 ))
-while read -r u; do
-  IFS=: read -r _ h last _ max _ < <(getent shadow "$u")
-  [[ $max =~ ^[0-9]+$ ]] && (( max >= 1 && max <= PASS_MAX_DAYS )) && { ok "$u: maximum age $max days"; continue; }
-  if [[ $h == \$* && $last =~ ^[0-9]+$ ]] && (( last > 0 && last + PASS_MAX_DAYS <= today )); then
-    # The password is already older than the limit, so setting the limit alone would expire it at once
-    # (and lock you out of sudo). Marking it as changed today avoids that. UNTESTED for score.
-    backup_file /etc/shadow
-    fix "chage -M $PASS_MAX_DAYS $u, and mark the password as changed today so it does not expire at once (it is $((today-last)) days old)" chage -d "$(date +%F)" -M "$PASS_MAX_DAYS" "$u"
-    continue
-  fi
-  backup_file /etc/shadow
-  fix "chage -M $PASS_MAX_DAYS $u (was ${max:-unset})" chage -M "$PASS_MAX_DAYS" "$u"
-done < <(human_users)
-
-# ---------- weak password check ----------
-# An obvious guess is changed, not only reported. SET_PASSWORDS wins when that user is listed.
-# A practice image can plant a weak password that is none of the obvious guesses, and the
-# README still says every account other than yours needs a strong password. Administrators
-# keep the password the README lists; other accounts get a new one. Option WEAK_FIX.
-# The account you are logged in as is left alone.
+# ---------- a generated password ----------
 # By hash (set_pw): plain chpasswd goes through PAM, and the quality rules set above (a symbol required, minclass)
 # refused the generated passwords. The new passwords are kept, root-only, so the team can hand them out.
 chpasswd_user() {
@@ -438,10 +524,85 @@ set_strong_pw() { # user reason
   backup_file /etc/shadow
   fix "set a strong password for $u ($why)" chpasswd_user "$u" "$np"
 }
-generated_password() { sed -nE "s/^[^ ]+ $1://p" "$CP_STATE_DIR/cp-state/generated-passwords.txt" 2>/dev/null | tail -1; }
+
+# ---------- root and empty passwords ----------
+section "Root account and empty passwords"
+rh=$(getent shadow root | cut -d: -f2)
+if ! getent shadow root >/dev/null; then
+  err "cannot read the shadow entry for root"
+elif [[ -z $rh ]]; then
+  backup_file /etc/shadow
+  fix "lock root: its password is blank (passwd -l root)" passwd -l root
+elif [[ $rh != '!'* && $rh != '*'* ]]; then   # $id$ hashes and the old DES ones
+  report "root has a usable password. If the README says nobody logs in as root, lock it: passwd -l root"
+else
+  ok "root password is locked"
+fi
+while IFS=: read -r u h _; do
+  [[ $u == root ]] && continue
+  [[ -z $h ]] || continue
+  if is_self "$u"; then info "$u (you) has an EMPTY password - the README says you need not change it"; continue; fi
+  # A blank shadow field is a password of nothing. Locking it is the fix; reporting it left an easy image short of full marks.
+  backup_file /etc/shadow
+  # The weak-password step below gives other accounts a new password, but keeps out of the administrators' ones: a locked
+  # administrator could not sign in at all.
+  if in_list "$u" "${AUTHORIZED_ADMINS[@]}" && ! listed_password "$u"; then
+    if [[ ${WEAK_FIX,,} != no && ${FORENSICS_DONE,,} == yes ]]; then set_strong_pw "$u" "is an administrator with a BLANK password"; continue; fi
+    end_warn "$u is an administrator with a blank password: it is locked. Give it one: passwd $u, or SET_PASSWORDS"
+  fi
+  fix "lock $u: its password is blank (passwd -l $u)" passwd -l "$u"
+done </etc/shadow
+
+# ---------- per-user maximum age ----------
+section "Minimum age and warning per user"
+# login.defs only applies to accounts created later. A State-round Mint image scored "user X has a minimum password
+# age" separately, which reads that user's own shadow field.
+while read -r u; do
+  IFS=: read -r _ _ _ min _ warn _ < <(getent shadow "$u")
+  todo=()
+  [[ $min =~ ^[0-9]+$ ]] && (( min >= PASS_MIN_DAYS && (min < PASS_MAX_DAYS || min == PASS_MIN_DAYS) )) || todo+=(-m "$PASS_MIN_DAYS")
+  [[ $warn =~ ^[0-9]+$ ]] && (( warn >= wa )) || todo+=(-W "$wa")
+  if (( ${#todo[@]} )); then backup_file /etc/shadow; fix "chage ${todo[*]} $u (min ${min:-unset}, warn ${warn:-unset})" chage "${todo[@]}" "$u"
+  else ok "$u: minimum age $min, warning $warn days"; fi
+done < <(human_users)
+
+section "Maximum password age per user"
+today=$(( $(date +%s) / 86400 ))
+while read -r u; do
+  IFS=: read -r _ h last _ max _ < <(getent shadow "$u")
+  if [[ -z $last && -n $h && $h != '!'* && $h != '*'* ]]; then
+    # An empty last-change date switches ageing off for the account, whatever the maximum says.
+    backup_file /etc/shadow
+    [[ $max =~ ^[0-9]+$ ]] && (( max >= 1 && max <= PASS_MAX_DAYS )) || max=$PASS_MAX_DAYS
+    fix "chage -M $max $u, and mark the password as changed today (no date was set, so it never expired)" chage -d "$(date +%F)" -M "$max" "$u"
+    continue
+  fi
+  [[ $max =~ ^[0-9]+$ ]] && (( max >= 1 && max <= PASS_MAX_DAYS )) && { ok "$u: maximum age $max days"; continue; }
+  # Also for a locked password: key log-ins, cron and sudo of an expired account are refused too.
+  if [[ $last =~ ^[0-9]+$ ]] && (( last > 0 && last + PASS_MAX_DAYS <= today )); then
+    # The password is already older than the limit, so setting the limit alone would expire it at once
+    # (and lock you out of sudo). Marking it as changed today avoids that. UNTESTED for score.
+    backup_file /etc/shadow
+    fix "chage -M $PASS_MAX_DAYS $u, and mark the password as changed today so it does not expire at once (it is $((today-last)) days old)" chage -d "$(date +%F)" -M "$PASS_MAX_DAYS" "$u"
+    continue
+  fi
+  backup_file /etc/shadow
+  fix "chage -M $PASS_MAX_DAYS $u (was ${max:-unset})" chage -M "$PASS_MAX_DAYS" "$u"
+done < <(human_users)
+
+# ---------- weak password check ----------
+# An obvious guess is changed, not only reported. SET_PASSWORDS wins when that user is listed.
+# A practice image can plant a weak password that is none of the obvious guesses, and the
+# README still says every account other than yours needs a strong password. Administrators
+# keep the password the README lists; other accounts get a new one. Option WEAK_FIX.
+# The account you are logged in as is left alone.
+generated_password() { awk -v u="$1" '{ l = $0; sub(/^[^ ]+ /, "", l) } index(l, u ":") == 1 { p = substr(l, length(u) + 2) } END { if (p != "") print p }' "$CP_STATE_DIR/cp-state/generated-passwords.txt" 2>/dev/null; }
 section "Weak passwords"
 while read -r u; do
   listed_password "$u" && continue
+  # A daemon's account with a person's UID (vmail 5000): no shell, no password, not in the README. It gets none.
+  IFS=: read -r _ _ _ _ _ _ sh < <(getent passwd "$u")
+  ! is_authorized "$u" && [[ $sh == */nologin || $sh == */false ]] && getent shadow "$u" | grep -q '^[^:]*:[!*]' && continue
   # A second run keeps the password the first one made: the team may have handed it out already.
   gp=$(generated_password "$u")
   if [[ -n $gp ]] && pw_matches "$u" "$gp"; then ok "$u still has the strong password an earlier run set"; continue; fi
@@ -451,36 +612,46 @@ while read -r u; do
   done
   if [[ -n $weak ]]; then
     set_strong_pw "$u" "$weak"
-  elif have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && ! is_self "$u"; then
+  elif have_userlists && ! in_list "${u,,}" "${AUTHORIZED_ADMINS[@],,}" && ! is_self "$u"; then
     # Not an administrator and the README did not give a password to keep.
     set_strong_pw "$u" "is not an administrator and the README asks for a strong password"
   fi
 done < <(human_users)
 
-# An NSS module that no package installed can answer user lookups in place of the real accounts.
+# An NSS module that no package installed can answer user lookups in place of the real accounts. A packaged one that is
+# not a usual source (extrausers, a database) may hold real accounts: only reported.
 section "Name service modules"
 NSS_OK=' files compat systemd dns nis db ldap sss winbind mdns mdns4 mdns_minimal mdns4_minimal myhostname resolve lwres wins nisplus hesiod cache '
+nss_file() { find /lib /usr/lib /usr/local/lib -maxdepth 2 -name "libnss_$1.so.2" 2>/dev/null | head -1; }
+nss_drop_stream() { # NAME...: without these sources (and the [action] after them) on the account lines; comments stay
+  local n e="" l c
+  for n in "$@"; do e+="s/[[:space:]]+${n//./\\.}([[:space:]]*\\[[^]]*\\])*([[:space:]]|\$)/\\2/g;"; done
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*(passwd|group|shadow|initgroups): ]]; then
+      c=""; [[ $l == *'#'* ]] && { c="#${l#*#}"; l=${l%%#*}; }
+      l=$(sed -E "$e" <<<"$l"); [[ $l =~ :[[:space:]]*$ ]] && l="${l%%:*}: files"   # never a line without a source
+      l+=$c
+    fi
+    printf '%s\n' "$l"
+  done </etc/nsswitch.conf
+}
 if [[ -f /etc/nsswitch.conf ]]; then
-  nss_bad=()
+  nss_bad=(); nss_n=0
   while read -r db rest; do
     [[ $db == passwd: || $db == group: || $db == shadow: || $db == initgroups: ]] || continue
+    rest=$(sed -E 's/#.*//; s/\[[^]]*\]/ /g' <<<"$rest")
     for tok in $rest; do
-      tok=${tok%%[*}; tok=${tok#\[}; [[ -z $tok || $tok == *=* ]] && continue
-      [[ $NSS_OK == *" $tok "* ]] && continue
-      nss_bad+=("$tok")
+      [[ $NSS_OK == *" $tok "* ]] || in_list "$tok" "${nss_bad[@]}" && continue
+      [[ $tok =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+      nss_n=$((nss_n+1)); nf=$(nss_file "$tok")
+      if [[ -z $nf ]]; then report "nsswitch.conf ($db) names $tok, but there is no libnss_$tok.so.2 - take the word out by hand"
+      elif is_pkg_file "$nf"; then report "nsswitch.conf ($db) asks $tok ($nf, from a package): accounts can come from there too - see getent ${db%:}"
+      else nss_bad+=("$tok"); fi
     done
   done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/nsswitch.conf)
-  if (( ${#nss_bad[@]} == 0 )); then ok "nsswitch.conf uses only known modules"
-  else
-    report "nsswitch.conf names a module that is not a stock NSS source: ${nss_bad[*]}"
-    nss_fix() {
-      local t tok; t=$(mktemp) || return 1; backup_file /etc/nsswitch.conf
-      cp /etc/nsswitch.conf "$t"
-      for tok in "$@"; do sed -E -i "s/[[:space:]]+$tok\\b//g" "$t"; done
-      put_back "$t" /etc/nsswitch.conf
-    }
-    if ! is_apply; then would "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}"
-    else fix "remove unknown NSS module(s) from nsswitch.conf: ${nss_bad[*]}" nss_fix "${nss_bad[@]}"; fi
+  if (( nss_n == 0 )); then ok "nsswitch.conf uses only known modules"
+  elif (( ${#nss_bad[@]} )) && forensics_gate "remove NSS modules from nsswitch.conf"; then
+    fix "remove NSS module(s) no package installed from nsswitch.conf: ${nss_bad[*]}" edit_file_with /etc/nsswitch.conf nss_drop_stream "${nss_bad[@]}"
   fi
 fi
 

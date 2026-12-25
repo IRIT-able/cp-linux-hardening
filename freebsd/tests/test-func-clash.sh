@@ -8,9 +8,9 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; R="$HERE/../.."
 PASS=0; FAIL=0
 eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fi; }
-PORTS="_path_spellings apt_safe backup_file cp_init cp_usage cron_install detect_os fix_os_sources human_users is_pkg_file
-is_protected_pkg kv_eq_get kv_eq_set kv_space_set load_config pam_opt_script pkg_installed pkg_owner pkgs_matching pw_matches
-svc_key svc_packages"
+PORTS="_path_spellings apt_safe backup_file cp_init cp_usage cron_install detect_os fix_os_sources fwd_service human_users is_pkg_file
+is_protected_pkg is_protected_service kv_eq_get kv_eq_set kv_space_set load_config pam_opt_script pkg_installed pkg_owner pkgs_matching pw_matches
+svc_key svc_packages valid_name"
 fns() { grep -hoE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*\(\)[[:space:]]*\{' "$@" | sed -E 's/^[[:space:]]*//; s/\(\).*//' | sort -u; }
 new=$(comm -12 <(fns "$R/lib/common.sh") <(fns "$R"/freebsd/lib/*.sh) | grep -vxF -f <(tr ' ' '\n' <<<"$PORTS" | sed '/^$/d'))
 eq "no function name shared by lib/common.sh and freebsd/lib/*.sh beyond the known ports" "" "$new"

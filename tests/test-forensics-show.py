@@ -5,7 +5,7 @@ except standard programs (file, git).
 
 Run: python3 -I -B tests/test-forensics-show.py   (prints "ok", or one FAIL line per broken case)
 """
-import base64, builtins, json, bz2, gzip, importlib.util, lzma, os, pwd, shutil, sqlite3, subprocess, sys, tempfile, time
+import base64, builtins, json, bz2, gzip, importlib.util, lzma, os, pwd, re, shutil, sqlite3, subprocess, sys, tempfile, time
 
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.dont_write_bytecode = True
@@ -422,6 +422,40 @@ for nm in ("broken.bin", "broken.log.gz"):
         check(f"damaged gzip {nm}: raw bytes, no error", r.startswith(b"\x1f\x8b"))
     except Exception as e:
         check(f"damaged gzip {nm}: raw bytes, no error", False, f"{type(e).__name__}: {e}")
+# ---------------- macros: one long line is shown to its end, and runs of Chr(NN) are read
+def chrs(s, f="Chr({})", sep=" &amp; "):
+    return sep.join(f.format(ord(c)) for c in s)
+
+
+xba = f"{homes['wrenna']}/.config/libreoffice/4/user/basic/Standard/Harbour.xba"
+macro = '<?xml version="1.0"?><script:module xmlns:script="x" script:name="Harbour">Sub Tide ' + "x = x + 1 : " * 60 + \
+    "Shell(" + chrs("/opt/quay/") + ' &amp; &quot;pilot&quot; &amp; ChrW(32) &amp; ' + chrs("-w 9") + ", 0) End Sub LASTWORD</script:module>"
+w(xba, macro + "\n" + "plain words " * 60 + "\n")
+out = "\n".join(map(str, fa.ev_render(fa.ev_file("macro", xba)[0])))
+check("a line with a macro is not cut", "LASTWORD</script:module>" in out, out[-600:])
+check("another long line still is", re.search(r"plain words .*\.\.\.\[\+\d+ chars\]", out) is not None, out[-600:])
+check("Chr() runs with strings in between are read", "Chr() -> '/opt/quay/pilot -w 9'" in out, out[-600:])
+vbs = w(f"{homes['wrenna']}/notes.vbs", "Dim a\na = " + chrs("quay", "Chr(&H{:X})", " & _\n  ") + "\nb = ChrW$(104) + ChrW$(105)\nc = String.fromCharCode(116, 105, 100, 101)\nname char(20)\n")
+out = "\n".join(map(str, fa.ev_render(fa.ev_file("script", vbs)[0])))
+check("hexadecimal, continued lines, ChrW$, fromCharCode", all(x in out for x in ("line 2: Chr() -> 'quay'", "line 6: Chr() -> 'hi'", "line 7: Chr() -> 'tide'")) and "char(20) ->" not in out, out)
+fa.HOME_BAK = fa.named_homes
+fa.named_homes = lambda q: []
+check("the program of a macro that hides its name", fa.s_office_macro_prog("Which program does the macro start?")[0] == ["/opt/quay/pilot"], str(fa.s_office_macro_prog("x")))
+long_code = "\n".join("#!/bin/sh -c " + "y" * 5000 + f" END{i}" for i in range(5))
+out = "\n".join(map(str, fa.ev_render(fa.ev_file("script", w(f"{d}/home/tobiah/long.sh", long_code))[0])))
+check("lines longer than the size of a block are shown too", all(f"END{i}" in out for i in range(5)))
+# ---------------- names in the config, and where Firefox keeps profiles
+here, fa.HERE = fa.HERE, f"{d}/cfg"
+w(f"{d}/cfg/config.conf", 'AUTHORIZED_ADMINS=(JSmith "amy")  # the README\nAUTHORIZED_USERS=(2nd.shift bob)\nNEW_USERS=("carol:user")\n')
+a = fa.authorized_users()
+check("listed names are whole and compared without capitals", all(n in a for n in ("jsmith", "JSmith", "amy", "2nd.shift", "carol")) and not any(n in a for n in ("mith", "user", "nd.shift", "dan")), str(a))
+fa.HERE = here
+for i, p in enumerate((".mozilla/firefox", ".config/mozilla/firefox", "snap/firefox/common/.mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox")):
+    w(f"{homes['wrenna']}/{p}/q{i}.default/places.sqlite", "")
+    w(f"{homes['wrenna']}/{p}/q{i}.default/handlers.json", json.dumps({"schemes": {"mailto": {"handlers": [{"uriTemplate": f"https://mail{i}.quay.example/?u=%s"}]}}}))
+check("history of every profile place", len(fa.browser_dbs(homes["wrenna"])) == 4, str(fa.browser_dbs(homes["wrenna"])))
+check("link handlers of every profile place", fa.s_browser_protocol_handler("Which host opens mailto links?")[0] == [f"mail{i}.quay.example" for i in range(4)])
+fa.named_homes = fa.HOME_BAK
 shutil.rmtree(d, ignore_errors=True)
 print("ok" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

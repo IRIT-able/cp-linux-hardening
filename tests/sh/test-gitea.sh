@@ -30,4 +30,7 @@ gitea_ini_stream "$T/o" >"$T/o4"; eq "a hardened file is unchanged" 1 "$(cmp -s 
 printf '%s\n' '<meta name="qa">' '<script src="https://cdn.qa-outside.example/x.js"></script>' '<link rel="stylesheet" href="//fonts.qa.example/f.css">' \
   '<script src="{{AssetUrlPrefix}}/js/local.js"></script>' >"$T/header.tmpl"
 eq "outside script and style lines removed, local ones kept" "<meta name=\"qa\">|<script src=\"{{AssetUrlPrefix}}/js/local.js\"></script>" "$(gitea_template_stream "$T/header.tmpl" | paste -sd'|')"
+printf '<script async src="https://stats.example.org/s.js"></script>\n' >"$T/one.tmpl"
+eq "a template with nothing else is not left empty" 1 "$(gitea_template_stream "$T/one.tmpl" | grep -c 'removed by cp scripts')"
+printf '<p>hi</p>\n\n' >"$T/l.tmpl"; eq "a local template is unchanged" "" "$(gitea_template_stream "$T/l.tmpl" | cmp - "$T/l.tmpl" 2>&1)"
 echo "gitea: $pass passed, $fail failed"; (( fail == 0 ))

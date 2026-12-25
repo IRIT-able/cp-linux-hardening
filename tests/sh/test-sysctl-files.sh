@@ -25,7 +25,7 @@ eq "early /usr/lib file now holds the right value" 1 "$(grep -c '^net.ipv4.conf.
 eq "other lines kept" 1 "$(grep -c '^# note' /usr/lib/sysctl.d/41-qa-early.conf)"
 eq "mmap_min_addr written to sysctl.conf" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_min_addr[[:space:]]*=[[:space:]]*65536' /etc/sysctl.conf)"
 for k in route_localnet proxy_arp accept_local; do
-  eq "$k written to sysctl.conf" 1 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.all\.$k[[:space:]]*=[[:space:]]*0" /etc/sysctl.conf)"
+  eq "$k written to sysctl.conf" 1 "$(grep -Ec "^[[:space:]]*net\.ipv4\.conf\.all\.${k}[[:space:]]*=[[:space:]]*0" /etc/sysctl.conf)"
 done
 if [[ $(uname -m) == x86_64 ]]; then
   eq "a lowered mmap_rnd_bits goes to the maximum" 1 "$(grep -Ec '^[[:space:]]*vm\.mmap_rnd_bits[[:space:]]*=[[:space:]]*32' /etc/sysctl.conf)"

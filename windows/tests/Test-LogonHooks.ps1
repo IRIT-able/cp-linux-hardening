@@ -4,15 +4,16 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-LogonHooks.ps1   (no admin rights, changes nothing)
 param([string]$Extras = (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Extras, [ref]$null, [ref]$null)
-foreach ($n in 'Get-ExtraNetProviders', 'Get-ExtraGpScripts', 'Get-ExtraAccessibilityATs') {
+foreach ($n in 'Get-ExtraNetProviders', 'Get-ExtraGpScripts', 'Get-ExtraAccessibilityATs', 'Get-ExtraUserHives') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
 }
-foreach ($v in 'ExtraStockNetProviders', 'ExtraStockATs') {
+foreach ($v in 'ExtraStockNetProviders', 'ExtraStockATs', 'ExtraScoring') {
     $a = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq "`$$v" }, $true) | Select-Object -First 1
     if (-not $a) { throw "`$$v not found" }; . ([scriptblock]::Create($a.Extent.Text))
 }
 $script:Reg = @{}
+function Get-FileTrust($File) { if ($File -like "$env:windir\*") { 'Microsoft' } else { 'Unsigned' } }
 function Get-ItemProperty { param([Parameter(Position = 0)][string]$Path, [string]$LiteralPath, [string]$Name, [Parameter(ValueFromRemainingArguments)]$Rest)
     if ($LiteralPath) { $Path = $LiteralPath }; $k = $script:Reg[$Path]; if (-not $k) { return $null }
     if ($Name) { if (-not $k.ContainsKey($Name)) { return $null }; return [pscustomobject]@{ $Name = $k[$Name] } }; [pscustomobject]$k }

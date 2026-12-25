@@ -4,6 +4,7 @@
 # (WORLD_WRITABLE_FIX), SUID/SGID on shells and on files neither base nor a package installed (SUID_FIX), and
 # immutable/append-only flags (chflags schg/sappnd/uchg/uappnd) on config and start-up files (CHFLAGS_FIX).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+. "$CP_BSD/lib/owned.sh"
 cp_init "PERMISSIONS" "$@"
 
 SECURELEVEL=$(sysctl -n kern.securelevel 2>/dev/null || echo -1)
@@ -89,10 +90,13 @@ while IFS= read -r -d '' f; do
   else fix "chmod o-w $f (was $(file_mode "$f"), world-writable)" chmod o-w "$f"; fi
 done < <(find /etc /usr /boot /root /var/cron -xdev -type f -perm -0002 -print0 2>/dev/null)
 (( n )) || ok "no world-writable files under /etc, /usr, /boot, /root, /var/cron"
+# find -xdev stays on one file system: on a ZFS install /home, /var/log, /var/mail and others are their own, so each one
+# is given to find as well (with_mounts and local_mounts in lib/owned.sh).
+mapfile -t WWROOTS < <(with_mounts /opt /srv /var /home); mapfile -t MOUNTS < <(local_mounts)
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   report "world-writable: $f ($(stat -f '%Lp %Su' "$f")) - fix by hand if it is not meant to be: chmod o-w"
-done < <(find -H /opt /srv /var /home -xdev \( -path /var/tmp -o -path /var/cron -o -path '*/.cache' \) -prune -o -type f -perm -0002 -print0 2>/dev/null)
+done < <(find -H "${WWROOTS[@]}" -xdev \( -path /var/tmp -o -path /var/cron -o -path '*/.cache' \) -prune -o -type f -perm -0002 -print0 2>/dev/null)
 while IFS= read -r -d '' d; do
   is_protected_path "$d" && continue
   case $d in
@@ -102,7 +106,7 @@ while IFS= read -r -d '' d; do
       if [[ ${SYSDIR_PERM_FIX,,} != no ]]; then fix "chmod o-w $d (system folder, was $(file_mode "$d"))" chmod o-w "$d"; continue; fi ;;
   esac
   report "world-writable directory without the sticky bit: $d ($(file_mode "$d"))"
-done < <(find / -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
+done < <(find "${MOUNTS[@]}" -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
 
 # ---------- SUID / SGID ----------
 section "SUID / SGID programs"
@@ -119,10 +123,13 @@ USUAL=" /usr/bin/su /usr/bin/passwd /usr/bin/yppasswd /usr/bin/chpass /usr/bin/c
  /usr/local/share/chromium/chrome-sandbox /usr/local/bin/fusermount /usr/local/bin/fusermount3 /usr/local/sbin/lightdm-guest-account
  /usr/local/libexec/xscreensaver/xscreensaver-auth /usr/local/bin/xscreensaver "
 REF=$(base_ref_mtime); REF=${REF:-0}
-from_base() { in_base_tree "$1" && (( $(file_mtime "$1") <= REF + 86400 )); }
+# With no package list every packaged program (sudo, doas) would look planted: then nothing loses its bit here.
+pkgs_known=1
+pkg_files_ready || { pkgs_known=0; report "the package database cannot be read (another pkg running, or a damaged database): SUID/SGID files are only reported in this run - run this module again afterwards"; }
 while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   mode=$(stat -f %Sp "$f")
+  if other_root "$f"; then report "SUID/SGID program of another system root (a jail?): $f ($mode)"; continue; fi
   case ${f##*/} in
     sh|csh|tcsh|bash|zsh|ksh*|mksh|dash|fish|find|vi|vim*|nvi|ex|nano|ee|less|more|python*|perl*|ruby*|lua*|php*|awk|nawk|gawk|sed|\
     cp|mv|cat|tar|bsdtar|nmap|nc|ncat|socat|env|tee|dd|node|tclsh*|wish*|expect|install|chmod|chown|rsync|gdb|lldb|git|nohup|xargs|script)
@@ -130,6 +137,10 @@ while IFS= read -r -d '' f; do
       else report "DANGEROUS SUID/SGID: $f ($mode) - remove the bit: chmod u-s,g-s $f"; fi
       continue ;;
   esac
+  if (( ! pkgs_known )); then
+    [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] || report "SUID/SGID: $f ($mode) - from a package or not? If not: chmod u-s,g-s $f"
+    continue
+  fi
   owner=""; is_pkg_file "$f" && owner=$(pkg_owner "$f")
   if [[ -n $owner ]] || from_base "$f"; then
     [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue
@@ -140,13 +151,16 @@ while IFS= read -r -d '' f; do
       continue
     fi
     report "unusual SUID/SGID: $f ($mode, from ${owner:-base}) - if it should not have it: chmod u-s,g-s $f"
+  elif [[ ( $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ) && $f != /usr/local/* ]]; then
+    # su, passwd, login: without the bit nobody could log in or become root. An update can leave one with a newer date.
+    report "SUID/SGID: $f ($mode) is a program the base system ships with this bit, but this file is newer than the base system - replaced or updated? Compare: freebsd-update IDS"
   elif [[ ${SUID_FIX,,} != no ]]; then
     # A SUID/SGID file neither base nor a package installed is a planted root shell or helper.
     fix "remove SUID/SGID from $f ($mode; from no package and not base, changed $(stat -f %Sm "$f"))" chmod u-s,g-s "$f"
   else
     report "SUID/SGID file from no package and not base: $f ($mode) - chmod u-s,g-s $f"
   fi
-done < <(find / -xdev \( -perm -4000 -o -perm -2000 \) -type f -print0 2>/dev/null)
+done < <(find "${MOUNTS[@]}" -xdev \( -perm -4000 -o -perm -2000 \) -type f -print0 2>/dev/null)
 
 # ---------- chflags ----------
 section "Immutable and append-only files (chflags)"
@@ -187,7 +201,7 @@ for f in /etc/devfs.conf /etc/devfs.rules; do
   fix "$f: comment out the lines that open bpf/mem/kmem/pf to other users" devfs_off "$f"
 done
 for d in /dev/bpf /dev/bpf[0-9]* /dev/mem /dev/kmem /dev/io /dev/pf; do
-  [[ -e $d ]] || continue
+  [[ -e $d && ! -L $d ]] || continue   # /dev/bpf0 is a link to /dev/bpf: its own mode means nothing
   m=$(stat -f %Lp "$d" 2>/dev/null) || continue
   if (( 8#$m & 8#007 )); then nd=$((nd+1)); fix "chmod 600 $d (was $m: other users could read it)" chmod 600 "$d"; fi
 done
@@ -196,23 +210,42 @@ done
 # ---------- unowned ----------
 section "Files with no owner (report only)"
 # -prune: report the top of an ownerless tree once, not every file inside it.
+mapfile -t NOROOTS < <(with_mounts /etc /home /opt /srv /var /usr/local /root)
 while IFS= read -r f; do
   case $f in
     /home/*|/usr/home/*) report "no valid owner: $f - usually the home of an account that was deleted without its files. After forensics: rm -r $f" ;;
     *) report "no valid owner or group: $f" ;;
   esac
-done < <(find -H /etc /home /opt /srv /var /usr/local /root -xdev \( -nouser -o -nogroup \) -print -prune 2>/dev/null | head -40)
+done < <(find -H "${NOROOTS[@]}" -xdev \( -nouser -o -nogroup \) -print -prune 2>/dev/null | head -40)
 
 # A home that others can read, enter or write, or its group can write: 750 or stricter, as on Linux (HOME_PERM_FIX).
+# Only a person's home is closed: a folder that belongs to an account with a UID of a person and is named after it or is
+# its home. /home/ftp, a root-owned chroot folder for SFTP or a shared folder must stay open to the accounts that use it.
+personal_home() { # folder owner
+  awk -F: -v h="$1" -v o="$2" -v n="${1##*/}" -v min="$UID_MIN" '$1 == o && $3 >= min && $3 < 60000 && (n == o || $6 == h || $6 == "/usr" h) { f = 1 } END { exit !f }' /etc/passwd
+}
 section "Home directories"
+mapfile -t SERVED < <(served_in_home)      # a web site or a share below a home: others need the way through (as on Linux)
 for h in /home/*; do
   [[ -d $h && ! -L $h ]] || continue
   u=${h##*/}; own=$(file_owner "$h"); m=$(file_mode "$h")
   [[ $own == "$u" || $own == root ]] || report "$h is owned by $own"
-  if (( 8#$m & 8#027 )); then
-    if ! on HOME_PERM_FIX; then report "$h is mode $m (others can get in; 750 or stricter expected)"
-    elif ! is_apply; then would "chmod g-w,o-rwx $h (was $m)"
-    else fix "chmod g-w,o-rwx $h (was $m)" chmod g-w,o-rwx "$h"; fi
+  if ! personal_home "$h" "$own"; then
+    (( 8#$m & 8#007 )) || continue
+    if (( 8#$m & 8#002 )) && [[ ! -k $h ]] && on HOME_PERM_FIX; then fix "chmod o-w $h (was $m; not a person's home, so others keep their way in)" chmod o-w "$h"
+    else report "$h is mode $m and owned by $own, not a person's home (FTP, SFTP or shared folder?) - close it only when no service or group uses it: chmod o-rwx $h"; fi
+    continue
+  fi
+  why=""
+  case $(home_use "$h" "${SERVED[@]}") in
+    read) bad=022 ch=g-w,o-w why="; others may still read it: a server hands it out" ;;
+    pass) bad=026 ch=g-w,o-rw why="; others may still pass through it: a server hands out a folder below" ;;
+    *) bad=027 ch=g-w,o-rwx ;;
+  esac
+  if (( 8#$m & 8#$bad )); then
+    if ! on HOME_PERM_FIX; then report "$h is mode $m (others can get in; 750 or stricter expected$why)"
+    elif ! is_apply; then would "chmod $ch $h (was $m$why)"
+    else fix "chmod $ch $h (was $m$why)" chmod "$ch" "$h"; fi
   fi
   for r in .profile .shrc .cshrc .login .ssh .ssh/authorized_keys; do
     [[ -e $h/$r ]] || continue
