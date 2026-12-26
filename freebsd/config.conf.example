@@ -187,6 +187,9 @@ GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create th
 GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
 THTTPD_FIX="yes"                 # thttpd.conf: dir= not /, chroot, cgipat only /cgi-bin/*, logfile not /dev/null, not root; hidden cgi-bin programs from no package moved aside
 THTTPD_LOG=""                    # thttpd's log when the README names one ("" = /var/log/thttpd.log)
+SQUID_HARDEN="yes"               # squid: no "allow all", no helper from no package, version hidden, client addresses not passed on, no /tmp logs, bodies limited, no outside DNS, no unused ICP, CONNECT after the port check (squid -k parse checked)
+SQUID_BODY_MAX=""               # squid request_body_max_size when it is 0 (unlimited): the README's size, e.g. "4 MB"; "" = 8 MB
+SQUID_DNS_KEEP=()               # name servers the README says squid must use (dns_nameservers), e.g. (192.0.2.53); others outside the network are removed
 TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableDebuggerAttachment back on, SafeSocks 1, no HTTPTunnelPort, no control port without a password, no Bridge/UseBridges; verified and restarted
 TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
 TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort

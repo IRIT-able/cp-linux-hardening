@@ -84,6 +84,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` when the README needs SSH tunnels. With x2goserver required, TCP forwarding stays on by itself. X11 over SSH: `SSH_EXTRA="no"` |
 | `SSH_MAX_SESSIONS` | `""` (4) | The README's number when it asks for fewer than 4 sessions per connection, e.g. `"3"` |
 | `SSH_LOGIN_GRACE` | `""` (60) | The README's seconds when it gives a client less than 60 to log in, e.g. `"45"` |
+| `SQUID_BODY_MAX` | `""` (8 MB) | The README's size limit for request bodies through squid, e.g. `"4 MB"` (used only when squid takes any size) |
+| `SQUID_DNS_KEEP` | `()` | Name servers the README says squid must use, e.g. `(192.0.2.53)`; any other outside server in `dns_nameservers` goes |
 | `WW_DIR_KEEP` | `()` | README keeps a folder writable for everyone (a public drop box); `WW_DIR_FIX="no"` leaves every data folder |
 | `PASS_MINLEN` / `PASS_MAX_DAYS` / `PASS_MIN_DAYS` / `PASS_REMEMBER` | `12` / `90` / `2` / `5` | README states a number |
 | `PASS_CLASSES` | `"yes"` | README forbids complexity rules |
@@ -239,6 +241,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SSH_FORWARDING` | `"no"` | `"yes"` only when the README needs SSH port forwarding or tunnels (`"no"` sets AllowTcpForwarding, GatewayPorts, PermitTunnel and AllowStreamLocalForwarding to no). With X2Go required, forwarding stays as it is by itself |
 | `SSH_MAX_SESSIONS` | `""` (4) | The README's number when it asks for fewer than 4 sessions per connection, e.g. `"3"` |
 | `SSH_LOGIN_GRACE` | `""` (60) | The README's seconds when it gives a client less than 60 to log in, e.g. `"45"` |
+| `SQUID_HARDEN` | `"yes"` | README wants squid left exactly as it is: `"no"` |
+| `SQUID_BODY_MAX` | `""` (8 MB) | The README's size limit for request bodies through squid, e.g. `"4 MB"` (used only when squid takes any size) |
+| `SQUID_DNS_KEEP` | `()` | Name servers the README says squid must use, e.g. `(192.0.2.53)`; any other outside server in `dns_nameservers` goes |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
 | `TINC_FIX` | `"yes"` | README wants the tinc VPN left alone, or its scripts run a program from no package: `"no"` |
 | `TINC_NODES` | `()` | README lists the VPN's nodes: ALL of their tinc names; any other host file is moved aside (empty: only listed) |

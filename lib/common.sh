@@ -48,7 +48,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SQUID_BODY_MAX=""; SQUID_DNS_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -3378,6 +3378,127 @@ squid_fix_stream() {
         } else if (!(i in gone)) print l
       }
     }' "$1"
+}
+# squid_last KEY FILE...: the value squid uses for a one-value directive (the last active line wins), "" when none sets it.
+squid_last() {
+  local k=$1; shift
+  cat "$@" 2>/dev/null | awk -v k="$k" '{ c = $0; sub(/#.*/, "", c) } split(c, a, /[ \t]+/) && (a[1] == k || (a[1] == "" && a[2] == k)) {
+    v = c; sub(/^[ \t]*[^ \t]+[ \t]*/, "", v); sub(/[ \t]+$/, "", v); last = v } END { print last }'
+}
+# squid_set_stream FILE KEY VALUE: every active "KEY ..." line set to "KEY VALUE" (the old line kept as a comment above).
+squid_set_stream() {
+  awk -v k="$2" -v v="$3" '{ c = $0; sub(/#.*/, "", c); n = split(c, a, /[ \t]+/); o = (a[1] == "") }
+    n > o && a[1 + o] == k { print "# cp-linux-hardening (was): " $0; print k " " v; next } { print }' "$1"
+}
+# squid_tmp_logs FILE: "lineno<TAB>line" for active access_log, cache_log, cache_store_log and pid_filename lines whose file is
+# under /tmp or /var/tmp (anyone may plant or read files there).
+squid_tmp_logs() {
+  awk '{ c = $0; sub(/#.*/, "", c); n = split(c, a, /[ \t]+/); o = (a[1] == "") }
+    n > 1 + o && a[1 + o] ~ /^(access_log|cache_log|cache_store_log|pid_filename)$/ {
+      p = a[2 + o]; sub(/^[a-z]+:/, "", p); if (p ~ /^\/(var\/)?tmp\//) print NR "\t" $0 }' "$1" 2>/dev/null
+}
+# squid_log_stream FILE "LINENOS": those log lines with their file moved to /var/log/squid (same name, same module and format).
+squid_log_stream() {
+  awk -v lines=" $2 " 'index(lines, " " NR " ") { c = $0; sub(/[ \t]*#.*/, "", c); n = split(c, a, /[ \t]+/); o = (a[1] == "")
+      p = a[2 + o]; m = ""; if (match(p, /^[a-z]+:/)) { m = substr(p, 1, RLENGTH); p = substr(p, RLENGTH + 1) }
+      b = p; sub(/.*\//, "", b); out = a[1 + o] " " m "/var/log/squid/" b; for (i = 3 + o; i <= n; i++) out = out " " a[i]
+      print "# cp-linux-hardening (was): " $0; print out; next } { print }' "$1"
+}
+# squid_early_connect FILE ALLFILE...: "lineno<TAB>off|keep<TAB>line" for active "http_access allow" lines that name a CONNECT
+# method acl and come before the "http_access deny CONNECT !SSL_ports" line of FILE (a tunnel past the port check). "off": its
+# other acls only say who asks (src, src_as, proxy_auth, localnet, or none), so any client may tunnel to any port. "keep": one
+# of them names where (port, dst, dstdomain, dstdom_regex, url_regex ...): it may be the one tunnel a README asks for.
+squid_early_connect() {
+  local f=$1; shift; (( $# )) || set -- "$f"
+  cat "$@" 2>/dev/null | awk -v F="$f" '
+    $1 == "acl" { T[$2] = $3; if ($3 == "method") for (i = 4; i <= NF; i++) if ($i == "CONNECT") C[$2] = 1 }
+    END { C["CONNECT"] = 1
+      while ((getline l < F) > 0) { n++; c = l; sub(/#.*/, "", c); k = split(c, a, /[ \t]+/); o = (a[1] == "")
+        if (a[1 + o] != "http_access") continue
+        if (a[2 + o] == "deny" && (a[3 + o] in C) && a[4 + o] ~ /^!/) { seen = 1; continue }
+        if (seen || a[2 + o] != "allow") continue
+        hit = 0; where = 0
+        for (i = 3 + o; i <= k; i++) { x = a[i]; sub(/^!/, "", x); if (x == "") continue
+          if (x in C) { hit = 1; continue }
+          if (T[x] ~ /^(port|myport|myportname|dst|dstdomain|dstdom_regex|dst_as|url_regex|urlpath_regex|urllogin|ssl::server_name|ssl::server_name_regex|server_cert_fingerprint)$/) where = 1 }
+        if (hit) print n "\t" (where ? "keep" : "off") "\t" l } }'
+}
+# squid_comment_stream FILE "LINENOS": those lines commented out.
+squid_comment_stream() { awk -v lines=" $2 " 'index(lines, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$1"; }
+# squid_settings_plan MAIN [RESOLV]: what squid_settings_write would change in MAIN and the files it includes, one record a line:
+#   set<TAB>KEY<TAB>VALUE<TAB>why          a one-value directive to set (SQUID_BODY_MAX for request_body_max_size)
+#   log<TAB>FILE<TAB>LINENO<TAB>line       a log under /tmp or /var/tmp, moved to /var/log/squid
+#   off<TAB>FILE<TAB>LINENO<TAB>line(why)  a line to comment out: an outside name server, an allow CONNECT before the port check
+#   repl<TAB>FILE<TAB>LINENO<TAB>NEW<TAB>why  a line replaced by NEW (a dns_nameservers line keeps only its kept servers)
+#   note<TAB>FILE<TAB>LINENO<TAB>what      reported only: an allow CONNECT that names where it goes, a server SQUID_DNS_KEEP keeps
+# RESOLV (default /etc/resolv.conf): its name servers count as the system's own.
+squid_settings_plan() {
+  local main=$1 resolv=${2:-/etc/resolv.conf} f v k h n l a out sqr
+  local bad='squid|[0-9]+\.[0-9]+|debian|ubuntu|mint|freebsd|linux'
+  mapfile -t sqr < <(squid_files "$main")
+  [[ $(squid_last httpd_suppress_version_string "${sqr[@]}") == on ]] || printf 'set\thttpd_suppress_version_string\ton\terror pages name the squid version\n'
+  v=$(squid_last forwarded_for "${sqr[@]}"); [[ ${v:-on} == on || $v == transparent ]] && printf "set\tforwarded_for\tdelete\tweb sites are told each client's address\n"
+  v=$(squid_last visible_hostname "${sqr[@]}")
+  if [[ -n $v ]] && grep -qiE "$bad" <<<"$v"; then
+    h=$(hostname -s 2>/dev/null); { [[ -z $h ]] || grep -qiE "$bad" <<<"$h"; } && h=proxy
+    printf 'set\tvisible_hostname\t%s\tthe host name %s names the program or its release\n' "$h" "$v"
+  fi
+  v=$(squid_last request_body_max_size "${sqr[@]}")
+  [[ $v =~ ^0+([[:space:]]*[A-Za-z]*)?$ ]] && printf 'set\trequest_body_max_size\t%s\trequest bodies of any size are taken\n' "${SQUID_BODY_MAX:-8 MB}"
+  if ! grep -Eqs '^[[:space:]]*cache_peer[[:space:]]' "${sqr[@]}"; then
+    for k in icp_port htcp_port; do
+      v=$(squid_last "$k" "${sqr[@]}"); [[ -n $v && $v != 0 ]] && printf 'set\t%s\t0\tno cache_peer uses the %s (%s)\n' "$k" "$k" "$v"
+    done
+  fi
+  local own; own=$(awk '$1 == "nameserver" { print $2 }' "$resolv" 2>/dev/null)
+  for f in "${sqr[@]}"; do
+    while IFS=$'\t' read -r n l; do printf 'log\t%s\t%s\t%s\n' "$f" "$n" "$l"; done < <(squid_tmp_logs "$f")
+    while IFS=$'\t' read -r n how l; do
+      if [[ $how == keep ]]; then printf 'note\t%s\t%s\t%s (it names where the tunnel goes, so it may be one the README asks for - left alone)\n' "$f" "$n" "$l"
+      else printf 'off\t%s\t%s\t%s\n' "$f" "$n" "$l"; fi
+    done < <(squid_early_connect "$f" "${sqr[@]}")
+    while IFS=: read -r n l; do
+      out="" keep="" kept=""; for a in $(sed -E 's/#.*//; s/^[[:space:]]*dns_nameservers//' <<<"$l"); do
+        if [[ " ${SQUID_DNS_KEEP[*]:-} " == *" $a "* ]]; then keep+=" $a"; kept+=" $a"; continue; fi
+        if grep -qxF -- "$a" <<<"$own" || [[ $a =~ ^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|::1$|f[cd]|fe80:) ]]; then keep+=" $a"; continue; fi
+        out+=" $a"; done
+      [[ -n $kept ]] && printf 'note\t%s\t%s\tdns_nameservers%s stays (SQUID_DNS_KEEP)\n' "$f" "$n" "$kept"
+      [[ -n $out ]] || continue
+      if [[ -n $keep ]]; then printf 'repl\t%s\t%s\tdns_nameservers%s\t%s (outside name server:%s; the others stay)\n' "$f" "$n" "$keep" "$l" "$out"
+      else printf 'off\t%s\t%s\t%s (outside name server:%s; the system resolver is used instead)\n' "$f" "$n" "$l" "$out"; fi
+    done < <(grep -nE '^[[:space:]]*dns_nameservers[[:space:]]' "$f" 2>/dev/null)
+  done
+}
+# squid_put FILE COMMAND...: what the command prints becomes FILE; nothing changes when it fails or prints nothing (put_back).
+squid_put() {
+  local f=$1 t; shift; t=$(mktemp) || return 1
+  "$@" >"$t" && put_back "$t" "$f" || { rm -f "$t"; return 1; }
+}
+# squid_line_stream FILE LINENO NEW: that line replaced by NEW, the old one kept as its comment.
+squid_line_stream() {
+  awk -v n="$2" -v new="$3" 'NR == n { o = $0; gsub(/#/, "", o); print new "   # cp-linux-hardening (was: " o ")"; next } { print }' "$1"
+}
+# squid_settings_write MAIN PLANFILE: makes the changes of a squid_settings_plan (line edits first, while their numbers hold;
+# a new setting goes into MAIN when no file sets it yet).
+squid_settings_write() {
+  local main=$1 plan=$2 f kind a b c done sqr
+  mapfile -t sqr < <(squid_files "$main")
+  for f in "${sqr[@]}"; do
+    local off="" logl=""
+    while IFS=$'\t' read -r kind a b c; do [[ $a == "$f" ]] || continue
+      case $kind in log) logl+=" $b" ;; off) off+=" $b" ;;
+        repl) # in place, on one line: the line numbers of the other edits stay right
+          squid_put "$f" squid_line_stream "$f" "$b" "${c%%$'\t'*}" || return 1 ;; esac
+    done <"$plan"
+    # commenting out keeps the line count, moving a log adds a line: in that order the numbers stay right
+    [[ -z $off ]] || squid_put "$f" squid_comment_stream "$f" "$off" || return 1
+    [[ -z $logl ]] || squid_put "$f" squid_log_stream "$f" "$logl" || return 1
+  done
+  while IFS=$'\t' read -r kind a b c; do [[ $kind == set ]] || continue; done=""
+    for f in "${sqr[@]}"; do grep -Eq "^[[:space:]]*$a([[:space:]]|$)" "$f" || continue
+      squid_put "$f" squid_set_stream "$f" "$a" "$b" || return 1; done=1; done
+    [[ -n $done ]] || { nl_end "$main"; printf '%s %s   # cp-linux-hardening\n' "$a" "$b" >>"$main"; }
+  done <"$plan"
 }
 # sudoers (10-users.sh). sudo_rule_escape LINE: prints the first command in a rule that has a shell escape (an
 # editor, pager, interpreter, shell, find/awk/tar ... "sudo less" gives a root shell with !sh) and that the rule

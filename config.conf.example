@@ -391,7 +391,9 @@ MOSQUITTO_HARDEN="yes"           # installed mosquitto: allow_anonymous false (w
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept
-SQUID_HARDEN="yes"               # installed squid: comment out "http_access allow all" (-> allow localnet) and helpers from no package
+SQUID_HARDEN="yes"               # installed squid: no "allow all" (-> allow localnet), no helper from no package, version hidden, client addresses not passed on, no /tmp logs, bodies limited, no outside DNS, no unused ICP, CONNECT after the port check (squid -k parse checked)
+SQUID_BODY_MAX=""               # squid request_body_max_size when it is 0 (unlimited): the size the README gives, e.g. "4 MB"; "" = 8 MB
+SQUID_DNS_KEEP=()               # name servers the README says squid must use (dns_nameservers), e.g. (192.0.2.53); others outside the network are removed
 FIREFOX_PROXY_REQUIRED="no"      # "yes" when the README says Firefox must always use a proxy (prefs setting no proxy are commented out; with "no" a proxy in Firefox's policies.json is taken out)
 FIREFOX_BLOCK_ABOUT_CONFIG="no"  # "yes" when the README says about:config must be blocked (policy BlockAboutConfig)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)

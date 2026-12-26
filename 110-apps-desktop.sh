@@ -1878,6 +1878,52 @@ if [[ -f /etc/squid/squid.conf ]]; then
       end_warn "squid: there is no acl localnet, so only this machine may use the proxy now - add \"acl localnet src NETWORK\" with the README's network and \"http_access allow localnet\""
     fix "$f: comment out ${#ln_list[@]} line(s) that let every client through (allow localnet instead when that acl exists), squid -k parse, reload" squid_apply "$f" "${ln_list[@]}"
   done
+  # Settings that give the proxy or its clients away, or let a client past the port check: the version on error pages,
+  # each client's address passed on to web sites, a host name that names the program and its release, logs under /tmp,
+  # request bodies of any size, an outside name server, an ICP/HTCP port no cache_peer uses, and an "allow CONNECT"
+  # line before "deny CONNECT !SSL_ports" (squid_settings_plan in lib/common.sh). All in one edit: squid -k parse,
+  # then a reload; everything is put back when squid refuses it or stops. Options SQUID_HARDEN, SQUID_BODY_MAX.
+  if [[ ${sq_do,,} != no ]]; then
+    SQM=/etc/squid/squid.conf
+    mapfile -t SQR < <(squid_files "$SQM")
+    sqplan=$(mktemp); squid_settings_plan "$SQM" >"$sqplan"
+    squid_settings_apply() {
+      local was f t
+      was=$(systemctl is-active squid 2>/dev/null)
+      t=$(mktemp -d) || return 1
+      for f in "${SQR[@]}"; do backup_file "$f"; cp -p "$f" "$t/$(printf %s "$f" | tr / _)"; done
+      sq_back() { for f in "${SQR[@]}"; do cat "$t/$(printf %s "$f" | tr / _)" >"$f"; done; }
+      squid_settings_write "$SQM" "$sqplan" || { echo "an edit of the squid settings failed; all put back"; sq_back; rm -rf "$t"; return 1; }
+      install -d -o proxy -g proxy -m 750 /var/log/squid 2>/dev/null || mkdir -p /var/log/squid
+      if command -v squid >/dev/null && ! squid -k parse -f "$SQM" >/dev/null 2>&1; then
+        echo "squid -k parse refused the new settings; all put back"; sq_back; rm -rf "$t"; return 1; fi
+      if [[ $was == active ]]; then
+        systemctl reload squid 2>/dev/null || systemctl restart squid 2>/dev/null; sleep 2
+        if ! systemctl is-active --quiet squid; then
+          echo "squid did not stay up with the new settings; all put back"; sq_back; systemctl restart squid 2>/dev/null; rm -rf "$t"; return 1; fi
+      fi
+      rm -rf "$t"; return 0
+    }
+    while IFS=$'\t' read -r kind a b c; do [[ $kind == note ]] && info "$a:$b $c"; done <"$sqplan"
+    if grep -qv '^note' "$sqplan"; then
+      while IFS=$'\t' read -r kind a b c; do case $kind in
+        set) report "squid: $c - $a becomes $b" ;;
+        log) report "$a:$b writes under /tmp: $c - moved to /var/log/squid" ;;
+        off) report "$a:$b commented out: $c" ;;
+        repl) report "$a:$b becomes ${c%%$'\t'*}: ${c#*$'\t'}" ;;
+        note) : ;; esac; done <"$sqplan"
+      fix "squid: $(grep -cv '^note' "$sqplan") change(s) (see above), squid -k parse, reload" squid_settings_apply
+    else ok "squid: version hidden, client addresses not passed on, no logs under /tmp, bodies limited, system resolver, no open ICP, CONNECT after the port check"; fi
+    rm -f "$sqplan"
+    # Who may change what squid does, and see what it keeps: its settings writable by root only, the cache not open to others.
+    for f in "${SQR[@]}"; do
+      [[ -f $f ]] && (( 8#$(stat -c %a "$f") & 8#022 )) && fix "chmod go-w $f (was $(stat -c %a "$f"): others could change the proxy)" chmod go-w "$f"
+    done
+    for d in $(awk '{ sub(/#.*/, "") } $1 == "cache_dir" { print $3 }' "${SQR[@]}" 2>/dev/null) /var/spool/squid; do
+      [[ -d $d && ! -L $d ]] || continue; is_protected_path "$d" && continue
+      (( 8#$(stat -c %a "$d") & 8#027 )) && fix "chmod g-w,o-rwx $d (was $(stat -c %a "$d"): the cache was open to others)" chmod g-w,o-rwx "$d"
+    done
+  fi
 fi
 
 section "PostgreSQL server"

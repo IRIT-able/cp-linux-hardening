@@ -40,7 +40,7 @@ rm -rf /etc/qaapp /opt/qaapp $U/qa*.service*
 if [[ ! -d /etc/squid ]]; then
   mkdir -p /etc/squid/conf.d; S=/etc/squid/squid.conf
   printf 'acl Safe_ports port 80\nacl office src 10.1.0.0/16\nhttp_access deny !Safe_ports\nhttp_access deny !office\nhttp_access allow all\nhttp_port 3128\n' >$S; s=$(cat $S); run q3 'REQUIRED_SERVICES=(squid)'
-  eq "allow all after a line that turns every other client away" "$s" "$(cat $S)"
+  eq "allow all after a line that turns every other client away" "$(grep ^http_access <<<"$s")" "$(grep ^http_access $S)"
   printf 'acl Safe_ports port 80\nhttp_access deny !Safe_ports\nhttp_access allow all\n' >$S; run q4 'REQUIRED_SERVICES=(squid)'; eq "a port line does not name clients" 0 "$(grep -c '^http_access allow all' $S)"
   printf 'acl localnet src 10.0.0.0/8\nhttp_access allow all\nhttp_port 3128\n' >$S; echo 'http_access allow localnet' >/etc/squid/conf.d/old.conf; run q5 'REQUIRED_SERVICES=(squid)'
   eq "a file squid does not read does not count" 1 "$(grep -c '^http_access allow localnet' $S)"

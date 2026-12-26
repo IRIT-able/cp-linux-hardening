@@ -702,6 +702,72 @@ if [[ -f $THF && ${THTTPD_FIX,,} != no ]]; then
   done
 fi
 
+section "squid proxy (SQUID_HARDEN)"
+# The same rules as on Linux (lib/common.sh): a line that lets every client through ("http_access allow all"; "allow
+# localnet" instead when that acl exists) or hands requests to a program from no package is commented out; then the
+# version on error pages, each client's address passed on, a host name that names the program, logs under /tmp, request
+# bodies of any size (SQUID_BODY_MAX), an outside name server, an ICP/HTCP port no cache_peer uses and an "allow CONNECT"
+# before the port check (squid_settings_plan). squid -k parse checks every edit; squid is reloaded and everything is put
+# back when it refuses the settings or stops. The settings are writable by root only; the cache is not open to others.
+SQM=$LE/squid/squid.conf
+if [[ -f $SQM && ${SQUID_HARDEN:-yes} != [Nn][Oo] ]] && reviewed squid squid; then
+  mapfile -t SQR < <(squid_files "$SQM")
+  sq_parse() { ! command -v squid >/dev/null || squid -k parse -f "$SQM" >/dev/null 2>&1; }
+  sq_ok=yes
+  sq_parse || { sq_ok=no; end_warn "squid refuses its settings as they are (squid -k parse says why) - not edited; put that right and run again"; }
+  sq_reload() { svc_running squid || return 0; SVC_WAS+="squid "; service squid reload >/dev/null 2>&1 || service squid restart >/dev/null 2>&1; sleep 2; svc_running squid; }
+  sq_try() { # what to say when it fails, then the edit: put back when squid -k parse or squid refuses it
+    local why=$1 f; shift
+    for f in "${SQR[@]}"; do rb_save "$f"; backup_file "$f"; done
+    "$@" || { restore "${SQR[@]}"; return 1; }
+    if ! sq_parse; then echo "squid -k parse refused the new settings ($why); all put back"; restore "${SQR[@]}"; return 1; fi
+    sq_reload && return 0
+    echo "squid did not stay up with the new settings ($why); all put back"; restore "${SQR[@]}"; svc_back squid restart; return 1
+  }
+  sq_lines() { # file line... : squid_fix_stream on that file
+    local f=$1 net="" alw=""
+    grep -Eqs '^[[:space:]]*acl[[:space:]]+localnet[[:space:]]' "${SQR[@]}" && net=yes
+    grep -Eqs '^[[:space:]]*http_access[[:space:]]+allow[[:space:]]+localnet([[:space:]]|$)' "${SQR[@]}" && alw=yes
+    squid_put "$f" squid_fix_stream "$f" "${*:2}" "$net" "$alw"
+  }
+  if [[ $sq_ok == yes ]]; then
+    for f in "${SQR[@]}"; do
+      ln_list=()
+      while IFS=$'\t' read -r n prog; do
+        [[ -e $prog ]] && is_pkg_file "$prog" && continue
+        ln_list+=("$n"); report "$f hands requests to $prog (from no package)"
+      done < <(squid_helper_programs "$f")
+      (( ${#ln_list[@]} )) && fix "$f: comment out ${#ln_list[@]} line(s) (helper programs from no package), squid -k parse, reload" sq_try "helper programs" sq_lines "$f" "${ln_list[@]}"
+      ln_list=()
+      while IFS= read -r l; do ln_list+=("${l%%:*}"); report "$f lets every client through: ${l#*:}"; done < <(squid_open_lines "$f" "${SQR[@]}")
+      (( ${#ln_list[@]} )) || continue
+      grep -Eqs '^[[:space:]]*acl[[:space:]]+localnet[[:space:]]' "${SQR[@]}" ||
+        end_warn "squid: there is no acl localnet, so only this machine may use the proxy now - add \"acl localnet src NETWORK\" with the README's network and \"http_access allow localnet\""
+      fix "$f: comment out ${#ln_list[@]} line(s) that let every client through, squid -k parse, reload" sq_try "allow all" sq_lines "$f" "${ln_list[@]}"
+    done
+    sqplan=$(mktemp); squid_settings_plan "$SQM" >"$sqplan"
+    sq_settings() { squid_settings_write "$SQM" "$sqplan" || return 1; install -d -o squid -g squid -m 750 /var/log/squid 2>/dev/null || mkdir -p /var/log/squid; }
+    while IFS=$'\t' read -r kind a b c; do [[ $kind == note ]] && info "$a:$b $c"; done <"$sqplan"
+    if grep -qv '^note' "$sqplan"; then
+      while IFS=$'\t' read -r kind a b c; do case $kind in
+        set) report "squid: $c - $a becomes $b" ;;
+        log) report "$a:$b writes under /tmp: $c - moved to /var/log/squid" ;;
+        off) report "$a:$b commented out: $c" ;;
+        repl) report "$a:$b becomes ${c%%$'\t'*}: ${c#*$'\t'}" ;;
+        note) : ;; esac; done <"$sqplan"
+      fix "squid: $(grep -cv '^note' "$sqplan") change(s) (see above), squid -k parse, reload" sq_try "settings" sq_settings
+    else ok "squid: version hidden, client addresses not passed on, no logs under /tmp, bodies limited, system resolver, no open ICP, CONNECT after the port check"; fi
+    rm -f "$sqplan"
+  fi
+  for f in "${SQR[@]}"; do
+    [[ -f $f ]] && (( 8#$(stat -f %Lp "$f") & 8#022 )) && fix "chmod go-w $f (was $(stat -f %Lp "$f"): others could change the proxy)" chmod go-w "$f"
+  done
+  for d in $(awk '{ sub(/#.*/, "") } $1 == "cache_dir" { print $3 }' "${SQR[@]}" 2>/dev/null) /var/squid/cache; do
+    [[ -d $d && ! -L $d ]] || continue; is_protected_path "$d" && continue
+    (( 8#$(stat -f %Lp "$d") & 8#027 )) && fix "chmod g-w,o-rwx $d (was $(stat -f %Lp "$d"): the cache was open to others)" chmod g-w,o-rwx "$d"
+  done
+fi
+
 section "Tor (TOR_FIX)"
 # The same rules as on Linux (torrc_stream in lib/common.sh). tor --verify-config must accept the result; tor is
 # restarted and the file restored if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets in.
