@@ -328,14 +328,14 @@ for f in "${SHELL_RC[@]}"; do
     elif ! is_apply; then would "remove the listener/reverse-shell line(s) above from $f"
     elif forensics_gate "edit $f"; then fix "remove listener/reverse-shell line(s) from $f" rewrite_stripped "$f"; left_report "$f"; fi
   fi
-  # System-wide and root's start-up files: a line that runs an executable from no package (not under /etc or /home)
-  # starts it in every login shell, as root for root's files (MITRE ATT&CK T1546.004). In a user's own file only a
-  # script that opens a listener or a shell itself counts.
+  # A line that runs an executable from no package kept in a system folder (not under /etc or /home) starts it in every
+  # login shell, as root for root's files (MITRE ATT&CK T1546.004); a user's own file counts too, as on Linux. A program
+  # inside a home folder is the user's own and stays (reported only from a system-wide file).
   ls=() ps=""; sys=0
   [[ $f == /etc/* || $f == /usr/local/etc/* || $f == /usr/share/skel/* || $f == /root/* ]] && sys=1
   while IFS= read -r l; do
     [[ $l == */* ]] || continue
-    p=$(bad_progs "$l" | head -1); [[ -z $p ]] && (( sys )) && p=$(rc_unowned_exec "$l")
+    p=$(bad_progs "$l" | head -1); [[ -z $p ]] && p=$(rc_unowned_exec "$l")
     if [[ -n $p ]]; then ls+=("$l"); [[ " $ps" == *" $p "* ]] || ps+="$p "
     elif (( sys )) && p=$(unowned_prog "$l") && [[ $p == /home/* || $p == /usr/home/* ]]; then report "$f runs $p, a program in a user's home folder, in every shell: $l"
     elif (( sys )) && p=$(unowned_prog "$l" source); then report "$f reads or runs $p (from no package) in every shell: $l"; fi

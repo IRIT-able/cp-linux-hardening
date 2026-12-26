@@ -1047,6 +1047,86 @@ if [[ -f /etc/apache2/envvars ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?
   if [[ ${WEB_USER_FIX,,} == no ]]; then report "apache2 runs as root (/etc/apache2/envvars; WEB_USER_FIX=no)"
   else fix "apache2: runs as www-data (was root)" web_user_fix apache2 /etc/apache2/envvars 's/^([[:space:]]*(export[[:space:]]+)?APACHE_RUN_(USER|GROUP)=).*/\1www-data/' apache2ctl configtest; fi
 fi
+# A web server that reads settings from a place nobody set up (MITRE ATT&CK T1505.003): an Include, IncludeOptional (Apache)
+# or include (nginx) line, alone on its line, that names files outside the server's own folder, /usr/share, /usr/lib and
+# /etc/letsencrypt, at least one of them from no package. All of them are reported; a business may keep its site's
+# settings in /srv, /opt or /var/www. Only a line whose place is suspicious in itself is commented out (web_inc_odd_place:
+# a hidden part in the path, /tmp, /var/tmp, /dev/shm, /run, a home folder, or a file or folder somebody besides root may
+# write), then the same test, reload and site check as above; any failure puts every file back. A protected path is only
+# reported. Options APACHE_HARDEN and NGINX_HARDEN.
+web_inc_odd_place() { # TARGET (a path, maybe with a glob) -> why its place is suspicious; 1 when it is not
+  local t=$1 d g p u m h
+  d=${t%%[*?]*}; d=${d%/*}; [[ -n $d ]] || d=/
+  case "/$t/" in */.[!/.]*/*|*/..?*/*) echo "a hidden folder or file"; return 0 ;; esac
+  case $d/ in /tmp/*|/var/tmp/*|/dev/shm/*|/run/*|/home/*|/root/*) echo "a temporary, run-time or home folder"; return 0 ;; esac
+  while IFS=: read -r _ _ u _ _ h _; do
+    (( u >= 1000 )) && [[ $h == /?* && $h != / && $h != /nonexistent && ( $d == "$h" || $d == "$h"/* ) ]] && { echo "the home folder of an account"; return 0; }
+  done < <(getent passwd 2>/dev/null)
+  for g in $t; do
+    [[ -e $g ]] || continue; p=$(readlink -f "$g")
+    while [[ -n $p ]]; do
+      read -r u m < <(stat -c '%u %a' "$p" 2>/dev/null) || break
+      if [[ $u != 0 ]] || (( 8#$m & 8#022 )); then echo "$p may be written by someone besides root"; return 0; fi
+      [[ $p == / ]] && break; p=${p%/*}; [[ -n $p ]] || p=/
+    done
+  done
+  return 1
+}
+web_odd_includes() { # BASE FILE... -> "file<TAB>line<TAB>target<TAB>why" for each such line; why is empty when only reported
+  local base=$1 f n t g x; shift
+  for f in "$@"; do
+    f=$(readlink -f "$f"); [[ -f $f ]] || continue
+    while IFS=$'\t' read -r n t; do
+      [[ $t == /* ]] || t=$base/$t
+      case $t in "$base"/*|/usr/share/*|/usr/lib/*|/etc/letsencrypt/*) continue ;; esac
+      [[ -d $t ]] && t=${t%/}/*
+      x=""; for g in $t; do [[ -f $g ]] || continue; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
+      [[ -n $x ]] || continue
+      is_protected_path "${t%%[*?]*}" && { report "$f line $n reads settings from $t (a protected path: left)"; continue; }
+      printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$t" "$(web_inc_odd_place "$t")"
+    done < <(awk '{ l = $0; sub(/^[ \t]+/, "", l) }
+      tolower(l) ~ /^include(optional)?[ \t]+[^ \t;#]+[ \t]*;?[ \t]*(#.*)?$/ { split(l, a, /[ \t;]+/); gsub(/["\047]/, "", a[2]); print NR "\t" a[2] }' "$f")
+  done | awk -F'\t' '!S[$1 FS $2]++'
+}
+web_inc_off() { # apache2|nginx "file<TAB>line<TAB>target"...: comment the lines out, test, reload, check the site
+  local srv=$1 r f n fs=() before after; shift
+  for r; do f=${r%%$'\t'*}; in_list "$f" "${fs[@]}" || fs+=("$f"); done
+  undo_save "${fs[@]}" || return 1
+  before=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null)
+  for r; do f=${r%%$'\t'*}; n=${r#*$'\t'}; n=${n%%$'\t'*}; backup_file "$f"; sed -i "${n}s|^|# disabled by cp scripts: |" "$f"; done
+  if { [[ $srv == apache2 ]] && apache2ctl configtest 2>&1; } || { [[ $srv == nginx ]] && nginx -t 2>&1; }; then
+    if systemctl reload "$srv" && sleep 1 && systemctl is-active --quiet "$srv"; then
+      after=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null)
+      if ! { [[ $before != 000 && ${before:0:1} != 5 ]] && [[ $after == 000 || ${after:0:1} == 5 ]]; }; then
+        echo "site check: HTTP $before before, $after after"; undo_drop; return 0
+      fi
+      echo "the site answered $before before and $after after; restoring"
+    else echo "$srv reload failed; restoring"; fi
+  else echo "$srv config test failed; restoring"; fi
+  undo_back "${fs[@]}"; systemctl reload "$srv" 2>/dev/null; return 1
+}
+for srv in apache2 nginx; do
+  case $srv in
+    apache2) [[ -d /etc/apache2 ]] && command -v apache2ctl >/dev/null && is_protected_service apache2 || continue
+             base=/etc/apache2 opt=APACHE_HARDEN; mapfile -t wf < <(find -L /etc/apache2/apache2.conf /etc/apache2/conf-enabled /etc/apache2/sites-enabled -type f 2>/dev/null) ;;
+    nginx)   [[ -f /etc/nginx/nginx.conf ]] && command -v nginx >/dev/null && is_protected_service nginx || continue
+             base=/etc/nginx opt=NGINX_HARDEN; mapfile -t wf < <(find -L /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/sites-enabled -type f 2>/dev/null) ;;
+  esac
+  pkg_cache_load; mapfile -t odd < <(web_odd_includes "$base" "${wf[@]}")
+  if (( ${#odd[@]} == 0 )); then ok "$srv: reads settings only from its own folder and from packages"; continue; fi
+  sus=()
+  for r in "${odd[@]}"; do
+    IFS=$'\t' read -r f n t why <<<"$r"
+    if [[ -n $why ]]; then sus+=("$f"$'\t'"$n"$'\t'"$t"); report "$srv: $f line $n reads settings from $t (from no package; $why)"
+    else report "$srv: $f line $n reads settings from $t (from no package; left: read it, and comment it out if the site does not need it)"; fi
+  done
+  if (( ${#sus[@]} == 0 )); then :
+  elif [[ ${!opt,,} == no ]]; then report "$srv: those include lines stay ($opt=no)"
+  elif ! is_apply; then would "$srv: comment out ${#sus[@]} include line(s) of settings from a suspicious place, test, reload, check the site"
+  elif forensics_gate "edit the $srv settings"; then
+    fix "$srv: comment out ${#sus[@]} include line(s) of settings from a suspicious place, test, reload, check the site (put back on failure)" web_inc_off "$srv" "${sus[@]}"
+  fi
+done
 # NFS: no_root_squash lets root on any client act as root on the share; insecure lets any user of a client connect.
 # Option NFS_FIX. An export open to every address is only reported: the README decides who may use it.
 nfs_stream() { # FILE; when the README requires NFS, "insecure" stays (a client behind NAT or on a Mac uses high ports)

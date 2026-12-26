@@ -70,6 +70,15 @@ eq "dhclient hook off, the rest runs" "0 1" "$(grep -c '^[^#]*libexec/upd' /etc/
 eq "alias in an if" "1 1" "$(off 'alias su=' /home/deploy/.profile) $(grep -c '^export EDITOR' /home/deploy/.profile)"
 twice a
 
+# ---------- 1b. a user's own start-up file that starts a program from no package in a system folder ----------
+fresh; mkdir -p /home/deploy/bin; printf '#!/bin/sh\n:\n' >/home/deploy/bin/mine; chmod 755 /home/deploy/bin/mine
+printf 'alias ll="ls -l"\n%s/upd >/dev/null 2>&1 &\n/home/deploy/bin/mine &\n/usr/bin/true &\nexport PAGER=less\n' $B >/home/deploy/.shrc
+run --apply u
+eq "user .shrc: the program from no package is off" 1 "$(off "$B/upd" /home/deploy/.shrc)"
+eq "user .shrc: the user's own program, a packaged one and the settings stay" "1 1 1 1" "$(grep -c '^/home/deploy/bin/mine &' /home/deploy/.shrc) $(grep -c '^/usr/bin/true &' /home/deploy/.shrc) $(grep -c '^alias ll' /home/deploy/.shrc) $(grep -c '^export PAGER' /home/deploy/.shrc)"
+eq "user .shrc still parses" yes "$(parses /home/deploy/.shrc)"; twice u
+rm -rf /home/deploy/.shrc /home/deploy/bin
+
 # ---------- 2. jobs of the site: a file that is read or written is no program; whole names only ----------
 fresh; echo x >/srv/backup/www.tgz; echo x >/var/log/renew.log; mkdir -p /var/run /var/mail; echo 1 >/var/run/devd.pid; echo x >/var/mail/archive
 printf '0 2 * * * root /usr/bin/tar -czf /srv/backup/www.tgz /usr/local/www\n5 3 * * 0 root certbot renew >> /var/log/renew.log\n*/9 * * * * root /bin/sh -c '"'%s/upd'"'\n*/8 * * * * root cd /&&%s/upd\n' $B $B >/etc/cron.d/site
