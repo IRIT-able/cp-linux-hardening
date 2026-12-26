@@ -1621,10 +1621,12 @@ function Get-BadFileHits([string[]]$Roots, [bool]$Images) {
             $e = $_.Extension.TrimStart('.').ToLower()
             $why = if ($e -in $MediaExt) { 'media' } elseif ($Images -and $e -in $ImageExt) { 'image' }
                    elseif ($_.BaseName -match $SuspectName) { 'name' }
+                   # a hacking tool by its own name that no other rule sees (a credential-logger DLL, a capture driver)
+                   elseif ($_.Name -match $ToolFilePattern -and $e -match '^(dll|sys|com|scr|jar|py|pl|sh|psm1|js|gz|tgz|tar|bz2|xz)$') { 'tool' }
                    elseif ($e -in 'exe', 'msi', 'zip', '7z', 'rar', 'lnk' -and $_.FullName -match $GamePattern) { 'game' }   # loose games, e.g. C:\Games\Pinball\Pinball.exe
                    elseif ($e -in $SuspectExt) { 'type' }
             # programs keep their own files in ProgramData: only media and tool names count there
-            if ($why -in 'name', 'type', 'game' -and $_.FullName -match '\\ProgramData\\' -and $_.Name -notmatch $ToolFilePattern) { $why = $null }
+            if ($why -in 'name', 'type', 'game', 'tool' -and $_.FullName -match '\\ProgramData\\' -and $_.Name -notmatch $ToolFilePattern) { $why = $null }
             if ($why) { [pscustomobject]@{ Why = $why; File = $_ } }
         } | Sort-Object Why
 }
@@ -2485,6 +2487,24 @@ $DirectApps = @{
     'OpenRocket.OpenRocket' = 'openrocket/openrocket', '(?i)(windows|installer).*\.exe$', '-q', 'OpenRocket', '^OpenRocket'   # install4j: -q = unattended. UNTESTED.
 }
 
+# The latest release of a GitHub repo: tag_name and assets (name, browser_download_url). The API answers 403 when too many
+# requests come from one address (every PC behind one router); then the public release pages give the same.
+function Get-GitHubLatestRelease($Repo) {
+    try { return Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -TimeoutSec 20 }
+    catch { $apiError = $_.Exception.Message }
+    try {
+        $r = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -UseBasicParsing -TimeoutSec 20
+        $final = if ($r.BaseResponse.ResponseUri) { "$($r.BaseResponse.ResponseUri)" } else { "$($r.BaseResponse.RequestMessage.RequestUri)" }
+        $tag = [regex]::Match($final, '/releases/tag/([^/?#]+)').Groups[1].Value
+        if (-not $tag) { throw 'no release tag in the page address' }
+        $tag = [uri]::UnescapeDataString($tag)
+        $page = (Invoke-WebRequest "https://github.com/$Repo/releases/expanded_assets/$tag" -UseBasicParsing -TimeoutSec 20).Content
+        $assets = @([regex]::Matches($page, 'href="(/' + [regex]::Escape($Repo) + '/releases/download/[^"]+)"') | ForEach-Object {
+            $u = 'https://github.com' + $_.Groups[1].Value
+            [pscustomobject]@{ name = [uri]::UnescapeDataString(($u -split '/')[-1]); browser_download_url = $u } } | Sort-Object name -Unique)
+        [pscustomobject]@{ tag_name = $tag; assets = $assets }
+    } catch { throw "GitHub API: $apiError; release page: $($_.Exception.Message)" }
+}
 function Get-InstalledVersion($NamePattern) {
     @(Get-Installed | Where-Object { $_.DisplayName -match $NamePattern } |
         Sort-Object { try { [version](("$($_.DisplayVersion)" -replace '[^\d\.]', '').Trim('.')) } catch { [version]'0.0' } } -Descending)[0].DisplayVersion
@@ -2578,7 +2598,7 @@ function Install-Direct($Id) {
         }
         if (-not $DirectApps.ContainsKey($Id)) { return $false }
         $repo, $pattern, $switch, $proc, $namePat = $DirectApps[$Id]
-        $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing -TimeoutSec 20
+        $rel = Get-GitHubLatestRelease $repo
         $have = Get-InstalledVersion $namePat
         if ($have -and -not (Test-Newer $have $rel.tag_name)) { Say "  [=] $Id $have is already the latest ($($rel.tag_name))" DarkGreen; return $true }
         $url = ($rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1).browser_download_url
