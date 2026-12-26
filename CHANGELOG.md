@@ -3,6 +3,9 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows tests: `Test-ConfigKeys.ps1` also checks that every `$Cfg.` setting the scripts read is one the config loader knows, so a new setting cannot be used without being added there.
+- Windows: `RotateServicePasswords = @('name')` changes the password of an account a service or scheduled task logs on with, and gives the new password to each of those services and tasks (local and domain forms of the name; a running service is started again). Before, such a password was only reported, so a weak one the README named stayed. Test: `tests/Test-RotateServicePassword.ps1`. The config loader and `cp-config.example.psd1` know the key (no "unknown setting" warning).
+- Windows: the weak SCHANNEL ciphers (RC4, DES, NULL) are switched off. Their key names hold a slash (`RC4 128/128`), which a PowerShell registry path reads as a separator, so they are written and read through the .NET registry API; the audit now shows and flags them. On a DNS server, `DnsZones` also turns on cache pollution protection (no caching of answers to queries it did not make) and reports it when it is the only DNS finding. Test: `tests/Test-WeakCiphersDnsCache.ps1`.
 
 - bsnmpd (FreeBSD base SNMP agent, /etc/snmpd.config): the write community line is commented out (SNMP_WRITE="yes" keeps it), a module from no package is not loaded any more, the file gets mode 600; "public" and an outside trap host are reported. bsnmpd must still run after the restart, or the old file comes back; one nobody enabled is left alone.
 

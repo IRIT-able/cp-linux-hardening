@@ -405,15 +405,19 @@ function Invoke-DomainUserAudit($admins, $users) {
     }
     if (Ask 'Set a secure password on all authorized users except you?' ($Cfg.ResetPasswords -ne $false)) {
         $pw = Get-NewPassword; $needed = @(Get-DcRunAsAccounts | Where-Object Needed)
-        foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME -and $_ -notin @($Cfg.KeepPasswords) }) {
+        foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME -and ($_ -notin @($Cfg.KeepPasswords) -or $_ -in @($Cfg.RotateServicePasswords)) }) {
             $u = Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties PasswordLastSet; if (-not $u) { continue }
             $marks = [bool](Get-Command Test-PasswordSetByRun -ErrorAction SilentlyContinue)   # in CyberPatriot-Toolkit.ps1
             if ($marks -and (Test-PasswordSetByRun $n $u.PasswordLastSet)) { Say "  [=] Password of $n was set by an earlier run: kept" DarkGray; continue }
             $uses = @($needed | Where-Object { $_.Name -eq $n })   # it holds the old password and would not start again
-            if ($uses) { Warn "Password of $n not changed: $(($uses | ForEach-Object What) -join ', ') logs on with it. Set a new one on the account AND there by hand."; continue }
+            $rotate = $n -in @($Cfg.RotateServicePasswords)   # README: this account's password is weak - change it there too
+            if ($uses -and -not $rotate) { Warn "Password of $n not changed: $(($uses | ForEach-Object What) -join ', ') logs on with it. Set a new one on the account AND there by hand (or RotateServicePasswords)."; continue }
             try {
                 Set-ADAccountPassword $n -Reset -NewPassword $pw -ErrorAction Stop; Ok "Changed password for $n"
                 if ($marks) { Set-PasswordMark $n (Get-ADUser -Filter "SamAccountName -eq '$(ConvertTo-AdText $n)'" -Properties PasswordLastSet).PasswordLastSet }
+                if ($rotate -and (Get-Command Set-RunAsPassword -ErrorAction SilentlyContinue)) {   # services and tasks on this server only
+                    $what = @(Set-RunAsPassword $n ([Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw)))); if ($what) { Ok "New password of $n given to $($what -join ', ')" }
+                }
             } catch { Warn "Password for ${n}: $($_.Exception.Message)" }
         }
     }

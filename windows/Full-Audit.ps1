@@ -385,6 +385,13 @@ Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' UseLogonC
 # Windows Server 2022 still accepts TLS 1.0 / 1.1 when the key is absent; SSL 2.0 / 3.0 are off unless switched on.
 foreach ($pr in 'TLS 1.0', 'TLS 1.1') { Chk "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$pr\Server" Enabled { param($v) "$v" -eq '0' } "SCHANNEL: server does not accept $pr" }
 foreach ($pr in 'SSL 2.0', 'SSL 3.0') { Chk "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$pr\Server" Enabled { param($v) "$v" -in '', '0' } "SCHANNEL: server does not accept $pr" }
+# Weak ciphers: their key names hold a slash ("RC4 128/128"), so they are read through the .NET registry API, not a PowerShell path.
+foreach ($c in 'RC4 128/128', 'RC4 64/128', 'RC4 56/128', 'RC4 40/128', 'DES 56/56', 'NULL') {
+    $k = try { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$c") } catch { $null }
+    $v = if ($k) { $k.GetValue('Enabled'); $k.Close() }
+    W "  SCHANNEL cipher $c Enabled = $(if ($null -eq $v) { '(not set)' } else { $v })"
+    if ($null -ne $v -and "$v" -ne '0') { F "SCHANNEL cipher $c is switched on (Enabled = $v)" }
+}
 Chk 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' CachedLogonsCount { param($v) [int]$v -le 4 } 'Cached logons <= 4'
 foreach ($n in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  LSA $n = $(@(Reg $lsa $n) -join ', ')" }
 $np = @(Reg $lsa 'Notification Packages') | Where-Object { $_ -and $_ -notin 'scecli', 'rassfm' }; if ($np) { F "LSA Notification Packages non-default: $($np -join ', ')" }

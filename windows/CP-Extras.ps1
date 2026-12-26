@@ -581,11 +581,12 @@ $Extras = [ordered]@{
                 try { Disable-ADAccount $u -ErrorAction Stop; Ok "Disabled domain user $($u.SamAccountName)" } catch { Warn "Could not disable $($u.SamAccountName): $($_.Exception.Message)" } } }
     }
     DnsZones = @{
-        Label  = 'DNS zones that allow zone transfers, or AD zones taking non-secure updates'
+        Label  = 'DNS zones that allow zone transfers, AD zones taking non-secure updates, or the DNS cache taking answers it did not ask for'
         Detect = { if (Get-Command Get-DnsServerZone -ErrorAction SilentlyContinue) {
                 Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated -and $_.ZoneType -eq 'Primary' -and $_.ZoneName -ne 'TrustAnchors' -and
                     ("$($_.SecureSecondaries)" -ne 'NoTransfer' -or ($_.IsDsIntegrated -and "$($_.DynamicUpdate)" -ne 'Secure')) } |
-                ForEach-Object { "$($_.ZoneName): transfers $($_.SecureSecondaries), updates $($_.DynamicUpdate)" } } }
+                ForEach-Object { "$($_.ZoneName): transfers $($_.SecureSecondaries), updates $($_.DynamicUpdate)" }
+                $c = Get-DnsServerCache -ErrorAction SilentlyContinue; if ($c -and -not $c.EnablePollutionProtection) { 'cache pollution protection off' } } }
         Fix    = { Set-DnsHardening }
     }
     ExploitProtection = @{

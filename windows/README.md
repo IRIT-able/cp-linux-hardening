@@ -160,6 +160,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Remote Desktop required / not needed | `RemoteDesktop = 'required'` / `'off'` (`'leave'` when the README is silent) |
 | A README account's password is given ("maren - password: ...") | `KeepPasswords = @('maren')` - names only; everyone else gets a new password |
 | "Must choose a new password at next logon" | `ChangeAtLogon = @('name')` |
+| A service or task logs on with an account whose password the README calls weak or known | `RotateServicePasswords = @('name')` - the account gets the new password, and so does every service and password-logon task on this machine that runs as it (a running service is started again); without it the password is left alone, because they would stop working |
 | Guest account must stay enabled | `KeepGuest = $true` |
 | The README asks for a specific password length, age or lockout | `PasswordPolicy = @{ MinimumPasswordLength = 10 }` (keys are listed in the example config) |
 | Software the README does not allow, or a program the run cannot judge | `RemoveSoftware = @('part of name')`, `RemoveFiles = @('C:\full\path')` |

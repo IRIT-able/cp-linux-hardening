@@ -141,6 +141,20 @@ function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
         Ok $(if ($Label) { $Label } else { "$Name = $Value" })
     } catch { Warn "$Name : $($_.Exception.Message)" }
 }
+# Weak SCHANNEL ciphers (RC4, DES, NULL). Their key names hold a slash ("RC4 128/128"), which PowerShell's registry paths
+# read as a separator, so the keys are opened through the .NET registry API (Open-LmSubKey) and the name stays one key.
+$WeakSchannelCiphers = @('RC4 128/128', 'RC4 64/128', 'RC4 56/128', 'RC4 40/128', 'DES 56/56', 'NULL')
+function Open-LmSubKey([string]$SubKey) { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($SubKey) }
+function Disable-WeakSchannelCiphers {
+    foreach ($c in $WeakSchannelCiphers) {
+        try {
+            $k = Open-LmSubKey "SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$c"
+            $k.SetValue('Enabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+            if ("$($k.GetValue('Enabled'))" -eq '0') { Ok "SCHANNEL: cipher $c off" } else { Warn "SCHANNEL: cipher $c is still on" }
+            $k.Close()
+        } catch { Warn "SCHANNEL cipher ${c}: $($_.Exception.Message)" }
+    }
+}
 # Everything the run set (registry values, disabled services), re-read by Test-Desired at the end of the run and by
 # CP-Run.ps1 -Verify later: a setting that something reverted (a policy refresh, an installer, a broken WMI) shows up.
 $Desired = [Collections.Generic.List[object]]::new()
@@ -269,6 +283,32 @@ function Get-NeededAccounts([switch]$AnyDomain) {
     $found
 }
 # Tasks the config keeps for which Windows holds an account's password.
+# RotateServicePasswords: the README says the password of an account a service or task logs on with is weak or known.
+# The account gets the run's new password, and so does every service and scheduled task here that logs on as it, so they
+# keep working (a running service is started again). Returns what was changed; warns about what could not be.
+function Set-RunAsPassword([string]$Name, [string]$Password) {
+    # The same name can be a local account and one of the domain: here only this machine's own account is meant (".", the
+    # computer's name, no prefix), on a domain controller the domain's.
+    $own = if ($IsDC) { @("$env:USERDOMAIN", "$env:USERDNSDOMAIN", '.', '') } else { @('.', "$env:COMPUTERNAME", '') }
+    $is = { param($u) $u = "$u"; if (-not $u -or $u -match '^(NT AUTHORITY|NT SERVICE)\\') { return $false }
+        $from = if ($u -match '^(.*)\\') { $matches[1] } elseif ($u -match '@(.*)$') { $matches[1] } else { '' }
+        ($u -replace '^.*\\' -replace '@.*$') -eq $Name -and $from -in $own }
+    $done = @()
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { & $is $_.StartName })) {
+        $r = Invoke-CimMethod -InputObject $s -MethodName Change -Arguments @{ StartName = $s.StartName; StartPassword = $Password } -ErrorAction SilentlyContinue
+        if (-not $r -or $r.ReturnValue -ne 0) { Warn "Service $($s.Name): could not give it the new password of $Name (code $($r.ReturnValue)) - set it there by hand"; continue }
+        $done += "service $($s.Name)"
+        if ($s.State -eq 'Running') {
+            Restart-Service -Name $s.Name -Force -ErrorAction SilentlyContinue
+            if ("$((Get-Service -Name $s.Name -ErrorAction SilentlyContinue).Status)" -ne 'Running') { Warn "Service $($s.Name) did not start again with the new password of $Name" }
+        }
+    }
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { (& $is $_.Principal.UserId) -and "$($_.Principal.LogonType)" -eq 'Password' })) {
+        try { Set-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -User $t.Principal.UserId -Password $Password -ErrorAction Stop | Out-Null; $done += "task $($t.TaskPath)$($t.TaskName)" }
+        catch { Warn "Task $($t.TaskPath)$($t.TaskName): could not give it the new password of ${Name}: $($_.Exception.Message)" }
+    }
+    $done
+}
 function Get-KeptLogonTasks {
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
     foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and "$($_.Principal.LogonType)" -eq 'Password' })) {
@@ -362,15 +402,19 @@ function Invoke-UserAudit($admins, $users) {
         foreach ($n in $all | Where-Object { $_ -ne $env:USERNAME }) {
             if (-not (Get-LocalUser -Name $n -ErrorAction SilentlyContinue)) { continue }
             # KeepPasswords: the README gave these passwords (admins who must keep working) - fix the flags, keep the password.
-            if ($svcUser[$n] -and $n -notin @($Cfg.KeepPasswords)) {   # the service or task holds the old password and would not start again
-                Warn "Password of $n not changed: $($svcUser[$n]) logs on with it. Set a new one on the account AND there by hand."; continue
+            $rotate = $n -in @($Cfg.RotateServicePasswords)   # README: this account's password is weak - change it there too
+            if ($svcUser[$n] -and $n -notin @($Cfg.KeepPasswords) -and -not $rotate) {   # the service or task holds the old password and would not start again
+                Warn "Password of $n not changed: $($svcUser[$n]) logs on with it. Set a new one on the account AND there by hand (or RotateServicePasswords)."; continue
             }
-            if ($n -in @($Cfg.KeepPasswords)) { Set-LocalUser -Name $n -PasswordNeverExpires $false -UserMayChangePassword $true }
+            if ($n -in @($Cfg.KeepPasswords) -and -not $rotate) { Set-LocalUser -Name $n -PasswordNeverExpires $false -UserMayChangePassword $true }
             elseif (Test-PasswordSetByRun $n (Get-LocalUser -Name $n).PasswordLastSet) {
                 Set-LocalUser -Name $n -PasswordNeverExpires $false -UserMayChangePassword $true; Say "  [=] Password of $n was set by an earlier run: kept" DarkGray
-            } else { Set-LocalUser -Name $n -Password $pw -PasswordNeverExpires $false -UserMayChangePassword $true; Set-PasswordMark $n (Get-LocalUser -Name $n).PasswordLastSet }
+            } else {
+                Set-LocalUser -Name $n -Password $pw -PasswordNeverExpires $false -UserMayChangePassword $true; Set-PasswordMark $n (Get-LocalUser -Name $n).PasswordLastSet
+                if ($rotate) { $what = @(Set-RunAsPassword $n ([Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw)))); if ($what) { Ok "New password of $n given to $($what -join ', ')" } }
+            }
             net user "$n" /passwordreq:yes | Out-Null
-            Ok "Secured account $n$(if ($n -in @($Cfg.KeepPasswords)) { ' (README password kept)' })"
+            Ok "Secured account $n$(if ($n -in @($Cfg.KeepPasswords) -and -not $rotate) { ' (README password kept)' })"
         }
     }
     foreach ($n in @($Cfg.ChangeAtLogon)) {   # README: "make sure X has to choose a new password at next logon"
@@ -673,6 +717,7 @@ function Set-SecurityOptions {
     # Only administrators may list local accounts and groups over the network. A set value can be planted wide open
     # (O:BAG:BAD:(A;;RC;;;WD) lets Everyone in), so it is written whatever it holds. A DC does not use it.
     if (-not $IsDC) { Set-Reg $lsa RestrictRemoteSAM 'O:BAG:BAD:(A;;RC;;;BA)' 'Remote SAM calls: administrators only' String }
+    Disable-WeakSchannelCiphers   # RC4, DES and NULL ciphers off (SCHANNEL; TLS 1.2 and 1.3 use AES)
     # HTTP.sys (IIS, WinRM, WebDAV) does not name the web server software in its Server header.
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' DisableServerHeader 2 'HTTP.sys sends no Server header'
 
@@ -2637,7 +2682,7 @@ function Use-CpConfig($Path) {
         ForensicsDone = $false; ResetPasswords = $true; NewPassword = ''
         RemoveSoftware = @(); RemoveFiles = @(); ScanRoots = @(); KeepPaths = @()
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
-        QuarantineSensitiveInShares = $true; KeepPasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
+        QuarantineSensitiveInShares = $true; KeepPasswords = @(); RotateServicePasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
         SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @()
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
@@ -2646,7 +2691,7 @@ function Use-CpConfig($Path) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts') {
+    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
@@ -3241,6 +3286,12 @@ function Set-DnsHardening {
     foreach ($z in Get-DnsServerZone | Where-Object { -not $_.IsAutoCreated -and $_.ZoneType -eq 'Primary' -and $_.ZoneName -ne 'TrustAnchors' }) {
         if ("$($z.SecureSecondaries)" -ne 'NoTransfer') { Set-DnsServerPrimaryZone -Name $z.ZoneName -SecureSecondaries NoTransfer -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): zone transfers off" }
         if ($z.IsDsIntegrated -and "$($z.DynamicUpdate)" -ne 'Secure') { Set-DnsServerPrimaryZone -Name $z.ZoneName -DynamicUpdate Secure -ErrorAction SilentlyContinue; Ok "DNS zone $($z.ZoneName): secure dynamic updates only" }
+    }
+    # Answers to queries the server did not make are not cached (cache pollution protection)
+    $c = Get-DnsServerCache -ErrorAction SilentlyContinue
+    if ($c -and -not $c.EnablePollutionProtection) {
+        Set-DnsServerCache -PollutionProtection $true -ErrorAction SilentlyContinue
+        if ((Get-DnsServerCache -ErrorAction SilentlyContinue).EnablePollutionProtection) { Ok 'DNS cache pollution protection on (answers to queries it did not make are ignored)' } else { Warn 'DNS cache pollution protection is still off' }
     }
 }
 

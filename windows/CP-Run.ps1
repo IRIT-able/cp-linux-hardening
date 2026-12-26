@@ -242,7 +242,7 @@ function Repair-KeptFolder($Root, $Pass = 1) {
 function Show-NewPassword {
     $made = @(Get-Content -LiteralPath $Log -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[\+\] Created user account (.+)$' } | ForEach-Object { $matches[1].Trim() } | Sort-Object -Unique)
     $same = @(Get-Content -LiteralPath $Log -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[!\] Password of (.+?) not changed: ' } | ForEach-Object { $matches[1] } | Sort-Object -Unique)
-    $kept = @($Cfg.KeepPasswords | Where-Object { $_ -and $_ -notin $made })
+    $kept = @($Cfg.KeepPasswords | Where-Object { $_ -and $_ -notin $made -and $_ -notin @($Cfg.RotateServicePasswords) })
     if ($Cfg.ResetPasswords -ne $false) { Say "  [*] New password for every README account except you$(if ($kept) { ' and ' + ($kept -join ', ') })$(if ($same) { " and $($same -join ', ') (a required service or task logs on with it)" }): $AutoPassword" Yellow }
     elseif ($made) { Say "  [*] Password of the accounts this run created ($($made -join ', ')): $AutoPassword" Yellow }
     foreach ($n in $made) { if ($n -in @($Cfg.KeepPasswords)) { Warn "$n was missing and got the new password: set the one from the README by hand" } }

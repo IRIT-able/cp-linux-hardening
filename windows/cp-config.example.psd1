@@ -143,6 +143,7 @@
     ResetPasswords = $true   # give every README account except yours one new strong password (printed at the end)
     NewPassword = ''         # '' = generate one. It is written to the run log at the start: accounts may already have it when a run stops
     KeepPasswords = @()      # README accounts whose password the README gives ("maren - password: ...") - never reset
+    RotateServicePasswords = @()   # an account a service or task runs as whose password the README does not give (or calls weak): it gets the new password, and so do those services and tasks
     ChangeAtLogon = @()      # README: "make sure X has to choose a new password the next time they log in"
     # Single password/lockout values the README asks for; anything left out keeps the toolkit default:
     #   MinimumPasswordLength 14  MaximumPasswordAge 60  MinimumPasswordAge 1  PasswordHistorySize 24  PasswordComplexity 1
