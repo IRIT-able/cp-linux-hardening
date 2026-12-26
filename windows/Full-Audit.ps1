@@ -936,7 +936,7 @@ if (Test-Path -LiteralPath $dhive) {
                 }
             }
             Get-ChildItem "$r\Software\Classes\CLSID" | ForEach-Object { F "Default profile registers COM class $($_.PSChildName) for every new account: $((Get-ItemProperty "$($_.PSPath)\InprocServer32").'(default)')$((Get-ItemProperty "$($_.PSPath)\LocalServer32").'(default)')" }
-        } finally { $r = $null; $p = $null; $pp = $null; for ($ui = 0; $ui -lt 5; $ui++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $mnt 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }; Remove-Item -LiteralPath $tmpHive, "$tmpHive.LOG1", "$tmpHive.LOG2" -Force }
+        } finally { if ($sk -is [IDisposable]) { $sk.Dispose() }; $sk = $null; $r = $null; $p = $null; $pp = $null; $env0 = $null; $wl0 = $null; $lw0 = $null; $dt0 = $null; for ($ui = 0; $ui -lt 5; $ui++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $mnt 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }; Remove-Item -LiteralPath $tmpHive, "$tmpHive.LOG1", "$tmpHive.LOG2" -Force }
     } else { W '  (could not load the copy of the Default profile hive)'; if ($script:cur) { $script:cur.Errors++; $script:cur.Note = 'Default profile hive copy did not load' } }
 }
 W '  --- Winlogon values and .NET profiler environment variables'

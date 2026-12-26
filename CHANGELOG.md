@@ -3,7 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
-- Windows: the Default profile check waits up to 4 minutes when its hive file is in use (this run's own background windows can hold it for minutes) instead of giving up after half a minute; other load errors still end at once. The audit now unloads its copy of the hive with retries, so the copy no longer stays loaded (test: Test-DefaultHiveWait.ps1).
+- Windows: the Default profile check waits up to 4 minutes when its hive file is in use (this run's own background windows can hold it for minutes) instead of giving up after half a minute; other load errors still end at once. The audit now closes the registry key it opened in its copy of the hive (an open key made every unload fail) and unloads the copy with retries, so the copy no longer stays loaded (test: Test-DefaultHiveWait.ps1).
 
 - HAProxy: a second settings file that listens on a port the config lets in (FW_ALLOW/UFW_ALLOW, or the usual port of another required service) is kept and hardened like its own, and reported with HAPROXY_EXTRA_CONF as the way to decide; without such a port it still goes.
 

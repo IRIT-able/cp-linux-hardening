@@ -45,6 +45,11 @@ $src = Get-Content -LiteralPath $Audit -Raw
 $i = $src.IndexOf('CP_AuditDefault'); $fin = if ($i -ge 0) { $src.IndexOf('} finally {', $i) } else { -1 }
 $line = if ($fin -ge 0) { $src.Substring($fin, [Math]::Min(400, $src.Length - $fin)) } else { '' }
 if ($line -notmatch 'for \(\$\w+ = 0; \$\w+ -lt \d+; \$\w+\+\+\) \{[^}]*reg\.exe unload') { $fails += "the audit unloads its copy of the Default hive only once" }
+# ...and closes the registry key it opened with Get-Item first: an open key keeps the hive loaded however often unload is tried
+$body = if ($i -ge 0 -and $fin -gt $i) { $src.Substring($i, $fin - $i) } else { '' }
+foreach ($v in [regex]::Matches($body, '\$(\w+) = Get-Item ') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) {
+    if ($line -notmatch "\`$$v\.(Dispose|Close)\(\)") { $fails += "the audit leaves the registry key `$$v open, so its copy of the Default hive stays loaded" }
+}
 
 if ($fails) { $fails | ForEach-Object { "FAIL: $_" }; exit 1 }
-'Default hive: a hive in use is waited for (up to 4 minutes), other errors end at once, the audit unloads with retries'
+'Default hive: a hive in use is waited for (up to 4 minutes), other errors end at once, the audit closes its key and unloads with retries'
