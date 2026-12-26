@@ -1395,8 +1395,12 @@ function Set-ChromePrefs($Path) {
 function Invoke-ExtraDefaultHive([scriptblock]$Do) {
     $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"; $m = 'HKU\CP_DefaultProfile'
     if (-not (Test-Path -LiteralPath $hive)) { return }
-    # the hive can be in use for a moment (a scoring engine or another tool loading it too): a few tries
-    for ($i = 0; $i -lt 6; $i++) { $o = & reg.exe load $m $hive 2>&1; if (-not $LASTEXITCODE) { break }; Start-Sleep 5 }
+    # the hive can be in use: a scoring engine or another tool loading it for a moment, or for minutes this run's own background
+    # windows (Windows features and app updates load it for provisioned apps): up to 4 minutes while the file is in use
+    for ($i = 0; $i -lt 48; $i++) { $o = & reg.exe load $m $hive 2>&1; if (-not $LASTEXITCODE) { break }
+        if ($i -ge 5 -and "$o" -notmatch '(?i)being used by another process|used by another') { break }
+        if ($i -eq 5 -and (Get-Command Info -ErrorAction SilentlyContinue)) { Info 'The Default profile hive is in use (another window of this run?): waiting up to 4 minutes for it' }
+        Start-Sleep 5 }
     if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
     try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
     finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
