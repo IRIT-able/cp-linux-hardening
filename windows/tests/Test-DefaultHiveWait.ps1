@@ -31,6 +31,12 @@ if ($Unloads -lt 1) { $fails += 'the hive was not unloaded after use' }
 $r = Try-Load 100 $msg
 if ($r -notmatch 'could not load the Default profile hive') { $fails += "a hive held for good did not end with the error ($r)" }
 if ($Slept -gt 300) { $fails += "waited $Slept s for a hive held for good (more than 5 minutes)" }
+# a second call in the same run, the hive still in use: only the short tries, not another 4 minutes
+$r = Try-Load 100 $msg
+if ($r -notmatch 'could not load' -or $Slept -gt 40) { $fails += "a second call waited another $Slept s for a hive that stayed in use ($r)" }
+# once the hive loads again, the full wait is back for the next time
+$r = Try-Load 0 $msg; if ($r -ne 'ok') { $fails += "a free hive did not load ($r)" }
+$r = Try-Load 24 $msg; if ($r -ne 'ok') { $fails += "after a good load the full wait did not come back ($r, $Slept s)" }
 # the report and the audit load these checks without an Info function: the wait must not fail there
 Remove-Item Function:\Info
 $r = Try-Load 8 $msg

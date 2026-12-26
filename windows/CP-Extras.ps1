@@ -1397,11 +1397,16 @@ function Invoke-ExtraDefaultHive([scriptblock]$Do) {
     if (-not (Test-Path -LiteralPath $hive)) { return }
     # the hive can be in use: a scoring engine or another tool loading it for a moment, or for minutes this run's own background
     # windows (Windows features and app updates load it for provisioned apps): up to 4 minutes while the file is in use
-    for ($i = 0; $i -lt 48; $i++) { $o = & reg.exe load $m $hive 2>&1; if (-not $LASTEXITCODE) { break }
+    # Once it stayed in use for the whole wait, later calls of the same run try only briefly (no second 4 minutes).
+    $tries = if ($script:ExtraDefaultHiveBusy) { 6 } else { 48 }
+    for ($i = 0; $i -lt $tries; $i++) { $o = & reg.exe load $m $hive 2>&1; if (-not $LASTEXITCODE) { break }
         if ($i -ge 5 -and "$o" -notmatch '(?i)being used by another process|used by another') { break }
         if ($i -eq 5 -and (Get-Command Info -ErrorAction SilentlyContinue)) { Info 'The Default profile hive is in use (another window of this run?): waiting up to 4 minutes for it' }
         Start-Sleep 5 }
-    if ($LASTEXITCODE) { throw "could not load the Default profile hive: $o" }
+    if ($LASTEXITCODE) {
+        if ("$o" -match '(?i)being used by another process|used by another') { $script:ExtraDefaultHiveBusy = $true }
+        throw "could not load the Default profile hive: $o" }
+    $script:ExtraDefaultHiveBusy = $false
     try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
     finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
         for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
