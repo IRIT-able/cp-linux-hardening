@@ -206,7 +206,25 @@ svc_key() { # normalise a service name to its FreeBSD rc.d script name ("sshd" s
     mqtt) echo mosquitto ;;
     influx|influxdb|influxd) echo influxd ;;
     tacacs|tacacs+|tacplus|tac-plus|tac_plus) echo tac_plus ;;
-    mumble|mumble-server|murmur) echo murmur ;;
+    mumble|mumble-server|mumble_server|murmur|murmurd) _svc_first mumble_server murmur ;;
+    mpd|musicpd) _svc_first musicpd mpd ;;
+    3proxy|threeproxy) echo 3proxy ;;
+    minidlna|minidlnad|dlna) echo minidlna ;;
+    sane|saned|sane-utils|sane-backends) echo saned ;;
+    afp|afpd|netatalk|netatalk[34]) echo netatalk ;;
+    snapcast|snapcast-server|snapserver) _svc_first snapserver snapcast ;;
+    powerdns-recursor|pdns-recursor|pdns_recursor|recursor) echo pdns_recursor ;;
+    dnscrypt|dnscrypt-proxy|dnscrypt-proxy2) echo dnscrypt-proxy ;;
+    conserver|conserver-com|conserver-server) echo conserver ;;
+    vnstat|vnstatd) echo vnstat ;;
+    opendkim|milteropendkim|milter-opendkim) echo milter-opendkim ;;
+    spamassassin|spamd|sa-spamd) _svc_first sa-spamd spamd ;;
+    exim|exim4) echo exim ;;
+    stunnel|stunnel[45]) echo stunnel ;;
+    nrpe|nrpe[23]|nagios-nrpe|nagios-nrpe-server|nrpe-server) _svc_first nrpe nrpe3 ;;
+    munin|munin-node) _svc_first munin-node munin ;;
+    nghttpx|nghttp2|nghttp2-proxy) echo nghttpx ;;
+    firebird|firebird*-server|firebird[0-9]*) echo firebird ;;
     clamav|clamd) _svc_first clamav_clamd clamav-clamd ;;
     wg|wg-quick|wireguard|wireguard-*) echo wireguard ;;
     vnc|vncserver|tigervnc|tigervnc-server|tigervncserver|tightvnc|tightvncserver) _svc_first vncserver "$s" ;;
@@ -244,6 +262,25 @@ svc_packages() { # package globs that provide a required service (sshd and sendm
     deluge|deluged) echo "deluge deluge-*" ;;
     xrdp|xrdp-sesman) echo "xrdp xrdp-* xorgxrdp*" ;;
     vncserver) echo "tigervnc-server tightvnc" ;;
+    murmur|mumble_server) echo "mumble-server murmur" ;;
+    musicpd|mpd) echo "musicpd" ;;
+    netatalk) echo "netatalk3 netatalk4 netatalk" ;;
+    saned) echo "sane-backends" ;;
+    snapserver) echo "snapcast" ;;
+    pdns_recursor) echo "powerdns-recursor pdns-recursor" ;;
+    dnscrypt-proxy) echo "dnscrypt-proxy2 dnscrypt-proxy" ;;
+    conserver) echo "conserver-com conserver" ;;
+    chronyd) echo "chrony chrony-*" ;;
+    milter-opendkim) echo "opendkim opendkim-*" ;;
+    sa-spamd|spamd) echo "spamassassin spamassassin-*" ;;
+    exim) echo "exim exim-*" ;;
+    radiusd) echo "freeradius3 freeradius[0-9]*" ;;
+    fail2ban) echo "py*-fail2ban" ;;
+    nghttpx) echo "nghttp2" ;;
+    firebird) echo "firebird*-server firebird*-client" ;;
+    nrpe|nrpe3) echo "nrpe nrpe-* nrpe[0-9]*" ;;
+    munin-node) echo "munin-node munin-common" ;;
+    tac_plus) echo "tac_plus tac_plus4" ;;
     *) echo "$(svc_key "$1") ${1,,}" ;;      # the README's word may be the package's name (influxdb, script influxd)
   esac
 }
@@ -312,7 +349,14 @@ svc_exists()  { local s; s=$(_svc_rc "$1"); service "$s" rcvar >/dev/null 2>&1 |
 svc_enabled() { service "$(_svc_rc "$1")" enabled >/dev/null 2>&1; }
 svc_running() {
   case $1 in jail) [[ -n $(jls -q jid 2>/dev/null) ]]; return ;; esac   # "service jail status" succeeds with no jails
-  service "$(_svc_rc "$1")" onestatus >/dev/null 2>&1
+  # "onestatus" looks at every daemon of a script (samba_server: nmbd, smbd and winbindd) and fails when one that is not
+  # turned on is not running. When it fails but a daemon runs: a script that is turned on runs when "status" (only the
+  # daemons its switches turn on) says so; one that is not turned on counts as running.
+  local r out; r=$(_svc_rc "$1")
+  out=$(service "$r" onestatus 2>&1) && return 0
+  grep -q ' is running as pid ' <<<"$out" || return 1
+  svc_enabled "$1" || return 0
+  service "$r" status >/dev/null 2>&1
 }
 svc_script()  { local d; for d in /etc/rc.d /usr/local/etc/rc.d; do [[ -f $d/$1 ]] && { echo "$d/$1"; return 0; }; done; return 1; }
 
@@ -877,6 +921,27 @@ proc_exe()  { procstat -hb "$1" 2>/dev/null | awk '{print $NF; exit}'; }
 proc_ppid() { ps -o ppid= -p "$1" 2>/dev/null | tr -d ' '; }
 proc_jail() { ps -o jid= -p "$1" 2>/dev/null | tr -d ' '; }
 port_of() { local a=$1; echo "${a##*[:.]}"; }   # "*:22" / "127.0.0.1:631" / "[::]:22" -> port
+# prog_ports PROG: the TCP ports beyond loopback that a process of PROG listens on now (PROG is its file, or a word of
+# its arguments when an interpreter runs it).
+prog_ports() {
+  local proto addr cmd pid user
+  while IFS=$'\t' read -r proto addr cmd pid user; do
+    [[ $proto == tcp* ]] || continue
+    [[ $addr == 127.* || $addr == '[::1]'* || $addr == ::1:* ]] && continue
+    [[ $(proc_exe "$pid") == "$1" || " $(proc_args "$pid") " == *" $1 "* ]] && port_of "$addr"
+  done < <(listeners) | sort -un
+}
+# fw_allowed PORT: FW_ALLOW lets that TCP port in ("8080", "8080/tcp" or a range "6000:6010/tcp").
+fw_allowed() {
+  local p lo hi
+  for p in "${FW_ALLOW[@]}"; do
+    [[ $p == *[!0-9]* ]] || p=$p/tcp
+    [[ ${p#*/} == tcp ]] || continue; p=${p%/*}
+    if [[ $p == *:* ]]; then lo=${p%:*}; hi=${p#*:}; [[ $lo =~ ^[0-9]+$ && $hi =~ ^[0-9]+$ ]] && (( $1 >= lo && $1 <= hi )) && return 0
+    else [[ $p == "$1" ]] && return 0; fi
+  done
+  return 1
+}
 
 # ---------- doas ----------
 DOAS_CONF=/usr/local/etc/doas.conf

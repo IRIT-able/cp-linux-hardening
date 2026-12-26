@@ -90,6 +90,9 @@ np() { ( rc_get() { [[ $1 == "$K" ]] && echo "$V"; }; svc_ports nfs | paste -sd'
 eq "svc_ports nfs" "2049/tcp 111/tcp 111/udp" "$(K='' V='' np)"
 eq "svc_ports nfs with a fixed mountd port" "2049/tcp 111/tcp 111/udp 635/tcp 635/udp" "$(K=mountd_flags V='-r -S -p 635' np)"
 eq "svc_ports nfs, version 4 only" "2049/tcp" "$(K=nfsv4_server_only V=YES np)"
+eq "usual_live: a running ngIRCd keeps only the port it listens on" "6667/tcp" "$( listeners() { printf 'tcp4\t*:6667\tngircd\t88\tirc\n'; }; usual_live ngircd 6667/tcp 6697/tcp | paste -sd' ')"
+eq "usual_live: not listening at all keeps every stock port" "6667/tcp 6697/tcp" "$( listeners() { :; }; usual_live ngircd 6667/tcp 6697/tcp | paste -sd' ')"
+eq "usual_live: UDP and ranges stay" "1883/tcp 655/udp 5900:5909/tcp" "$( listeners() { printf 'tcp4\t*:1883\tmosquitto\t88\troot\n'; }; usual_live mosquitto 1883/tcp 8883/tcp 655/udp 5900:5909/tcp | paste -sd' ')"
 eq "svc_listen: rsync answers for rsyncd" 1873 "$( listeners() { printf 'tcp4\t*:1873\trsync\t88\troot\ntcp4\t127.0.0.1:99\trsync\t88\troot\n'; }; svc_listen rsyncd)"
 eq "svc_packages smtpd keeps the opensmtpd package" "opensmtpd" "$(svc_packages smtpd)"
 

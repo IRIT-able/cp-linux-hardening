@@ -165,7 +165,18 @@ to_network() {
     mysql) [[ ${MYSQL_NETWORK:-no} == [Yy][Ee][Ss] ]] ;;
     postgresql*) [[ ${PG_NETWORK:-no} == [Yy][Ee][Ss] ]] ;;
     memcached) [[ ${MEMCACHED_REMOTE:-no} == [Yy][Ee][Ss] ]] ;;
-    redis*|mongod*|influxdb|rabbitmq*|elasticsearch|rpcbind|rsyslog|avahi-daemon|cron) return 1 ;;
+    redis*|mongod*|influxdb|rabbitmq*|elasticsearch|rpcbind|rsyslog|avahi-daemon|cron|opendkim|opendmarc|*milter*) return 1 ;;   # mail filters: only the local mail server talks to them
+  esac
+}
+
+# bound_local SERVICE: running, and the toolkit itself keeps it to this machine (127.0.0.1) in a later step, so a rule that opens its port
+# to everyone lets nobody in and goes. Its network option opens it again.
+bound_local() {
+  [[ -n $(svc_pids "$1") ]] || return 0   # a stopped one is not moved now: its rule is only reported
+  case $(svc_key "$1") in
+    memcached) [[ ${MEMCACHED_FIX:-yes} != [Nn][Oo] && ${MEMCACHED_REMOTE:-no} != [Yy][Ee][Ss] ]] && echo 'MEMCACHED_REMOTE="yes"' ;;
+    postgresql*) [[ ${PG_HARDEN:-yes} != [Nn][Oo] && ${PG_NETWORK:-no} != [Yy][Ee][Ss] ]] && echo 'PG_NETWORK="yes"' ;;
+    mysql) [[ ${MYSQL_HARDEN:-yes} != [Nn][Oo] && ${MYSQL_NETWORK:-no} != [Yy][Ee][Ss] ]] && echo 'MYSQL_NETWORK="yes"' ;;
   esac
 }
 
@@ -199,7 +210,10 @@ for s in "${REQUIRED_SERVICES[@]}"; do
     [[ -n $up ]] || svc_keep "$s" $(usual_ports "$s")
   elif (( ${#std[@]} == 0 )) && ! to_network "$s"; then
     end_warn "required service '$s' listens on ${more[*]}: not opened to other machines - if the README has them use it, add it to UFW_ALLOW"
-    svc_keep "$s" "${more[@]}"
+    # A mail filter answers only the local mail server: once UFW_ALLOW lists the README's ports and leaves its port out,
+    # a rule someone added for that port goes. Any other such service keeps its rule (a database the config leaves
+    # on every address still serves the machines that rule lets in).
+    case $k in opendkim|opendmarc|*milter*) (( ${#ALLOW_CANON[@]} )) || svc_keep "$s" "${more[@]}" ;; *) svc_keep "$s" "${more[@]}" ;; esac
   elif (( ${#std[@]} == 0 )); then
     # The README needs the service, and this is where it answers: its usual port, or all of them when it uses none of those.
     mapfile -t std < <(usual_ports "$s"); own=(); rest=()
@@ -223,7 +237,11 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   elif (( ${#more[@]} && ${#more[@]} == ${#all[@]} )); then
     end_warn "required service '$s' listens on ${more[*]}, not on ${std[*]}: that port is allowed too"; RULES+=("${more[@]}")
   elif (( ${#more[@]} )); then
-    end_warn "required service '$s' also listens on ${more[*]}: not opened - add it to UFW_ALLOW if the README needs it"; svc_keep "$s" "${more[@]}"
+    end_warn "required service '$s' also listens on ${more[*]}: not opened - add it to UFW_ALLOW if the README needs it"
+    # When the config names the port this service answers on (993 for Dovecot), its other ports (143) are not wanted:
+    # a rule someone added for them goes, as for a service without a usual port above.
+    named=0; for r in "${std[@]}"; do within_any "$r" "${ALLOW_CANON[@]}" && named=1; done
+    (( named )) || svc_keep "$s" "${more[@]}"
   fi
   if read -r lo hi < <(ftp_passive "$k") && (( hi - lo > 1000 )); then
     end_warn "'$s' uses $lo-$hi for passive transfers: too wide to open unasked. Narrow it, or add \"$lo:$hi/tcp\" to UFW_ALLOW; a rule that is already there stays"
@@ -400,6 +418,9 @@ while read -r line; do
   # The config lets only certain addresses reach that port (an address rule in UFW_ALLOW): the rule for everyone goes.
   lim=0; for x in $(rule_ports "$r"); do lim=1; within_any "$x" "${ADDR_WANT[@]}" || { lim=0; break; }; done
   if [[ -n $who ]] && (( lim )); then fix "ufw delete $verb $r (the config lets only certain addresses reach that port of '$who')" rule_del "$line" "$r"; continue; fi
+  if [[ -n $who ]] && loc=$(bound_local "$who") && [[ -n $loc ]]; then
+    fix "ufw delete $verb $r ('$who' is kept to programs on this machine; if the README has other machines use it: $loc)" rule_del "$line" "$r"; continue
+  fi
   if [[ -n $who ]]; then report "ufw rule kept, required service '$who' uses that port: $line - delete it if the README does not need it from the network"; continue; fi
   fix "ufw delete $verb $r (not needed by the README / config)" rule_del "$line" "$r"
 done < <(ufw_rules "allow|limit")

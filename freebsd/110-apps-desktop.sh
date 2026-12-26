@@ -454,9 +454,9 @@ if [[ -f $VF ]] && reviewed vsftpd vsftpd; then
       vl=$(flat_get "$VF" chroot_list_file); report "vsftpd: the users in ${vl:-/etc/vsftpd.chroot_list} are not locked into their home (chroot_list_enable=YES with chroot_local_user=YES) - set it to NO unless the README wants that"
     fi
   fi
-  [[ $(vs_get anon_upload_enable) == YES ]] && todo+=(anon_upload_enable=NO)
-  [[ $(vs_get anon_mkdir_write_enable) == YES ]] && todo+=(anon_mkdir_write_enable=NO)
-  [[ $(vs_get anon_other_write_enable) == YES ]] && todo+=(anon_other_write_enable=NO)
+  if [[ ${VSFTPD_ANON_UPLOAD,,} != yes ]]; then   # "yes": the README has a drop box for visitors
+    for k in anon_upload_enable anon_mkdir_write_enable anon_other_write_enable; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+  fi
   if (( ${#todo[@]} == 0 )); then (( vs_only )) || ok "vsftpd: anonymous access and uploads are as the config wants (FTP_MODE=${FTP_MODE:-normal})"
   elif [[ ${VSFTPD_HARDEN,,} == no ]]; then report "vsftpd would need: ${todo[*]} (VSFTPD_HARDEN=no)"
   else fix "vsftpd: ${todo[*]} in $VF, restart (rolled back if it does not come up)" vs_apply "${todo[@]}"; fi
@@ -742,6 +742,41 @@ if [[ -f $THF && ${THTTPD_FIX,,} != no ]]; then
   done
 fi
 
+section "tinyproxy (TINYPROXY_FIX)"
+# tinyproxy_stream in lib/common.sh, as on Linux, with FreeBSD's account nobody in place of root: no outside Upstream
+# proxy, XTinyproxy off, no Via header, LogLevel at least Connect, CONNECT only to 443 and 563, Allow lines from
+# TINYPROXY_ALLOW (an Allow for every address goes), the README's MaxClients and Timeout. tinyproxy -d tries the new file
+# on a spare port first; then it is restarted, and the file restored if it does not come back. Settings file and log:
+# nobody but their owner writes them.
+TPF=$LE/tinyproxy.conf
+if [[ -f $TPF ]] && command -v tinyproxy >/dev/null && reviewed tinyproxy tinyproxy; then
+  tp_lan=no; is_protected_service tinyproxy && tp_lan=yes
+  tp_try() { # file: 0 when tinyproxy starts with it
+    local d c rc; d=$(mktemp -d); c=$d/t.conf
+    sed -E -e "s|^[[:space:]]*Port[[:space:]].*|Port $((20000 + RANDOM % 20000))|" -e '/^[[:space:]]*(PidFile|LogFile|Syslog|Listen|Bind)[[:space:]]/d' "$1" >"$c"
+    printf 'PidFile "%s/t.pid"\nLogFile "%s/t.log"\n' "$d" "$d" >>"$c"; chmod 755 "$d"; chmod 644 "$c"; touch "$d/t.log"; chmod 666 "$d/t.log"
+    timeout 2 tinyproxy -d -c "$c" >/dev/null 2>&1; rc=$?; rm -rf "$d"; (( rc == 124 ))
+  }
+  tp_new=$(mktemp); TP_ACCOUNT=nobody tinyproxy_stream "$TPF" "$tp_lan" >"$tp_new"
+  while IFS= read -r l; do report "tinyproxy hands requests on: $l - stays; take it out unless the README's network has that proxy"; done < <(tinyproxy_upstreams "$TPF")
+  if cmp -s "$tp_new" "$TPF"; then ok "tinyproxy: no outside upstream, not open to every address, CONNECT to 443/563 only, no Via header, not root"
+  else
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$TPF") <(grep -Ev '^[[:space:]]*(#|$)' "$tp_new") | grep -E '^[<>]' | while IFS= read -r l; do report "tinyproxy: $l"; done
+    (( ${#TINYPROXY_ALLOW[@]} )) || info "TINYPROXY_ALLOW is not set - if the README names the networks the proxy serves, set it (Allow lines)"
+    tp_apply() {
+      tp_try "$tp_new" || { echo "tinyproxy does not start with the new settings - file left"; return 1; }
+      edit_with "$TPF" cat "$tp_new" || return 1
+      svc_restart_ok tinyproxy restart && return 0
+      echo "tinyproxy did not come back with the new settings; restoring $TPF"; restore "$TPF"; svc_back tinyproxy restart; return 1
+    }
+    if [[ ${TINYPROXY_FIX,,} == no ]]; then report "tinyproxy settings left (TINYPROXY_FIX=no)"
+    elif forensics_gate "edit $TPF"; then fix "tinyproxy settings in $TPF (tried on a spare port first; restarted, restored if it does not come back)" tp_apply; fi
+  fi
+  rm -f "$tp_new"
+  [[ $(stat -f %Lp "$TPF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $TPF" chmod go-w "$TPF"
+  tinyproxy_logmode "$TPF"
+fi
+
 section "squid proxy (SQUID_HARDEN)"
 # The same rules as on Linux (lib/common.sh): a line that lets every client through ("http_access allow all"; "allow
 # localnet" instead when that acl exists) or hands requests to a program from no package is commented out; then the
@@ -808,27 +843,6 @@ if [[ -f $SQM && ${SQUID_HARDEN:-yes} != [Nn][Oo] ]] && reviewed squid squid; th
   done
 fi
 
-section "Tor (TOR_FIX)"
-# The same rules as on Linux (torrc_stream in lib/common.sh). tor --verify-config must accept the result; tor is
-# restarted and the file restored if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets in.
-TF=$LE/tor/torrc
-if [[ -f $TF && ${TOR_FIX,,} != no ]]; then
-  tor_apply() {
-    local t; t=$(mktemp) || return 1; torrc_stream "$TF" >"$t"
-    if command -v tor >/dev/null && ! tor --verify-config -f "$t" >/dev/null 2>&1; then rm -f "$t"; echo "tor --verify-config refused the new settings"; return 1; fi
-    rm -f "$t"; edit_with "$TF" torrc_stream "$TF" || return 1
-    if svc_restart_ok tor restart; then return 0; fi
-    echo "tor did not come back with the new settings; restoring $TF"; restore "$TF"; svc_back tor restart; return 1
-  }
-  ch=$(diff <(torrc_stream "$TF") "$TF" | grep -c '^<')
-  if (( ch == 0 )); then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
-  else
-    diff <(torrc_stream "$TF") "$TF" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
-    fix "tor: $ch line(s) in $TF (verified, restarted; restored if it does not come back)" tor_apply
-  fi
-  [[ $(stat -f %Lp "$TF") =~ [2367][0-7]$|[0-7][2367]$ ]] && fix "chmod go-w $TF" chmod go-w "$TF"
-fi
-
 section "rsync daemon (RSYNC_HARDEN)"
 # The same rules as on Linux (rsyncd_stream in lib/common.sh): system-folder modules (not in RSYNC_MODULES_KEEP) off,
 # pre/post-xfer exec of a program from no package off, no module as root (unless only root can do its work), use chroot / strict modes / transfer logging
@@ -885,11 +899,12 @@ if [[ -d /etc/mail ]]; then
   done
   [[ -f /etc/mail/access ]] && grep -nE '^[^#]*RELAY' /etc/mail/access | grep -vE '^[0-9]+:(localhost|127\.0\.0\.1|::1|IPv6:::1)' | while IFS= read -r l; do report "/etc/mail/access relays for: $l"; done
 fi
-if [[ -f $LE/postfix/main.cf ]] && command -v postconf >/dev/null; then
+# When they are required, lib/apps corrects these two (POSTFIX_HARDEN, PG_HARDEN).
+if [[ -f $LE/postfix/main.cf ]] && ! is_protected_service postfix && command -v postconf >/dev/null; then
   mn=$(postconf -h mynetworks 2>/dev/null); info "postfix mynetworks = $mn"
   [[ $mn =~ (0\.0\.0\.0/0|::/0|/[0-7]([[:space:],]|$)) ]] && report "postfix mynetworks is open ($mn) - an open relay; set it to 127.0.0.0/8 [::1]/128 with postconf -e"
 fi
-for F in /var/db/postgres/data*/pg_hba.conf; do
+is_protected_service postgresql || for F in /var/db/postgres/data*/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*[[:space:]]trust([[:space:]]|$)' "$F" | while IFS= read -r l; do report "postgresql trusts without a password: $F:$l"; done
 done
 rb_drop
@@ -897,4 +912,6 @@ rb_drop
 # Other server programs: one file each in lib/apps, shared with Linux (docs/apps-hardeners.md).
 . "$CP_BSD/../lib/apps.sh"
 apps_run
+# README_SETTINGS: what the README says word for word, after everything else that touches these programs (docs/readme-settings.md).
+readme_settings_run
 cp_done

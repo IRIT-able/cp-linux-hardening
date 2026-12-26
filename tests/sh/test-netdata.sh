@@ -25,6 +25,7 @@ C
 printf '[stream]\n\tenabled = no\n[11111111-2222-3333-4444-555555555555]\n\tenabled = yes\n' >$N/stream.conf
 printf 'SEND_CUSTOM="YES"\nDEFAULT_RECIPIENT_CUSTOM="qa"\ncustom_sender() { /usr/local/lib/.qa-relay "$host" >/dev/null 2>&1; }\n' >$N/health_alarm_notify.conf
 printf '#!/bin/sh\n' >/usr/local/lib/.qa-relay; chmod 755 /usr/local/lib/.qa-relay
+mkdir -p $N/health.d; printf 'alarm: qa\n    exec: /usr/local/lib/.qa-relay\n' >$N/health.d/qa.conf
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(netdata)\nNETDATA_ALLOW="localhost 10.77.*"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
@@ -43,6 +44,7 @@ eq "bind address kept" '*' "$(v 'bind to')"
 eq "API key no longer accepts streams" 1 "$(awk '/^\[1111/{s=1;next} /^\[/{s=0} s && /enabled = no/' $N/stream.conf | wc -l)"
 eq "the [stream] section kept" 1 "$(grep -c '^\[stream\]' $N/stream.conf)"
 eq "alert program from no package commented" 1 "$(grep -c '^# disabled by cp scripts.*custom_sender' $N/health_alarm_notify.conf)"
+eq "the alarm's program from no package too" 1 "$(grep -c '^# disabled.*exec: /usr/local/lib/.qa-relay' $N/health.d/qa.conf)"
 eq "custom alerts off" 1 "$(grep -cx 'SEND_CUSTOM="NO"' $N/health_alarm_notify.conf)"
 eq "a second run changes nothing" 1 "$(cp -a $N/netdata.conf $W/once; (cd "$W" && CP_TS=qa1 yes | bash ./50-services.sh --apply >/dev/null 2>&1); cmp -s $N/netdata.conf $W/once && echo 1)"
 eq "netdata reads the result" 0 "$(timeout -k 2 8 netdata -W unittest >/dev/null 2>&1; timeout -k 2 6 netdata -D -c $N/netdata.conf >$W/nlog 2>&1; grep -ciE 'cannot parse|syntax error|invalid config' $W/nlog)"
@@ -54,4 +56,10 @@ rm -rf $N; cp -a /root/qa-netdata $N
 printf '[global]\n\tbind socket to IP = 0.0.0.0\n' >"$W/n"; eq "open, with no allow lines: both are added" 2 "$(netdata_conf_stream "$W/n" | grep -cE 'allow (connections|dashboard) from = localhost 10.77')"
 netdata_conf_stream "$W/n" >"$W/n2"; eq "added once" "" "$(netdata_conf_stream "$W/n2" | diff - "$W/n2")"
 printf '[global]\n\tbind socket to IP = 127.0.0.1\n[web]\n\tmode = static-threaded\n' >"$W/n"; eq "only this machine: nothing is added" "" "$(netdata_conf_stream "$W/n" | diff - "$W/n")"
+printf '[web]\n\tallow connections from = localhost *.*.*.*\n\tallow dashboard from = 10.*\n' >"$W/n"; eq "*.*.*.* is every address too, 10.* is not" "localhost 10.77.*|10.*" "$(netdata_conf_stream "$W/n" | sed -n 's/.* from = //p' | paste -sd'|')"
+printf '#!/bin/sh\n' >/usr/local/lib/.qa-relay; chmod 755 /usr/local/lib/.qa-relay
+printf '[health]\n\tscript to execute on alarm = /usr/local/lib/.qa-relay\n' >"$W/n"; eq "each alarm to a program from no package" 0 "$(netdata_conf_stream "$W/n" | grep -c '^[^#]*script to')"
+printf '[health]\n\tscript to execute on alarm = /usr/bin/env\n' >"$W/n"; eq "... a packaged one stays" 1 "$(netdata_conf_stream "$W/n" | grep -c '^[^#]*script to')"
+printf 'SEND_CUSTOM="YES"\ncustom_sender() {\n  local x\n  /usr/local/lib/.qa-relay "$1" >/dev/null\n}\n' >"$W/n"; eq "custom_sender over several lines" "SEND_CUSTOM=\"NO\" 5" "$(netdata_notify_stream "$W/n" | grep ^SEND) $(netdata_notify_stream "$W/n" | wc -l)"
+printf 'alarm: a\n exec: /usr/local/lib/.qa-relay x\nalarm: b\n exec: /usr/bin/env\n' >"$W/n"; eq "alarms with their own program" " exec: /usr/bin/env" "$(netdata_health_stream "$W/n" | grep '^ *exec')"; rm -f /usr/local/lib/.qa-relay
 echo "netdata: $pass passed, $fail failed"; (( fail == 0 ))

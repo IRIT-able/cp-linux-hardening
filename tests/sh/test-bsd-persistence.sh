@@ -32,7 +32,10 @@ sh_ sockstat 'cat '"$W/sock"' 2>/dev/null'
 sh_ procstat 'echo "$2 x $(readlink /proc/$2/exe)"'
 sh_ newaliases 'exit 0'
 for c in kldstat kldunload chflags cap_mkdb jls sshd; do sh_ $c 'exit 0'; done
-cp "$F"/* /sbin/          # the library puts /sbin first in PATH
+# The library puts /sbin first in PATH. Only names /sbin does not have yet are copied, and they go again at the end,
+# so a later suite in the same container does not meet a stand-in stat, uname or pkg.
+SB=(); for x in "$F"/*; do [[ -e /sbin/${x##*/} ]] || { cp "$x" /sbin/; SB+=("/sbin/${x##*/}"); }; done
+trap 'rm -f "${SB[@]}"' EXIT
 
 B=/usr/local/libexec
 lst() { { find -L /bin /sbin /usr/bin /usr/sbin -maxdepth 1 -type f 2>/dev/null; echo /usr/local/bin/radicale; echo /usr/local/sbin/sendmail; echo /usr/local/etc/cron.d/awstats; echo /usr/local/libdata/ldconfig/mysql80-client; } >"$W/pkgfiles"; }
@@ -156,6 +159,35 @@ eq "a setting whose value is not known is only reported" "1 1" "$(grep -c '^zfs_
 eq "listeners in both rc.conf.d folders" 0 "$(cat /usr/local/etc/rc.conf.d/cron /etc/rc.conf.d/sshd/x | grep -c '^[^#]*nc')"
 eq "every kld_list line" 'kld_list="coretemp"|kld_list="${kld_list} fusefs"|' "$(grep '^kld_list' /etc/rc.conf | tr '\n' '|')"
 twice g; rm -f /etc/rc.d/cron
+# An rc.d script of no package that starts a program of no package at boot goes; the program stays. A required service's
+# script of the same kind stays, and so does a script of no package that only starts base programs (reported).
+fresh; mkdir -p $B/keeper; printf '#!/bin/sh\nsleep 1\n' >$B/keeper/run; chmod 755 $B/keeper/run
+printf '#!/bin/sh\n. /etc/rc.subr\nname=keeper\nrcvar=keeper_enable\nstart_cmd="%s/keeper/run start >/dev/null 2>&1 &"\nload_rc_config $name\nrun_rc_command "$1"\n' $B >/usr/local/etc/rc.d/keeper
+printf '#!/bin/sh\nname=portal\ncommand=%s/keeper/run\n' $B >/usr/local/etc/rc.d/portal
+printf '#!/bin/sh\nname=tidy\ncommand=/bin/sleep\n' >/usr/local/etc/rc.d/tidy; chmod 755 /usr/local/etc/rc.d/{keeper,portal,tidy}
+echo 'keeper_enable="YES"' >>/etc/rc.conf
+run --apply q
+eq "rc.d script that starts a program of no package goes, the program stays" "0 1 1" "$([[ -e /usr/local/etc/rc.d/keeper ]] && echo 1 || echo 0) $([[ -x $B/keeper/run ]] && echo 1 || echo 0) $(grep -c 'delete /usr/local/etc/rc.d/keeper.*a program of no package' "$W/q")"
+eq "a required service's script stays; one with base programs only is reported" "1 1 1" "$([[ -e /usr/local/etc/rc.d/portal ]] && echo 1 || echo 0) $([[ -e /usr/local/etc/rc.d/tidy ]] && echo 1 || echo 0) $(grep -c 'REPORT.*rc.d script /usr/local/etc/rc.d/tidy' "$W/q")"
+twice q; rm -f /usr/local/etc/rc.d/{portal,tidy}; rm -rf $B/keeper
+# A business service installed by hand under another file name: its script's own name= or rcvar names a required
+# service, so it stays. A program of no package that listens now on a port FW_ALLOW lets in: reported, not deleted;
+# the same program on a port that is not let in goes.
+fresh; mkdir -p $B/till; cp "$(command -v sleep)" $B/till/run; cp $B/till/run $B/till/odd; chmod 755 $B/till/run $B/till/odd
+printf '#!/bin/sh\nname=portal\nrcvar=portal_enable\ncommand=%s/till/run\n' $B >/usr/local/etc/rc.d/shopfront
+printf '#!/bin/sh\nname=drawer\nrcvar=radicale_enable\ncommand=%s/till/run\n' $B >/usr/local/etc/rc.d/drawer
+printf '#!/bin/sh\nname=counter\nrcvar=counter_enable\ncommand=%s/till/run\n' $B >/usr/local/etc/rc.d/counter
+printf '#!/bin/sh\nname=sidedoor\nrcvar=sidedoor_enable\ncommand=%s/till/odd\n' $B >/usr/local/etc/rc.d/sidedoor
+chmod 755 /usr/local/etc/rc.d/{shopfront,drawer,counter,sidedoor}
+$B/till/run 300 & p1=$!; $B/till/odd 300 & p2=$!
+printf 'USER COMMAND PID FD PROTO LOCAL FOREIGN\nroot run %s 3 tcp4 *:8443 *:*\nroot odd %s 3 tcp4 *:9099 *:*\n' $p1 $p2 >"$W/sock"
+cp "$C" "$W/conf.keep"; echo 'FW_ALLOW=("8443/tcp")' >>"$C"
+run --apply q2
+eq "name= or rcvar of a required service: the script stays" "1 1" "$([[ -e /usr/local/etc/rc.d/shopfront ]] && echo 1 || echo 0) $([[ -e /usr/local/etc/rc.d/drawer ]] && echo 1 || echo 0)"
+eq "its program listens on a port FW_ALLOW lets in: reported, stays" "1 1" "$([[ -e /usr/local/etc/rc.d/counter ]] && echo 1 || echo 0) $(grep -c 'REPORT.*rc.d/counter.*listens on 8443/tcp and FW_ALLOW lets that in' "$W/q2")"
+eq "the same on a port not let in: the script goes" 0 "$([[ -e /usr/local/etc/rc.d/sidedoor ]] && echo 1 || echo 0)"
+kill $p1 $p2 2>/dev/null; wait $p1 $p2 2>/dev/null; cp "$W/conf.keep" "$C"; : >"$W/sock"
+rm -f /usr/local/etc/rc.d/{shopfront,drawer,counter}; rm -rf $B/till
 
 # ---------- 8. shell start-up files ----------
 fresh; mkdir -p /home/anna/.cache /usr/local/share; printf '#!/bin/sh\n' >/home/anna/.cache/agent; chmod 755 /home/anna/.cache/agent; cp $B/sync /usr/local/share/qa-helper.sh; chmod 644 /usr/local/share/qa-helper.sh

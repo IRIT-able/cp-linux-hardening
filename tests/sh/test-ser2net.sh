@@ -39,6 +39,9 @@ connection: &both
       trace-write: /var/log/qa-w
     connector: serialdev,/dev/ttyS4,9600n81,local
 Y
+# layers in front of the port, an address, and an anchor whose name only starts another one's
+printf 'define: &banner x\nconnection: &a\n    accepter: telnet,tcp,0.0.0.0,2001\n    options: {banner: *banner}\nconnection: &c\n    accepter: telnet(rfc2217),tcp,2002 # lab\nconnection: &b\n    accepter: telnet(rfc2217),tcp,2003\nconnection: &d\n    accepter: telnet,tcp,127.0.0.1,2004\n' >"$T/l.yaml"
+eq "a README port behind layers and an address stays, another one goes" "telnet,tcp,0.0.0.0,2001|telnet(rfc2217),tcp,2002 # lab|telnet,tcp,127.0.0.1,2004" "$(ser2net_conf_stream "$T/l.yaml" fix "2001 2002" | sed -n 's/^ *accepter: //p' | paste -sd'|')"
 r=$(ser2net_conf_stream "$T/s.yaml" report "")
 eq "no ports: the trace options reported" 3 "$(grep -c '^trace option' <<<"$r")"
 eq "no ports: the open admin port reported" 1 "$(grep -c '^control port (admin) on tcp,4199' <<<"$r")"

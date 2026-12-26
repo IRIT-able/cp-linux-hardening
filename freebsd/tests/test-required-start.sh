@@ -17,7 +17,7 @@ service() {
   local v=${1//-/_}_enable; [[ $1 == nfsd ]] && v=nfs_server_enable
   case $2 in rcvar) echo "$v=\"\"" ;;
     enabled) cat /etc/rc.conf /etc/rc.conf.d/"$1" 2>/dev/null | grep "^$v=" | tail -1 | grep -qi yes ;;
-    onestatus) [[ " $BLIND " == *" $1 "* ]] && { echo "$1: unknown directive onestatus" >&2; return 1; }; [[ -e $T/run/$1 ]] ;;
+    onestatus|status) [[ " $BLIND " == *" $1 "* ]] && { echo "$1: unknown directive onestatus" >&2; return 1; }; [[ -e $T/run/$1 ]] ;;
     start) echo "$1" >>"$T/starts"; [[ $1 == ftpd && -e $T/run/inetd ]] && return 1; touch "$T/run/$1" ;; esac
 }
 sysrc() { local f=/etc/rc.conf; [[ $1 == -f ]] && { f=$2; shift 2; }; touch "$f"; grep -v "^${1%%=*}=" "$f" >"$T/rc.n"; echo "${1%%=*}=\"${1#*=}\"" >>"$T/rc.n"; cat "$T/rc.n" >"$f"; }

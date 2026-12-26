@@ -42,4 +42,9 @@ eq "tftp-root from option" 1 "$(g 'tftp-root=/srv/boot')"
 eq "servers from option" "server=10.20.0.1|server=10.20.0.9|server=/corp.lan/10.20.0.1" "$(grep '^server=' <<<"$out" | paste -sd'|' -)"
 eq "progs listed" "/opt/hooks/after-lease|/usr/share/dnsmasq/packaged-hook" "$(dnsmasq_progs "$T/d.conf" | paste -sd'|' -)"
 eq "clean file unchanged" "" "$(printf 'user=dnsmasq\nport=53\n' >"$T/ok.conf"; DNSMASQ_TFTP_ROOT= DNSMASQ_SERVERS=(); diff <(dnsmasq_stream "$T/ok.conf" "" "") "$T/ok.conf")"
+DNSMASQ_TFTP_ROOT="" DNSMASQ_SERVERS=()
+printf '%s\n' 'user="root"' 'group=root' 'log-facility="/tmp/.dns.log" # quiet' 'conf-script=/opt/hooks/more -x' 'conf-script=/usr/share/dnsmasq/packaged' >"$T/q.conf"
+eq "a conf-script is a program too" "/opt/hooks/more|/usr/share/dnsmasq/packaged" "$(dnsmasq_progs "$T/q.conf" | paste -sd'|' -)"
+eq "quotes, root's group, settings from an unknown program" "user=dnsmasq|log-facility=/var/log/dnsmasq.log|conf-script=/usr/share/dnsmasq/packaged" "$(dnsmasq_stream "$T/q.conf" "/opt/hooks/more " "" | grep -v '^#' | paste -sd'|' -)"
+printf 'user=0\n' >"$T/q.conf"; eq "a number for root, another account" "user=dnsmasq user=nobody" "$(dnsmasq_stream "$T/q.conf" "" "") $(dnsmasq_stream "$T/q.conf" "" "" nobody)"
 echo "dnsmasq: $pass passed, $fail failed"; (( fail == 0 ))

@@ -1735,17 +1735,22 @@ if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; t
   mq_get() { awk -v k="$1" '$0 !~ /^[ \t]*#/ && $1 == k { v = $2 } END { print v }' "${mq_files[@]}"; }
   mq_todo=()
   mq_left=0
-  auth=$(cat "${mq_files[@]}" | grep -Ec '^[[:space:]]*(password_file|auth_plugin|plugin)[[:space:]]')
+  # a password file without an account in it counts as none: every client would be shut out
+  mq_none=$(mqtt_empty_pwfiles "${mq_files[@]}"); auth=0
+  cat "${mq_files[@]}" | grep -Eq '^[[:space:]]*(auth_plugin|plugin)[[:space:]]' && auth=1
+  (( $(cat "${mq_files[@]}" | sed -nE 's/^[[:space:]]*password_file[[:space:]]+(.*[^[:space:]])[[:space:]]*$/\1/p' | sort -u | grep -c .) > $(grep -c . <<<"$mq_none") )) && auth=1
+  while IFS= read -r f; do [[ -z $f ]] || end_warn "mosquitto: there is no account in $f - add them first (mosquitto_passwd $f NAME), then run this again"; done <<<"$mq_none"
   if [[ $(mq_get per_listener_settings) == true ]]; then
     # Every listener has its own accounts then: "FILE:LINE PORT accounts?" for each one with allow_anonymous true.
     while read -r at port a; do
       if (( a )); then report "mosquitto: the listener on port $port lets clients in without an account"; mq_todo+=("line:$at")
-      else mq_left=1; end_warn "mosquitto: the listener on port $port lets clients in without an account and has no password_file - add accounts for it first (mosquitto_passwd)"; fi
-    done < <(awk '/^[ \t]*#/ { next } $1 == "listener" { n++; P[n] = $2 } BEGIN { P[0] = "1883" } $1 == "allow_anonymous" { if ($2 == "true") A[n + 0] = FILENAME ":" FNR; else delete A[n + 0] }
-                   $1 ~ /^(password_file|auth_plugin|plugin)$/ { H[n + 0] = 1 } END { for (i = 0; i <= n; i++) if (i in A) print A[i], P[i], (i in H) + 0 }' "${mq_files[@]}")
+      else mq_left=1; end_warn "mosquitto: the listener on port $port lets clients in without an account and has no password_file with accounts - add accounts for it first (mosquitto_passwd)"; fi
+    done < <(MQ_NONE=$mq_none awk 'function some(l) { if ($1 != "password_file") return 1; sub(/^[ \t]*password_file[ \t]+/, "", l); gsub(/^"|"?[ \t]*$/, "", l); return !index("\n" ENVIRON["MQ_NONE"] "\n", "\n" l "\n") }
+                   /^[ \t]*#/ { next } $1 == "listener" { n++; P[n] = $2 } BEGIN { P[0] = "1883" } $1 == "allow_anonymous" { if ($2 == "true") A[n + 0] = FILENAME ":" FNR; else delete A[n + 0] }
+                   $1 ~ /^(password_file|auth_plugin|plugin)$/ && some($0) { H[n + 0] = 1 } END { for (i = 0; i <= n; i++) if (i in A) print A[i], P[i], (i in H) + 0 }' "${mq_files[@]}")
   elif [[ $(mq_get allow_anonymous) != false ]]; then
     if (( auth )); then report "mosquitto lets clients in without an account (allow_anonymous $(mq_get allow_anonymous))"; mq_todo+=("set:allow_anonymous:false")
-    else mq_left=1; report "mosquitto allow_anonymous is not false, but no password_file or auth plugin is set - add accounts first (mosquitto_passwd)"; fi
+    else mq_left=1; report "mosquitto allow_anonymous is not false, but no password_file with accounts or auth plugin is set - add accounts first (mosquitto_passwd)"; fi
   fi
   [[ $(mq_get connection_messages) == false ]] && { report "mosquitto does not log client connections"; mq_todo+=("set:connection_messages:true"); }
   # With per_listener_settings that key belongs to each listener: mosquitto does not start with it outside of them.
@@ -2059,4 +2064,6 @@ info "nothing listed above is installed? Then there was nothing to check."
 # Other server programs: one file each in lib/apps (docs/apps-hardeners.md). Last, so a mistake in there costs nothing above.
 . "$CP_ROOT/lib/apps.sh"
 apps_run
+# README_SETTINGS: what the README says word for word, after everything else that touches these programs (docs/readme-settings.md).
+readme_settings_run
 cp_done

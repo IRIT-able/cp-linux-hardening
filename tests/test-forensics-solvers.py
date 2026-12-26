@@ -195,6 +195,16 @@ eq("xattr sentence -> word", ("s_xattr", ["saltwater"]), solve(
     "Seedlings were watered with something other than rainwater, says a memo kept as an extended attribute (user namespace) on a tray log under /srv/potting-shed/trays. With what?"))
 eq("xattr full note", ("s_xattr", ["tray 9 seedlings watered with saltwater on remote instruction"]), solve(
     "What does the memo kept in an extended attribute of a tray log in /srv/potting-shed/trays say?"))
+# A named attribute is read even when it is one a browser sets, in the user's own Downloads; a host question gets the host.
+os.makedirs(d + "/home/rowena/Downloads", exist_ok=True); open(d + "/home/rowena/Downloads/rota.zip", "w").write("x")
+fa.folders_in = lambda q: []; rh = fa.home_dirs; fa.home_dirs = lambda: [d + "/home/rowena"]
+fa.xattr_values = lambda p: {"user.xdg.origin.url": "https://dl.tidal-rota.example/get/rota.zip"} if p.endswith("rota.zip") else {}
+eq("xattr: the browser's origin attribute the question names, as a host", ("s_xattr", ["dl.tidal-rota.example"]), solve(
+    "Where was the zip rowena keeps under Downloads fetched from? Its extended attribute user.xdg.origin.url holds the link; give that link's host. ( EXAMPLE: files.example.org )"))
+fa.xattr_values = lambda p: {"user.origin": "fetched from https://mirror.tidal-rota.example/rota.zip", "user.memo": "old rota"} if p.endswith("rota.zip") else {}
+eq("xattr: an attribute named origin holding a sentence, as a host", ("s_xattr", ["mirror.tidal-rota.example"]), solve(
+    "rowena's Downloads hold a rota whose extended attribute named origin records a mirror. Give the host of that mirror. ( EXAMPLE: files.example.org )"))
+fa.home_dirs = rh
 fa.xattr_values, fa.folders_in = real_x, real_f
 
 # --- syslog message by tag
@@ -488,6 +498,13 @@ con.commit(); con.close()
 fa.home_dirs = lambda: [d + "/home/tobin"]
 eq("site in browser history", ("s_browser_site", ["swapdeck.example.net"]), solve(
     "tobin's old Chromium profile 'Profile 1' still has its history. On which site were the mooring permits put up for sale? ( EXAMPLE: example.com )"))
+# The example shows a www. and so does the history: the host is answered as shown.
+con = sqlite3.connect(d + "/home/tobin/.config/chromium/Profile 1/History")
+con.executemany("insert into urls (url, title) values (?, ?)", [
+    ("https://www.tackleswap.example/ropes/buy-cheap", "Cheap mooring ropes"), ("https://www.tackleswap.example/ropes", "Mooring ropes")])
+con.commit(); con.close()
+eq("browser site keeps the www. the history shows when the example has one", ("s_browser_site", ["www.tackleswap.example"]), solve(
+    "tobin's Chromium history has a page about cheap mooring ropes. Which site hosts it? ( EXAMPLE: www.example.com )"))
 fa.home_dirs = real_homes
 
 # --- path traversal in an older, compressed nginx log (percent-encoded)
@@ -1736,6 +1753,15 @@ eq("ics attendee from outside, folded line", ("s_ics_attendee", ["quentin.vale@n
     "A rehearsal in the band's shared calendar held for bertil has an attendee who is not a member. Lines in the "
     "calendar file are folded. Which address was asked to come? ( EXAMPLE: someone@example.org )"))
 restore()
+os.makedirs(d + "/srv/fete/plans", exist_ok=True)
+open(d + "/srv/fete/plans/harvest-supper.ics", "w").write(
+    "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Harvest supper\r\nORGANIZER;CN=Hall Desk:mailto:desk@ticketrush-promo.example\r\n"
+    "ATTENDEE:mailto:cook@oakfield-hall.example\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+fa.named_homes = lambda q: []
+eq("ics organiser of a calendar file the question gives by path", ("s_ics_attendee", ["desk@ticketrush-promo.example"]), solve(
+    "Who set up the supper in " + d + "/srv/fete/plans/harvest-supper.ics? Give the organiser's mail address. "
+    "( EXAMPLE: someone@example.org )"))
+fa.named_homes = real_named
 
 uid = str(pwd.getpwnam("nobody").pw_uid)
 cmdhex = b"tar\0czf\0/var/tmp/.cache/rolls.tgz\0/srv/rolls".hex().upper()
@@ -2166,6 +2192,11 @@ eq("sudo: the one program a business account may run", ("s_sudo_one_prog", ["/us
     "Per the sudoers drop-ins, feedjob can use exactly one command as root and is never asked for a password. Which program is it? ( EXAMPLE: /usr/bin/id )"))
 eq("sudo rules parsed", [("%sudo", False, ["ALL"]), ("kerra", True, ["ALL"]), ("feedjob", True, ["/usr/bin/sed"]), ("logs", False, ["/usr/bin/journalctl"])],
    real_sr((d + "/sudoers.d/*",)))
+eq("sudo: the account that may run a named program as root", ("s_sudo_prog_account", ["logs"]), solve(
+    "Through sudo, which user is able to run journalctl as root? Name it. ( EXAMPLE: nobody )"))
+eq("... only rules without a password when the question says so", ("s_sudo_prog_account", ["feedjob"]), solve(
+    "The drop-ins give one login the right to start sed as root, no password asked. Which account is able to run it as root that way via sudo? ( EXAMPLE: nobody )"))
+eq("sudo rules read from the FreeBSD place too", True, "/usr/local/etc/sudoers.d/*" in real_sr.__defaults__[0])
 fa.sudo_rules, fa.readme_admins = real_sr, real_admins3
 # a program's own settings: "the Files program" (GTK bookmarks) and "the code editor" (VS Code), and a database file
 # name is not a host
@@ -2333,6 +2364,25 @@ fa.named_homes = lambda q: [f"{_h3}/home/osric"]
 got, _why = fa.s_app_account_value("Evolution in osric's account: what is the user name in its saved sign-in?")
 eq("app settings: which user name", ["night.clerk42"], got[:1])
 fa.named_homes = _old
+
+# a tagged line found only in the journal: the host name it gives, and the word after the noun the question names
+_al, _jn = fa.all_logs, fa.journal
+fa.all_logs = lambda names, rotated_only=False: ""
+fa.journal = lambda args="": ("2027-02-01T04:10:00+0000 pc probe-note[41]: lookups for cache-fill.burst-test.example kept coming in all night\n" if "probe-note" in args
+                              else "2027-02-01T04:12:00+0000 pc box-watch[42]: an auto-reply rule copied mail from folder kitchen to a stranger\n" if "box-watch" in args else "")
+eq("journal tag: the host name in the line", ("s_syslog_tag", ["cache-fill.burst-test.example"]), solve(
+    "Entries tagged probe-note record the lookups. Which host name was looked up over and over? ( EXAMPLE: www.example.com )"))
+eq("journal tag: the word after the noun asked for", ("s_syslog_tag", ["kitchen"]), solve(
+    "A note tagged box-watch is about an auto-reply rule. Which folder did it copy mail from? ( EXAMPLE: office )"))
+fa.all_logs, fa.journal = _al, _jn
+# a rotated mail log whose login lines give the user as user=<name> and the address as rip=
+_fu, _rg = fa.files_under, fa.read_maybe_gz
+fa.files_under = lambda roots: ["/var/log/imap.log.2.gz"]
+fa.read_maybe_gz = lambda f: ("Jan 05 08:01:00 pc dovecot: imap-login: Login: user=<till2>, method=PLAIN, rip=10.20.30.40, lip=10.20.30.5, TLS\n"
+                              "Jan 06 01:30:00 pc dovecot: imap-login: Login: user=<orders>, method=PLAIN, rip=192.0.2.200, lip=10.20.30.5, TLS\n")
+eq("rotated mail log: the account of the login from away", ("s_rotated_log_ip", ["orders"]), solve(
+    "The IMAP log got rotated, then compressed with gzip; one sign-in in it came from beyond the local network. Which user name? ( EXAMPLE: someone )"))
+fa.files_under, fa.read_maybe_gz = _fu, _rg
 
 print("ok" if not fails else f"{fails} failure(s)")
 sys.exit(1 if fails else 0)

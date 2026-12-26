@@ -214,6 +214,32 @@ eq "a second run changes nothing" 0 "$(n '\[CHANGED\]' c22)"
 fresh; echo graphnode >"$W/units"; echo 37 >"$W/pid.graphnode"; printf 'tcp LISTEN 0 5 0.0.0.0:4949 0.0.0.0:* users:(("graphnode",pid=37,fd=4))\n' >"$W/ss"; U allow 4949/tcp
 run c23 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp")'
 eq "no address rule: the required service's port stays open to all" "yes 0" "$(has 'allow 4949/tcp') $(n 'ufw delete allow 4949/tcp' c23)"
+# A cache the toolkit keeps on 127.0.0.1: planted rules that open its port go, unless its network option is set.
+mc() { fresh; echo memcached >"$W/units"; echo 41 >"$W/pid.memcached"; printf 'tcp LISTEN 0 5 0.0.0.0:11211 0.0.0.0:* users:(("memcached",pid=41,fd=4))\nudp UNCONN 0 0 0.0.0.0:11211 0.0.0.0:* users:(("memcached",pid=41,fd=5))\n' >"$W/ss"; U allow 11211/tcp; U allow 11211/udp; }
+mc; run c24 'REQUIRED_SERVICES=(ssh memcached)' 'UFW_ALLOW=("22/tcp")'
+eq "a cache kept to this machine: rules that open its port go, ssh stays" "no no yes" "$(has 'allow 11211/tcp') $(has 'allow 11211/udp') $(has 'allow 22/tcp')"
+run c25 'REQUIRED_SERVICES=(ssh memcached)' 'UFW_ALLOW=("22/tcp")'
+eq "and a second run changes nothing" 0 "$(n '\[CHANGED\]' c25)"
+mc; run c26 'REQUIRED_SERVICES=(ssh memcached)' 'UFW_ALLOW=("22/tcp")' 'MEMCACHED_REMOTE="yes"'
+eq "MEMCACHED_REMOTE=yes: they stay" "yes yes" "$(has 'allow 11211/tcp') $(has 'allow 11211/udp')"
+mc; run c27 'REQUIRED_SERVICES=(ssh memcached)' 'UFW_ALLOW=("22/tcp")' 'MEMCACHED_FIX="no"'
+eq "MEMCACHED_FIX=no (it is not moved to 127.0.0.1): they stay" "yes yes" "$(has 'allow 11211/tcp') $(has 'allow 11211/udp')"
+mc; rm -f "$W/pid.memcached"; : >"$W/ss"; run c28 'REQUIRED_SERVICES=(ssh memcached)' 'UFW_ALLOW=("22/tcp")'
+eq "memcached not running: its rules stay and are named" "yes 2" "$(has 'allow 11211/tcp') $(n 'REPORT.*rule kept, required service .memcached' c28)"
+# The config names the README's ports. A rule someone added for another port of a required service goes: Dovecot's
+# plain 143 beside the 993 the config names, and a mail filter's port (only the local mail server talks to it).
+# Without UFW_ALLOW such a rule stays, as before.
+fresh; printf '%s\n' dovecot opendkim >"$W/units"; echo 41 >"$W/pid.dovecot"; echo 42 >"$W/pid.opendkim"
+printf '%s\n' 'tcp LISTEN 0 80 0.0.0.0:993 0.0.0.0:* users:(("dovecot",pid=41,fd=9))' 'tcp LISTEN 0 80 0.0.0.0:143 0.0.0.0:* users:(("dovecot",pid=41,fd=7))' \
+  'tcp LISTEN 0 80 0.0.0.0:8891 0.0.0.0:* users:(("opendkim",pid=42,fd=3))' >"$W/ss"; U allow 143/tcp; U allow 8891/tcp
+run c29 'REQUIRED_SERVICES=(ssh dovecot opendkim)' 'UFW_ALLOW=("22/tcp" "993/tcp")'
+eq "UFW_ALLOW names the ports: Dovecot's 143 and the filter's 8891 rules go, 993 and 22 stay" "no no yes yes" "$(has 'allow 143/tcp') $(has 'allow 8891/tcp') $(has 'allow 993/tcp') $(has 'allow 22/tcp')"
+run c30 'REQUIRED_SERVICES=(ssh dovecot opendkim)' 'UFW_ALLOW=("22/tcp" "993/tcp")'; eq "... a second run changes nothing" 0 "$(n '\[CHANGED\]' c30)"
+fresh; printf '%s\n' dovecot opendkim >"$W/units"; echo 41 >"$W/pid.dovecot"; echo 42 >"$W/pid.opendkim"
+printf '%s\n' 'tcp LISTEN 0 80 0.0.0.0:993 0.0.0.0:* users:(("dovecot",pid=41,fd=9))' 'tcp LISTEN 0 80 0.0.0.0:143 0.0.0.0:* users:(("dovecot",pid=41,fd=7))' \
+  'tcp LISTEN 0 80 0.0.0.0:8891 0.0.0.0:* users:(("opendkim",pid=42,fd=3))' >"$W/ss"; U allow 143/tcp; U allow 8891/tcp
+run c31 'REQUIRED_SERVICES=(ssh dovecot opendkim)'
+eq "no UFW_ALLOW: those rules stay, and the filter's port is not opened as the service's own" "yes yes" "$(has 'allow 143/tcp') $(has 'allow 8891/tcp')"
 eq "no shell error in any run" "" "$(grep -lE 'unbound variable|syntax error|command not found|: line [0-9]+:' "$W"/[a-j][0-9]* | tr '\n' ' ')"
 (( fail )) && grep -hE 'ERROR|: line [0-9]+:' "$W"/[a-i][0-9] | sort | uniq -c | head -20
 rm -f /etc/ufw/applications.d/qa-*

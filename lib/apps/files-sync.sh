@@ -8,6 +8,11 @@ app_opt FTP_MODE ""                # "anonymous-only": the README's FTP users lo
 app_opt FTP_CHROOT yes             # "no": FTP users must reach folders outside their home
 app_opt PROFTPD_ANONYMOUS no       # "yes": the README keeps anonymous FTP (read only)
 app_opt PROFTPD_ANON_UPLOAD no     # "yes": anonymous may upload too
+app_opt PROFTPD_MAX_CLIENTS ""     # the README's MaxClients: a higher one (or none) comes down to it
+app_opt PROFTPD_MAX_CLIENTS_PER_HOST ""   # the README's MaxClientsPerHost
+app_opt PROFTPD_TIMEOUT_IDLE ""    # the README's TimeoutIdle in seconds (5 minutes = 300)
+app_opt PROFTPD_ALLOW_OVERWRITE "" # "no": the README says files already there may not be replaced (AllowOverwrite off)
+app_opt PROFTPD_REQUIRE_SHELL ""   # "yes": the README says only users with a real login shell may use FTP (RequireValidShell on)
 app_opt PUREFTPD_ANONYMOUS no
 app_opt PUREFTPD_ANON_UPLOAD no
 app_opt SYNCTHING_GUI_USER ""      # login for the web page; empty: only a page open to the network gets one, with a new password
@@ -26,6 +31,9 @@ app_register minio "MinIO" have="minio" unit="minio" rc="minio"
 # ---------- shared ----------
 # No empty branch in a pattern, as in "(|x)": the regular expressions of FreeBSD refuse the whole pattern then.
 files_sync_yes() { [[ ${1,,} =~ ^(yes|true|on|1)$ ]]; }
+_files_sync_mode() { chmod "$2" "$1"; }        # DIR NEW OLD
+_files_sync_mode_back() { chmod "$3" "$1"; }   # DIR NEW OLD
+files_sync_no() { [[ ${1,,} =~ ^(no|false|off|0)$ ]]; }
 
 # files_sync_put FILE TEXT "what (why)": the whole text of a small file; made when it is missing, which app_edit does not do.
 files_sync_put() {
@@ -148,6 +156,7 @@ proftpd_want() { # directive context value "why" bad-regex good-regex|"" [add|gl
   fi
   app_apart
 }
+proftpd_le() { local r; r=$(app_upto "$1") || return 1; r=${r#\~}; echo "${r%\$}( |\$)"; }   # N -> the values 1 to N (N at most APP_UPTO_MAX)
 proftpd_words() { local f; for f in "${_APP_LAYERS[@]}"; do app_edit "$f" "$1: $3" proftpd_words_stream "$1" "$2"; done; }   # directive regex "why"
 
 proftpd_files() { # file depth -> the files it reads, itself first
@@ -195,7 +204,7 @@ proftpd_anon_stream() { # file off|read|list
 proftpd_anon() { local f; for f in "${_APP_LAYERS[@]}"; do proftpd_anon_stream "$(_app_now "$f")" list; done; }
 
 proftpd_harden() {
-  local conf acct f x k bad="" modules seen logs
+  local conf acct f x k le bad="" modules seen logs
   if [[ $APP_OS == linux ]]; then conf=$(app_get sh /etc/default/proftpd CONFIG_FILE); modules=/usr/lib/proftpd
   else conf=$(_app_rc_get proftpd_config); modules=/usr/local/libexec/proftpd; fi
   conf=$(app_file "${conf:-/nonexistent}" "$APP_ETC/proftpd/proftpd.conf" "$APP_ETC/proftpd.conf") || { report "$APP_TITLE: no settings file found"; return; }
@@ -212,11 +221,20 @@ proftpd_harden() {
   proftpd_want AllowForeignAddress any off "the server could be used to scan or copy to other machines (FXP)" '^(on|yes|true|1)$' ""
   proftpd_want DelayEngine any on "answers would tell which accounts exist" '^(off|no|false|0)$' ""
   proftpd_want ServerIdent any off "the greeting tells the version" '%\{version\}|proftpd[ /]*v?[0-9]' ""
-  proftpd_want Umask any "022 022" "new files writable by everyone" '(^| )[0-7]*[0145]( |$)' ""
+  proftpd_want Umask any 022 "new files writable by everyone (one mask: folders take the same)" '(^| )[0-7]*[0145]( |$)' ""
   proftpd_want MaxInstances main 30 "a flood of connections cannot use up the server" '^(none|0+)$' "" add
   proftpd_want MaxLoginAttempts any 3 "guessing passwords over one connection" '^(none|0|[0-9][0-9]+)$' ""
   proftpd_want TimeoutLogin any 300 "connections that never log in stay open" '^0$' ""
   proftpd_want TimeoutIdle any 600 "idle connections stay open for ever" '^0$' ""
+  # The README's own limits: a value from 1 to its number stays, any other (none, 0, higher) becomes its number.
+  for x in "MaxClients:$PROFTPD_MAX_CLIENTS" "MaxClientsPerHost:$PROFTPD_MAX_CLIENTS_PER_HOST" "TimeoutIdle:$PROFTPD_TIMEOUT_IDLE"; do
+    k=${x%%:*}; f=${x#*:}; [[ -n $f ]] || continue
+    if ! le=$(proftpd_le "$f"); then
+      report "ProFTPD: '$f' for $k is not a whole number from 1 to $(app_upto_max) - not used (set it by hand)"; continue
+    fi
+    proftpd_want "$k" any "$f" "the README's limit" . "$le" add
+  done
+  files_sync_no "$PROFTPD_ALLOW_OVERWRITE" && proftpd_want AllowOverwrite any off "the README says a file already there may not be replaced" '^(on|yes|true|1)$' ""
   proftpd_want AllowLogSymlinks any off "a link in place of the log would let it write over any file" '^(on|yes|true|1)$' ""
   proftpd_want DebugLevel any 0 "debug output in the log" '^([1-9]|10)$' ""
   proftpd_want Trace any - "trace output holds what clients send" . "^[a-z]+:0$"
@@ -232,6 +250,12 @@ proftpd_harden() {
     proftpd_want SystemLog main - "logins are not logged" '^(none|/dev/null)$' ""
   fi
   proftpd_want TransferLog anon - "anonymous transfers are not logged" '^(none|/dev/null)$' ""
+  # The log folder: a folder is not copied like a settings file, so its mode is a step of its own, with its undo.
+  x=$(_app_real /var/log/proftpd)
+  if [[ -d $x ]] && ! is_protected_path "$x" && f=$(_app_fmode "$x") && (( 8#$f & 8#022 )); then
+    k=$(printf '%o' $(( 8#$f & ~8#022 )))
+    app_do "$x: $f -> $k (others could change or remove the FTP logs, and ProFTPD will not start with it world-writable)" _files_sync_mode _files_sync_mode_back "$x" "$k" "$f"
+  fi
   proftpd_want WtmpLog any on "logins are not recorded" '^(off|no|none|false|0)$' ""
   proftpd_want SyslogLevel main notice "failed logins are not logged" '^(emerg|alert|crit|error)$' ""
 
@@ -242,8 +266,10 @@ proftpd_harden() {
     else proftpd_want UseFtpUsers any on "/etc/ftpusers keeps system accounts out" '^(off|no|false|0)$' ""; fi
   fi
 
-  # Web and virtual accounts often have no login shell on purpose, so this is only told.
-  proftpd_vals RequireValidShell main | grep -qiE '^(off|no|false|0)$' && report "$APP_TITLE: accounts whose login shell is switched off (nologin) may still use FTP (RequireValidShell off) - set it on when the README's FTP users all have a shell"
+  # Web and virtual accounts often have no login shell on purpose, so this is only told, unless the README asks for it.
+  if files_sync_yes "$PROFTPD_REQUIRE_SHELL"; then proftpd_want RequireValidShell any on "the README says only users with a real login shell may use FTP" '^(off|no|false|0)$' ""
+  else proftpd_vals RequireValidShell main | grep -qiE '^(off|no|false|0)$' && report "$APP_TITLE: accounts whose login shell is switched off (nologin) may still use FTP (RequireValidShell off) - set it on when the README's FTP users all have a shell"
+  fi
 
   # Anonymous logins.
   if [[ -n $(proftpd_anon) ]]; then

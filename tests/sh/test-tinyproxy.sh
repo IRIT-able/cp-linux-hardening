@@ -11,7 +11,8 @@ sed -i -e 's/^User .*/User root/' -e 's/^LogLevel .*/LogLevel Error/' $T
 printf '%s\n' 'Allow 0.0.0.0/0' 'Allow 192.0.2.0/24' 'Upstream http relay.qa-proxy.example:3128' 'XTinyproxy Yes' 'DisableViaHeader No' 'ConnectPort 25' 'ConnectPort 443' >>$T
 chmod 666 $T
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
-printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(tinyproxy)\nTINYPROXY_ALLOW=("198.51.100.0/22")\n' >>"$W/config.conf"
+printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(tinyproxy)\nTINYPROXY_ALLOW=("198.51.100.0/22")\nTINYPROXY_MAX_CLIENTS="50"\nTINYPROXY_TIMEOUT="300"\n' >>"$W/config.conf"
+LF=$(awk 'tolower($1) == "logfile" { v = $2; gsub(/"/, "", v); f = v } END { print f }' $T); mkdir -p "$(dirname "$LF")"; touch "$LF"; chmod 666 "$LF"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 mkdir -p "$W/stub"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
 (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out" 2>&1)
@@ -24,6 +25,8 @@ eq "LogLevel Connect" 1 "$(act | grep -cx 'LogLevel Connect')"
 eq "ConnectPort only 443 and 563" "443 563" "$(act | awk '$1=="ConnectPort"{print $2}' | sort | tr '\n' ' ' | sed 's/ $//')"
 eq "Allow lines" "127.0.0.1 198.51.100.0/22 ::1" "$(act | awk '$1=="Allow"{print $2}' | sort | tr '\n' ' ' | sed 's/ $//')"
 eq "Port kept" 1 "$(act | grep -cx 'Port 8888')"
+eq "the README's limits" "MaxClients 50|Timeout 300" "$(act | grep -E '^(MaxClients|Timeout) ' | sort | paste -sd'|')"
+eq "the log closed to others" 0 "$(( 8#$(stat -c %a "$LF") & 8#022 ))"
 eq "not writable by others" 0 "$(( 8#$(stat -c %a $T) & 8#022 ))"
 eq "tinyproxy starts with the result" 0 "$(timeout 2 tinyproxy -d -c $T >/dev/null 2>&1; r=$?; [[ $r == 124 ]] && echo 0 || echo $r)"
 # A file tinyproxy cannot start with is left as it was.
@@ -46,6 +49,13 @@ echo 'Port 8888' >"$W/t"; eq "no Allow line is every address" "127.0.0.1 ::1" "$
 printf 'Allow 127.0.0.1\nAllow ::0/0\nAllow 10.47.0.0/16\n' >"$W/t"; eq "::0/0 is every address, a network stays" "127.0.0.1 10.47.0.0/16 ::1" "$(al)"
 printf 'Upstream http 127.0.0.1:8000 ".intranet"\nUpstream http 203.0.113.8:3128\nUpstream http 203.0.113.8:3128 "*"\nUser nobody\nGroup nogroup\n' >"$W/t"
 eq "an Upstream for one domain stays, an outside one goes; the account stays" "1 0 1" "$(tinyproxy_stream "$W/t" | grep -c '^Upstream http 127') $(tinyproxy_stream "$W/t" | grep -c '^Upstream http 203') $(tinyproxy_stream "$W/t" | grep -cx 'User nobody')"
+# The README's own list of CONNECT ports: only 443 stays, 563 and 25 go; tinyproxy still starts with it.
+printf 'ConnectPort 443\nConnectPort 563\nConnectPort 25\n' >"$W/t"
+eq "TINYPROXY_CONNECT_PORTS=443: only 443" "443" "$(TINYPROXY_CONNECT_PORTS="443" tinyproxy_stream "$W/t" | awk '$1=="ConnectPort"{print $2}' | paste -sd' ')"
+cp -a $B $T; echo 'TINYPROXY_CONNECT_PORTS="443"' >>"$W/config.conf"
+(cd "$W" && CP_TS=qa6 bash -c 'yes | bash ./50-services.sh --apply' >"$W/out6" 2>&1)
+eq "with the README's port list: ConnectPort 443 alone, tinyproxy starts" "443|0" "$(act | awk '$1=="ConnectPort"{print $2}' | paste -sd' ')|$(timeout 2 tinyproxy -d -c $T >/dev/null 2>&1; r=$?; [[ $r == 124 ]] && echo 0 || echo $r)"
+sed -i '/^TINYPROXY_CONNECT_PORTS=/d' "$W/config.conf"
 cp -a $B $T; mkdir -p /var/log/qa-proxy; touch /var/log/qa-proxy/t.log; chmod 750 /var/log/qa-proxy
 sed -i -E -e 's/^(User|Group) .*/\1 root/' -e 's|^LogFile .*|LogFile "/var/log/qa-proxy/t.log"|' -e '/^Allow/d' $T; echo 'Allow 0.0.0.0/0' >>$T; sed -i '/^TINYPROXY_ALLOW/d' "$W/config.conf"
 (cd "$W" && CP_TS=qa5 bash -c 'yes | bash ./50-services.sh --apply' >"$W/out5" 2>&1)

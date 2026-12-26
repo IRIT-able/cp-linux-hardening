@@ -75,6 +75,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `AUTHORIZED_ADMINS`, `AUTHORIZED_USERS`, `CURRENT_USER` | README | - |
 | `REQUIRED_SERVICES`, `REQUIRED_PACKAGES`, `INSTALL_PACKAGES` | README | - |
 | `DISABLE_SERVICES`, `REMOVE_PACKAGES`, `REMOVE_FILES` | `()` | only from audit output, never for README-required items. `DISABLE_SERVICES` takes aliases, sockets and timers; `REMOVE_PACKAGES` takes patterns and Flatpak or snap names. Services others may stand on (influxdb, pdns-recursor, apt-cacher-ng, mosquitto, docker, freeradius ...) are only reported: name them here when the README does not need them |
+| `README_SETTINGS` | `()` | README gives a number, path or switch for a program and no option here covers it: `'SERVICE \| FILE \| KEY \| VALUE'`, see [readme-settings.md](readme-settings.md) |
 | `GROUPS_CREATE`, `GROUP_ADD`, `NEW_USERS`, `SET_PASSWORDS`, `FORCE_PW_CHANGE` | README | - |
 | `FORENSICS_DONE` | `"no"` | the person running the round says every forensics question is answered |
 | `MEDIA_KEEP_PATHS` | `(/srv /var/www)` | README names business media directories, or single files |
@@ -164,6 +165,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `TINYPROXY_FIX` | `"yes"` | README wants tinyproxy's settings left alone: `"no"` |
 | `TINYPROXY_ALLOW` | `()` | README gives the networks the proxy serves: `("10.0.0.0/22")` |
 | `TINYPROXY_UPSTREAM_KEEP` | `"no"` | README says the proxy forwards to another proxy: `"yes"` |
+| `TINYPROXY_MAX_CLIENTS` | `""` | the README's MaxClients, e.g. "50": a higher one (or none) comes down to it (Linux and FreeBSD) |
+| `TINYPROXY_TIMEOUT` | `""` | the README's Timeout in seconds, e.g. "300" for 5 minutes (Linux and FreeBSD) |
+| `TINYPROXY_CONNECT_PORTS` | `""` | the only ports a CONNECT may reach when the README names them, e.g. "443"; empty keeps 443 and 563 |
 | `ACNG_FIX` | `"yes"` | apt-cacher-ng: PassThroughPattern lines off, LocalDirs keeps only its own documentation, Remap-debrep and backends_debian keep only debian.org mirrors, security.conf 600; restarted, and put back if it does not start |
 | `ACNG_PASSTHROUGH_KEEP` | `"no"` | README lets apt-cacher-ng tunnel connections to other hosts: `"yes"` |
 | `ACNG_MIRRORS_KEEP` | `()` | upstream mirrors the README allows besides debian.org |
@@ -226,13 +230,14 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 ### FreeBSD (`freebsd/config.conf`)
 
 | Variable | Default | Set it differently when |
-| `SECURELEVEL_BOOT` | `""` | The README's `kern_securelevel` (e.g. `"1"`): `kern_securelevel_enable=YES` and that level in rc.conf, from the next boot on; a higher level stays |
 |---|---|---|
+| `SECURELEVEL_BOOT` | `""` | The README's `kern_securelevel` (e.g. `"1"`): `kern_securelevel_enable=YES` and that level in rc.conf, from the next boot on; a higher level stays |
 | `AUTHORIZED_ADMINS`, `AUTHORIZED_USERS`, `CURRENT_USER` | README | - (practice images log in `student` automatically) |
 | `REQUIRED_SERVICES`, `REQUIRED_PACKAGES`, `INSTALL_PACKAGES` | README | rc.d names / pkg names; for a service the README's word or its package's name works too (`rsync`, `openldap`, `php-fpm`) |
 | `GROUPS_CREATE`, `GROUP_ADD`, `NEW_USERS`, `SET_PASSWORDS`, `FORCE_PW_CHANGE` | README | - |
 | `FORENSICS_DONE` | `"no"` | the person running the round says every forensics question is answered |
 | `DISABLE_SERVICES`, `REMOVE_PACKAGES`, `REMOVE_FILES` | `()` | only from audit output |
+| `README_SETTINGS` | `()` | README gives a number, path or switch for a program and no option here covers it: `'SERVICE \| FILE \| KEY \| VALUE'`, see [readme-settings.md](readme-settings.md) |
 | `MEDIA_KEEP_PATHS` | `(/usr/local/www /srv /var/ftp /home/ftp)` | README names business media directories, or single files |
 | `USER_DELETE`, `HIDDEN_USER_FIX`, `UID0_FIX`, `TOOR_LOCK` | `"yes"` | README authorizes an extra or system account |
 | `ADMIN_GROUP_FIX` | `"yes"` | - |
@@ -310,10 +315,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 ### Server programs (both files)
 
 `lib/apps` reviews the settings of the programs below when they are installed and the README names them in `REQUIRED_SERVICES`,
-`REQUIRED_PACKAGES` or `INSTALL_PACKAGES` (dnsdist, collectd and apcupsd always). Set a value only when the README says something about it;
+`REQUIRED_PACKAGES` or `INSTALL_PACKAGES` (dnsdist, collectd and apcupsd always, Tor too on FreeBSD). Set a value only when the README says something about it;
 the audit names the option where a decision is left to the README. (L): only in `config.conf`, (F): only in `freebsd/config.conf`.
 
-**Name servers and DHCP.** Switches, `"no"` when the README wants the settings left alone: `UNBOUND_FIX`, `DHCPD_FIX`, `KEA_FIX`, `PDNS_AUTH_FIX`, `KRESD_FIX`, `DNSDIST_FIX`.
+**Name servers and DHCP.** Switches, `"no"` when the README wants the settings left alone: `UNBOUND_FIX`, `DHCPD_FIX`, `KEA_FIX`, `PDNS_AUTH_FIX`, `KRESD_FIX`, `DNSDIST_FIX`, `BIND_HARDEN`, `PDNS_FIX`, `DNSCRYPT_PROXY_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -331,13 +336,37 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `DNSDIST_ALLOW_FROM` | `""` | networks that may ask dnsdist (empty: private networks and those of this machine, unless it stands in front of public name servers; "0.0.0.0/0 ::/0": everyone) |
 | `DNSDIST_WEB_FROM` | `""` | who may open its web page and API (empty: only this machine when it was open to everyone) |
 | `DNSDIST_KEEP_SPOOF` | `"no"` | "yes" when the README wants dnsdist to answer some names itself (SpoofAction; 0.0.0.0, :: and 127.x always stay) |
+| `BIND_ZONES_KEEP` | `()` | zones the README says this DNS server serves, e.g. (office.lan); on FreeBSD an empty list only reports zones with public addresses, unless the name is a well-known site |
+| `BIND_RECURSION` (F) | `""` | "no" when the README's BIND only answers for its own zones |
+| `BIND_RECURSION_ALLOW` (F) | `()` | networks that may ask BIND about everything else, e.g. (10.0.0.0/24) (empty: the private networks, when it was open to all) |
+| `BIND_FORWARDERS` (F) | `()` | the README's forwarders: written into options { }, in place of the ones there |
+| `BIND_RATE_LIMIT` (F) | `""` | the README's answers a second for one client (rate-limit responses-per-second), e.g. "15" |
+| `BIND_REMOTE_CONTROL` (F) | `"no"` | "yes" when the README uses rndc from other machines |
+| `NSD_SECONDARIES` (F) | `()` | the README's other name servers, e.g. (192.0.2.53): only they may copy NSD's zones |
+| `NSD_REMOTE_CONTROL` (F) | `"no"` | "yes" when the README uses nsd-control from other machines |
+| `DNSMASQ_LOCAL_SERVICE` (F) | `"yes"` | "no" when machines outside this server's own networks may ask dnsmasq (only matters without interface= and listen-address=) |
+| `PDNS_ALLOW_FROM` | `""` | allow_from from the README, e.g. "127.0.0.0/8, ::1/128, 10.61.0.0/16" (empty: the private networks) |
+| `PDNS_WEBSERVER` | `"no"` | "yes" when the README needs the Recursor's web page (kept to this machine) |
+| `PDNS_FORWARD_KEEP` | `()` | zones the README forwards to an outside name server on purpose |
+| `PDNS_MAX_TCP_CLIENTS` | `""` | the README's max_tcp_clients |
+| `PDNS_MAX_CACHE_TTL` | `""` | the README's longest cache time in seconds |
+| `PDNS_MAX_NEGATIVE_TTL` | `""` | the README's longest negative cache time in seconds |
+| `PDNS_UDP_TRUNCATION` | `""` | the README's udp_truncation_threshold in bytes |
+| `PDNS_SPOOF_NEARMISS` | `""` | the README's spoof_nearmiss_max |
+| `PDNS_DNSSEC` | `""` | "validate" or "log-fail" when the README wants DNSSEC signatures checked |
+| `DNSCRYPT_UI_PASSWORD` | `""` | password of dnscrypt-proxy's status page when it has none or a well-known one (empty: a new one, see generated-passwords.txt) |
 
-**Files and FTP.** Switches, `"no"` when the README wants the settings left alone: `PROFTPD_FIX`, `PUREFTPD_FIX`, `SYNCTHING_FIX`, `NEXTCLOUD_FIX`, `SFTPGO_FIX`, `MINIO_FIX`.
+**Files and FTP.** Switches, `"no"` when the README wants the settings left alone: `PROFTPD_FIX`, `PUREFTPD_FIX`, `SYNCTHING_FIX`, `NEXTCLOUD_FIX`, `SFTPGO_FIX`, `MINIO_FIX`, `NETATALK_FIX`, `NBD_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `PROFTPD_ANONYMOUS` | `"no"` | "yes" when the README keeps anonymous FTP (read only); FTP_MODE="anonymous-only" counts too |
 | `PROFTPD_ANON_UPLOAD` | `"no"` | "yes" when the README lets anonymous users upload |
+| `PROFTPD_MAX_CLIENTS` | `""` | the README's MaxClients, e.g. "20": a higher one (or none) comes down to it |
+| `PROFTPD_MAX_CLIENTS_PER_HOST` | `""` | the README's MaxClientsPerHost, e.g. "3" |
+| `PROFTPD_TIMEOUT_IDLE` | `""` | the README's TimeoutIdle in seconds, e.g. "300" for 5 minutes |
+| `PROFTPD_ALLOW_OVERWRITE` | `""` | "no" when the README says a file already there may not be replaced (AllowOverwrite off) |
+| `PROFTPD_REQUIRE_SHELL` | `""` | "yes" when the README says only users with a real login shell may use FTP (RequireValidShell on) |
 | `PUREFTPD_ANONYMOUS` | `"no"` | "yes" when the README keeps anonymous FTP (read only); FTP_MODE="anonymous-only" counts too |
 | `PUREFTPD_ANON_UPLOAD` | `"no"` | "yes" when the README lets anonymous Pure-FTPd users upload |
 | `FTP_CHROOT` | `"yes"` | "no" when FTP users must reach folders outside their home (ProFTPD; Pure-FTPd on Linux) |
@@ -346,8 +375,11 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `SFTPGO_ADMIN_PASSWORD` | `""` | in place of a well-known administrator password (empty: a new one) |
 | `MINIO_ROOT_PASSWORD` | `""` | the README's password, 8 characters or more (empty: only the default is replaced; "keep": never) |
 | `MINIO_PUBLIC_METRICS` | `"no"` | "yes" when the README's monitoring reads the metrics without a token |
+| `NETATALK_HOSTS_ALLOW` | `""` | "hosts allow" from the README, e.g. "192.0.2.0/24" |
+| `NETATALK_ADMIN_GROUP` | `""` | the "admin group" the README keeps, if any |
+| `NBD_READONLY_EXPORTS` | `()` | nbd export names the README says are handed out read-only |
 
-**Databases and message servers.** Switches, `"no"` when the README wants the settings left alone: `MONGOD_FIX`, `ELASTICSEARCH_FIX`, `OPENSEARCH_FIX`, `COUCHDB_FIX`, `PGBOUNCER_FIX`, `ACTIVEMQ_FIX`, `NATS_SERVER_FIX`.
+**Databases and message servers.** Switches, `"no"` when the README wants the settings left alone: `MONGOD_FIX`, `ELASTICSEARCH_FIX`, `OPENSEARCH_FIX`, `COUCHDB_FIX`, `PGBOUNCER_FIX`, `ACTIVEMQ_FIX`, `NATS_SERVER_FIX`, `FIREBIRD_FIX`, `RABBITMQ_FIX`, `MOSQUITTO_HARDEN`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -357,6 +389,10 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `COUCHDB_REQUIRE_LOGIN` | `""` | "yes": CouchDB answers nobody without a login |
 | `PGBOUNCER_AUTH` | `""` | as MONGOD_AUTH |
 | `DATABASES_LOCAL_ONLY` | `()` | programs only this machine uses, they then listen on 127.0.0.1: mongod elasticsearch opensearch couchdb pgbouncer activemq nats-server |
+| `PG_LOCAL_TRUST` (F) | `"yes"` | "no": 'local ... trust' in pg_hba.conf goes too: postgres logs in as itself (peer), the others with their password; only when every login has one |
+| `FIREBIRD_DB_DIRS` | `""` | DatabaseAccess Restrict folders, ";"-separated ("" = databases.conf paths and the folders of every database found) |
+| `FIREBIRD_SYSDBA_PASSWORD` (F) | `""` | Firebird: new password for SYSDBA while it still is "masterkey" (tell the programs that log in as SYSDBA); empty: only reported |
+| `RABBITMQ_MGMT_REMOTE` | `"no"` | "yes" when the README needs the management page from other machines |
 
 **Directory and login servers.** Switches, `"no"` when the README wants the settings left alone: `SLAPD_FIX`, `DIRSRV_FIX`, `KRB5_KDC_FIX`, `LDAP_ACCOUNT_MANAGER_FIX`, `PHPLDAPADMIN_FIX`, `YPSERV_FIX`.
 
@@ -370,8 +406,9 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `LAM_PASSWORD` | `""` | its configuration password (empty: a new one in place of the shipped "lam") |
 | `PHPLDAPADMIN_ANONYMOUS` | `"no"` | "yes": it may be used without a login |
 | `YPSERV_NETWORKS` | `()` | networks of the NIS clients, e.g. (192.0.2.0/24) |
+| `RADIUS_CLIENT_SECRETS` (F) | `()` | FreeRADIUS: the README's secrets by client name in clients.conf, e.g. ("office-ap=long secret"); the device needs the same one; empty: weak ones are only reported |
 
-**Mail.** Switches, `"no"` when the README wants the settings left alone: `CYRUS_IMAPD_FIX`, `COURIER_IMAP_FIX`, `RSPAMD_FIX`, `CLAMAV_DAEMON_FIX`, `AMAVIS_FIX`, `OPENDMARC_FIX`.
+**Mail.** Switches, `"no"` when the README wants the settings left alone: `CYRUS_IMAPD_FIX`, `COURIER_IMAP_FIX`, `RSPAMD_FIX`, `CLAMAV_DAEMON_FIX`, `AMAVIS_FIX`, `OPENDMARC_FIX`, `POSTFIX_HARDEN`, `OPENDKIM_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -380,6 +417,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `AMAVIS_NETWORKS` | `()` | other mail servers that hand mail to Amavis over the network; this machine is always allowed |
 | `OPENDMARC_REJECT` | `"no"` | "yes": mail that fails DMARC is refused, not only marked |
 | `MAIL_KEEP_PROGRAMS` | `()` | full paths of own programs the README wants the mail services to run; others from no package are switched off |
+| `OPENDKIM_INTERNAL` | `""` | OpenDKIM InternalHosts from the README, e.g. "127.0.0.1,10.47.0.0/16" (replaces an every-address value; name 127.0.0.1 too when this machine's own mail is signed) |
 
 **Web applications (also reviewed when only the web server is required).** Switches, `"no"` when the README wants the settings left alone: `WORDPRESS_FIX`, `MEDIAWIKI_FIX`, `DOKUWIKI_FIX`, `DRUPAL_FIX`, `PHPMYADMIN_FIX`, `ROUNDCUBE_FIX`.
 
@@ -390,7 +428,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `WIKI_ANON_EDIT` | `""` | MediaWiki, DokuWiki without an account: "no": no editing, "yes": the README wants it (empty: reported) |
 | `WEB_SIGNUP` | `""` | WordPress, MediaWiki, DokuWiki, people make accounts themselves: "no", "yes" (empty: reported) |
 
-**Web servers and proxies.** Switches, `"no"` when the README wants the settings left alone: `HAPROXY_FIX`, `CADDY_FIX`, `PRIVOXY_FIX`, `DANTED_FIX`, `SSLH_FIX`, `H2O_FIX`.
+**Web servers and proxies.** Switches, `"no"` when the README wants the settings left alone: `HAPROXY_FIX`, `CADDY_FIX`, `PRIVOXY_FIX`, `DANTED_FIX`, `SSLH_FIX`, `H2O_FIX`, `TOR_FIX`, `NGHTTPX_FIX`, `STUNNEL_FIX`, `SNIPROXY_FIX`, `THREEPROXY_FIX`, `I2PD_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -408,6 +446,18 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `DANTED_LOCAL` | `"no"` | "yes": its clients may reach services that only listen on this computer |
 | `H2O_STATUS` | `"no"` | "yes": its status page stays |
 | `H2O_LISTING` | `"yes"` | "no": no folder listings |
+| `NGHTTPX_PROXY` | `""` | nghttpx: "no" when the README only wants it in front of its web server (http2-proxy off), "yes" when the forward proxy is wanted; empty: reported |
+| `NGHTTPX_API_REMOTE` | `"no"` | nghttpx: "yes" only when the README has the API frontend used from other machines |
+| `STUNNEL_KEEP` | `()` | names of the tunnels (the [name] of a section) the README needs: they stay although they lead out of the private networks, and any other that does goes, e.g. (mailout) |
+| `SNIPROXY_ANY_HOST` | `""` | "no": no table entry that lets clients reach every host; "yes": the README wants that (empty: reported) |
+| `THREEPROXY_CLIENTS` | `()` | networks that may use 3proxy without a login, e.g. (192.0.2.0/24) (empty: an open one is reported) |
+| `I2PD_PROXY_LOCAL` | `""` | "yes": i2pd's HTTP and SOCKS proxies answer only this machine (empty: an open one is reported) |
+| `I2PD_TUNNELS_KEEP` | `()` | names of the I2P tunnels the README wants; when set, the others go (empty: reported) |
+| `TOR_SOCKS_ALLOW` | `()` | networks the README lets use Tor's SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected |
+| `TOR_HTTP_TUNNEL` | `"no"` | "yes" when the README needs Tor's HTTPTunnelPort |
+| `TOR_BRIDGES` | `"no"` | "yes" when the README says Tor must reach the network through its bridges |
+| `TOR_EXIT` (F) | `"no"` | "yes" when the README wants this Tor relay to be a way out to the Internet (ExitPolicy accept, ReducedExitPolicy); otherwise ExitRelay 0 |
+| `TOR_SAFESOCKS` | `"yes"` | "no" leaves SafeSocks as it is (programs that look names up themselves) |
 
 **VPN.** Switches, `"no"` when the README wants the settings left alone: `OPENVPN_FIX`, `WIREGUARD_FIX`, `STRONGSWAN_FIX`, `OCSERV_FIX`, `XL2TPD_FIX` (L), `PPTPD_FIX` (L).
 
@@ -417,7 +467,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `OPENVPN_DUPLICATE_CN` | `""` | "no": one connection for each certificate |
 | `STRONGSWAN_OLD_CLIENTS` | `""` | "no": weak proposals and aggressive mode go even where a connection has nothing else |
 
-**Monitoring, logs and measurements.** Switches, `"no"` when the README wants the settings left alone: `GRAFANA_FIX`, `PROMETHEUS_FIX`, `NAGIOS4_FIX`, `ZABBIX_FIX`, `ICINGA2_FIX`, `NTOPNG_FIX`, `SYSLOG_NG_FIX`, `TELEGRAF_FIX`, `COLLECTD_FIX`, `KIBANA_FIX`, `GRAPHITE_CARBON_FIX` (L), `LOKI_FIX`.
+**Monitoring, logs and measurements.** Switches, `"no"` when the README wants the settings left alone: `GRAFANA_FIX`, `PROMETHEUS_FIX`, `NAGIOS4_FIX`, `ZABBIX_FIX`, `ICINGA2_FIX`, `NTOPNG_FIX`, `SYSLOG_NG_FIX`, `TELEGRAF_FIX`, `COLLECTD_FIX`, `KIBANA_FIX`, `GRAPHITE_CARBON_FIX` (L), `LOKI_FIX`, `NRPE_FIX`, `NSCA_FIX`, `VNSTAT_FIX`, `SER2NET_FIX`, `CONSERVER_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -436,6 +486,13 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `KIBANA_ANONYMOUS` | `""` | "no": nobody uses it without signing in (empty: reported) |
 | `GRAPHITE_CARBON_LISTEN` (L) | `""` | the address it receives on (empty: reported); 127.0.0.1 closes the query port too |
 | `LOKI_LISTEN` | `""` | the address it listens on (empty: reported) |
+| `MUNIN_ALLOW` | `()` | address or network of the README's munin server(s), e.g. (10.1.2.3 10.4.0.0/24); every other allow line but this machine's goes (empty: an open one becomes the private networks) |
+| `NRPE_ALLOWED_HOSTS` | `()` | the monitoring server(s) the README names, e.g. (10.1.2.3); entries not in it (or loopback) leave allowed_hosts |
+| `NRPE_ARGS` | `"no"` | "yes" when the README lets callers pass arguments; "no" comments out command[...] lines using $ARGn$ |
+| `NSCA_PASSWORD` | `""` | NSCA: the README's password (each client's send_nsca.cfg needs the same one); empty: a weak or missing one is only reported |
+| `NSCA_DECRYPTION` | `""` | NSCA: the README's decryption_method, 2 to 26 (16 is the strongest; the clients need the same); empty: 0 and 1 are only reported |
+| `SER2NET_PORTS` | `()` | the README ports of ser2net, e.g. (2001 2002); empty: other connections are only reported |
+| `CONSERVER_TRUSTED` | `()` | hosts and networks the README lets reach conserver's consoles without a password |
 
 **Code and backup servers.** Switches, `"no"` when the README wants the settings left alone: `JENKINS_FIX`, `SVNSERVE_FIX`, `GIT_DAEMON_FIX`, `CGIT_FIX`, `BACULA_DIR_FIX`, `BACKUPPC_FIX`, `BURP_FIX`.
 
@@ -453,11 +510,20 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `BURP_STATUS_OPEN` | `""` | status port from other machines: "no", "yes": the README has a monitor there (empty: reported) |
 | `BURP_SUPER_CLIENTS` | `()` | clients that may read the backups of all others (empty: reported) |
 
-**Chat and telephony.** Switches, `"no"` when the README wants the settings left alone: `NGIRCD_FIX`, `INSPIRCD_FIX`, `IRCD_HYBRID_FIX`, `ZNC_FIX`, `EJABBERD_FIX`, `ASTERISK_FIX`, `COTURN_FIX`.
+**Chat and telephony.** Switches, `"no"` when the README wants the settings left alone: `NGIRCD_FIX`, `INSPIRCD_FIX`, `IRCD_HYBRID_FIX`, `ZNC_FIX`, `EJABBERD_FIX`, `ASTERISK_FIX`, `COTURN_FIX`, `BITLBEE_FIX`, `UHUB_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `NGIRCD_PASSWORD` | `""` | password every user must give, when the README asks for one |
+| `NGIRCD_MAX_CONNECTIONS` | `""` | the README's MaxConnections, e.g. "100": a higher one (or 0, no limit) comes down to it |
+| `NGIRCD_MAX_CONNECTIONS_IP` | `""` | the README's MaxConnectionsIP, e.g. "5" |
+| `NGIRCD_MAX_JOINS` | `""` | the README's MaxJoins, e.g. "10" |
+| `NGIRCD_PING_TIMEOUT` | `""` | the README's PingTimeout in seconds, e.g. "120" for 2 minutes |
+| `NGIRCD_PONG_TIMEOUT` | `""` | the README's PongTimeout in seconds, e.g. "30" |
+| `NGIRCD_AUTH_PING` | `""` | "yes" when a client must answer a ping before it is accepted (RequireAuthPing) |
+| `NGIRCD_PREDEF_ONLY` | `""` | "yes" when users must not create channels of their own (PredefChannelsOnly) |
+| `NGIRCD_OPER_PASSWORD` | `""` | new password for operators whose password is weak or shorter than 12 (tell the operators) |
+| `NGIRCD_OPER_MASK` | `""` | Mask for operators that may log in from any host, e.g. "*!*@10.20.30.*" (the office network) |
 | `INSPIRCD_PASSWORD` | `""` | password every user must give, when the README asks for one |
 | `INSPIRCD_OPER_PASSWORD` | `""` | new password for IRC operators whose password is weak (empty: reported) |
 | `EJABBERD_REGISTRATION` | `"no"` | "yes": people may create accounts from their chat program |
@@ -470,8 +536,11 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `ASTERISK_MANAGER_PASSWORD` | `""` | new secret for manager accounts whose secret is weak; the program that uses them needs it too (empty: reported) |
 | `COTURN_REALM` | `""` | realm of the TURN logins (empty: the one in turnserver.conf, else the host name) |
 | `COTURN_USERS` | `()` | TURN logins the README names, "name:password"; without any login everybody may relay |
+| `PROSODY_ANONYMOUS` (F) | `"no"` | "yes": guests without an account may log in (authentication = "anonymous") |
+| `BITLBEE_AUTHMODE` | `""` | the README's AuthMode (Registered or Closed); replaces AuthMode = Open |
+| `BITLBEE_PROXY` | `"no"` | "yes" when the README says the gateway must use its Proxy |
 
-**Media, downloads, games and printing.** Switches, `"no"` when the README wants the settings left alone: `TRANSMISSION_DAEMON_FIX`, `ICECAST2_FIX`, `JELLYFIN_FIX`, `DELUGED_FIX`, `DELUGE_WEB_FIX`, `MINETEST_SERVER_FIX`, `LPRNG_FIX`, `P910ND_FIX`, `LPD_FIX` (F).
+**Media, downloads, games and printing.** Switches, `"no"` when the README wants the settings left alone: `TRANSMISSION_DAEMON_FIX`, `ICECAST2_FIX`, `JELLYFIN_FIX`, `DELUGED_FIX`, `DELUGE_WEB_FIX`, `MINETEST_SERVER_FIX`, `LPRNG_FIX`, `P910ND_FIX`, `LPD_FIX` (F), `MPD_FIX`, `SNAPSERVER_FIX`, `SANE_FIX`, `ARIA2_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -489,6 +558,12 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `LPRNG_ALLOW` | `()` | networks that may print with LPRng, e.g. (192.0.2.0/24) |
 | `P910ND_ALLOW` (L) | `()` | networks that may print with p910nd, through /etc/hosts.allow |
 | `LPD_ALLOW` (F) | `()` | hosts that may print, in place of "+" in /etc/hosts.lpd |
+| `MEDIA_PROGRAMS_KEEP` | `()` | programs in no package that the README wants the chat, media and proxy servers to start (full paths) |
+| `MPD_MAX_CONNECTIONS` | `""` | the README's connection limit, e.g. "20"; "" lowers only a limit above 100 |
+| `MPD_DEFAULT_PERMISSIONS` | `""` | rights of clients without the password; "" = "read" |
+| `SNAPSERVER_CONTROL_ANY` | `"no"` | "yes" when the README says other machines use the control port (1705) |
+| `SANE_NET_KEEP` | `()` | scanner hosts the README lets this machine use over the network |
+| `ARIA2_RPC_SECRET` | `""` | the README's secret for aria2's control interface (tell its users); without one it answers this machine only |
 
 **Time, UPS, network discovery, home automation.** Switches, `"no"` when the README wants the settings left alone: `NTPSEC_FIX`, `OPENNTPD_FIX`, `AVAHI_DAEMON_FIX`, `NUT_FIX`, `APCUPSD_FIX`, `MINIUPNPD_FIX`, `SSHGUARD_FIX`, `OPENHAB_FIX`.
 
@@ -518,6 +593,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `OPENHAB_LOGIN` | `""` | "yes": nobody sees or switches items without signing in (empty: reported) |
 | `OPENHAB_CORS` | `"no"` | "yes" when a web page on another host uses its REST API |
 | `OPENHAB_CONSOLE_REMOTE` | `"no"` | "yes" when the README wants its console (port 8101) from other machines |
+| `F2B_IGNORECOMMAND` | `""` | "remove" when the README says no program may decide whom fail2ban spares; empty: an ignorecommand from no package is reported and stays |
 
 ## Output
 

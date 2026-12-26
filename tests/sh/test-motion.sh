@@ -8,6 +8,10 @@ if (( EUID != 0 )); then echo "motion: needs root - tests/run-tests.sh runs it i
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
+( . "$REPO/lib/common.sh" >/dev/null 2>&1; set +u; F=$(mktemp)
+  printf '%s\n' 'webcontrol_localhost=off' 'webcontrol_parms = "3"' 'stream_authentication="qa:Qa-77"' 'stream_auth_method=1' "on_event_start='/usr/local/lib/.qa-none %t'" 'width=640' 'on_movie_end="/usr/bin/true %f"' 'camera="/etc/motion/.qa.conf"' >"$F"
+  motion_stream "$F" | grep -v '^#' | paste -sd'|' ) >/root/qa-forms
+eq "name=value and quotes are read too, good lines stay as they are" 'webcontrol_localhost on|webcontrol_parms 0|stream_authentication="qa:Qa-77"|stream_auth_method 2|width=640|on_movie_end="/usr/bin/true %f"' "$(cat /root/qa-forms)"
 M=/etc/motion/motion.conf; cp -a $M /root/qa-motion.conf
 sed -i -E '/^[[:space:]]*(webcontrol_localhost|webcontrol_parms|stream_auth_method|stream_authentication|target_dir|on_event_start)[[:space:]]/d' $M
 printf '%s\n' 'webcontrol_localhost off' 'webcontrol_parms 3' 'webcontrol_cors_header *' 'stream_authentication qagroom:Qa-Stream-77' \

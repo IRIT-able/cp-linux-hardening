@@ -18,7 +18,8 @@ two new files and no change to any other:
   owners, steps) and the settings are tried **one at a time**: only the one that is refused stays out, with a `REPORT`.
 * A service that was stopped but is enabled is started afterwards; settings it does not start with go back, unless it does not start with the
   old ones either. Two runs in a row change nothing the second time.
-* A program whose config test failed before the run gets one report and no restart.
+* A program whose config test failed before the run gets one report and no restart. One without a config test whose file is newer than the running
+  program is named before the restart: the file may have been broken before the run.
 * Each program runs in a subshell. A crash is an `ERROR` line, undoes what was half written, and the next program goes on.
 
 ## The file
@@ -72,6 +73,14 @@ In a hardener: `$APP_OS` (`linux`, `freebsd`), `$APP_ETC` (`/etc`, `/usr/local/e
 | `yaml` | a scalar by path | `a/b/c`, `list/0/x`, `list/*/x` (each item) |
 | `json` | a value by path; comments and trailing commas are fine | `a/b/0/c` |
 | `xml` | element text or attribute | `server/auth/password`, `server/port@secure` |
+| `eqw`, `eqp` | `eq` for files where a `# x` behind a value belongs to it (vsftpd); for Postfix' main.cf, whose values may go on over several lines | `key` |
+| `eqx` | Exim's configure: only the part above the first `begin` | `key` |
+| `nest` | `name { key value; }`: nginx, BIND, ISC dhcpd | `http/ssl_protocols`, `options/recursion` |
+| `brace` | `name { key = value }`: dovecot, keepalived, lighttpd, FreeRADIUS | `ssl/key`, `key` |
+| `sect` | a header line and what follows it: HAProxy, unbound.conf | `global/maxconn` |
+| `tag` | `<Name x> ... </Name>`: Apache, ProFTPD, collectd | `Directory "/var/www"/Options` |
+| `lua` | Prosody | `VirtualHost "example.org"/key`, `key` |
+| `words` | `key value`, where the key may be several words | `disable monitor` |
 | `php` | PHP settings files | `$wgX`, `$cfg['Servers'][$i]['X']`, `define:WP_DEBUG`, `=>array_key` |
 
 * Everything else in the file stays: comments, order, quotes, indentation, line ends. The line **in effect** is changed; other active lines of the key
@@ -83,6 +92,7 @@ In a hardener: `$APP_OS` (`linux`, `freebsd`), `$APP_ETC` (`/etc`, `/usr/local/e
 * `unset=ok`: a missing key is fine, the program's default is right. Say so whenever it is true: a key an old version lacks costs a restart.
 * `first`: this program takes the first line of a repeated key (most take the last). `secret`: values are not printed. `create`: make the file.
 * `FILE` = `@` after `app_layers MAIN DIR/*.conf`: all the files the program reads, in that order. The key is corrected wherever it is set.
+* A key, option, mode or owner that `README_SETTINGS` names is left alone by every `app_` helper: the README's value is written after all hardeners.
 * When the editor cannot do it (a bad value in an inline YAML map, a broken JSON file) the player gets a `REPORT` with the setting.
 
 Other changes, collected and undone in the same way:
@@ -95,7 +105,7 @@ Other changes, collected and undone in the same way:
 | `app_arg_drop WHERE OPTION "why" [value] [if=REGEX]` | removes it; `value`: the next word belongs to it. `app_arg_get WHERE OPTION` reads it |
 | `app_rc VAR VALUE "why"` | a variable of rc.conf in every file that sets it (does nothing on Linux) |
 | `app_dropin KEY VALUE "why"` | a property of the systemd unit, `User` or `[Unit]Key` (does nothing on FreeBSD) |
-| `app_user ACCOUNT "why" [own="DIR\|FILE ..."]` | runs as ACCOUNT again after somebody made it root; root's files there go to ACCOUNT. A folder others use too (`/var/log`, `/var/lib`) is skipped: name the program's own file as well. Look first at what the program only reads as root |
+| `app_user ACCOUNT "why" [own="DIR\|FILE ..."]` | runs as ACCOUNT again after somebody made it root; root's files there go to ACCOUNT, and back when it is refused. On FreeBSD the service is stopped before they change hands. A folder others use too (`/var/log`, `/var/lib`) is skipped: name the program's own file as well. Look first at what the program only reads as root |
 | `app_secret FILE ACCOUNT "why"` | others cannot read it, the service still can. `app_nowrite FILE "why"`: only its owner may change it |
 | `app_do "what" FUNCTION [UNDO] [ARGS]` | a command of the program (a database account, a key). Only ask for it when it is needed |
 | `app_password LABEL` | a new password, written to `generated-passwords.txt` once it is used. `app_weak_password VALUE [NAME]`: empty, short or well known |
@@ -141,7 +151,7 @@ done
 apps_end
 ```
 
-`tests/lib/apps-harness.sh` starts with the list of its functions. Test at least: a weak file repaired, a stock file of the package (nothing broken, few
+`tests/lib/apps-harness.sh` starts with the list of its functions; `app_run` also applies `README_SETTINGS`, as module 110 does. Test at least: a weak file repaired, a stock file of the package (nothing broken, few
 changes), a README value kept, and that the real program accepts the result and starts. `tests/sh/test-apps-loader.sh` checks the rules above for every file in `lib/apps`,
 `tests/sh/test-apps-config.sh` that every option and switch is in both config templates and in `docs/config-from-readme-linux.md`.
 Where there is no Linux package, write the file from the FreeBSD package's own sample, test with a stand-in and say that the program itself was not run.

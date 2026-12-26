@@ -8,7 +8,8 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 L=config.conf.example F=freebsd/config.conf.example D=docs/config-from-readme-linux.md
 for f in $L $F; do eq "$f: no key twice" "" "$(grep -oE '^[A-Z][A-Z0-9_]*=' $f | sort | uniq -d | tr '\n' ' ')"; done
 val() { sed -nE "s/^$2=(\"[^\"]*\"|\([^)]*\)).*/\1/p" "$1"; }
-only() { case $1 in XL2TPD_FIX|PPTPD_FIX|GRAPHITE_CARBON_*|P910ND_ALLOW) echo linux ;; LPD_FIX|LPD_ALLOW) echo freebsd ;; esac; }   # programs one system does not have
+only() { case $1 in XL2TPD_FIX|PPTPD_FIX|GRAPHITE_CARBON_*|P910ND_ALLOW) echo linux ;; LPD_FIX|LPD_ALLOW) echo freebsd ;;   # programs one system does not have
+  BIND_FORWARDERS|BIND_RATE_LIMIT|BIND_RECURSION|BIND_RECURSION_ALLOW|BIND_REMOTE_CONTROL|DNSMASQ_LOCAL_SERVICE|FIREBIRD_SYSDBA_PASSWORD|NSD_REMOTE_CONTROL|NSD_SECONDARIES|PG_LOCAL_TRUST|PROSODY_ANONYMOUS|RADIUS_CLIENT_SECRETS|TOR_EXIT) echo freebsd ;; esac; }   # Linux has the program and not (yet) the option
 want() { # key default
   local o; o=$(only "$1")
   [[ $o == freebsd ]] || eq "$1 in $L" "$2" "$(val $L "$1")"
@@ -19,7 +20,7 @@ while read -r k v; do
   case $k in UFW_ALLOW|FW_ALLOW|FTP_MODE|APPS_DIR|NAME) continue ;; esac   # older options, and no option
   v=${v#\"}; v=${v%\"}; want "$k" "\"$v\""
 done < <(cat lib/apps/*.sh | grep -oE '(^|; )app_opt [A-Z][A-Z0-9_]* *("[^"]*"|[^ ;#]*)' | sed -E 's/^(; )?app_opt //' | sort -u)
-while read -r k; do case $k in UFW_ALLOW|FW_ALLOW) continue ;; esac; want "$k" "()"; done < <(cat lib/apps/*.sh | grep -oE '(^|; )app_opt_list [A-Z][A-Z0-9_]*' | sed -E 's/^(; )?app_opt_list //' | sort -u)
+while read -r k; do case $k in UFW_ALLOW|FW_ALLOW) continue ;; esac; want "$k" "()"; done < <(cat lib/apps/*.sh lib/readme-set.sh | grep -oE '(^|; )app_opt_list [A-Z][A-Z0-9_]*' | sed -E 's/^(; )?app_opt_list //' | sort -u)
 while read -r _ k rest; do
   if [[ $rest =~ switch=([A-Z0-9_]+) ]]; then k=${BASH_REMATCH[1]}; else k=${k^^}; k=${k//-/_}_FIX; fi; echo "$k"
 done < <(cat lib/apps/*.sh | sed ':a; /\\$/ { N; s/\\\n//; ta }' | grep '^app_register ') | sort -u >"$T"

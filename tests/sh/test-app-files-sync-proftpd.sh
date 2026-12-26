@@ -95,7 +95,7 @@ for sys in linux freebsd; do
   app_cycle $C $X /etc/ssl/qa.key /etc/default/proftpd /etc/rc.conf
   acct=proftpd; [[ $sys == freebsd ]] && acct=nobody
   eq "not root" "$acct nogroup" "$(app_v User $C) $(app_v Group $C)"
-  eq "limits, umask" "30 022 022 3" "$(app_v MaxInstances $C) $(app_v Umask $C) $(app_v MaxLoginAttempts $X)"
+  eq "limits, umask" "30 022 3" "$(app_v MaxInstances $C) $(app_v Umask $C) $(app_v MaxLoginAttempts $X)"
   eq "no root, no FXP, ftpusers counts" "off off on" "$(app_v RootLogin $X) $(app_v AllowForeignAddress $X) $(app_v UseFtpUsers $X)"
   eq "no log over a link" off "$(app_v AllowLogSymlinks $X)"
   eq "accounts without a shell: only told" "off 1" "$(app_v RequireValidShell $X) $(has 'RequireValidShell off')"
@@ -206,6 +206,30 @@ X
 eq "SFTP: options, ciphers and checksums that weaken it out" "IgnoreSFTPSetPerms|aes256-ctr|hmac-sha2-256" "$(app_v SFTPOptions $C)|$(app_v SFTPCiphers $C)|$(app_v SFTPDigests $C)"
 eq "the program that knows the key's password: only told" "1 1" "$(grep -c '^SFTPPassPhraseProvider' $C) $(has 'SFTPPassPhraseProvider runs /usr/local/bin/qa-hook as root')"
 eq "the user gets in over SFTP, locked into the home" "hello 0" "$(get -k -u qamia:Qa-Wolke-4711 sftp://127.0.0.1:2222/note.txt) $(get -k -u qamia:Qa-Wolke-4711 sftp://127.0.0.1:2222/etc/passwd | grep -c root)"
+
+# The README's own limits and switches: higher limits (or none) come down, a lower one stays, the log folder closes.
+apps_env linux files-sync; apps_conf 'REQUIRED_SERVICES=(proftpd)' 'PROFTPD_MAX_CLIENTS="20"' 'PROFTPD_MAX_CLIENTS_PER_HOST="3"' 'PROFTPD_TIMEOUT_IDLE="300"' 'PROFTPD_ALLOW_OVERWRITE="no"' 'PROFTPD_REQUIRE_SHELL="yes"'
+rm -rf /etc/proftpd /etc/default/proftpd; cp -r "$HW/stock" /etc/proftpd; C=/etc/proftpd/proftpd.conf L=/etc/proftpd/conf.d/limits.conf
+printf 'MaxClients 100\nMaxClientsPerHost none\nTimeoutIdle 0\nAllowOverwrite on\nRequireValidShell off\n' >$L
+mkdir -p /var/log/proftpd; chmod 777 /var/log/proftpd; svc proftpd
+app_cycle $C $L
+eq "the README's limits" "20 3 300" "$(app_v MaxClients $L) $(app_v MaxClientsPerHost $L) $(app_v TimeoutIdle $L)"
+eq "no overwriting, a real shell needed" "off on" "$(app_v AllowOverwrite $L) $(app_v RequireValidShell $L)"
+eq "the stock file's own lines follow" "0 0" "$(grep -ciE '^[[:space:]]*(AllowOverwrite[[:space:]]+on|TimeoutIdle[[:space:]]+[0-9]{4})' $C) $(grep -ciE '^[[:space:]]*RequireValidShell[[:space:]]+off' $C)"
+eq "log folder closed to others" 755 "$(stat -c %a /var/log/proftpd)"
+eq "the server takes the result" 0 "$(proftpd -t -c $C >"$HW/ptest" 2>&1; r=$?; (( r )) && sed "s/^/  proftpd -t: /" "$HW/ptest" | tail -4; echo $r)"
+apps_env linux files-sync; apps_conf 'REQUIRED_SERVICES=(proftpd)' 'PROFTPD_MAX_CLIENTS="20"' 'PROFTPD_TIMEOUT_IDLE="300"'
+rm -rf /etc/proftpd; cp -r "$HW/stock" /etc/proftpd; printf 'MaxClients 10\nTimeoutIdle 120\n' >$L; svc proftpd
+app_run --apply; eq "a lower limit stays" "10 120" "$(app_v MaxClients $L) $(app_v TimeoutIdle $L)"
+# The largest README number that fits in one pattern (10000) is used; one above it (100000) is reported, not used.
+apps_env linux files-sync; apps_conf 'REQUIRED_SERVICES=(proftpd)' 'PROFTPD_MAX_CLIENTS="10000"' 'PROFTPD_TIMEOUT_IDLE="100000"'
+rm -rf /etc/proftpd; cp -r "$HW/stock" /etc/proftpd; printf 'MaxClients 20000
+TimeoutIdle 0
+' >$L; svc proftpd
+app_run --apply; eq "10000 used, 100000 reported (the stock rule still ends TimeoutIdle 0)" "10000 600 1" "$(app_v MaxClients $L) $(app_v TimeoutIdle $L) $(has "'100000' for TimeoutIdle is not a whole number from 1 to 10000")"
+apps_env linux files-sync; apps_conf 'REQUIRED_SERVICES=(proftpd)'
+rm -rf /etc/proftpd; cp -r "$HW/stock" /etc/proftpd; printf 'MaxClients 100\nAllowOverwrite on\nRequireValidShell off\n' >$L; svc proftpd
+app_run --apply; eq "without README values: no limit, overwrite or shell change" "100 on off 1" "$(app_v MaxClients $L) $(app_v AllowOverwrite $L) $(app_v RequireValidShell $L) $(has 'RequireValidShell off')"
 
 apps_conf 'PROFTPD_FIX="no"'; weak $C /etc/proftpd/conf.d/site.conf linux; a=$(_state $C /etc/proftpd/conf.d/site.conf); app_run --apply; eq "PROFTPD_FIX=no only reports" "$a" "$(_state $C /etc/proftpd/conf.d/site.conf)"
 apps_env linux files-sync; app_run --audit; eq "not required: not reviewed" 1 "$(has 'ProFTPD is installed but not in REQUIRED_SERVICES')"

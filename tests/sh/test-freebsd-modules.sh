@@ -82,7 +82,7 @@ eq "/tmp" 1777 "$(mode /tmp)"; eq "system folder closed" 775 "$(mode /usr/local/
 eq "private key" 640 "$(mode /usr/local/etc/ssl/qa.key)"; eq "key of a service with its own account only reported" 644 "$(mode /usr/local/etc/ssl/broker.key)"; eq "example key of a package" 644 "$(mode /usr/local/etc/ssl/example.key)"; eq "auth.log" 600 "$(mode /var/log/auth.log)"
 for kv in net.inet6.icmp6.rediraccept=0 net.inet.ip.process_options=0 kern.coredump=0 kern.elf64.aslr.stack=1; do eq "$kv in the file and now" "$kv$kv" "$(grep -x "$kv" /etc/sysctl.conf)$(grep -x "$kv" "$W/sysctl")"; done
 eq "cron line of the listener script" "# disabled by cp scripts: */5 * * * * $B/qa-relay" "$(head -1 /var/cron/tabs/anna)"; eq "backup line kept" 1 "$(grep -c '^30 2' /var/cron/tabs/anna)"
-eq "rc.d script of the listener" gone "$(ex /usr/local/etc/rc.d/qarelay)"; eq "its rc.conf switch" NO "$(val qarelay_enable /etc/rc.conf)"; eq "plain rc.d script" there "$(ex /usr/local/etc/rc.d/qagood)"
+eq "rc.d script of the listener" gone "$(ex /usr/local/etc/rc.d/qarelay)"; eq "its rc.conf switch" NO "$(val qarelay_enable /etc/rc.conf)"; eq "an rc.d script that starts a program of no package goes too" gone "$(ex /usr/local/etc/rc.d/qagood)"
 eq "stand-in function and alias" 4 "$(grep -c '^# disabled by cp scripts' $H/.shrc)"; eq "own alias kept" 1 "$(grep -c '^alias ll' $H/.shrc)"
 eq "trust files" "gone gone" "$(ex /etc/hosts.equiv) $(ex $H/.rhosts)"; eq ".netrc" 600 "$(mode $H/.netrc)"; eq ".forward program" gone "$(ex $H/.forward)"
 eq "console auto-login of root" 1 "$(grep -c '^ttyv1.*getty Pc"' /etc/ttys)"; eq "own auto-login kept" 1 "$(grep -c '^ttyv0.*getty mine"' /etc/ttys)"

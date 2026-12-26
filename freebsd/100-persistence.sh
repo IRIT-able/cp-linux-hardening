@@ -2,7 +2,7 @@
 # freebsd/100-persistence.sh - backdoors and persistence on FreeBSD.
 # Fixes (each behind an option, each after forensics_gate): listener lines in crontabs (CRON_FIX), in /etc/rc.local,
 # rc.shutdown.local and rc.conf (RCLOCAL_FIX), in shell start-up files (SHELL_RC_FIX); rc.d scripts from no package
-# and not base that start a listener (RCD_FIX); unneeded kernel modules (KLD_FIX); the listener processes themselves
+# and not base that start a listener or a program of no package (RCD_FIX); unneeded kernel modules (KLD_FIX); the listener processes themselves
 # (LISTENER_KILL, asks). Everything else - authorized_keys, at jobs, libmap, odd periodic scripts - is reported.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
@@ -212,18 +212,38 @@ for f in /usr/local/etc/rc.d/* /etc/rc.d/*; do
         newer) why="is newer than the base system" ;;
       esac ;;
   esac
-  n=$((n+1))
   rv=$(awk -F= '/^[[:space:]]*rcvar=/{gsub(/["'\'' \t]/,"",$2); print $2; exit}' "$f"); rv=${rv:-${name}_enable}
   [[ $rv == *'$'* ]] && rv="${name}_enable"
+  # A business service installed by hand under another file name: its own name= or its rcvar names a required service.
+  sn=$(awk -F= '/^[[:space:]]*name=/{gsub(/["'\'' \t]/,"",$2); print $2; exit}' "$f")
+  { [[ -n $sn && $sn != *'$'* ]] && is_protected_service "$sn"; } || is_protected_service "${rv%_enable}" && continue
+  n=$((n+1))
   en=$(rc_get "$rv" 2>/dev/null)
   cmdl=$(grep -E '^[[:space:]]*(command|command_args|procname)=' "$f" | tr '\n' ' ')
   starts=0; { backdoor_lines "$f" >/dev/null || grep -Eq "$SUS_RE" <<<"$cmdl"; } && starts=1
   # The script it starts may hold the listener (command="/usr/local/libexec/x"). Its own rc.subr lines name no such file.
   bp=$(bad_progs "$(grep -Ev '^[[:space:]]*#' "$f")" | tr '\n' ' '); [[ -n $bp ]] && { starts=1; why+="; runs the backdoor script $bp"; }
+  what="starts a listener"
+  # A script of no package that starts, at boot, a program of no package either (command=/usr/local/libexec/x, or a line
+  # that runs it): nothing installed it. The program itself stays for the forensics questions; it no longer starts.
+  if (( ! starts )) && [[ $f == /usr/local/etc/rc.d/* ]]; then
+    np=""
+    while read -r p; do
+      [[ -f $p && -x $p ]] || continue; is_protected_path "$p" && continue; is_pkg_file "$p" && continue; is_base_file "$p" && continue
+      np+="$p "
+    done < <(progs_in "$(grep -Ev '^[[:space:]]*#' "$f")")
+    [[ -n $np ]] && { starts=1; what="starts ${np% }, a program of no package, at boot"; }
+    # ... unless that program serves now on a port the config lets in: then it may be the business's own service.
+    for p in $np; do
+      for q in $(prog_ports "$p"); do
+        fw_allowed "$q" && { starts=0; why+="; it starts $p, which listens on $q/tcp and FW_ALLOW lets that in"; break 2; }
+      done
+    done
+  fi
   if (( starts )) && [[ ${RCD_FIX,,} != no ]]; then
     { backdoor_lines "$f"; grep -nE "$SUS_RE" "$f"; } | sort -u | show_lines
-    if ! is_apply; then would "stop and remove rc.d script $f ($why; $rv=${en:-unset}; starts a listener)"
-    elif forensics_gate "remove rc.d script $f"; then fix "stop $name, $rv=NO, delete $f ($why; it starts a listener)" remove_rcd "$f" "$name" "$rv"; fi
+    if ! is_apply; then would "stop and remove rc.d script $f ($why; $rv=${en:-unset}; $what)"
+    elif forensics_gate "remove rc.d script $f"; then fix "stop $name, $rv=NO, delete $f ($why; it $what)" remove_rcd "$f" "$name" "$rv"; fi
   else
     report "rc.d script $f $why ($rv=${en:-unset}) $cmdl- read it; if it is not needed: service $name onestop; sysrc $rv=NO; rm $f"
   fi

@@ -152,7 +152,7 @@ KNOWN=(nginx apache2 lighttpd tomcat9 vsftpd proftpd pure-ftpd tftpd-hpa atftpd 
        tightvncserver vncserver tor minidlna transmission-daemon ircd-hybrid inspircd znc pptpd ssh)
 KNOWN+=(avahi-daemon autofs isc-dhcp-server kea-dhcp4-server ngircd tinyproxy privoxy haproxy varnish cockpit webmin rwhod distcc
         uftpd bftpd deluged qbittorrent-nox syncthing teamviewerd anydesk rustdesk radvd ser2net danted ntopng rsh rlogin talk finger)
-KNOWN+=(mumble-server prosody radicale snapserver motion netdata bitlbee nbd-server mpd netatalk nsd
+KNOWN+=(uhub aria2 i2pd 3proxy sniproxy mumble-server prosody radicale snapserver motion netdata bitlbee nbd-server mpd netatalk nsd
         icecast2 inetutils-inetd saned.socket asterisk minetest-server openarena-server)
 # Other services often stand on these (a web app, the mail server, name look-ups, monitoring): reported, never asked.
 REPORT_ONLY=(uwsgi gitea rabbitmq-server freeradius unbound spamd munin-node nagios-nrpe-server bacula-fd winbind samba-ad-dc docker openvpn
@@ -407,6 +407,7 @@ if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
   fi
   rm -f "$tp_new"
   m=$(stat -Lc %a "$tpf"); (( 8#$m & 8#022 )) && fix "chmod go-w $tpf (was $m)" chmod go-w "$tpf"
+  tinyproxy_logmode "$tpf"
 fi
 
 section "Radicale settings (RADICALE_FIX)"
@@ -672,16 +673,16 @@ if [[ -f /etc/nsd/nsd.conf ]]; then
     cmp -s <(nsd_conf_stream "$f") "$f" || nd2_files+=("$f")
     grep -Eq '^[[:space:]]*secret[[:space:]]*:' "$f" && (( 8#$(stat -Lc %a "$f") & 8#037 )) && nd2_perm+=("$f")
     [[ -z $nd2_srv ]] && grep -Eq '^[[:space:]]*server[[:space:]]*:' "$f" && nd2_srv=$f
-    grep -Eq '^[[:space:]]*username[[:space:]]*:[[:space:]]*"?root' "$f" && nd2_root=1
+    nsd_lines "$f" | grep -Eq '^[[:space:]]*username[[:space:]]*:[[:space:]]*("?(root|toor|0)([.:"[:space:]].*)?|"".*|#.*)?$' && nd2_root=1
   done
   for k in hide-version hide-identity refuse-any; do
-    grep -Eqs "^[[:space:]]*(server[[:space:]]*:[[:space:]]*)?${k}[[:space:]]*:" "${nd2_all[@]}" || nd2_add+=("$k")
+    for f in "${nd2_all[@]}"; do nsd_lines "$f"; done | grep -E "^[[:space:]]*${k}[[:space:]]*:" >/dev/null || nd2_add+=("$k")
   done
   if (( ${#nd2_add[@]} )) && [[ -z $nd2_srv ]]; then
     report "nsd: ${nd2_add[*]} not set, and no server: section to put them in - add one to /etc/nsd/nsd.conf"; nd2_add=(); fi
 fi
 for f in "${nd2_files[@]}"; do
-  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(nsd_conf_stream "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+  diff <(nsd_lines "$f" | grep -Ev '^[[:space:]]*(#|$)') <(nsd_conf_stream "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
     while IFS= read -r l; do report "nsd $f: $l"; done
 done
 if [[ ! -f /etc/nsd/nsd.conf ]]; then :
@@ -721,13 +722,15 @@ else
 fi
 
 section "munin-node settings (MUNIN_FIX)"
-# munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address, no [*] user root,
+# munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address (MUNIN_ALLOW: the
+# README's munin server; empty: the private networks when nobody else was named), no [*] user root,
 # no "command" from no package, timeouts, log level and df limits no higher than the package's (or the README's).
 # A plugin in /etc/munin/plugins that came with no package (not a link to munin's own plugins) runs as munin-node's
 # user whenever the server asks: removed (a copy stays in the backup folder). plugin-conf.d may hold database
 # passwords: root:munin 640. Restarted; if munin-node does not come back, the old files are put back.
 mn_files=(); mn_fn=(); mn_plug=(); mn_perm=()
 if [[ -d /etc/munin ]]; then
+  munin_allow_valid munin-node
   f=/etc/munin/munin-node.conf
   [[ -f $f ]] && ! cmp -s <(munin_node_conf_stream "$f") "$f" && { mn_files+=("$f"); mn_fn+=(munin_node_conf_stream); }
   for f in /etc/munin/plugin-conf.d/*; do
@@ -746,6 +749,8 @@ for i in "${!mn_files[@]}"; do
   diff <(grep -Ev '^[[:space:]]*(#|$)' "${mn_files[i]}") <(${mn_fn[i]} "${mn_files[i]}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
     sed -E 's/^< //' | while IFS= read -r l; do report "munin ${mn_files[i]}: $l"; done
 done
+if [[ -f /etc/munin/munin-node.conf ]] && diff /etc/munin/munin-node.conf <(munin_node_conf_stream /etc/munin/munin-node.conf) | grep -q '^> cidr_allow 10\.0\.0\.0/8'; then
+  end_warn "munin-node: it answered every address; now this machine and the private networks - set MUNIN_ALLOW to the README's munin server"; fi
 for f in "${mn_plug[@]}"; do report "munin plugin from no package: $f$( [[ -L $f ]] && echo " -> $(readlink "$f")")"; done
 if [[ ! -d /etc/munin ]]; then :
 elif (( ${#mn_files[@]} + ${#mn_plug[@]} + ${#mn_perm[@]} == 0 )); then ok "munin-node: no allow for every address, no [*] user root, only packaged plugins, plugin settings 640"
@@ -810,13 +815,14 @@ section "netdata settings (NETDATA_FIX)"
 # machine only, only the plugins that came with it, no metrics streamed in with an API key, no alert program from no
 # package. Restarted; if netdata does not come back, the old files are put back.
 nd_files=(); nd_fn=()
-for pair in "netdata.conf netdata_conf_stream" "stream.conf netdata_stream_stream" "health_alarm_notify.conf netdata_notify_stream"; do
-  read -r nf fn <<<"$pair"; f=/etc/netdata/$nf
-  [[ -f $f ]] || continue
-  cmp -s <($fn "$f") "$f" && continue
-  nd_files+=("$f"); nd_fn+=("$fn")
-  diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($fn "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
-    sed -E 's/^< //' | while IFS= read -r l; do report "netdata $f: $l"; done
+for pair in "netdata.conf netdata_conf_stream" "stream.conf netdata_stream_stream" "health_alarm_notify.conf netdata_notify_stream" "health.d/*.conf netdata_health_stream"; do
+  read -r nf fn <<<"$pair"; for f in /etc/netdata/$nf; do
+    [[ -f $f ]] || continue
+    cmp -s <($fn "$f") "$f" && continue
+    nd_files+=("$f"); nd_fn+=("$fn")
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <($fn "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |
+      sed -E 's/^< //' | while IFS= read -r l; do report "netdata $f: $l"; done
+  done
 done
 if [[ ! -d /etc/netdata ]]; then :
 elif (( ${#nd_files[@]} == 0 )); then ok "netdata: own account, dashboard not open to every address, management local, stock plugins, no streamed-in metrics, no unknown alert program"
@@ -895,16 +901,19 @@ section "Prosody chat server settings (PROSODY_FIX)"
 # root:prosody 640. prosodyctl must accept the result and the service must come back, or the old files are put back.
 if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
   pr_files=(/etc/prosody/prosody.cfg.lua); for f in /etc/prosody/conf.d/*.lua /etc/prosody/conf.avail/*.lua; do [[ -f $f ]] && pr_files+=("$f"); done
-  pr_chg=()
+  pr_chg=(); pr_cert=yes
+  if ! prosody_cert "${pr_files[@]}"; then pr_cert=no
+    for f in "${pr_files[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; cmp -s <(prosody_stream "$f" "$m") <(prosody_stream "$f" "$m" no) || {
+      report "prosody: links may stay unencrypted (c2s_require_encryption, s2s_require_encryption), because there is no certificate yet and nobody could log in - get one ('prosodyctl cert generate NAME' makes one), then run this again"; break; }; done; fi
   for f in "${pr_files[@]}"; do
     m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main
-    cmp -s <(prosody_stream "$f" "$m") "$f" || { pr_chg+=("$f"); diff "$f" <(prosody_stream "$f" "$m") | grep -E '^>' | while IFS= read -r l; do report "prosody $f: ${l#> }"; done; }
+    cmp -s <(prosody_stream "$f" "$m" $pr_cert) "$f" || { pr_chg+=("$f"); diff "$f" <(prosody_stream "$f" "$m" $pr_cert) | grep -E '^>' | while IFS= read -r l; do report "prosody $f: ${l#> }"; done; }
   done
   if (( ${#pr_chg[@]} == 0 )); then ok "prosody: no client registration, encrypted links, no plain-text passwords"
   else
     pr_fix() {
       local f m; conf_begin prosody "${pr_chg[@]}" || return 1
-      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" || { conf_back; return 1; }; done
+      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" $pr_cert || { conf_back; return 1; }; done
       if command -v prosodyctl >/dev/null && prosodyctl check config 2>&1 | grep -qi "couldn't load\|syntax error\|unexpected symbol\|error loading"; then
         conf_back "prosodyctl did not accept the new settings - old files put back"; return 1
       fi
@@ -1064,13 +1073,16 @@ if [[ -f /etc/opendkim.conf ]] && command -v opendkim >/dev/null; then
   od=/etc/opendkim.conf; od_svc=""; id opendkim >/dev/null 2>&1 && od_svc=opendkim
   awk '!/^[ \t]*#/ && tolower($1)=="internalhosts" && $2 ~ /^(0\.0\.0\.0\/0|::\/0|0\/0|any)$/' "$od" | grep -q . && [[ -z ${OPENDKIM_INTERNAL:-} ]] &&
     report "$od: InternalHosts lets every address have its mail signed - set OPENDKIM_INTERNAL to the README's network"
+  # Postfix may come in by everybody's rights on the socket file: with UMask 007 mail would no longer be signed.
+  od_keep=0; if [[ -n $od_svc ]] && milter_by_others "$od_svc" /etc && ! cmp -s <(opendkim_stream "$od" "$od_svc" "") <(opendkim_stream "$od" "$od_svc" "" 1); then
+    od_keep=1; report "$od: every local account can use the filter's socket (UMask); Postfix comes in that way too, so it stays - usermod -aG $(id -gn "$od_svc") postfix, restart postfix, then run this again"; fi
   od_fix() {
     conf_begin opendkim "$od" || return 1
-    edit_file_with "$od" opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" || { conf_back; return 1; }
+    edit_file_with "$od" opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" $od_keep || { conf_back; return 1; }
     if ! opendkim -n -x "$od" >/dev/null 2>&1; then conf_back "opendkim -n refused the new settings - file restored"; return 1; fi
     conf_end 1
   }
-  if ! diff -q <(opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}") "$od" >/dev/null; then
+  if ! diff -q <(opendkim_stream "$od" "$od_svc" "${OPENDKIM_INTERNAL:-}" $od_keep) "$od" >/dev/null; then
     if [[ ${OPENDKIM_FIX:-yes} == [Nn][Oo] ]]; then report "OpenDKIM settings left (OPENDKIM_FIX=no)"
     else fix "OpenDKIM: account, UMask, rsa-sha256, key size, safe keys, version header, InternalHosts in $od (checked, restarted)" od_fix; fi
   else ok "OpenDKIM: own account, UMask, rsa-sha256, 1024-bit keys, safe keys, no version header"; fi
@@ -1200,32 +1212,47 @@ if [[ -f /etc/nbd-server/config ]]; then
     report "nbd-server runs: $l (prerun/postrun) - $p is from no package, or it opens a listener or downloads something"; done < <(awk '!/^[ \t]*[#;]/ && /^[ \t]*(pre|post)run[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v); print v }' "${nb_files[@]}")
   # The exports that stay: with its own account the server must still reach them. A device belongs to a system group and
   # its mode is set at every start, so with one the account stays and is reported.
-  nb_exports() { for f in "${nb_files[@]}"; do w=main; [[ $f == "$nb_main" ]] || w=part; nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}"; done |
-    awk '/^[ \t]*[#;]/ { next } /^[ \t]*\[/ { if (e != "") print ro "\t" e; e = ""; ro = "rw"; next } { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
-      k == "exportname" { e = v } (k == "readonly" || k == "copyonwrite") && tolower(v) ~ /^(true|yes|1)$/ { ro = "ro" } END { if (e != "") print ro "\t" e }'; }
+  nb_all=no
+  nb_exports() { for f in "${nb_files[@]}"; do w=main; [[ $f == "$nb_main" ]] || w=part; nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" $nb_all; done | nbd_exports /dev/stdin; }
+  # The server ends at once when nothing is left to hand out.
+  if [[ -n $(nbd_exports "${nb_files[@]}") && -z $(nb_exports) ]]; then
+    nb_all=yes; report "nbd-server hands out nothing but folders of the system ($(nb_exports | cut -f2 | paste -sd' ' -)) - write the README's image into $nb_main, or switch the server off"; fi
   nb_root=0; grep -Eq '^[[:space:]]*user[[:space:]]*=[[:space:]]*root[[:space:]]*$' "$nb_main" && [[ -n $nb_svc ]] && nb_root=1
   if (( nb_root )) && l=$(nb_exports | cut -f2 | while IFS= read -r e; do [[ -b $e ]] && echo "$e"; done | paste -sd' ' -) && [[ -n $l ]]; then
     nb_svc=""; nb_root=0; report "nbd-server runs as root and stays so: it hands out the device(s) $l, which its own account cannot open - see user= in $nb_main"; fi
   nb_chg=(); for f in "${nb_files[@]}"; do
     w=main; [[ $f == "$nb_main" ]] || w=part
-    diff -q <(nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}") "$f" >/dev/null || nb_chg+=("$f"); done
-  nb_auth=$(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*authfile[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main")
-  [[ -z $nb_auth && -f /etc/nbd-server/allow ]] && nb_auth=/etc/nbd-server/allow
-  [[ -n $nb_auth && -f $nb_auth ]] && ! diff -q <(nbd_allow_stream "$nb_auth") "$nb_auth" >/dev/null && nb_chg+=("$nb_auth")
+    diff -q <(nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" $nb_all) "$f" >/dev/null || nb_chg+=("$f"); done
+  # The lists of clients. One whose only entry is every address stays: without it nobody could connect.
+  nb_auth=(); while IFS= read -r f; do
+    if [[ ! -f $f ]]; then [[ $f == /etc/nbd-server/allow ]] || report "nbd-server: the authfile $f is not there, so every address may use its export"; continue; fi
+    nb_auth+=("$f")
+    if nbd_only_all "$f"; then report "nbd-server: $f lets every address in and names no other - write the README's machines there instead"
+    elif ! cmp -s <(nbd_allow_stream "$f") "$f"; then nb_chg+=("$f"); fi
+  done < <({ nb_exports | cut -f3 | grep '^/'; awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*authfile[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main"; echo /etc/nbd-server/allow; } | sort -u)
+  mapfile -t nb_keys < <(awk -F= '!/^[ \t]*[#;]/ && $1 ~ /^[ \t]*(keyfile|certfile|cacertfile)[ \t]*$/ { v=$2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$nb_main")
+  # When its own account cannot get at a file, only the account stays as it is; the other changes are still made.
   nb_fix() {
-    local f w; conf_begin nbd-server "${nb_chg[@]}" || return 1
+    nb_no=0; nb_try && return 0; (( nb_no )) || return 1
+    echo "nbd-server stays root; the other settings are changed"; nb_svc=""; nb_root=0; nb_try
+  }
+  nb_try() {
+    local f w e; conf_begin nbd-server "${nb_chg[@]}" || return 1
     for f in "${nb_chg[@]}"; do
-      if [[ $f == "$nb_auth" ]]; then edit_file_with "$f" nbd_allow_stream "$f" || { conf_back; return 1; }
+      if in_list "$f" "${nb_auth[@]}"; then edit_file_with "$f" nbd_allow_stream "$f" || { conf_back; return 1; }
       else w=main; [[ $f == "$nb_main" ]] || w=part
-        edit_file_with "$f" nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" || { conf_back; return 1; }; fi
+        edit_file_with "$f" nbd_stream "$f" "$w" "$nb_svc" "$nb_bad" "${NBD_READONLY_EXPORTS[*]}" $nb_all || { conf_back; return 1; }; fi
     done
     if (( nb_root )); then
-      while IFS=$'\t' read -r w e; do
+      # A list of clients the server cannot read lets everybody in, and it opens its key for each client.
+      for e in "${nb_auth[@]}" "${nb_keys[@]}"; do [[ -f $e ]] || continue
+        give_read "$nb_svc" "$e" || { nb_no=1; conf_back "the account $nb_svc cannot read $e - files restored"; return 1; }; done
+      while IFS=$'\t' read -r w e _; do
         [[ -f $e ]] || continue
-        give_read "$nb_svc" "$e" || { conf_back "the account $nb_svc cannot read the export $e - files restored"; return 1; }
+        give_read "$nb_svc" "$e" || { nb_no=1; conf_back "the account $nb_svc cannot read the export $e - files restored"; return 1; }
         [[ $w == ro ]] || ! command -v runuser >/dev/null || runuser -u "$nb_svc" -- test -w "$e" && continue
         conf_keep "$e"; [[ $(stat -Lc %G "$e") == root ]] && chgrp "$(id -gn "$nb_svc")" "$e"; chmod g+w "$e"
-        runuser -u "$nb_svc" -- test -w "$e" || { conf_back "the account $nb_svc cannot write the export $e - files restored"; return 1; }
+        runuser -u "$nb_svc" -- test -w "$e" || { nb_no=1; conf_back "the account $nb_svc cannot write the export $e - files restored"; return 1; }
       done < <(nb_exports)
     fi
     conf_end 1
@@ -1234,6 +1261,10 @@ if [[ -f /etc/nbd-server/config ]]; then
     if [[ ${NBD_FIX:-yes} == [Nn][Oo] ]]; then report "nbd-server settings left (NBD_FIX=no): ${nb_chg[*]}"
     else fix "nbd-server: root account, export list, unknown prerun/postrun, system exports, open authfile in ${nb_chg[*]} (restarted)" nb_fix; fi
   else ok "nbd-server: own account, no export list, no unknown prerun, no system export"; fi
+  # Already its own account: a list of clients it cannot read lets everybody in.
+  u=$(awk -F= '/^[ \t]*\[/ { g = tolower($0) ~ /generic/ } g && $1 ~ /^[ \t]*user[ \t]*$/ { v=$2; gsub(/[ \t]/, "", v); print v; exit }' "$nb_main")
+  if [[ -n $u && $u != root && ${NBD_FIX:-yes} != [Nn][Oo] ]] && id "$u" >/dev/null 2>&1 && command -v runuser >/dev/null; then
+    for f in "${nb_auth[@]}"; do runuser -u "$u" -- test -r "$f" || fix "$f: the account $u may read it (a list the server cannot read lets everybody in)" give_read "$u" "$f"; done; fi
   while read -r e; do [[ -f $e ]] || continue; m=$(stat -Lc %a "$e")
     # the server's own account may need the group's write access
     w=go; [[ -n $nb_acc && $(stat -Lc %G "$e") == "$(id -gn "$nb_acc")" ]] && w=o
@@ -1251,10 +1282,10 @@ if (( ${#cr_files[@]} )) && command -v chronyd >/dev/null; then
   for f in "${cr_files[@]}"; do
     d=$(diff <(chrony_stream "$f" "$cr_user") "$f" | grep -c '^>')
     (( d )) && { cr_changed+=("$f"); report "$f: $d chrony setting(s) to change (root user, outside chronyc access, local clock, allow all, unnamed server)"; }
-    awk '!/^[ \t]*#/ && $1=="allow" && (NF==1 || $2=="all")' "$f" | grep -q . && (( ${#CHRONY_ALLOW[@]} == 0 )) &&
+    awk 'tolower($1) == "allow" { a = tolower($2) == "all" ? $3 : $2; if (a == "" || a ~ /^(0(\.0)*|::0?)\/0$/) print }' "$f" | grep -q . && (( ${#CHRONY_ALLOW[@]} == 0 )) &&
       report "$f answers NTP for every address (allow all) - set CHRONY_ALLOW to the README's networks"
     if (( ${#CHRONY_SERVERS[@]} == 0 )) && ! is_pkg_file "$f"; then
-      awk '!/^[ \t]*#/ && ($1=="server" || $1=="pool" || $1=="peer") {print $1, $2}' "$f" | while read -r k h; do
+      awk 'tolower($1) ~ /^(server|pool|peer)$/ {print tolower($1), $2}' "$f" | while read -r k h; do
         report "$f (from no package): chrony $k $h - if the README does not name it, list the README's servers in CHRONY_SERVERS"; done
     fi
   done
@@ -1267,7 +1298,7 @@ if (( ${#cr_files[@]} )) && command -v chronyd >/dev/null; then
   }
   # The README's own time servers that no file names yet: without them, commenting out the others would leave chrony no source.
   cr_miss=(); for h in "${CHRONY_SERVERS[@]}"; do
-    awk -v h="$h" '($1=="server" || $1=="pool" || $1=="peer") && $2==h { f=1 } END { exit !f }' "${cr_files[@]}" || cr_miss+=("$h"); done
+    awk -v h="$h" 'tolower($1) ~ /^(server|pool|peer)$/ && $2==h { f=1 } END { exit !f }' "${cr_files[@]}" || cr_miss+=("$h"); done
   if (( ${#cr_miss[@]} )); then report "chrony does not use the README's time server(s) ${cr_miss[*]}"; in_list "${cr_files[0]}" "${cr_changed[@]}" || cr_changed+=("${cr_files[0]}"); fi
   if (( ${#cr_changed[@]} )); then
     if [[ ${CHRONY_FIX:-yes} == [Nn][Oo] ]]; then report "chrony settings left (CHRONY_FIX=no)"
@@ -1285,7 +1316,7 @@ dm_files=(); for f in /etc/dnsmasq.conf /etc/dnsmasq.d/*; do [[ -f $f && $f != *
 if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   own=$(hostname -I 2>/dev/null); dm_changed=()
   for f in "${dm_files[@]}"; do
-    bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+    bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "${p//\"/}" || bad+="$p "; done < <(dnsmasq_progs "$f")
     if [[ -n $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f") ]]; then
       dm_changed+=("$f"); report "$f: $(diff <(dnsmasq_stream "$f" "$bad" "$own") "$f" | grep -c '^>') setting(s) to change (root user, log outside /var/log, unknown script, outside answer, TFTP root, upstream)"
     fi
@@ -1295,7 +1326,7 @@ if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   dm_fix() {
     local f bad; conf_begin dnsmasq "${dm_changed[@]}" || return 1
     for f in "${dm_changed[@]}"; do
-      bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "$p" || bad+="$p "; done < <(dnsmasq_progs "$f")
+      bad=""; while IFS= read -r p; do [[ -n $p ]] || continue; is_pkg_file "${p//\"/}" || bad+="$p "; done < <(dnsmasq_progs "$f")
       edit_file_with "$f" dnsmasq_stream "$f" "$bad" "$own" || { conf_back; return 1; }
     done
     if ! dnsmasq --test >/dev/null 2>&1; then conf_back "dnsmasq --test failed after the edit - files restored"; return 1; fi
@@ -1411,10 +1442,13 @@ if [[ -f $NC && ${NRPE_FIX,,} != no ]]; then
   nr_files=("$NC"); for f in /etc/nagios/nrpe.d/*.cfg /etc/nagios/nrpe_local.cfg; do [[ -f $f ]] && nr_files+=("$f"); done
   nr_def=/etc/default/nagios-nrpe-server; nr_lan=no; svc_wanted nagios-nrpe-server nrpe && nr_lan=yes
   nr_stream() { if [[ $1 == "$nr_def" ]]; then sed -E '/^[[:space:]]*NRPE_OPTS=/{s/(["[:space:]=])-n([[:space:]"]|$)/\1\2/g; s/=" /="/}' "$1"
-                elif [[ $1 == "$NC" ]]; then nrpe_cfg_stream "$1" 1 "$nr_lan"; else nrpe_cfg_stream "$1" 0 "$nr_lan"; fi; }
+                elif [[ $1 == "$NC" ]]; then nrpe_cfg_stream "$1" 1 "$nr_lan"; [[ -z $nr_none ]] || echo "allowed_hosts=$nr_none"; else nrpe_cfg_stream "$1" 0 "$nr_lan"; fi; }
+  # without an allowed_hosts line NRPE answers every address
+  nr_none=""; if ! grep -hsE '^allowed_hosts=[^[:space:]]' "${nr_files[@]}" >/dev/null && ! grep -hsE '^[[:space:]]*allowed_hosts[[:space:]]*=' "$NC" >/dev/null; then
+    nr_none="${NRPE_ALLOWED_HOSTS[*]}"; [[ -z $nr_none && $nr_lan == yes ]] && nr_none="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"; nr_none="127.0.0.1,::1${nr_none:+,${nr_none// /,}}"; fi
   [[ -f $nr_def ]] && nr_files+=("$nr_def")
   nr_bad=(); for f in "${nr_files[@]}"; do { ! cmp -s <(nr_stream "$f") "$f" || (( 8#$(stat -Lc %a "$f") & 8#022 )); } && nr_bad+=("$f"); done
-  if (( ${#NRPE_ALLOWED_HOSTS[@]} == 0 )) && [[ $nr_lan == yes ]] && grep -hsE '^[[:space:]]*allowed_hosts[[:space:]]*=' "${nr_files[@]}" | grep -qE '(=|,)[[:space:]]*(0\.0\.0\.0|::0?|\*)?(/0+)?[[:space:]]*(,|$)'; then
+  if (( ${#NRPE_ALLOWED_HOSTS[@]} == 0 )) && [[ $nr_lan == yes ]] && { [[ -n $nr_none ]] || grep -hsE '^[[:space:]]*allowed_hosts[[:space:]]*=' "${nr_files[@]}" | grep -qE '(=|,)[[:space:]]*((0\.0\.0\.0|::0?|\*)?(/0+)?|[0-9.]+/0*[1-7])[[:space:]]*(,|$)'; }; then
     end_warn "nrpe answered every address; now this machine and the private networks (10/8, 172.16/12, 192.168/16) - set NRPE_ALLOWED_HOSTS to the README's monitoring server"
   fi
   (( ${#NRPE_ALLOWED_HOSTS[@]} )) || report "nrpe: set NRPE_ALLOWED_HOSTS to the README's monitoring server(s); now only any-address entries are dropped"
@@ -1536,27 +1570,33 @@ section "PowerDNS Recursor settings (PDNS_FIX)"
 # pdns_recursor_stream in lib/common.sh, for recursor.conf and the files of its include-dir. The Recursor is restarted
 # and every file put back if it does not come back (rec_control ping). The include-dir loses write for others.
 PR=/etc/powerdns/recursor.conf
-if [[ -f $PR ]] && command -v pdns_recursor >/dev/null; then
+if command -v pdns_recursor >/dev/null && PRY=$(recursor_yml "${PR%/*}"); then
+  info "$PRY has the YAML form of version 5: module 110 reviews it when REQUIRED_SERVICES names pdns-recursor"
+elif [[ -f $PR ]] && command -v pdns_recursor >/dev/null; then
   pr_files=("$PR"); prd=$(awk -F= '/^[ \t]*include-dir[ \t]*=/ {v=$2; gsub(/[ \t]/,"",v)} END {print v}' "$PR")
   [[ -n $prd && -d $prd ]] && for f in "$prd"/*.conf; do [[ -f $f ]] && pr_files+=("$f"); done
   pr_changed=(); for f in "${pr_files[@]}"; do
-    if ! cmp -s <(pdns_recursor_stream "$f") "$f"; then pr_changed+=("$f")
-      diff <(pdns_recursor_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "pdns-recursor: $f: ${l#> }"; done; fi
+    pm=""; [[ $f == "$PR" ]] && pm=main
+    if ! cmp -s <(pdns_recursor_stream "$f" $pm) "$f"; then pr_changed+=("$f")
+      diff <(pdns_recursor_stream "$f" $pm) "$f" | grep '^>' | while IFS= read -r l; do report "pdns-recursor: $f: ${l#> }"; done; fi
   done
   pr_fix() {
     local f u; u=$(systemctl list-unit-files 'pdns-recursor*.service' --no-legend 2>/dev/null | awk 'NR==1{print $1}'); u=${u%.service}
     conf_begin "${u:-pdns-recursor}" "${pr_changed[@]}" || return 1
-    for f in "${pr_changed[@]}"; do edit_file_with "$f" pdns_recursor_stream "$f" || { conf_back; return 1; }; done
+    for f in "${pr_changed[@]}"; do edit_file_with "$f" pdns_recursor_stream "$f" "$([[ $f == "$PR" ]] && echo main)" || { conf_back; return 1; }; done
     conf_end 3
   }
   # networks outside the private ranges that may still ask: the README decides
   while IFS= read -r l; do end_warn "pdns-recursor: allow-from still lets $l ask - compare it with the README"; done < <(
-    for f in "${pr_files[@]}"; do pdns_recursor_stream "$f"; done | sed -nE 's/^[[:space:]]*allow-from[[:space:]]*\+?=//p' | tr ',' '\n' | tr -d ' \t' |
+    for f in "${pr_files[@]}"; do pdns_recursor_stream "$f" "$([[ $f == "$PR" ]] && echo main)"; done | sed -nE 's/^[[:space:]]*allow-from[[:space:]]*\+?=//p' | tr ',' '\n' | tr -d ' \t' |
       grep -Ev '^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|::1|[fF][cdCD]|[fF][eE]80:|$)' | { [[ -n ${PDNS_ALLOW_FROM:-} ]] && grep -vxF -f <(tr -d ' ' <<<"$PDNS_ALLOW_FROM" | tr ',' '\n') || cat; } | sort -u)
   if (( ${#pr_changed[@]} == 0 )); then ok "pdns-recursor: local networks only, DNSSEC, quiet, no version, web page off or local, no outside forward"
   elif [[ ${PDNS_FIX,,} == no ]]; then report "pdns-recursor settings left (PDNS_FIX=no)"
   elif forensics_gate "edit the PowerDNS Recursor settings"; then fix "PowerDNS Recursor settings in ${pr_changed[*]} (restarted; put back if it does not come back)" pr_fix; fi
   for f in "${pr_files[@]}"; do m=$(stat -Lc %a "$f"); (( 8#$m & 8#022 )) && fix "chmod go-w $f (was $m)" chmod go-w "$f"; done
+  prs=${PR%/*}; if ! is_protected_path "$prs" && (( 8#$(stat -Lc %a "$prs") & 8#022 )); then
+    fix "chmod go-w $prs (others could put a file in place of the settings, was $(stat -Lc %a "$prs"))" chmod go-w "$prs"
+  fi
   if [[ -n $prd && -d $prd ]] && (( 8#$(stat -Lc %a "$prd") & 8#022 )); then
     fix "chmod go-w $prd (the Recursor reads every file in it, was $(stat -Lc %a "$prd"))" chmod go-w "$prd"
   fi

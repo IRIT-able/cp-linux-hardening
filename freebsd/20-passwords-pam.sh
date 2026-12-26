@@ -47,6 +47,12 @@ else
   if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lr )); }; then ok "login-retries=${cur:-unset (10)}"
   elif on LOGIN_CONF_FIX; then fix "login.conf: login-retries=$lr (was $cur) and cap_mkdb" logincap_set "$LC" default login-retries "$lr"
   else report "login.conf login-retries is $cur"; fi
+  # login-backoff: failed tries before login(1) starts waiting between prompts (login.conf(5); unset means 3). A raised
+  # value lets a password guesser try at full speed; it is lowered to LOGIN_BACKOFF (default 3).
+  cur=$(logincap_get "$LC" default login-backoff); lb=${LOGIN_BACKOFF:-3}
+  if [[ -z $cur ]] || { [[ $cur =~ ^[0-9]+$ ]] && (( cur >= 1 && cur <= lb )); }; then ok "login-backoff=${cur:-unset (3)}"
+  elif on LOGIN_CONF_FIX; then fix "login.conf: login-backoff=$lb (was $cur) and cap_mkdb" logincap_set "$LC" default login-backoff "$lb"
+  else report "login.conf login-backoff is $cur"; fi
   # Other classes can override the default with a weaker hash format.
   while read -r c; do
     [[ $c == default ]] && continue

@@ -123,6 +123,25 @@ for sys in linux freebsd; do
   reset_files; svc_hook qa-one ': >/var/lib/qa-one/state; chown root /var/lib/qa-one/state'; app_run --apply
   eq "what the old process wrote last is the account's own, too" qasvc "$(/usr/bin/stat -c %U /var/lib/qa-one/state)"; rm -f "$SD/hook/qa-one"
 
+  # ---- it cannot start on what the old process, still root, wrote as it ended ----
+  if [[ $sys == freebsd ]]; then   # on Linux nothing is stopped first: units that need this one would go with it
+    reset_files; : >/var/lib/qa-one/state; chown qasvc /var/lib/qa-one/state
+    svc_hook qa-one '[[ $(/usr/bin/stat -c %U /var/lib/qa-one/state) != root ]]'; sed -i 's|^  start) |  stop) chown root /var/lib/qa-one/state; rm -f "$SD/active/$n"; exit 0 ;;&|' "$FAKE/svc-do"; app_run --apply
+    eq "stopped before its files change hands" "qa_one_user=qasvc qasvc 0" "$(runs_as) $(/usr/bin/stat -c %U /var/lib/qa-one/state) $(grep -cE '(refused and put back|ERROR).*QA one' "$OUT")"
+    rm -f "$SD/hook/qa-one" "$SD/failed/qa-one"; sed -i 's|^  stop) chown[^&]*exit 0 ;;||' "$FAKE/svc-do"; touch "$SD/active/qa-one"
+  fi
+  # ---- the account is refused: root's files are root's again ----
+  reset_files; : >/var/lib/qa-one/own; chown qasvc /var/lib/qa-one/own
+  if [[ $sys == linux ]]; then svc_hook qa-one 'grep -rqs "^User=root" /etc/systemd/system/qa-one.service.d'; else svc_hook qa-one 'grep -q "^qa_one_user=.*root" /etc/rc.conf'; fi; app_run --apply
+  eq "own account refused: its files go back to who had them" "root qasvc no" "$(/usr/bin/stat -c %U /var/lib/qa-one/x /var/lib/qa-one/own | paste -sd' ') $(app_v debug $F/one.conf)"; rm -f "$SD/hook/qa-one" "$SD/failed/qa-one"; touch "$SD/active/qa-one"
+
+  # ---- no config test, and the file was changed while the program ran ----
+  prog qa-two; svc qa-two; cp "$APPS_DIR/two.sh" "$HW/two.keep"; printf 'app_register qa-two "QA two" have="qa-two" unit="qa-two" rc="qa-two"\nqa_two_harden() { app_set eq /etc/qa/two.conf a 1 "why"; app_commit; }\n' >"$APPS_DIR/two.sh"
+  sleep 60 & echo $! >"$SD/pid/qa-two"; printf 'a = 0\n' >$F/two.conf; app_run --audit; eq "settings older than the program: no word" 0 "$(has 'changed after the program started')"
+  touch -d '+1 hour' $F/two.conf; app_run --audit; eq "settings newer than the program: said before the restart" 1 "$(has 'two.conf changed after the program started')"
+  svc_hook qa-two 'exit 1'; touch "$SD/active/qa-two"; app_run --apply; eq "... and named when it does not come up again" 1 "$(has 'look in '$F'/two.conf for a line that was wrong before this run')"
+  kill %% 2>/dev/null; rm -f "$SD/hook/qa-two" "$SD/failed/qa-two"; cp "$HW/two.keep" "$APPS_DIR/two.sh"
+
   # ---- a restart that hangs ----
   reset_files; prog qa-one; svc_hook qa-one 'grep -q "^level = 5" /etc/qa/one.conf && { sleep 61; true; }; exit 0'; t0=$SECONDS; APP_START_MAX=1 app_run --apply
   eq "restart hangs with one setting: that one back, the others in, in good time" "1 no 1" "$(app_v level $F/one.conf) $(app_v debug $F/one.conf) $(( SECONDS - t0 < 50 ))"

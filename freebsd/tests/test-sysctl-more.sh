@@ -21,6 +21,13 @@ eq "0 is raised to 3" "hw.mds_disable=3" "$(mds 0)"
 eq "1 is kept" kept "$(mds 1)"
 eq "3 is kept" kept "$(mds 3)"
 eq "LOADER_FIX=no only reports" report "$(CUR=0; LOADER_FIX=no; ldr_get() { echo 0; }; report() { echo report; }; ok() { :; }; fix() { echo fixed; }; eval "$MDS")"
+PTI=$(grep -E '^\[\[ \$\(ldr_get vm\.pmap\.pti\)' "$M")
+pti() { CUR=$1 SET=kept LOADER_FIX=yes; ldr_get() { [[ $1 == vm.pmap.pti ]] && echo "$CUR"; }; ldr_set() { SET="$1=$2"; }
+  ok() { :; }; report() { SET=report; }; fix() { shift; "$@"; }; eval "$PTI"; echo "$SET"; }
+eq "the pti line is there" 1 "$([[ -n $PTI ]] && echo 1)"
+eq "pti 0 is turned on" "vm.pmap.pti=1" "$(pti 0)"
+eq "pti unset stays unset (the kernel decides)" kept "$(pti "")"
+eq "pti 1 is kept" kept "$(pti 1)"
 # IP forwarding: a required VPN server or jails keep it, a planted one goes
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; export CP_STATE_DIR=$T CP_LOCALETC=$T/etc; mkdir -p "$T/etc/openvpn"
 . "$HERE/../lib/common.sh"; . "$HERE/../lib/services.sh"; . "$HERE/../lib/kernel.sh"

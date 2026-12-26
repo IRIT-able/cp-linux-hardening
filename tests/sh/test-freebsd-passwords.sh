@@ -65,5 +65,14 @@ eq "su's rootok line stays" 1 "$(grep -c '^auth.*pam_rootok' $P/su)"
 eq "pam_exec through sh: the script counts" "auth required pam_unix.so|auth optional pam_exec.so /bin/sh /usr/local/bin/qa-pkg" "$(a $P/ftpd)"
 eq "password quality for passwd, console and SSH logins" 3 "$(grep -lE '^password.*pam_passwdqc' $P/passwd $P/system $P/sshd | wc -l)"
 KEEP_STATE=1 bsd_run 20-passwords-pam apply; eq "second run changes nothing" "" "$(grep '\[CHANGED\]' "$W/out")"
+
+# ---------- login-backoff ----------
+bsd_config "${conf[@]}"; lc() { printf 'default:\\\n\t:passwd_format=sha512:\\\n\t:umask=022:%b\n' "$1" >/etc/login.conf; }
+bk() { grep -oE 'login-backoff=[0-9]+' /etc/login.conf | head -1; }
+lc ''; bsd_run 20-passwords-pam apply; eq "login-backoff unset (3): left alone" "" "$(bk)"
+lc '\\\n\t:login-backoff=10:'; bsd_run 20-passwords-pam apply; eq "login-backoff raised to 10: lowered to 3" "login-backoff=3" "$(bk)"
+lc '\\\n\t:login-backoff=4:'; bsd_config "${conf[@]}" 'LOGIN_BACKOFF=5'; bsd_run 20-passwords-pam apply; eq "within LOGIN_BACKOFF: kept" "login-backoff=4" "$(bk)"
+lc '\\\n\t:login-backoff=10:'; bsd_config "${conf[@]}" 'LOGIN_CONF_FIX="no"'; bsd_run 20-passwords-pam apply; eq "LOGIN_CONF_FIX=no: only reported" "login-backoff=10 1" "$(bk) $(said 'REPORT.*login-backoff is 10')"
+lc ''; bsd_config "${conf[@]}"
 (( fail )) && [[ -n ${QA_SHOW:-} ]] && cat "$W/out"
 echo "freebsd-passwords: $pass passed, $fail failed"; (( fail == 0 ))

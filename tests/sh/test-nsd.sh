@@ -78,6 +78,14 @@ plant ""; systemctl restart nsd; : >"$QA_SYS/only-root"
 eq "does not come back: old settings" 1 "$(grep -c 'username: root' /etc/nsd/site/a.conf)"
 eq "does not come back: zone folder and file as before" "root 700 root 600" "$(stat -c '%G %a' /srv/qa-dns /srv/qa-dns/quill.zone | paste -sd' ')"
 eq "does not come back: answers again" "0 1" "$(ask ns1.quill.lan 1)"
-pkill '^nsd'; rm -rf /srv/qa-dns /srv/qa-etc
+pkill '^nsd'; rm -rf /srv/qa-dns /srv/qa-etc "$QA_SYS/only-root" "$QA_SYS"/on/*
+# An empty account name keeps root, and one line may hold several settings.
+for u in 'server: username: "" hide-version: no # both' 'server: hide-version: no username: 0'; do
+  rm -rf /etc/nsd; mkdir -p /etc/nsd; printf '%s\n\tzonesdir: "/etc/nsd"\n' "$u" >/etc/nsd/nsd.conf
+  eq "nsd accepts: $u" 0 "$(nsd-checkconf /etc/nsd/nsd.conf >/dev/null 2>&1; echo $?)"
+  (cd "$W" && CP_TS=qa6 bash ./50-services.sh --apply >"$W/out6" 2>&1 </dev/null)
+  eq "... own account, no version" "nsd yes yes 0" "$(g username) $(g hide-version) $(g hide-identity) $(nsd-checkconf /etc/nsd/nsd.conf >/dev/null 2>&1; echo $?)"
+  cp /etc/nsd/nsd.conf "$W/one"; (cd "$W" && CP_TS=qa7 bash ./50-services.sh --apply >"$W/out7" 2>&1 </dev/null); eq "... a second run changes nothing" "" "$(diff "$W/one" /etc/nsd/nsd.conf)"
+done
 rm -rf /etc/nsd; cp -a /root/qa-nsd /etc/nsd
 echo "nsd: $pass passed, $fail failed"; (( fail == 0 ))

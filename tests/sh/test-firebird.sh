@@ -5,7 +5,7 @@
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-eval "$(sed -n '/^firebird_conf_stream() {/,/^}/p;/^firebird_dbconf_stream() {/,/^}/p;/^firebird_db_dirs() {/,/^}/p' "$REPO/lib/common.sh")"
+. "$REPO/lib/common.sh" >/dev/null 2>&1; set +u
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 printf '%s\n' '#AuthServer = Srp' 'AuthServer = Legacy_Auth, Srp' 'WireCrypt = Disabled' 'UdfAccess = Full' 'ExternalFileAccess = Full' \
   'DatabaseAccess = Full' 'Redirection = true' 'RemoteBindAddress = 0.0.0.0' >"$T/firebird.conf"
@@ -30,6 +30,9 @@ eq "security.db not readable over the network" "	RemoteAccess = false" "$(sed -n
 eq "another database's block is left" "	RemoteAccess = true" "$(sed -n 10p "$T/d")"
 eq "folders: aliased paths, no \$(...) ones" "/srv/qa/db" "$(FIREBIRD_DB_DIRS= firebird_db_dirs "$T/databases.conf" | tr ';' '\n' | grep -v '^/var/lib/firebird' | sort -u | paste -sd';')"
 eq "FIREBIRD_DB_DIRS replaces them" "/a;/b" "$(FIREBIRD_DB_DIRS='/a;/b' firebird_db_dirs "$T/databases.conf")"
+printf '%s\n' 'databaseaccess = Full' 'authserver = Srp Legacy_Auth # old clients' 'WireCrypt = "Disabled"' 'DatabaseAccess = Restrict /srv' >"$T/f.conf"; firebird_conf_stream "$T/f.conf" /x >"$T/f1"
+eq "the first line of a key counts, in any case, with a comment or quotes" "DatabaseAccess = Restrict /x|AuthServer = Srp|WireCrypt = Enabled" "$(grep -v '^#' "$T/f1" | paste -sd'|')"
+eq "... and a second pass changes nothing" "" "$(diff "$T/f1" <(firebird_conf_stream "$T/f1" /x))"
 if [[ -f /etc/firebird/3.0/firebird.conf ]]; then
   eq "stock firebird.conf: only DatabaseAccess changes" "1" "$(diff <(firebird_conf_stream /etc/firebird/3.0/firebird.conf /x) /etc/firebird/3.0/firebird.conf | grep -c '^<')"
   eq "stock databases.conf unchanged" 1 "$(cmp -s <(firebird_dbconf_stream /etc/firebird/3.0/databases.conf) /etc/firebird/3.0/databases.conf && echo 1)"
@@ -37,5 +40,7 @@ fi
 if (( EUID == 0 )) && [[ -f /.dockerenv || -f /run/.containerenv || ${CP_TEST_SANDBOX:-} == 1 ]]; then
   mkdir -p /qa-data/shop; : >/qa-data/shop/till.fdb; : >/qa-top.fdb
   eq "a database outside /srv and /opt counts, one in / opens nothing" "1 0" "$(firebird_db_dirs "$T/none" | tr ';' '\n' | grep -cx /qa-data/shop) $(firebird_db_dirs "$T/none" | tr ';' '\n' | grep -cx /)"; rm -rf /qa-data /qa-top.fdb
+  id firebird >/dev/null 2>&1 || useradd -r firebird; mkdir -p /qa-own; head -c 1024 /dev/zero >/qa-own/notes.txt; printf '\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\x0c\x80\x00\x00' >/qa-own/till.dat; chown firebird /qa-own/*
+  eq "a database with another ending keeps its folder" "1 /qa-own/till.dat" "$(firebird_db_dirs "$T/none" | tr ';' '\n' | grep -cx /qa-own) $(firebird_db_files | grep '^/qa-own')"; rm -rf /qa-own
 fi
 echo "firebird: $pass passed, $fail failed"; (( fail == 0 ))

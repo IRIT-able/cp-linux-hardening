@@ -149,11 +149,11 @@ ALLOW_IP_FORWARD="no"            # "yes" only if the README says this machine ro
 # =====================================================================================================================
 CRON_FIX="yes"                   # remove crontab lines that start nc/socat/shell listeners
 RCLOCAL_FIX="yes"                # remove listener lines from /etc/rc.local (stock FreeBSD has no rc.local)
-RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener: disable and remove
+RCD_FIX="yes"                    # rc.d scripts from no package and not base that start a listener or a program of no package: disable and remove (one named like a required service by file, name= or rcvar stays; one whose program listens on an FW_ALLOW port is reported)
 SHELL_RC_FIX="yes"               # remove listener/reverse-shell lines from .profile .shrc .cshrc .login and /etc ones
 TINC_FIX="yes"                   # tinc: KeyExpire <= 3600, StrictSubnets no to yes when TINC_NODES all have their host file here, no Cipher/Digest none, MACLength >= 4, private keys 600, unknown programs in tinc-up & co. off
 TINC_NODES=()                    # ALL tinc node names of the README; any other host file in hosts/ is moved aside (empty: only listed)
-TACPLUS_FIX="yes"                # tac_plus: no default authentication from /etc/passwd (unless a device user has no other login), no unknown authorization program, conf 600
+TACPLUS_FIX="yes"                # tac_plus: no default authentication from /etc/passwd (unless a device user has no other login), no unknown authorization program, conf 600; not as root, accounting and log files closed
 TACPLUS_USERS=()                 # the README's device users; any other tac_plus user block is turned off (empty: none is, clear-text passwords are reported)
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
 PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
@@ -185,9 +185,18 @@ MEMCACHED_MAX_CONNS=""          # the README's -c (connections), e.g. "1024"
 MEMCACHED_MAX_ITEM=""           # the README's -I (largest item), e.g. "1m"
 MEMCACHED_THREADS=""            # the README's -t (threads), e.g. "4"
 MEMCACHED_REQS_PER_EVENT=""     # the README's -R (requests per event), e.g. "20"
-VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES
+VSFTPD_HARDEN="yes"              # anonymous_enable=NO (unless FTP_MODE), anon_upload/mkdir off, chroot_local_user=YES, transfers logged, 3 login tries, umasks, no ls -R or FXP, limits, TLS versions, file modes
+VSFTPD_ANON_UPLOAD="no"          # "yes" keeps an anonymous upload drop box the README describes
+VSFTPD_USER_ROOTS=()             # the README's per-account folders, e.g. ("dropuser=/srv/ftp/incoming"): local_root in user_config_dir
 SAMBA_HARDEN="yes"               # smb4.conf: guest ok = no, restrict anonymous = 2, server min protocol = SMB2 (testparm checked)
 APP_CONF_FILES=()                # settings files the README names for an app, e.g. (/usr/local/etc/myapp/app.conf)
+# README_SETTINGS: settings the README gives word for word and no other option covers, one line each: 'SERVICE | FILE | KEY | VALUE'
+# (docs/readme-settings.md has examples; <= at most, >= at least; write the unit the file uses: <=30s).
+#   'postfix | /usr/local/etc/postfix/main.cf | message_size_limit | 20480000'
+#   'haproxy | /usr/local/etc/haproxy.conf | global/maxconn | <=400'
+#   'memcached | rc.conf:memcached_flags | -c | 512'       an option in x_flags
+#   'syslogd | rc.conf | syslogd_flags | -ss'              a whole variable
+README_SETTINGS=()
 LIGHTTPD_HARDEN="yes"            # lighttpd: no version in server.tag, no folder listings, hidden files hidden, no links followed, no alias of / or system folders, no shell CGI, no status page
 LIGHTTPD_DIR_LISTING="no"        # "yes" when the README wants lighttpd to list folders
 LIGHTTPD_STATUS="no"             # "yes" when the README keeps lighttpd's status page
@@ -202,6 +211,12 @@ INFLUXDB_AUTH="yes"              # "no" when the README says InfluxDB clients do
 GITEA_FIX="yes"                  # Gitea app.ini: INSTALL_LOCK, no sign-up, sign-in to view, DISABLE_GIT_HOOKS, MIN_PASSWORD_LENGTH, no local migrations, no pprof, webhooks external; templates lose outside scripts
 GITEA_REGISTRATION="no"          # "yes" when the README lets visitors create their own Gitea accounts
 GITEA_PUBLIC_VIEW="no"           # "yes" when the README lets visitors browse Gitea without signing in
+TINYPROXY_FIX="yes"              # tinyproxy: no outside Upstream, no Via header, not root (nobody), LogLevel >= Connect, ConnectPort 443 563 only
+TINYPROXY_ALLOW=()               # the networks the README lets use the proxy, e.g. ("10.0.0.0/24"); 127.0.0.1 and ::1 are added
+TINYPROXY_UPSTREAM_KEEP="no"     # "yes" only if the README says requests go on through another proxy
+TINYPROXY_MAX_CLIENTS=""         # the README's MaxClients, e.g. "50": a higher one (or none) comes down to it
+TINYPROXY_TIMEOUT=""             # the README's Timeout in seconds, e.g. "300" for 5 minutes
+TINYPROXY_CONNECT_PORTS=""       # the only ports CONNECT may reach when the README names them, e.g. "443" (empty: 443 563)
 THTTPD_FIX="yes"                 # thttpd.conf: dir= not /, chroot, cgipat only /cgi-bin/*, logfile not /dev/null, not root; hidden cgi-bin programs from no package moved aside
 THTTPD_LOG=""                    # thttpd's log when the README names one ("" = /var/log/thttpd.log)
 SQUID_HARDEN="yes"               # squid: no "allow all", no helper from no package, version hidden, client addresses not passed on, no /tmp logs, bodies limited, no outside DNS, no unused ICP, CONNECT after the port check (squid -k parse checked)
@@ -211,9 +226,12 @@ TOR_FIX="yes"                    # torrc: SafeLogging/ConnectionPadding/DisableD
 TOR_SOCKS_ALLOW=()               # the networks the README lets use the SocksPort, e.g. (10.58.0.0/16): accepted, everything else rejected
 TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelPort
 TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
+TOR_EXIT="no"                    # "yes" when the README wants this Tor relay to be a way out to the Internet (ExitPolicy accept, ReducedExitPolicy); otherwise ExitRelay 0
+TOR_SAFESOCKS="yes"              # "no" leaves SafeSocks as it is (programs that look names up themselves)
 SYSCTL_ACCEPT_RA="no"            # "yes" when the README says the machine takes its IPv6 set-up from router advertisements
 SECURELEVEL_BOOT=""              # the README's kern_securelevel (e.g. "1"): kern_securelevel_enable=YES and that level in rc.conf, from the next boot on
 LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to this when higher
+LOGIN_BACKOFF=3                  # login.conf default login-backoff: failed tries before login slows down, lowered to this when higher
 RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
 RSYNC_HOSTS_ALLOW=""             # the README's network for "hosts allow" in every module, e.g. "10.0.0.0/24"
@@ -286,7 +304,7 @@ WEBSHELL_FIX="yes"
 
 # ---- Server programs (lib/apps, module 110) ----
 # A program is reviewed when it is installed and named in REQUIRED_SERVICES, REQUIRED_PACKAGES or INSTALL_PACKAGES (dnsdist, collectd
-# and apcupsd always). NAME_FIX="no": its settings are only reported. An empty value is the README saying nothing.
+# and apcupsd always, and Tor). NAME_FIX="no": its settings are only reported. An empty value is the README saying nothing.
 # Name servers and DHCP
 UNBOUND_FIX="yes"                # Unbound: known networks only, own account, DNSSEC, remote control only here, a log
 UNBOUND_ALLOW_FROM=""            # networks that may ask Unbound, "192.0.2.0/24 2001:db8::/32" (empty: private networks and those of this machine; "0.0.0.0/0 ::/0": everyone)
@@ -308,10 +326,41 @@ DNSDIST_FIX="yes"                # dnsdist: known networks only, console and web
 DNSDIST_ALLOW_FROM=""            # networks that may ask dnsdist (empty: private networks and those of this machine, unless it stands in front of public name servers; "0.0.0.0/0 ::/0": everyone)
 DNSDIST_WEB_FROM=""              # who may open its web page and API (empty: only this machine when it was open to everyone)
 DNSDIST_KEEP_SPOOF="no"          # "yes" when the README wants dnsdist to answer some names itself (SpoofAction; 0.0.0.0, :: and 127.x always stay)
+BIND_HARDEN="yes"                # BIND: runs as bind, no look-ups or zone copies for everyone, version hidden, rndc and status page on this machine only, log on, keys 640
+BIND_ZONES_KEEP=()               # zones the README says this DNS server serves, e.g. (office.lan); on FreeBSD an empty list only reports zones with public addresses, unless the name is a well-known site
+BIND_RECURSION=""                # "no" when the README's BIND only answers for its own zones
+BIND_RECURSION_ALLOW=()          # networks that may ask BIND about everything else, e.g. (10.0.0.0/24) (empty: the private networks, when it was open to all)
+BIND_FORWARDERS=()               # the README's forwarders: written into options { }, in place of the ones there
+BIND_RATE_LIMIT=""               # the README's answers a second for one client (rate-limit responses-per-second), e.g. "15"
+BIND_REMOTE_CONTROL="no"         # "yes" when the README uses rndc from other machines
+NSD_FIX="yes"                    # nsd: own account, version and name hidden, no ANY, no zone transfer or notify for everyone, control on this machine only, keys 640
+NSD_SECONDARIES=()               # the README's other name servers, e.g. (192.0.2.53): only they may copy NSD's zones
+NSD_REMOTE_CONTROL="no"          # "yes" when the README uses nsd-control from other machines
+DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
+DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
+DNSMASQ_SERVERS=()               # the README's upstream DNS servers: replace every plain server= line
+DNSMASQ_LOCAL_SERVICE="yes"      # "no" when machines outside this server's own networks may ask dnsmasq (only matters without interface= and listen-address=)
+PDNS_FIX="yes"                   # PowerDNS Recursor (YAML too): allow_from not the whole internet, DNSSEC, quiet, no version, web page off/local, no forward to an outside server, own account
+PDNS_ALLOW_FROM=""               # allow_from from the README, e.g. "127.0.0.0/8, ::1/128, 10.61.0.0/16" (empty: the private networks)
+PDNS_WEBSERVER="no"              # "yes" when the README needs the Recursor's web page (kept to this machine)
+PDNS_FORWARD_KEEP=()             # zones the README forwards to an outside name server on purpose
+PDNS_MAX_TCP_CLIENTS=""          # the README's max_tcp_clients
+PDNS_MAX_CACHE_TTL=""            # the README's longest cache time in seconds
+PDNS_MAX_NEGATIVE_TTL=""         # the README's longest negative cache time in seconds
+PDNS_UDP_TRUNCATION=""           # the README's udp_truncation_threshold in bytes
+PDNS_SPOOF_NEARMISS=""           # the README's spoof_nearmiss_max
+PDNS_DNSSEC=""                   # "validate" or "log-fail" when the README wants DNSSEC signatures checked
+DNSCRYPT_PROXY_FIX="yes"         # dnscrypt-proxy: not root, log on, status page on this machine with a password, settings not writable by others
+DNSCRYPT_UI_PASSWORD=""          # password of dnscrypt-proxy's status page when it has none or a well-known one (empty: a new one, see generated-passwords.txt)
 # Files and FTP
 PROFTPD_FIX="yes"                # ProFTPD: own account, no anonymous, home lock, limits, logging, TLS 1.2 or newer
 PROFTPD_ANONYMOUS="no"           # "yes" when the README keeps anonymous FTP (read only); FTP_MODE="anonymous-only" counts too
 PROFTPD_ANON_UPLOAD="no"         # "yes" when the README lets anonymous users upload
+PROFTPD_MAX_CLIENTS=""           # the README's MaxClients, e.g. "20": a higher one (or none) comes down to it
+PROFTPD_MAX_CLIENTS_PER_HOST=""  # the README's MaxClientsPerHost, e.g. "3"
+PROFTPD_TIMEOUT_IDLE=""          # the README's TimeoutIdle in seconds, e.g. "300" for 5 minutes
+PROFTPD_ALLOW_OVERWRITE=""       # "no" when the README says a file already there may not be replaced (AllowOverwrite off)
+PROFTPD_REQUIRE_SHELL=""         # "yes" when the README says only users with a real login shell may use FTP (RequireValidShell on)
 PUREFTPD_ANON_UPLOAD="no"        # "yes" when the README lets anonymous Pure-FTPd users upload
 FTP_CHROOT="yes"                 # "no" when FTP users must reach folders outside their home (ProFTPD; Pure-FTPd on Linux)
 SYNCTHING_FIX="yes"              # Syncthing: web page with login and TLS when it is open to the network, no debug pages
@@ -323,6 +372,11 @@ SFTPGO_ADMIN_PASSWORD=""         # in place of a well-known administrator passwo
 MINIO_FIX="yes"                  # MinIO: no default password, metrics need a token, own account
 MINIO_ROOT_PASSWORD=""           # the README's password, 8 characters or more (empty: only the default is replaced; "keep": never)
 MINIO_PUBLIC_METRICS="no"        # "yes" when the README's monitoring reads the metrics without a token
+NETATALK_FIX="yes"               # Netatalk afp.conf: no guest/cleartext login, no saved passwords, no links, admin group or volume of /, no unknown volume programs
+NETATALK_HOSTS_ALLOW=""          # "hosts allow" from the README, e.g. "192.0.2.0/24"
+NETATALK_ADMIN_GROUP=""          # the "admin group" the README keeps, if any
+NBD_FIX="yes"                    # nbd-server: no export list, no unknown prerun/postrun, no system exports, own account where one exists and can read everything it needs
+NBD_READONLY_EXPORTS=()          # nbd export names the README says are handed out read-only
 # Databases and message servers
 MONGOD_FIX="yes"                 # MongoDB: login, own account, logging, settings private
 MONGOD_AUTH=""                   # "yes": everybody logs in; "no": the README wants no login (empty: on only when accounts exist and no program here connects without one, else reported)
@@ -337,6 +391,15 @@ PGBOUNCER_AUTH=""                # as MONGOD_AUTH
 ACTIVEMQ_FIX="yes"               # ActiveMQ
 NATS_SERVER_FIX="yes"            # NATS
 DATABASES_LOCAL_ONLY=()          # programs only this machine uses, they then listen on 127.0.0.1: mongod elasticsearch opensearch couchdb pgbouncer activemq nats-server
+PG_HARDEN="yes"                  # PostgreSQL: listen on localhost, scram-sha-256, connections logged, no network client without a password
+PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL
+PG_LOCAL_TRUST="yes"             # "no": 'local ... trust' in pg_hba.conf goes too: postgres logs in as itself (peer), the others with their password; only when every login has one
+FIREBIRD_FIX="yes"               # Firebird: no Legacy_Auth, WireCrypt on, no UDF/external files, no Redirection, DatabaseAccess Restrict, security.db RemoteAccess false
+FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separated ("" = databases.conf paths and the folders of every database found)
+FIREBIRD_SYSDBA_PASSWORD=""      # Firebird: new password for SYSDBA while it still is "masterkey" (tell the programs that log in as SYSDBA); empty: only reported
+RABBITMQ_FIX="yes"               # RabbitMQ: guest only local, management on loopback, no CORS, no login without an account, TLS 1.2, log
+RABBITMQ_MGMT_REMOTE="no"        # "yes" when the README needs the management page from other machines
+MOSQUITTO_HARDEN="yes"           # Mosquitto: accounts and client names needed (once there are accounts), connections logged, no outside bridge, limits, not root
 # Directory and login servers
 SLAPD_FIX="yes"                  # OpenLDAP: nobody but administrators writes, password hashes hidden, TLS versions, logging, own account
 SLAPD_ANONYMOUS="yes"            # "no": nobody reads the OpenLDAP directory without a login
@@ -352,10 +415,12 @@ PHPLDAPADMIN_FIX="yes"           # phpLDAPadmin
 PHPLDAPADMIN_ANONYMOUS="no"      # "yes": it may be used without a login
 YPSERV_FIX="yes"                 # NIS server
 YPSERV_NETWORKS=()               # networks of the NIS clients, e.g. (192.0.2.0/24)
+RADIUS_FIX="yes"                 # FreeRADIUS: not root, no passwords in the log, attempts logged, no debug flags, reject_delay, max_attributes, EAP TLS 1.2, no DEFAULT Accept, secrets closed
+RADIUS_CLIENT_SECRETS=()         # FreeRADIUS: the README's secrets by client name in clients.conf, e.g. ("office-ap=long secret"); the device needs the same one; empty: weak ones are only reported
 # Mail
 CYRUS_IMAPD_FIX="yes"            # Cyrus IMAP ("no" also when the README wants anonymous access to shared mailboxes)
 COURIER_IMAP_FIX="yes"           # Courier IMAP and POP3
-MAIL_REQUIRE_TLS="no"            # "yes": both take no password over an unencrypted connection (needs a certificate, and mail programs that use TLS)
+MAIL_REQUIRE_TLS="no"            # "yes": Cyrus and Courier, Exim and Postfix take no password over an unencrypted connection (needs a certificate, and mail programs that use TLS)
 RSPAMD_FIX="yes"                 # Rspamd
 CLAMAV_DAEMON_FIX="yes"          # ClamAV (clamd and freshclam)
 CLAMAV_TCP_ADDR=""               # address of clamd's TCP port, e.g. "127.0.0.1" (empty: an open port is only reported)
@@ -363,7 +428,14 @@ AMAVIS_FIX="yes"                 # Amavis
 AMAVIS_NETWORKS=()               # other mail servers that hand mail to Amavis over the network; this machine is always allowed
 OPENDMARC_FIX="yes"              # OpenDMARC
 OPENDMARC_REJECT="no"            # "yes": mail that fails DMARC is refused, not only marked
-MAIL_KEEP_PROGRAMS=()            # full paths of own programs the README wants the mail services to run; others from no package are switched off
+MAIL_KEEP_PROGRAMS=()            # full paths of own programs the README wants the mail services, RabbitMQ, PostgreSQL, uWSGI and stunnel to run; others from no package are switched off
+EXIM_FIX="yes"                   # Exim: no open relay, not root, limits, no version in the greeting, TLS 1.2, log on, no unknown system filter
+POSTFIX_HARDEN="yes"             # Postfix: no open relay, HELO required, no VRFY, no hidden copies, limits, TLS 1.2, log
+POSTFIX_MYNETWORKS="127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"  # networks that may send mail without a password, used when mynetworks is open; add the README's LAN
+OPENDKIM_FIX="yes"               # OpenDKIM: own account, safe keys, rsa-sha256, log on, no unknown scripts
+OPENDKIM_INTERNAL=""             # OpenDKIM InternalHosts from the README, e.g. "127.0.0.1,10.47.0.0/16" (replaces an every-address value; name 127.0.0.1 too when this machine's own mail is signed)
+SPAMASSASSIN_FIX="yes"           # SpamAssassin/spamd: score <= 6, no trusted 0/0, no user rules, no unknown plugins, no --allow-tell, not root
+SPAMD_ALLOWED_IPS=()             # the mail gateway(s) the README names; spamd then answers only 127.0.0.1 and these
 # Web applications (also reviewed when only the web server is required)
 WORDPRESS_FIX="yes"              # WordPress
 MEDIAWIKI_FIX="yes"              # MediaWiki
@@ -375,6 +447,13 @@ PHPMYADMIN_ALLOW_ROOT=""         # "no": the database's root cannot sign in thro
 ROUNDCUBE_FIX="yes"              # Roundcube
 WIKI_ANON_EDIT=""                # MediaWiki, DokuWiki without an account: "no": no editing, "yes": the README wants it (empty: reported)
 WEB_SIGNUP=""                    # WordPress, MediaWiki, DokuWiki, people make accounts themselves: "no", "yes" (empty: reported)
+RADICALE_FIX="yes"               # Radicale: passwords, RADICALE_RIGHTS, limits, no hook, masked passwords, no CORS header
+RADICALE_RIGHTS="owner_only"     # rights type for "none"/"authenticated": owner_only, owner_write or from_file ("" leaves it)
+RADICALE_MAX_CONNECTIONS="8"     # Radicale: most connections at once
+RADICALE_MAX_CONTENT_LENGTH="100000000"  # Radicale: largest request in bytes
+RADICALE_TIMEOUT="30"            # Radicale: most seconds a connection may be idle
+RADICALE_WEB=""                  # "none" when the README does not need Radicale's web page
+UWSGI_FIX="yes"                  # uWSGI: not root, raw socket and statistics only here, requests logged, no backdoor programs
 # Web servers and proxies
 HAPROXY_FIX="yes"                # HAProxy
 HAPROXY_STATS_LOGIN="yes"        # "no": its statistics page stays open to everyone
@@ -396,6 +475,19 @@ SSLH_FIX="yes"                   # sslh
 H2O_FIX="yes"                    # H2O
 H2O_STATUS="no"                  # "yes": its status page stays
 H2O_LISTING="yes"                # "no": no folder listings
+HITCH_FIX="yes"                  # hitch: TLS 1.2/1.3, no weak ciphers, prefer-server-ciphers, syslog, not root, key files closed to others
+NGHTTPX_FIX="yes"                # nghttpx: an account of its own, TLS 1.2+, no weak ciphers, API frontend only on this machine, no endless timeouts, a log
+NGHTTPX_PROXY=""                 # nghttpx: "no" when the README only wants it in front of its web server (http2-proxy off), "yes" when the forward proxy is wanted; empty: reported
+NGHTTPX_API_REMOTE="no"          # nghttpx: "yes" only when the README has the API frontend used from other machines
+STUNNEL_FIX="yes"                # stunnel: gives up root, TLS 1.2 or newer, no weak ciphers, renegotiation or endless timeouts, log on, no shell for whoever connects, keys private
+STUNNEL_KEEP=()                  # names of the tunnels (the [name] of a section) the README needs: they stay although they lead out of the private networks, and any other that does goes, e.g. (mailout)
+SNIPROXY_FIX="yes"               # sniproxy: own account, a log, settings only root changes
+SNIPROXY_ANY_HOST=""             # "no": no table entry that lets clients reach every host; "yes": the README wants that (empty: reported)
+THREEPROXY_FIX="yes"             # 3proxy: no sample logins, administration page not open, a log, no root rights when ports allow it, settings private
+THREEPROXY_CLIENTS=()            # networks that may use 3proxy without a login, e.g. (192.0.2.0/24) (empty: an open one is reported)
+I2PD_FIX="yes"                   # i2pd: console and control ports local, no shipped password, a log, own account
+I2PD_PROXY_LOCAL=""              # "yes": i2pd's HTTP and SOCKS proxies answer only this machine (empty: an open one is reported)
+I2PD_TUNNELS_KEEP=()             # names of the I2P tunnels the README wants; when set, the others go (empty: reported)
 # VPN
 OPENVPN_FIX="yes"                # OpenVPN servers
 OPENVPN_CLIENT_CERT=""           # "yes": every client must show a certificate
@@ -430,6 +522,27 @@ KIBANA_LISTEN=""                 # the address it listens on, e.g. 127.0.0.1 beh
 KIBANA_ANONYMOUS=""              # "no": nobody uses it without signing in (empty: reported)
 LOKI_FIX="yes"                   # Grafana Loki
 LOKI_LISTEN=""                   # the address it listens on (empty: reported)
+MUNIN_FIX="yes"                  # munin-node: only known addresses may ask, no [*] user root, plugins and commands from no package removed, plugin-conf.d 640, a log
+MUNIN_ALLOW=()                   # address or network of the README's munin server(s), e.g. (10.1.2.3 10.4.0.0/24); every other allow line but this machine's goes (empty: an open one becomes the private networks)
+MUNIN_TIMEOUT="60"               # munin-node: most seconds one plugin may run (the README's "at most" number)
+MUNIN_GLOBAL_TIMEOUT="900"       # munin-node: most seconds one whole run may take (15 minutes = 900)
+MUNIN_LOG_LEVEL="4"              # munin-node: log_level above this is lowered (4 is not debugging)
+MUNIN_DF_WARNING="92"            # munin df plugins: warn at this percent full or less
+MUNIN_DF_CRITICAL="98"           # munin df plugins: critical at this percent full or less
+NETDATA_FIX="yes"                # netdata: own account, dashboard not open to all, management local, stock plugins, no streamed-in metrics, no alert or alarm program from no package
+NETDATA_ALLOW=""                 # who may see the netdata dashboard, e.g. "localhost 10.48.0.*"; "" = this machine and the private ranges
+NETDATA_STREAM_KEYS=()           # stream.conf API keys (UUIDs) the README says may send metrics here
+NRPE_FIX="yes"                   # NRPE: no caller arguments, no $(...), TLSv1.2+, no any-address allowed_hosts, not root, no -n in nrpe_flags
+NRPE_ALLOWED_HOSTS=()            # the monitoring server(s) the README names, e.g. (10.1.2.3); entries not in it (or loopback) leave allowed_hosts
+NRPE_ARGS="no"                   # "yes" when the README lets callers pass arguments; "no" comments out command[...] lines using $ARGn$
+NSCA_FIX="yes"                   # NSCA: not root, settings 640, no debug output, old messages refused
+NSCA_PASSWORD=""                 # NSCA: the README's password (each client's send_nsca.cfg needs the same one); empty: a weak or missing one is only reported
+NSCA_DECRYPTION=""               # NSCA: the README's decryption_method, 2 to 26 (16 is the strongest; the clients need the same); empty: 0 and 1 are only reported
+VNSTAT_FIX="yes"                 # vnStat: own account, log on, stops before the disk is full, database not writable by others
+SER2NET_FIX="yes"                # ser2net: no trace files, no control port open to the network; with SER2NET_PORTS only those ports
+SER2NET_PORTS=()                 # the README ports of ser2net, e.g. (2001 2002); empty: other connections are only reported
+CONSERVER_FIX="yes"              # conserver: consoles only with a password (except from this machine), encrypted, logs private
+CONSERVER_TRUSTED=()             # hosts and networks the README lets reach conserver's consoles without a password
 # Code and backup servers
 JENKINS_FIX="yes"                # Jenkins
 JENKINS_ANONYMOUS_READ=""        # reading jobs and logs without signing in: "no": never, "yes": the README wants it (empty: reported)
@@ -452,6 +565,15 @@ BURP_SUPER_CLIENTS=()            # clients that may read the backups of all othe
 # Chat and telephony
 NGIRCD_FIX="yes"                 # ngIRCd
 NGIRCD_PASSWORD=""               # password every user must give, when the README asks for one
+NGIRCD_MAX_CONNECTIONS=""        # the README's limits for ngIRCd: connections in all, from one address, channels per user
+NGIRCD_MAX_CONNECTIONS_IP=""
+NGIRCD_MAX_JOINS=""
+NGIRCD_PING_TIMEOUT=""           # seconds before a quiet client is pinged, and to answer the ping
+NGIRCD_PONG_TIMEOUT=""
+NGIRCD_AUTH_PING=""              # "yes" when the README says a client must answer a ping before it is accepted
+NGIRCD_PREDEF_ONLY=""            # "yes" when users must not create channels of their own
+NGIRCD_OPER_PASSWORD=""          # new password for IRC operators whose password is weak or shorter than 12 (empty: reported)
+NGIRCD_OPER_MASK=""              # Mask for operators allowed from any host, e.g. "*!*@10.20.30.*" (empty: reported)
 INSPIRCD_FIX="yes"               # InspIRCd
 INSPIRCD_PASSWORD=""             # password every user must give, when the README asks for one
 INSPIRCD_OPER_PASSWORD=""        # new password for IRC operators whose password is weak (empty: reported)
@@ -470,6 +592,16 @@ ASTERISK_MANAGER_PASSWORD=""     # new secret for manager accounts whose secret 
 COTURN_FIX="yes"                 # coturn
 COTURN_REALM=""                  # realm of the TURN logins (empty: the one in turnserver.conf, else the host name)
 COTURN_USERS=()                  # TURN logins the README names, "name:password"; without any login everybody may relay
+PROSODY_FIX="yes"                # Prosody: no account registration from clients, encrypted links, hashed passwords, own account, a log, a rate limit; keys private
+PROSODY_REGISTRATION="no"        # "yes" when the README says people may create their own chat accounts
+PROSODY_ANONYMOUS="no"           # "yes": guests without an account may log in (authentication = "anonymous")
+MURMUR_FIX="yes"                 # Murmur: no ping answers or version, limits, control interface local with a secret, no public list, own account; settings private
+MURMUR_USERS=""                  # the most users at a time the README allows, e.g. "40"
+MURMUR_REGISTER="no"             # "yes" only if the README wants the server on Mumble's public server list
+BITLBEE_FIX="yes"                # BitlBee: own account, no plain-text OperPassword, no Proxy, file and saved accounts private
+BITLBEE_AUTHMODE=""              # the README's AuthMode (Registered or Closed); replaces AuthMode = Open
+BITLBEE_PROXY="no"               # "yes" when the README says the gateway must use its Proxy
+UHUB_FIX="yes"                   # uhub: no version in the banner, flood limits, TLS 1.2, plugins from packages, settings private
 # Media, downloads, games and printing
 TRANSMISSION_DAEMON_FIX="yes"    # Transmission daemon
 TRANSMISSION_AUTH="yes"          # "no": the README wants its web page without a login
@@ -493,10 +625,29 @@ LPRNG_ALLOW=()                   # networks that may print with LPRng, e.g. (192
 P910ND_FIX="yes"                 # p910nd print server
 LPD_FIX="yes"                    # lpd of the base system
 LPD_ALLOW=()                     # hosts that may print, in place of "+" in /etc/hosts.lpd
+MEDIA_PROGRAMS_KEEP=()           # programs in no package that the README wants the chat, media and proxy servers to start (full paths)
+MPD_FIX="yes"                    # MPD (musicpd): no links out of the music folder, no announcement, connection limit, own account, read-only guests when a password is set
+MPD_MAX_CONNECTIONS=""           # the README's connection limit, e.g. "20"; "" lowers only a limit above 100
+MPD_DEFAULT_PERMISSIONS=""       # rights of clients without the password; "" = "read"
+MINIDLNA_FIX="yes"               # MiniDLNA: no links out of the media folders, account dlna (not root), no system folders, a log
+MINIDLNA_MEDIA_DIRS=()           # the folders the README lets MiniDLNA serve, e.g. (/srv/media)
+MOTION_FIX="yes"                 # motion: web control local without settings, digest stream login, no unknown event program or hidden camera; 640
+SNAPSERVER_FIX="yes"             # Snapcast: control port on 127.0.0.1, web pages of the package, no process:// or open tcp:// source, a log
+SNAPSERVER_CONTROL_ANY="no"      # "yes" when the README says other machines use the control port (1705)
+SANE_FIX="yes"                   # SANE: saned.conf without "+" and every-address lines, only named scanner hosts, driver lists from packages
+SANE_NET_KEEP=()                 # scanner hosts the README lets this machine use over the network
+XRDP_FIX="yes"                   # xrdp: TLS, high encryption, TLS 1.2/1.3 only, no root login, MaxLoginRetry 3, own account, keys private
+XRDP_GROUP=""                    # the README's remote desktop group (TerminalServerUsers, AlwaysGroupCheck=true)
+ARIA2_FIX="yes"                  # aria2 service: control interface not open without a secret, certificates checked, TLS 1.2, no unknown hooks, not root
+ARIA2_RPC_SECRET=""              # the README's secret for aria2's control interface (tell its users); without one it answers this machine only
 # Time, UPS, network discovery, home automation
 NTPSEC_FIX="yes"                 # ntpd and NTPsec: others may only ask for the time, a log, key files private, own account
 OPENNTPD_FIX="yes"               # OpenNTPD
 NTP_SERVERS=()                   # the README's time servers for both, e.g. (192.0.2.2 0.debian.pool.ntp.org); other server and pool lines go (empty: unknown ones are reported)
+CHRONY_FIX="yes"                 # chrony: own account, chronyc and its port only on this machine, no local clock line, clients recorded and limited
+CHRONY_ALLOW=()                  # the README's NTP client networks, e.g. ("10.0.0.0/24"): replaces "allow" / "allow all"
+CHRONY_SERVERS=()                # the README's time servers: added when missing, other server/pool/peer lines go (*.pool.ntp.org stays)
+CHRONY_LOCAL_KEEP="no"           # "yes" only when the README wants chrony to serve its own clock with no source
 AVAHI_DAEMON_FIX="yes"           # Avahi
 AVAHI_REFLECTOR=""               # "no": announcements are not passed on between networks (empty: reported)
 NUT_FIX="yes"                    # Network UPS Tools
@@ -517,3 +668,7 @@ SSHGUARD_THRESHOLD="30"          # attack points before an address is blocked (t
 SSHGUARD_BLOCK_TIME="120"        # least seconds a blocked address stays out (the README's number)
 SSHGUARD_DETECTION_TIME="1800"   # least seconds sshguard remembers attempts (the README's number)
 SSHGUARD_POST_PARSER_KEEP="no"   # "yes" when the README keeps a POST_PARSER command; otherwise it is commented out
+F2B_FIX="yes"                    # fail2ban: ignoreip (never every address), bantime/findtime >= 600, maxretry <= 5 (all jails' default and SSH's), destemail, database and log kept, sshd jail on, banaction pf when pf.conf has anchor "f2b/*"
+F2B_IGNOREIP=()                  # the README's spared addresses, e.g. (127.0.0.1/8 ::1 10.58.0.0/24); empty: outside entries are reported, not changed
+F2B_DESTEMAIL=""                 # the README's report address; empty: an outside address is reported, not changed
+F2B_IGNORECOMMAND=""             # "remove" when the README says no program may decide whom fail2ban spares; empty: an ignorecommand from no package is reported and stays

@@ -141,6 +141,9 @@ lwant security.bsd.allow_destructive_dtrace 0 "bsdinstall hardening menu"
 [[ $(ldr_get hw.mds_disable) =~ ^[1-3]$ ]] || lwant hw.mds_disable 3 "MDS protection on (security(7))"
 # hw.ibrs_disable=1 switches off the CPU's IBRS protection against Spectre v2 (the kernel default is 0, on).
 [[ $(ldr_get hw.ibrs_disable) =~ ^[1-9] ]] && lwant hw.ibrs_disable 0 "Spectre v2 protection (IBRS) on"
+# vm.pmap.pti=0 switches off kernel page-table isolation, the Meltdown protection; unset, the kernel turns it on where the
+# CPU needs it. Only a 0 is changed.
+[[ $(ldr_get vm.pmap.pti) == 0 ]] && lwant vm.pmap.pti 1 "kernel page-table isolation (Meltdown protection) on"
 [[ $(sysctl -n security.bsd.allow_destructive_dtrace 2>/dev/null) == 1 ]] && report "the running kernel still allows destructive DTrace (a reboot applies the loader setting)"
 ad=$(ldr_get autoboot_delay); [[ $ad == -1 || ${ad,,} == no ]] && info "loader: autoboot_delay=$ad (the boot menu waits / is skipped)"
 bd=$(ldr_get beastie_disable); [[ -n $bd ]] && info "loader: beastie_disable=$bd"

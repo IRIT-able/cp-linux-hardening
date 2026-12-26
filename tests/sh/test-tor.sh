@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# torrc_stream (lib/common.sh), used by 50-services.sh and freebsd/110-apps-desktop.sh: Tor's unsafe settings back to
+# torrc_stream (lib/common.sh), used by 50-services.sh and lib/apps/bsd-dns.sh: Tor's unsafe settings back to
 # its defaults, no HTTP tunnel port, no control port without a password, no foreign bridge, SocksPolicy from
 # TOR_SOCKS_ALLOW. Offline; with tor installed, tor --verify-config must accept the result.
 REPO=$(cd "$(dirname "$0")/../.." && pwd)

@@ -22,12 +22,14 @@ eq "the bridge goes" 4 "$(grep -c '^# disabled by cp scripts: \(connection\|addr
 eq "the broker's accounts after it stay" "password_file /etc/mosquitto/passwd allow_anonymous false" "$(sed -n '6,7p' $S | paste -sd' ')"
 s=$(cat $M $S); run q2 ''; eq "second run changes nothing" "$s 0" "$(cat $M $S) $(grep -c 'CHANGED\] mosquitto' "$W/out")"
 printf 'per_listener_settings true\ninclude_dir /etc/mosquitto/conf.d\n' >$M
-printf 'listener 1884\nallow_anonymous true\npassword_file /etc/mosquitto/passwd\nlistener 1885\nallow_anonymous true\nlistener 1883 127.0.0.1\npassword_file /etc/mosquitto/passwd\nallow_anonymous false\n' >$S
+printf 'listener 1884\nallow_anonymous true\npassword_file /etc/mosquitto/passwd\nlistener 1885\nallow_anonymous true\nlistener 1883 127.0.0.1\npassword_file /etc/mosquitto/passwd\nallow_anonymous false\n' >$S; cp $S "$W/three"; echo 'alice:$7$101$abc$def' >/etc/mosquitto/passwd
 run q3 ''
 eq "each listener by its own rule" "false true false" "$(awk '$1 == "allow_anonymous" {print $2}' $S | paste -sd' ')"
 eq "client IDs are asked for in each listener, not in the main file" "3 0" "$(grep -A1 '^listener' $S | grep -c '^allow_zero_length_clientid false') $(grep -c zero_length $M)"
 s=$(cat $M $S); run q3b ''; eq "listeners: second run changes nothing" "$s 0" "$(cat $M $S) $(grep -c 'CHANGED\] mosquitto' "$W/out")"
 eq "a listener without accounts is named, no OK is given" "1 0" "$(grep -c 'listener on port 1885' "$W/st/cp-warn-q3.txt") $(grep -c 'OK\] mosquitto' "$W/out")"
+cp "$W/three" $S; : >/etc/mosquitto/passwd; run q3c ''   # no account in the password file: closing it would shut every client out
+eq "a listener whose password file is empty stays open" "true true false" "$(awk '$1 == "allow_anonymous" {print $2}' $S | paste -sd' ')"
 
 snmp_ok; printf 'RWCommunity pier\ncom2sec me default pier\ngroup g v2c me\nview all included .1\naccess g "" any noauth exact all all none\nincludeDir /etc/snmp/site\nextend up /bin/sh /usr/local/bin/qa-up\n' >>$N
 printf 'rwuser keeper\n' >/etc/snmp/site/a.conf; printf '#!/bin/sh\nid\n' >/usr/local/bin/qa-up; chmod 755 /usr/local/bin/qa-up; chmod 600 $N /etc/snmp/site/a.conf

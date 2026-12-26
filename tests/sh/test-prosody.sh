@@ -56,5 +56,13 @@ eq "the load check catches a broken file" 1 "$(prosodyctl --config "$T/bad.lua" 
 : >"$LOG"
 eval "$(sed -n '/^section "Prosody chat server settings/,/^section "apt-cacher-ng settings/p' "$REPO/50-services.sh" | sed '$d')"
 eq "second run changes nothing" 0 "$(grep -c '^FIX' "$LOG")"
+# no certificate anywhere: with encryption required nobody could log in
+eq "a certificate is found" 0 "$(prosody_cert "$P"; echo $?)"
+mkdir "$T/certs"; mv /etc/prosody/certs/* "$T/certs/"; sed -i -E 's/^([cs]2s_require_encryption) = true.*/\1 = false/; s/^allow_registration = false/allow_registration = true/' "$P"; : >"$LOG"
+eq "none is left" 1 "$(prosody_cert "$P" /etc/prosody/conf.d/*.lua /etc/prosody/conf.avail/*.lua; echo $?)"
+sec() { eval "$(sed -n '/^section "Prosody chat server settings/,/^section "apt-cacher-ng settings/p' "$REPO/50-services.sh" | sed '$d')"; }
+sec; eq "no certificate: encryption is not required and that is said, the rest is corrected" "0 1 1" "$(grep -c '^[cs]2s_require_encryption = true' "$P") $(grep -c 'REPORT.*there is no certificate yet' "$LOG") $(grep -c '^allow_registration = false' "$P")"
+: >"$LOG"; sec; eq "... and the next run changes nothing" 0 "$(grep -c '^FIX' "$LOG")"
+mv "$T/certs"/* /etc/prosody/certs/; sec; eq "with one it is required" 1 "$(grep -c '^c2s_require_encryption = true' "$P")"
 rm -rf "$T"
 echo "prosody: $pass passed, $fail failed"; (( fail == 0 ))

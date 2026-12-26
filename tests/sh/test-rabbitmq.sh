@@ -25,6 +25,8 @@ eq "CORS origin commented out" 1 "$(grep -c '^# management.cors.allow_origins.1'
 eq "unknown definitions file commented out" 1 "$(grep -c '^# load_definitions' <<<"$out")"
 eq "connections logged" 1 "$(grep -c '^log.connection.level = info$' <<<"$out")"
 eq "other lines kept" "listeners.tcp.default = 5672|management.tcp.port = 15672|log.file.level = info" "$(grep -E '^(listeners|management.tcp.port|log.file)' <<<"$out" | paste -sd'|')"
+mkdir "$T/bin"; printf '#!/bin/bash\nfor a; do [[ $a == *$'"'\\n'"'* && $p == -v ]] && { echo "awk: newline in string" >&2; exit 2; }; p=$a; done\nexec %s "$@"\n' "$(command -v awk)" >"$T/bin/awk"; chmod 755 "$T/bin/awk"
+eq "several definitions files, with an awk that takes no line end in -v" 1 "$(PATH=$T/bin:$PATH rabbitmq_stream "$T/rq.conf" no $'/srv/other.json\n/etc/rabbitmq/extra-defs.json\n' | grep -c '^# load_definitions')"
 out=$(rabbitmq_stream "$T/rq.conf" yes "")
 eq "RABBITMQ_MGMT_REMOTE=yes keeps every address" 1 "$(grep -c '^management.tcp.ip = 0.0.0.0$' <<<"$out")"
 eq "a packaged definitions file is kept" 1 "$(grep -c '^load_definitions = ' <<<"$out")"

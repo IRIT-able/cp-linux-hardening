@@ -33,6 +33,8 @@ done
 for h in cron_strip rewrite_stripped rewrite_with; do eq "freebsd $h: grep or awk dies, the file stays" 1 "$(has "helper $h 2")"; done
 eq "a cron file with nothing but the listener keeps a note" 1 "$(has 'only line 0 1')"
 eq "no write-back without the guard" "" "$(cd "$REPO" && grep -nE 'cat "\$(t|tmp)" >' [0-9]*.sh lib/*.sh freebsd/[0-9]*.sh freebsd/lib/*.sh)"
+# BSD's sed takes everything up to the end of the line as the name of a label (":t; s/..." or "tt; s/...")
+eq "sed: a label or branch ends its line" "" "$(cd "$REPO" && grep -nE "sed (-[a-zA-Z]+ )*(-e )?'(:[a-z]+|[^']*[;}{ ][bt][a-z]?) *;" lib/*.sh lib/apps/*.sh freebsd/[0-9]*.sh freebsd/lib/*.sh)"
 # put_back removes its temporary file, so a loop has to make a new one: a reused name would be readable by everyone
 for f in 110-apps-desktop.sh freebsd/110-apps-desktop.sh; do
   r=$( . "$REPO/lib/common.sh"; umask 022; RC=$T/redis.conf; printf 'port 6379\n' >"$RC"; eval "$(sed -n '/^  redis_apply() {/,/^  }/p' "$REPO/$f")"

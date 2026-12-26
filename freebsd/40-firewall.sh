@@ -35,7 +35,12 @@ haproxy_socket_ports() {
 }
 for p in "${FW_ALLOW[@]}"; do [[ $p == *[!0-9]* ]] || p=$p/tcp; fw_ports "$p"; done
 for s in "${REQUIRED_SERVICES[@]}"; do
-  mapfile -t known < <(svc_ports "$s"); (( ${#known[@]} )) || mapfile -t known < <(svc_usual "$s"); fw_ports "${known[@]}"
+  mapfile -t known < <(svc_ports "$s")
+  if (( ! ${#known[@]} )); then
+    mapfile -t all < <(svc_usual "$s"); mapfile -t known < <(usual_live "$s" "${all[@]}")
+    for p in "${all[@]}"; do [[ " ${known[*]} " == *" $p "* ]] || info "$s runs and does not listen on ${p%/*}, so it is not let in (FW_ALLOW opens it)"; done
+  fi
+  fw_ports "${known[@]}"
   # Where the service listens now: it may have been given other ports than the usual ones.
   usual=0; more=()
   while read -r p; do if [[ " ${known[*]} " == *" $p/tcp "* ]]; then usual=1; elif ! in_list "$p" "${TCP[@]}"; then more+=("$p"); fi; done < <(svc_listen "$s")
@@ -82,13 +87,15 @@ if [[ $FW == pf ]]; then
   section "pf ruleset (/etc/pf.conf)"
   PFC=$(rc_get pf_rules 2>/dev/null); PFC=${PFC:-/etc/pf.conf}
   [[ $PFC != /etc/pf.conf ]] && info "pf_rules points at $PFC"
-  NEW=$(pf_conf_text "$TCP_S" "$UDP_S")
+  F2B=0; is_protected_service fail2ban && [[ ${F2B_FIX,,} != no ]] && F2B=1
+  pf_new_text() { if (( F2B )); then pf_conf_text "$TCP_S" "$UDP_S" | pf_f2b_anchor; else pf_conf_text "$TCP_S" "$UDP_S"; fi; }
+  NEW=$(pf_new_text)
   write_pf() {
     local t; t=$(mktemp) || return 1
     printf '%s\n' "$NEW" >"$t"
     kldstat -q -m pf || kldload -n pf    # pfctl -n still opens /dev/pf, which exists only with pf.ko loaded
     # A file pf cannot load and did not load has nothing in force to keep: when the edit does not repair it, it is written anew.
-    if (( extra )) && ! pfctl -nf "$t" && ! pf_running && ! pfctl -nf "$PFC"; then ANEW=1; pf_conf_text "$TCP_S" "$UDP_S" >"$t"; fi
+    if (( extra )) && ! pfctl -nf "$t" && ! pf_running && ! pfctl -nf "$PFC"; then ANEW=1; pf_new_text >"$t"; fi
     if ! pfctl -nf "$t"; then echo "pfctl -nf rejects the new ruleset; $PFC left unchanged"; rm -f "$t"; return 1; fi
     backup_file "$(readlink -f "$PFC")"; put_back "$t" "$PFC" && chmod 600 "$PFC"   # a linked pf.conf: the file, not the link
   }
@@ -125,9 +132,12 @@ if [[ $FW == pf ]]; then
         [[ $allowed == *" $n "* ]] || { need=1; bad_anchors+=" $anm"; why+=("anchor $anm ($af) lets in port $p, which no required service uses"); }
       done < <(grep '^PORT ' <<<"$aa")
     done < <(pf_anchor_files "$PFC")
+    # Everything else is right: only this line is added, and the rules (with the addresses they name) stay.
+    if (( F2B )) && ! cmp -s <(pf_f2b_anchor <"$PFC") "$PFC"; then (( need )) || extra=1; need=1; why+=("no anchor for the required fail2ban, which would block nobody"); fi
     if (( extra )); then
       names=$(grep -E '^R?PORT ' <<<"$an" | while read -r _ p; do [[ $p == [a-z]* ]] && echo "$p=$(port_number "$p")"; done | tr '\n' ' ')
       NEW=$(pf_edit_text "$PFC" "$TCP_S" "$UDP_S" "${bad_anchors# }" "$names")
+      (( F2B )) && NEW=$(pf_f2b_anchor <<<"$NEW")
     fi
     while read -r _ p; do end_warn "$PFC forwards connections from outside: '$p' - kept; remove the line if the README does not explain it"; done < <(grep '^FWD ' <<<"$an")
   fi

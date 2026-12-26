@@ -13,6 +13,8 @@
 CP_APPS_LOADED=1
 # shellcheck source=lib/apps-edit.sh
 . "$(dirname "${BASH_SOURCE[0]}")/apps-edit.sh"
+# shellcheck source=lib/readme-set.sh
+. "$(dirname "${BASH_SOURCE[0]}")/readme-set.sh"
 
 APPS_DIR="${APPS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/apps}"
 APPS_ONLY="${APPS_ONLY:-}"      # for tests: only these program files (names without .sh, blanks between)
@@ -62,7 +64,7 @@ _app_start() { if [[ $APP_OS == freebsd ]]; then svc_enabled "$1" && _app_limit 
 _app_pids() { # units -> process ids, children included
   local u p g
   for u; do
-    if [[ $APP_OS == freebsd ]]; then p=$(service "$u" onestatus 2>/dev/null | sed -n 's/.*pids*[^0-9]*\([0-9][0-9 ]*\).*/\1/p')
+    if [[ $APP_OS == freebsd ]]; then p=$(service "$u" onestatus 2>/dev/null | sed -nE 's/^/ /; s/.*[^A-Za-z_][Pp][Ii][Dd]s?[^0-9\/]*([0-9][0-9 ]*).*/\1/p' | tr '\n' ' ')   # pg_ctl and rabbitmqctl write "PID"
     else
       g=$(systemctl show -p ControlGroup --value "$u" 2>/dev/null)
       [[ -n $g && $g != / && -d /sys/fs/cgroup$g ]] && find "/sys/fs/cgroup$g" -name cgroup.procs -exec cat {} + 2>/dev/null
@@ -167,6 +169,7 @@ apps_run() { # called once, by module 110
   section "Server programs with their own settings (lib/apps)"
   [[ -d $APPS_DIR ]] || { info "no folder $APPS_DIR"; return 0; }
   _app_req_load   # here, so that every program's subshell has it
+  rset_load       # README_SETTINGS: what is named there, the hardeners leave alone
   for f in "$APPS_DIR"/*.sh; do
     [[ -f $f ]] || continue
     t=${f##*/}; [[ -n $APPS_ONLY && " $APPS_ONLY " != *" ${t%.sh} "* ]] && continue
@@ -197,15 +200,19 @@ _app_file() { # one file of lib/apps: register, then run what applies here
     fi
     section "$APP_TITLE ($APP_SWITCH)"
     app_opt "$APP_SWITCH" yes
-    t=$(mktemp) || return 1
-    ( _APP_CNT=$t; _APP_END=crashed; _APP_T=$(mktemp -d) || exit 1; _APP_INFLIGHT=0; _APP_DEAD=""; _APP_HOPELESS=""; _app_reset
-      trap '(( _APP_INFLIGHT )) && { _app_rollback "the script stopped half way" >>"$CP_LOG" 2>&1; _app_dead; }; rm -rf -- "${_APP_T:?}"; _app_leave "$_APP_CNT" "$_APP_END"' EXIT
-      if [[ $web == yes ]]; then APP_UNITS=(); APP_UNIT=""; else _app_resolve "$unit"; fi
-      declare -F "$run" >/dev/null || { echo "$APP_KEY: there is no function $run"; exit 1; }
-      "$run"; (( ${#_APP_OP[@]} )) && app_commit   # settings nobody committed are not lost
-      _APP_END=done )
-    _app_back "$t" || err "$APP_TITLE: its hardener stopped with an error; settings it had not finished are as they were - check this program by hand"
+    [[ $web == yes ]] && unit=""
+    _app_isolated "$run" "$unit" || err "$APP_TITLE: its hardener stopped with an error; settings it had not finished are as they were - check this program by hand"
   done
+}
+_app_isolated() { # function "unit ...": in a subshell; a crash ends that one alone and undoes what was half written -> 1
+  local t; t=$(mktemp) || return 1
+  ( _APP_CNT=$t; _APP_END=crashed; _APP_T=$(mktemp -d) || exit 1; _APP_INFLIGHT=0; _APP_DEAD=""; _APP_HOPELESS=""; _app_reset
+    trap '(( _APP_INFLIGHT )) && { _app_rollback "the script stopped half way" >>"$CP_LOG" 2>&1; _app_dead; }; rm -rf -- "${_APP_T:?}"; _app_leave "$_APP_CNT" "$_APP_END"' EXIT
+    _app_resolve "$2"
+    declare -F "$1" >/dev/null || { echo "$APP_KEY: there is no function $1"; exit 1; }
+    "$1"; (( ${#_APP_OP[@]} )) && app_commit   # settings nobody committed are not lost
+    _APP_END=done ) </dev/null
+  _app_back "$t"
 }
 
 # ---------- collecting settings ----------
@@ -214,7 +221,7 @@ _app_reset() {
   _APP_WHY=""; _APP_REPLAY=${_APP_REPLAY:-0}; _APP_HOW=restart; _APP_CHECK=""; _APP_PROBE=""; _APP_WAIT=$APP_WAIT; _APP_CLOSES=""; _APP_PRE=0
 }
 _app_now() { local r; r=$(_app_real "$1"); echo "${_APP_COPY[$r]:-$1}"; }      # the working copy when the file has one, else the file
-_app_mask() { sed -E 's/((pass[a-z]*|secret|token|api[_-]?key)[^[:alnum:]]+)[^[:space:]].*$/\1.../I'; }   # passwords stay out of the log
+_app_mask() { sed -E 's/((pass[a-z]*|secret(read|write)?|token|psk|api[_-]?key|(bind|root|admin)pw|authtok|masterauth|community6?|stats auth)[^[:alnum:]]+)[^[:space:]].*$/\1.../I; s/(:CL:)[^[:space:]"]+/\1.../g'; }   # passwords stay out of the log (:CL: is 3proxy's)
 _app_stage() { # file -> REPLY: its working copy; 2 for a file of the scoring engine, which is never touched
   local r; r=$(_app_real "$1"); is_protected_path "$r" && return 2
   if [[ -z ${_APP_COPY[$r]:-} ]]; then
@@ -242,8 +249,9 @@ _app_put() {
   w=$REPLY; t=$(mktemp "$_APP_T/x.XXXXXX") || return 3
   _APP_OLD=$(_app_x "$shape" get "$w" "$k" 2>/dev/null) || _APP_OLD="(not set)"
   _app_x "$shape" "$op" "$w" "$k" "$v" >"$t" 2>>"$CP_LOG"; rc=$?
-  if (( rc )); then rm -f "$t"; return 3; fi
+  if (( rc )); then _APP_XRC=$rc; rm -f "$t"; return 3; fi
   if _app_same "$t" "$w"; then rm -f "$t"; return 1; fi
+  if rset_moved "$(_app_real "$f")" "$w" "$t"; then rset_left "$f: $REPLY"; rm -f "$t"; return 1; fi
   if ! _app_sane "$shape" "$w" "$t"; then rm -f "$t"; return 3; fi
   put_back "$t" "$w" || return 3
 }
@@ -330,6 +338,7 @@ app_edit() {
   [[ -e $f || -n ${_APP_COPY[$(_app_real "$f")]:-} ]] || return 0
   _app_stage "$f" || return 1; w=$REPLY; t=$(mktemp "$_APP_T/x.XXXXXX") || return 1
   if ! "$fn" "$w" "${@:4}" >"$t" 2>>"$CP_LOG" || [[ ! -s $t && -s $w ]]; then rm -f "$t"; _app_cannot "$f: $why"; return 1; fi
+  rset_merge "$(_app_real "$f")" "$w" "$t"
   if _app_same "$t" "$w"; then rm -f "$t"; return 0; fi
   local d; d=$(diff "$w" "$t" | sed -n 's/^< //p' | grep -vE '^[[:space:]]*$' | head -3 | _app_mask | paste -sd'|' -)
   put_back "$t" "$w" || { _app_cannot "$f: $why"; return 1; }
@@ -349,7 +358,7 @@ app_rc() {
   [[ $APP_OS == freebsd ]] || return 0
   local k=$1 v=$2 why=$3 rc; _app_opts "${@:4}" || return 1
   _app_rc_put "$k" "$v"; rc=$?
-  case $rc in 0) _app_rec "rc.conf: $k: $(_app_show "$_APP_OLD") -> $(_app_show "$v") ($why)" app_rc "$@" ;; 1) return 0 ;; *) _app_cannot "rc.conf: $k should be $v ($why)" ;; esac
+  case $rc in 0) _app_rec "rc.conf: $k: $(_app_show "$_APP_OLD") -> $(_app_show "$v") ($why)" app_rc "$@" ;; 1) return 0 ;; *) _app_cannot "rc.conf: $k should be $(_app_show "$v") ($why)" ;; esac
 }
 
 # app_dropin KEY VALUE "why" [ok=...] [unset=ok]: a property of the service's systemd unit (Linux). KEY: "User" (in [Service])
@@ -359,6 +368,7 @@ app_dropin() {
   [[ $APP_OS == linux && -n $APP_UNIT ]] || return 0
   local k=$1 v=$2 why=$3 cur changed_=1 f; _app_opts "${@:4}" || return 1
   [[ $k == \[* ]] || k="[Service]$k"
+  rset_arg_kept unit "$k" && return 0
   cur=$(_app_prop_get "$APP_UNIT" "$k")
   if [[ -z $cur && $APP_UNSET == ok ]] || _app_good "$cur" "$v"; then return 0; fi
   while IFS= read -r f; do
@@ -367,7 +377,7 @@ app_dropin() {
     _app_put drop unit "$f" "$k" && changed_=0
   done < <(_app_unit_drops "$APP_UNIT")
   if ! _app_good "$(_app_prop_get "$APP_UNIT" "$k")" "$v"; then _app_own_dropin "$k" "$v" || return 1; changed_=0; fi
-  (( changed_ )) || _app_rec "$APP_UNIT.service: ${k#*\]}: ${cur:-(not set)} -> $v ($why)" app_dropin "$@"
+  (( changed_ )) || _app_rec "$APP_UNIT.service: ${k#*\]}: $(_app_show "${cur:-(not set)}") -> $(_app_show "$v") ($why)" app_dropin "$@"
 }
 _app_own_dropin() { # "[Section]Key" value: in the administrator's file that sets the key last, else in our own
   local f="" s k t x; while IFS= read -r x; do [[ -n $x ]] && _app_x unit get "$(_app_now "$x")" "$1" >/dev/null && f=$x; done < <(_app_unit_main "$APP_UNIT"; _app_unit_drops "$APP_UNIT")
@@ -404,7 +414,7 @@ app_user() {
     if [[ -n $k && $k != "$a" ]]; then _app_own_dropin "[Service]User" "$a" && _app_own_dropin "[Service]Group" "$(id -gn "$a")"; hit=0; fi
   fi
   (( hit )) && return 0
-  _APP_DO+=("$(printf '%q ' _app_chown "$a" $own)"$'\t')
+  _APP_DO+=("$(printf '%q ' _app_chown "$a" $own)"$'\t'"_app_chown_back ")
   _app_rec "$APP_UNIT runs as $v -> $a ($why)" app_user "$@"
 }
 # A log or data folder comes from the program's settings and can be one that others use too (/var/log): never all of that.
@@ -418,9 +428,12 @@ _app_chown() { # account folder|file... : what root owns there
   for d; do
     [[ -e $d ]] || continue
     if [[ -d $d ]] && _app_shared "$d"; then echo "$d is not only this program's: owners left as they are"; continue; fi
+    find -H "$d" -user root -print0 >>"$_APP_T/chowned"   # for the way back: exactly these
     find -H "$d" -user root -exec chown -h "$a" {} +   # -H: the data folder may be a link to another disk
   done; return 0
 }
+_app_chown_back() { if [[ -s $_APP_T/chowned ]]; then xargs -0 chown -h root <"$_APP_T/chowned"; fi; return 0; }
+_app_chown_again() { local d; for d in "${_APP_DO[@]}"; do [[ $d == _app_chown\ * ]] && eval "${d%%$'\t'*}"; done; return 0; }
 
 # app_arg WHERE OPTION VALUE "why" [ok=...] [unset=ok] [front[=WORD]]: an option on the service's command line.
 # WHERE: "FILE:VAR" (/etc/default/x:ARGS), "rc:VAR" (rc.conf), "unit" (ExecStart of the systemd unit).
@@ -441,21 +454,25 @@ _app_arg_put() { # where string
 app_arg_get() { local s; s=$(_app_arg_get "$1") && _app_args get "$s" "$2"; }
 _app_arg_here() { case $1 in rc:*) [[ $APP_OS == freebsd ]] ;; unit) [[ $APP_OS == linux && -n $APP_UNIT ]] ;; *) [[ -f ${1%:*} ]] ;; esac; }
 app_arg() {
-  local w=$1 o=$2 v=$3 why=$4 s cur had=1; _app_arg_here "$w" || return 0
+  local w=$1 o=$2 v=$3 why=$4 s cur had=1 rc; _app_arg_here "$w" || return 0
+  rset_arg_kept "$w" "$o" && return 0
   _app_opts "${@:5}" || return 1
   s=$(_app_arg_get "$w"); cur=$(_app_args get "$s" "$o") && had=0
   if (( had )); then [[ $APP_UNSET == ok ]] && return 0; elif [[ $v == - ]] || _app_good "$cur" "$v"; then return 0; fi
-  _app_arg_put "$w" "$(_app_args set "$s" "$o" "$v" "$([[ -n $_APP_FRONT ]] && { [[ $w == unit || $_APP_FRONT == front=* ]] && echo "$_APP_FRONT" || echo front0; })")" || { _app_cannot "$w: $o should be $v ($why)"; return 1; }
+  _app_arg_put "$w" "$(_app_args set "$s" "$o" "$v" "$([[ -n $_APP_FRONT ]] && { [[ $w == unit || $_APP_FRONT == front=* ]] && echo "$_APP_FRONT" || echo front0; })")"; rc=$?
+  case $rc in 0) : ;; 1) return 0 ;; *) _app_cannot "$w: $o should be $(_app_show "$v") ($why)"; return 1 ;; esac
   (( had )) && cur="(not set)"
   _app_rec "${w/#unit/$APP_UNIT.service}: $o: $(_app_show "$cur") -> $(_app_show "$v") ($why)" app_arg "$@"
 }
 # app_arg_drop WHERE OPTION "why" [value] [if=REGEX]: the option away; "value": the word behind it belongs to it
 app_arg_drop() {
-  local w=$1 o=$2 why=$3 s cur; _app_arg_here "$w" || return 0
+  local w=$1 o=$2 why=$3 s cur rc; _app_arg_here "$w" || return 0
+  rset_arg_kept "$w" "$o" && return 0
   _app_opts "${@:4}" || return 1
   s=$(_app_arg_get "$w"); cur=$(_app_args get "$s" "$o") || return 0
   [[ -n $_APP_IF ]] && ! [[ ${cur,,} =~ $_APP_IF ]] && return 0
-  _app_arg_put "$w" "$(_app_args drop "$s" "$o" "$_APP_TAKES")" || { _app_cannot "$w: $o should go ($why)"; return 1; }
+  _app_arg_put "$w" "$(_app_args drop "$s" "$o" "$_APP_TAKES")"; rc=$?
+  case $rc in 0) : ;; 1) return 0 ;; *) _app_cannot "$w: $o should go ($why)"; return 1 ;; esac
   _app_rec "${w/#unit/$APP_UNIT.service}: $o ${cur:+$(_app_show "$cur") }off ($why)" app_arg_drop "$@"
 }
 
@@ -483,8 +500,9 @@ app_nowrite() {
   _app_perm "$f" "$m" "$o" "$g" "$nm" "$no" "$g" "$why" app_nowrite "$@"
 }
 _app_perm() { # file mode owner group new-mode new-owner new-group why op...
-  [[ "$2 $3 $4" == "$5 $6 $7" ]] || is_protected_path "$1" && return 0
-  _APP_PERM[$1]="$5 $6 $7"; _app_rec "$1: $3:$4 $2 -> $6:$7 $5 ($8)" "${@:9}"
+  local m o g; rset_perm_kept "$@"; read -r m o g <<<"$REPLY"
+  [[ "$2 $3 $4" == "$m $o $g" ]] || is_protected_path "$1" && return 0
+  _APP_PERM[$1]="$m $o $g"; _app_rec "$1: $3:$4 $2 -> $o:$g $m ($8)" "${@:9}"
 }
 
 # app_do "what" FUNCTION [UNDO-FUNCTION] [ARGS...]: a step that is no file edit (a command of the program). It runs when the files
@@ -508,6 +526,16 @@ _app_pw_save() {
     ( umask 077; mkdir -p "$d"; printf '%s  %s:%s\n' "$(date '+%F %T')" "$l" "$p" >>"$d/generated-passwords.txt" ); info "new password for $l: see $d/generated-passwords.txt"
     echo "$p" >>"$_APP_T/pw.saved"
   done <"$_APP_T/pw"
+}
+# app_upto N -> an ok= rule for the whole numbers 1 to N (0 is "no limit" to many programs, so "<=N" would let it pass).
+# Every number goes into the pattern, so N is at most APP_UPTO_MAX (one argument may be 128 KB at most); above it, or
+# when N is not a whole number from 1, it prints nothing and fails. app_upto_max prints that limit.
+app_upto_max() { echo 10000; }
+app_upto() {
+  local i r="" max; max=$(app_upto_max)
+  [[ $1 =~ ^[1-9][0-9]*$ ]] && (( ${#1} <= ${#max} && $1 <= max )) || return 1
+  for ((i = 1; i <= $1; i++)); do r+="${r:+|}$i"; done
+  echo "~^($r)\$"
 }
 # app_weak_password VALUE [WORD...]: true for an empty, short, well-known or default password (WORD: names it must not be)
 app_weak_password() {
@@ -544,6 +572,7 @@ app_commit() {
   for f in "${_APP_ORDER[@]}"; do cmp -s "${_APP_COPY[$f]}" "$f" 2>/dev/null || files+=" $f"; done
   local desc="$APP_TITLE: $n setting(s)${files:+ in$files}"
   case $_APP_HOW in none) : ;; *) [[ -n $APP_UNIT ]] && desc+=" ($_APP_HOW; put back if it does not come up again)" ;; esac
+  _app_stale
   if ! is_apply; then would "$desc"; _app_reset; return 0; fi
   if _app_apply >>"$CP_LOG" 2>&1; then changed "$desc"; _app_pw_save; _app_reset; return 0; fi
   local why=$_APP_WHY; if [[ -n $_APP_DEAD ]]; then _app_dead; _app_reset; return 1; fi
@@ -570,9 +599,23 @@ app_commit() {
 _app_broken() { # number-of-settings check: the program's settings were broken before this run, so nothing could be tried
   report "$APP_TITLE: its config test ($2) already fails with the settings as they are, so $1 setting(s) above were not made - repair that by hand (the test says where), then run this again"
 }
+# A program without a config test whose settings somebody changed after it started: it runs with the old ones, and the restart
+# shows for the first time whether the file is any good. Then neither the new nor the old settings bring it back.
+_APP_STALE=""
+_app_stale() {
+  local f p t now start=""; _APP_STALE=""
+  [[ -z $_APP_CHECK && $_APP_HOW != none ]] && (( ${#APP_UNITS[@]} )) || return 0
+  p=$(_app_pids "${APP_UNITS[@]}" | tr '\n' ' '); [[ -n ${p// } ]] || return 0
+  now=$(date +%s)
+  # shellcheck disable=SC2086
+  for t in $(for f in $p; do ps -o etimes= -p "$f" 2>/dev/null; done); do t=$((now - t)); [[ -z $start ]] || (( t < start )) && start=$t; done
+  [[ -n $start ]] || return 0
+  for f in "${_APP_ORDER[@]}"; do t=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue; (( t > start + 2 )) && _APP_STALE+=" $f"; done
+  [[ -z $_APP_STALE ]] || info "$APP_TITLE:$_APP_STALE changed after the program started, and it has no config test: if it does not come up again, the file was broken before this run (a restart by hand before the apply run shows it)"
+}
 _app_dead() { # the service does not even come up with its old settings
   local u; [[ -n $_APP_DEAD ]] || return 0
-  err "$APP_TITLE: $_APP_DEAD does not come up again, although its old settings are back - look at it now"
+  err "$APP_TITLE: $_APP_DEAD does not come up again, although its old settings are back - look at it now${_APP_STALE:+; it still ran with older settings, so look in$_APP_STALE for a line that was wrong before this run}"
   is_apply && printf '[%s] %s\n' "$CP_CAT" "required service $_APP_DEAD is not running" >>"$CP_WARN"
   [[ $APP_OS == linux ]] && for u in $_APP_DEAD; do unit_journal "$u" "after the settings went back"; done
   _APP_DEAD=""
@@ -585,7 +628,7 @@ _app_try() { # command string: a function of this shell, or a program with a tim
 _app_reload_units() { [[ $APP_OS == linux ]] && [[ " ${_APP_ORDER[*]} " == *"/systemd/system/"* ]] && systemctl daemon-reload; return 0; }
 _app_apply() { # everything collected, or nothing. Output goes to the log; _APP_WHY says why not
   local f u i d pre=0 prb=0 down=() dead=() what m o g rc end
-  _APP_WHY=""; _APP_UP=(); _APP_BEFORE=""; _APP_SAVED=(); _APP_NEWF=(); _APP_NEWD=(); _APP_UNDO=()
+  : >"$_APP_T/chowned"; _APP_WHY=""; _APP_UP=(); _APP_BEFORE=""; _APP_SAVED=(); _APP_NEWF=(); _APP_NEWD=(); _APP_UNDO=()
   _APP_SAVE=$(mktemp -d "$_APP_T/save.XXXXXX") || { _APP_WHY="no temporary folder"; return 1; }
   for u in "${APP_UNITS[@]}"; do if _app_running "$u"; then _APP_UP+=("$u"); else down+=("$u"); fi; done
   [[ $_APP_HOW == none ]] || _APP_BEFORE=$(_app_ports "${_APP_UP[@]}")
@@ -596,7 +639,10 @@ _app_apply() { # everything collected, or nothing. Output goes to the log; _APP_
     [[ -z ${_APP_PERM[$f]:-} ]] && [[ -e $f ]] && cmp -s "${_APP_COPY[$f]}" "$f" && continue
     [[ -z ${_APP_PERM[$f]:-} && ! -e $f && ! -s ${_APP_COPY[$f]} ]] && continue
     in_list "$f" "${_APP_SAVED[@]}" "${_APP_NEWF[@]}" && continue
-    if [[ -e $f ]]; then
+    if [[ -d $f ]]; then   # a folder: only its mode and owner change, and only they are kept
+      i=$((i+1)); d=$_APP_SAVE/$i; mkdir "$d" && chown "$(_app_fowner "$f"):$(_app_fgroup "$f")" "$d" && chmod "$(_app_fmode "$f")" "$d" || { _app_rollback "cannot note the mode of $f"; return 1; }
+      _APP_SAVED+=("$f"); echo "$f was $(_app_fmode "$f") $(_app_fowner "$f"):$(_app_fgroup "$f")"
+    elif [[ -e $f ]]; then
       i=$((i+1)); backup_file "$f" && cp -p "$f" "$_APP_SAVE/$i" || { _app_rollback "cannot copy $f"; return 1; }; _APP_SAVED+=("$f")
     else
       d=$(dirname "$f"); [[ -d $d ]] || { mkdir -p "$d" && _APP_NEWD+=("$d"); }
@@ -628,8 +674,13 @@ _app_apply() { # everything collected, or nothing. Output goes to the log; _APP_
     fi
   fi
   if [[ $_APP_HOW != none ]] && (( ${#_APP_UP[@]} )); then
+    # Many write their state as they end, the old process still as root; the new one could not read it and would not start.
+    # On Linux a stop would take the units that need this one with it, so there it is put right behind the restart only.
+    if [[ $APP_OS == freebsd && " ${_APP_DO[*]}" == *" _app_chown "* ]]; then
+      for u in "${_APP_UP[@]}"; do _app_limit service "$u" onestop; done; _app_chown_again
+    fi
     _app_bounce || { _app_rollback "$_APP_WHY"; return 1; }
-    for d in "${_APP_DO[@]}"; do [[ $d == _app_chown\ * ]] && eval "${d%%$'\t'*}"; done   # what the old process, still root, wrote while it stopped
+    _app_chown_again
   elif [[ $_APP_HOW != none ]] && (( _APP_ASKED )); then
     # It was down before, so a failing start alone says nothing about these settings: the old ones are tried as well.
     dead=(); for u in "${down[@]}"; do _app_start "$u" && echo "$u was not running; started"; done
@@ -681,7 +732,7 @@ _app_bounce() { # restart what was running; it must run and listen as before
 _app_rollback() { # why: every file, mode and step back, the service as it was
   local f i=0 d; _APP_WHY=$1; echo "putting back: $1"
   for (( d = ${#_APP_UNDO[@]} - 1; d >= 0; d-- )); do [[ -n ${_APP_UNDO[d]} ]] && eval "${_APP_UNDO[d]}" </dev/null; done
-  for f in "${_APP_SAVED[@]}"; do i=$((i+1)); cat "$_APP_SAVE/$i" >"$f"; chown "$(_app_fowner "$_APP_SAVE/$i"):$(_app_fgroup "$_APP_SAVE/$i")" "$f"; chmod "$(_app_fmode "$_APP_SAVE/$i")" "$f"; done
+  for f in "${_APP_SAVED[@]}"; do i=$((i+1)); [[ -d $f ]] || cat "$_APP_SAVE/$i" >"$f"; chown "$(_app_fowner "$_APP_SAVE/$i"):$(_app_fgroup "$_APP_SAVE/$i")" "$f"; chmod "$(_app_fmode "$_APP_SAVE/$i")" "$f"; done
   for f in "${_APP_NEWF[@]}"; do rm -f -- "$f"; done
   for d in "${_APP_NEWD[@]}"; do rmdir "$d" 2>/dev/null; done
   _APP_INFLIGHT=0; _app_reload_units

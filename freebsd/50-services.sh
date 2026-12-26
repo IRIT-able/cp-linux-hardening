@@ -302,7 +302,9 @@ KNOWN=(ftpd vsftpd proftpd pure-ftpd tftpd rpcbind nfsd mountd statd lockd nfsus
        minidlna transmission qbittorrent znc inspircd ircd_hybrid squid hostapd ftp-proxy ppp sdpd hcsecd bthidd
        iscsictl ctld hastd jail bhyve vboxwebsrv x11vnc vncserver
        avahi-daemon tinyproxy privoxy haproxy varnishd ngircd webmin cockpit distccd syncthing deluged qbittorrent-nox
-       isc-dhcpd kea lpd rfcomm_pppd_server bthost uftpd bftpd mosquitto influxd grafana couchdb3 rabbitmq elasticsearch)
+       isc-dhcpd kea lpd rfcomm_pppd_server bthost uftpd bftpd mosquitto influxd grafana couchdb3 rabbitmq elasticsearch
+       nsd pdns_recursor dnscrypt-proxy conserver prosody mumble_server murmur bitlbee uhub musicpd motion netatalk saned
+       aria2 i2pd 3proxy sniproxy)
 seen=" "
 for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
   s=$(svc_key "$s")
@@ -321,6 +323,8 @@ for s in "${DISABLE_SERVICES[@]}" "${KNOWN[@]}"; do
   fi
   if in_list "$s" "${DISABLE_SERVICES[@]}"; then
     fix "disable and stop $s (listed in DISABLE_SERVICES)" disable_svc "$s"
+  elif [[ $run == yes && $s == @(pdns_recursor|dnscrypt-proxy) ]] && awk '$1 == "nameserver" { n++; if ($2 != "127.0.0.1" && $2 != "::1") o = 1 } END { exit !(n && !o) }' /etc/resolv.conf 2>/dev/null; then
+    end_warn "$s is left on: this machine looks up its own names through it (/etc/resolv.conf). Give resolv.conf another name server first, then put $s in DISABLE_SERVICES"
   elif nb=$(svc_maybe_required "$s"); then
     end_warn "$s is left on: REQUIRED_SERVICES has '$nb', which is no rc.d script here and may mean $s. Write $s there, or put it in DISABLE_SERVICES"
   elif ! is_apply; then

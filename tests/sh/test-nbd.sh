@@ -6,7 +6,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-eval "$(sed -n '/^nbd_stream() {/,/^}$/p; /^nbd_allow_stream() {/p' "$REPO/lib/common.sh")"
+. "$REPO/lib/common.sh" >/dev/null 2>&1; set +u
 cat >"$T/config" <<'C'
 [generic]
 	user = root
@@ -44,6 +44,10 @@ out=$(nbd_stream "$T/config" part nbd "" "")
 eq "a part file never changes [generic]" 1 "$(grep -c 'user = root' <<<"$out")"
 printf '10.1.0.0/16\n0.0.0.0/0\n::/0\n' >"$T/allow"
 eq "authfile: every-address lines commented out, network kept" "10.1.0.0/16|# 0.0.0.0/0|# ::/0" "$(nbd_allow_stream "$T/allow" | paste -sd'|')"
+printf '10.1.0.0/16\n' >"$T/a1"; printf '# all\n0.0.0.0/0\n' >"$T/a2"; : >"$T/a3"
+eq "an authfile with every address alone is told from the others" "1 1 0 1" "$(for f in "$T/allow" "$T/a1" "$T/a2" "$T/a3"; do nbd_only_all "$f"; echo $?; done | paste -sd' ')"
+eq "asked to, it keeps every export" 0 "$(nbd_stream "$T/part.conf" part nbd "" "" yes | grep -c '^#')"
+eq "an image below /var/db stays, a database there goes" "1 0" "$(printf '[a]\n\texportname = /var/db/nbd/a.img\n[b]\n\texportname = /var/db/mysql/b\n' >"$T/db"; nbd_stream "$T/db" part "" "" "" | nbd_exports /dev/stdin | cut -f4 | sed 'y/ab/1x/' | paste -sd' ') 0"
 printf '[generic]\n\tuser = nbd\n\tallowlist = false\n[a]\n\texportname = /srv/a.img\n\treadonly = true\n' >"$T/clean"
 eq "a hardened file is left as it is" "" "$(diff <(nbd_stream "$T/clean" main nbd "" "a") "$T/clean")"
 if command -v nbd-server >/dev/null && id nbd >/dev/null 2>&1; then
@@ -97,6 +101,18 @@ P
   (cd "$W" && CP_TS=qa2 bash ./50-services.sh --apply >"$W/out2" 2>&1 </dev/null)
   eq "put back: text, owners and modes" " root:root 600 root:root 700" "$(diff "$T/planted" /etc/nbd-server/config) $(stat -c '%U:%G %a' /srv/qa-disks/rw.img /srv/qa-disks | paste -sd' ')"
   eq "a prerun listener without a path is reported" 1 "$(grep -c 'nbd-server runs: nc -l -p 4999' "$W/out2")"
+  # Lists of clients: one only root can read would let everybody in once the server is nbd; one that names every address alone
+  # stays, or nobody gets in. The only export stays too, or the server ends.
+  printf '#!/bin/sh\npkill -x nbd-server; sleep 1; nbd-server -C /etc/nbd-server/config >/dev/null 2>&1 </dev/null; sleep 1; pgrep -x nbd-server >/dev/null\n' >"$QA_SYS/start-nbd-server"
+  printf '192.0.2.7\n0.0.0.0/0\n' >/etc/nbd-server/some; printf '0.0.0.0/0\n' >/etc/nbd-server/all; chmod 600 /etc/nbd-server/{some,all}
+  printf '[generic]\n\tuser = root\n\tgroup = root\n\tport = 10899\n[show]\n\texportname = /srv/qa-disks/show.img\n\tauthfile = /etc/nbd-server/some\n[rw]\n\texportname = /srv/qa-disks/rw.img\n\tauthfile = /etc/nbd-server/all\n' >/etc/nbd-server/config
+  systemctl restart nbd-server; (cd "$W" && CP_TS=qa3 bash ./50-services.sh --apply >"$W/out3" 2>&1 </dev/null); sleep 1
+  eq "own account; a machine that is not in the list stays out, the open list is still open" "nbd refused 2097152" "$(ps -o user= -C nbd-server | sort -u | tail -1) $(size show) $(size rw)"
+  eq "both lists can be read by the server" "nbd 640 nbd 640" "$(stat -c '%G %a' /etc/nbd-server/some /etc/nbd-server/all | paste -sd' ')"
+  eq "the list that names nobody else is reported" "0.0.0.0/0 1" "$(cat /etc/nbd-server/all) $(grep -c '/etc/nbd-server/all lets every address in' "$W/out3")"
+  printf '[generic]\n\tuser = nbd\n\tport = 10899\n\tallowlist = true\n[etc]\n\texportname = /etc/hostname\n' >/etc/nbd-server/config; systemctl restart nbd-server
+  (cd "$W" && CP_TS=qa4 bash ./50-services.sh --apply >"$W/out4" 2>&1 </dev/null)
+  eq "the only export stays and is reported, the rest is corrected" "1 1 1 1" "$(grep -c '^\[etc\]' /etc/nbd-server/config) $(grep -c 'hands out nothing but folders of the system' "$W/out4") $(grep -c 'allowlist = false' /etc/nbd-server/config) $(pgrep -x nbd-server | grep -c .)"
   pkill -x nbd-server; rm -rf /srv/qa-disks /var/lib/nbd/teach.img /etc/nbd-server; [[ -d $T/etc.old ]] && cp -a "$T/etc.old" /etc/nbd-server
 fi
 echo "nbd: $pass passed, $fail failed"; (( fail == 0 ))

@@ -38,5 +38,13 @@ eq "keys file not readable by others" 640 "$(stat -c %a /etc/chrony/chrony.keys)
 CP_TS=qa2; (cd "$W" && yes | bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "second run finds nothing to change" 1 "$(grep -c 'chrony: own account' "$W/out2")"
 eq "and does not add it twice" 1 "$(grep -c '^server 192.0.2.41' /etc/chrony/chrony.conf)"; sed -i '/192.0.2.41/d' /etc/chrony/chrony.conf
+# Capitals, the short forms of "every address", and lines that switch the records or the check of the servers off.
+. "$REPO/lib/common.sh" >/dev/null 2>&1; set +u; CHRONY_SERVERS=(192.0.2.40)
+printf '%s\n' 'Allow 0/0' 'ALLOW all' 'allow ::/0' 'allow 192.0.2.128/25' 'User root' 'CmdAllow all' 'Local stratum 3' 'Server time.qa-unknown.example' 'noclientlog' 'authselectmode ignore' >"$W/c"
+eq "the program reads such a file" 0 "$(chronyd -p -f "$W/c" >/dev/null 2>&1; echo $?)"
+CHRONY_ALLOW=(192.0.2.0/25); chrony_stream "$W/c" $su >"$W/c1"
+eq "capitals and short forms: the README's network, once" "allow 192.0.2.0/25|allow 192.0.2.128/25|user $su" "$(grep -v '^#' "$W/c1" | paste -sd'|')"
+eq "... and a second pass changes nothing" "" "$(diff "$W/c1" <(chrony_stream "$W/c1" $su))"
+printf 'allow all\n' >"$W/c"; for a in all 0.0.0.0/0 0/0 ::/0; do CHRONY_ALLOW=($a); eq "a README that lets everyone ask ($a): no new copies" "allow all" "$(chrony_stream "$W/c" $su)"; done
 rm -f $C $X; if (( had_keys )); then mv /etc/chrony/chrony.keys.qa /etc/chrony/chrony.keys; else rm -f /etc/chrony/chrony.keys; fi
 echo "chrony: $pass passed, $fail failed"; (( fail == 0 ))

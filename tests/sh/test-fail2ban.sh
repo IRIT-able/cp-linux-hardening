@@ -39,6 +39,8 @@ o=$(fail2ban_conf_stream "$T/jail.local" "127.0.0.1/8 ::1 10.20.0.0/24" "owner@s
 eq "F2B_IGNOREIP replaces the whole value, its second line too" "ignoreip = 127.0.0.1/8 ::1 10.20.0.0/24|0" "$(grep '^ignoreip' <<<"$o")|$(grep -c 198.51 <<<"$o")"
 eq "F2B_DESTEMAIL replaces" "destemail = owner@shop.test" "$(grep '^destemail' <<<"$o")"
 eq "no SSH required: jail left" 2 "$(grep -c '^enabled = false' <<<"$o")"
+printf '[DEFAULT]\nignoreip = 127.0.0.1/8 0.0.0.0/0,\n   10.20.0.0/24 ::/0\n[sshd]\nignoreip = 0.0.0.0/1 128.0.0.0/1\n' >"$T/s.local"
+eq "an entry for every address goes: nobody would be blocked" "ignoreip = 127.0.0.1/8 10.20.0.0/24|ignoreip = 127.0.0.1/8 ::1" "$(fail2ban_conf_stream "$T/s.local" "" "" yes | grep -v '^\[' | paste -sd'|')"
 printf '[DEFAULT]\nmaxretry: 1000\nBanTime = 1\nfindtime = 5 ; short\n' >"$T/s.local"
 eq "colon, capitals and a ; comment are read" "maxretry = 5 bantime = 600 findtime = 600 " "$(fail2ban_conf_stream "$T/s.local" "" "" yes | sed 1d | tr '\n' ' ')"
 printf '[DEFAULT]\nbantime = 1h 30m\nfindtime = -1\nmaxretry = 4\n' >"$T/s.local"; eq "long and permanent times stay" "" "$(diff <(fail2ban_conf_stream "$T/s.local" "" "" yes) "$T/s.local")"

@@ -28,6 +28,19 @@ printf 'allowed_hosts=127.0.0.1,203.0.113.5,::/0\n' >"$T/w"; eq "a required nrpe
 eq "a drop-in gets no ssl_version line" 1 "$(grep -c '^ssl_version' "$T/o3")"
 printf 'command[x]=/bin/true\n' >"$T/d.cfg"; eq "main file: ssl_version added when missing" "TLSv1.2+" "$(nrpe_cfg_stream "$T/d.cfg" 1 | g ssl_version /dev/stdin)"
 eq "NRPE_ARGS=yes keeps \$ARG commands" 0 "$(NRPE_ARGS=yes nrpe_cfg_stream "$T/nrpe.cfg" | grep -c '^# disabled')"
+printf 'allowed_hosts=0.0.0.0/0\n' >"$T/w"; NRPE_ALLOWED_HOSTS=(10.9.0.7 10.9.0.8); eq "the README's servers got in through the any-address entry only: named" "127.0.0.1,::1,10.9.0.7,10.9.0.8" "$(nrpe_cfg_stream "$T/w" 0 yes | g allowed_hosts /dev/stdin)"
+printf 'allowed_hosts=127.0.0.1,10.9.0.7\n' >"$T/w"; eq "... and one that is missing in a list" "127.0.0.1,10.9.0.7,10.9.0.8" "$(nrpe_cfg_stream "$T/w" | g allowed_hosts /dev/stdin)"; NRPE_ALLOWED_HOSTS=()
+printf 'allowed_hosts=0.0.0.0/1, 128.0.0.0/1, 10.9.0.7\n' >"$T/w"; eq "two halves are every address too" "10.9.0.7" "$(nrpe_cfg_stream "$T/w" | g allowed_hosts /dev/stdin)"
+printf 'nrpe_user = nagios\nnrpe_group = root\nssl_version = TLSv1.2+\ndebug=1\ndont_blame_nrpe = 0\n' >"$T/w"; eq "lines with blanks as NRPE reads them, no root" "nrpe_user=nagios|nrpe_group=nagios|ssl_version=TLSv1.2+|debug=0|dont_blame_nrpe=0" "$(nrpe_cfg_stream "$T/w" 1 | paste -sd'|')"
+if (( EUID == 0 )) && [[ -f /.dockerenv || -f /run/.containerenv || ${CP_TEST_SANDBOX:-} == 1 ]]; then
+  W=$T/repo; mkdir -p "$W/stub" "$W/state" /etc/nagios; [[ -f /etc/nagios/nrpe.cfg ]] && cp -a /etc/nagios/nrpe.cfg "$T/stock"; cp -r "$REPO/." "$W/"; printf '#!/bin/sh\nexit 0\n' >"$W/stub/systemctl"; chmod 755 "$W/stub/systemctl"
+  run() { { cat "$REPO/config.conf.example"; printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(nagios-nrpe-server)\n%s\n' "$1"; } >"$W/config.conf"; (cd "$W" && yes | PATH=$W/stub:$PATH CP_STATE_DIR=$W/state CP_TS=qa bash ./50-services.sh --apply >"$W/out" 2>&1); }
+  printf 'nrpe_user=nagios\nssl_version=TLSv1.2+\n' >/etc/nagios/nrpe.cfg; run ''
+  eq "no allowed_hosts at all answers everyone: this machine and the private networks" "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 1" "$(g allowed_hosts /etc/nagios/nrpe.cfg) $(grep -c 'nrpe answered every address' "$W/out")"
+  printf 'nrpe_user=nagios\nssl_version=TLSv1.2+\n' >/etc/nagios/nrpe.cfg; run 'NRPE_ALLOWED_HOSTS=(10.9.0.7)'; eq "... or the README's server" "127.0.0.1,::1,10.9.0.7" "$(g allowed_hosts /etc/nagios/nrpe.cfg)"
+  cp /etc/nagios/nrpe.cfg "$T/one"; run 'NRPE_ALLOWED_HOSTS=(10.9.0.7)'; eq "... once" "" "$(diff "$T/one" /etc/nagios/nrpe.cfg)"
+  if [[ -f $T/stock ]]; then cp -a "$T/stock" /etc/nagios/nrpe.cfg; else rm -rf /etc/nagios; fi
+fi
 if [[ -f /etc/nagios/nrpe.cfg ]] && command -v nrpe >/dev/null 2>&1 || [[ -x /usr/sbin/nrpe ]]; then
   eq "stock nrpe.cfg: only ssl_version changes" 1 "$(diff <(nrpe_cfg_stream /etc/nagios/nrpe.cfg 1) /etc/nagios/nrpe.cfg | grep -c '^<')"
   NRPE_ALLOWED_HOSTS=(10.9.0.7); nrpe_cfg_stream "$T/nrpe.cfg" 1 | sed 's|^server_port=.*|server_port=15666|' >"$T/run.cfg"

@@ -44,5 +44,15 @@ eq "a second run: nothing left" 1 "$(cd "$W" && CP_TS=qa1 yes | bash ./50-servic
 printf 'allow ^.*$\n' >>$C; cp -a $C $W/before
 (cd "$W" && CP_TS=qa2 QA_DOWN=1 yes | QA_DOWN=1 CP_TS=qa2 bash ./50-services.sh --apply >"$W/out2" 2>&1)
 eq "files put back when munin-node does not start" 1 "$(cmp -s $C $W/before && echo 1)"
+# The rules alone: comments behind a value, the last allow line, the README's server.
+. "$REPO/lib/common.sh" >/dev/null 2>&1; set +u; MUNIN_ALLOW=(); lines() { munin_node_conf_stream "$1" | grep -E '^(cidr_)?allow ' | paste -sd'|'; }
+P='cidr_allow 10.0.0.0/8|cidr_allow 172.16.0.0/12|cidr_allow 192.168.0.0/16'; ME='allow ^127\.0\.0\.1$|allow ^::1$'
+printf 'host *\nallow ^.*$ # the graphs\n' >"$W/m"; eq "the only allow line went: munin-node would answer everybody" "$ME|$P" "$(lines "$W/m")"
+printf 'host *\n' >"$W/m"; eq "no allow line at all" "$ME|$P" "$(lines "$W/m")"
+munin_node_conf_stream "$W/m" >"$W/m1"; eq "added once" "" "$(diff "$W/m1" <(munin_node_conf_stream "$W/m1"))"
+printf 'allow ^127\\.0\\.0\\.1$\nallow ^10\\.47\\.0\\.5$\nallow .*\n' >"$W/m"; eq "a server that is named: nothing is added" 'allow ^127\.0\.0\.1$|allow ^10\.47\.0\.5$' "$(lines "$W/m")"
+MUNIN_ALLOW=(10.47.0.9); eq "MUNIN_ALLOW: its server, no other" 'allow ^127\.0\.0\.1$|allow ^10\.47\.0\.9$' "$(lines "$W/m")"
+MUNIN_ALLOW=(munin.example.org 10.47.0.9); munin_allow_valid munin-node >/dev/null 2>&1; eq "a name is not used" 10.47.0.9 "${MUNIN_ALLOW[*]}"; MUNIN_ALLOW=()
+printf '[*] # all\nuser root # needed\n[cpu]\nuser root\n[*]\nuser 0\n' >"$W/m"; eq "[*] user root with comments, or as a number" "user root" "$(munin_plugin_conf_stream "$W/m" | grep '^user')"
 rm -rf /etc/munin; cp -a /root/qa-munin /etc/munin
 echo "munin: $pass passed, $fail failed"; (( fail == 0 ))

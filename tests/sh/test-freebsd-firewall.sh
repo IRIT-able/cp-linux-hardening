@@ -41,7 +41,17 @@ bsd_sh ps 'printf "310 1\n311 310\n312 1\n"'; psock() { printf 'root %s %s 3 %s 
 base 'REQUIRED_SERVICES=(sshd qadesk)'; echo 310 >"$W/svc/qadesk"; psock python3.11 311 tcp4 '*:8100'; psock python3.11 311 udp4 '*:8101'; psock python3.11 311 udp4 '*:49000'; psock python3.11 311 tcp4 127.0.0.1:8102; psock python3.11 312 tcp4 '*:8103'
 bsd_run 40-firewall apply; eq "a script's ports" "22, 8100|8101|1" "$(tcp)|$(udp)|$(said 'REPORT.*qadesk listens on 8100/tcp 8101/udp')"; bsd_run 40-firewall apply; eq "... second run" "" "$(grep '\[CHANGED\] \(write\|edit\)' "$W/out")"
 base 'REQUIRED_SERVICES=(sshd qadesk)'; rm -f "$W/svc/qadesk"; bsd_run 40-firewall apply; eq "stopped, port unknown: said at the end" "22 1" "$(tcp) $(said 'REPORT.*qadesk.* is not running and its port is not known')"
-printf '#!/bin/sh\n' >/usr/local/etc/rc.d/mosquitto; base 'REQUIRED_SERVICES=(sshd mosquitto)'; bsd_run 40-firewall apply; psock mosquitto 320 tcp4 '*:1883'; cp $F "$W/pf"; bsd_run 40-firewall apply; eq "usual ports, stopped or running: no change" "22, 1883, 8883 " "$(tcp) $(diff "$W/pf" $F)"
+printf '#!/bin/sh\n' >/usr/local/etc/rc.d/mosquitto; base 'REQUIRED_SERVICES=(sshd mosquitto)'; bsd_run 40-firewall apply; psock mosquitto 320 tcp4 '*:1883'; cp $F "$W/pf"; bsd_run 40-firewall apply; eq "usual ports while it is stopped; running, those it listens on" "tcp_in = \"{ 22, 1883, 8883 }\" 22, 1883" "$(grep '^tcp_in' "$W/pf") $(tcp)"
+bsd_run 40-firewall apply; eq "... second run" "" "$(grep '\[CHANGED\] \(write\|edit\)' "$W/out")"
+# fail2ban writes its rules into an anchor: without that line in pf.conf it blocks nobody
+printf '#!/bin/sh\n' >/usr/local/etc/rc.d/fail2ban; base 'REQUIRED_SERVICES=(sshd fail2ban)'; bsd_run 40-firewall apply
+eq "fail2ban's anchor, in front of the pass rules" 'pass out all keep state|anchor "f2b/*"|1' "$(act | sed -E 's/\|pass in .*//' | grep -oE '(anchor[^|]*|pass out[^|]*)' | sort -r | paste -sd'|')|$(act | grep -c 'anchor "f2b/\*"|pass')"
+bsd_run 40-firewall apply; eq "... second run" "" "$(grep '\[CHANGED\] \(write\|edit\)' "$W/out")"
+printf 'block in all\npass out all keep state\npass in proto tcp from 10.0.0.0/8 to port 22\n' >$F; bsd_run 40-firewall apply
+eq "a good file only gets the line" 'block in all|anchor "f2b/*"|pass out all keep state|pass in proto tcp from 10.0.0.0/8 to port 22' "$(act | sed 's/   # cp scripts//')"
+base 'REQUIRED_SERVICES=(sshd fail2ban)' 'F2B_FIX="no"'; bsd_run 40-firewall apply; eq "F2B_FIX=no: no anchor" 0 "$(grep -c f2b $F)"; rm -f /usr/local/etc/rc.d/fail2ban
+printf '#!/bin/sh\n' >/usr/local/etc/rc.d/chronyd; base 'REQUIRED_SERVICES=(sshd chrony)'; printf 'server ntp.example.org\n' >/usr/local/etc/chrony.conf; bsd_run 40-firewall apply; eq "chrony without clients: no port" "" "$(udp)"
+printf 'allow 10.0.0.0/8\n' >>/usr/local/etc/chrony.conf; bsd_run 40-firewall apply; eq "chrony that serves the time" 123 "$(udp)"; rm -f /usr/local/etc/rc.d/chronyd /usr/local/etc/chrony.conf
 printf '#!/bin/sh\n' | tee /usr/local/etc/rc.d/redis >/usr/local/etc/rc.d/memcached; base 'REQUIRED_SERVICES=(sshd redis memcached)'; psock redis-server 330 tcp4 '*:6379'; psock memcached 331 tcp4 '*:11211'; bsd_run 40-firewall apply
 eq "what the run binds to this machine gets no port, and that is said" "22 2" "$(tcp) $(said 'REPORT.*is kept to programs on this machine')"
 base 'REQUIRED_SERVICES=(sshd redis memcached)' 'REDIS_HARDEN="no"' 'MEMCACHED_REMOTE="yes"'; psock redis-server 330 tcp4 '*:6379'; psock memcached 331 tcp4 '*:11211'; bsd_run 40-firewall apply; eq "... unless the config says other machines use it" "22, 6379, 11211" "$(tcp)"

@@ -5,14 +5,19 @@
 #   _app_x SHAPE get  FILE KEY              the value in effect, without quotes; exit 1 when the key is not set
 #   _app_x SHAPE set  FILE KEY VALUE        the file with KEY set (settings as environment, see below)
 #   _app_x SHAPE drop FILE KEY [REGEX]      the file with KEY commented out (json, xml: taken out); only values that match REGEX
+#   _app_x SHAPE all  FILE KEY              every active value of KEY as it is written, one a line (yaml, json, xml, php: like get)
+#   _app_x SHAPE add  FILE KEY VALUE        one more line "KEY VALUE" behind the last one, unless it is there (not yaml, json, xml, php, sh)
 #
 # SHAPE: eq (key = value)  sp (key value)  colon (key: value)  sh (VAR="value")  ini ("[section]key", TOML too)  unit (ini
-# without comments behind a value: systemd)  yaml  json  xml  php
+# without comments behind a value: systemd)  eqw (eq without comments behind a value: vsftpd)  eqp (Postfix' main.cf:
+# the same, and a line that starts with a blank belongs to the one above)  eqx (Exim: only the part above
+# the first "begin")  yaml  json  xml  php;  nest  brace  sect  tag  lua  words: files with blocks, in lib/readme-set.sh
 # Exit 3: the file is written in a way this editor does not handle (nothing useful was printed).
 # Environment: APP_RULES  one rule a line; a present value that meets one is left alone: ">=12" "<=30" "~regex" "!~regex"
 #                         (regex: extended, against the value in lower case, without {n} which Debian's awk lacks)
 #              APP_UNSET  "ok": do not add a key that is not set (the program's own default is right)
 #              APP_FIRST  1: the program takes the first line of a repeated key, not the last
+#              APP_RAW    1: get prints the value with its quotes;  APP_FLAG  1: a key without a value (eq, ini) is written alone
 #
 # Everything is awk that mawk (Debian, Ubuntu), gawk and FreeBSD's awk all run: no intervals, no gensub, no \s. Values
 # go in through ENVIRON, because -v would eat backslashes.
@@ -22,6 +27,7 @@
 _APP_AWK='
   function ltrim(s) { sub(/^[ \t\r]+/, "", s); return s }
   function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+  function shown(v) { return ENVIRON["APP_RAW"] ? v : bare(v) }
   function bare(v) { if (length(v) > 1 && (v ~ /^".*"$/ || v ~ /^\047.*\047$/)) return substr(v, 2, length(v) - 2); return v }
   function bool(v) { v = tolower(v); if (v ~ /^(yes|true|on)$/) return 1; if (v ~ /^(no|false|off)$/) return 0; return -1 }
   function good(v,   b, w, i, r) {
@@ -45,11 +51,14 @@ _APP_AWK='
 _app_x() { # shape get|set|drop file key [value|regex]
   local shape=$1 op=$2 f=$3 k=$4 v=${5:-} sec="" re="" nocmt=0
   [[ $op == drop ]] && { re=$v; v=""; }
-  [[ $shape == unit ]] && { shape=ini; nocmt=1; }
+  case $shape in unit) shape=ini; nocmt=1 ;; eqw) shape=eq; nocmt=1 ;; eqp) shape=eq; nocmt=2 ;; eqx) shape=eq; nocmt=3 ;; esac
   if [[ $shape == ini && $k =~ ^\[(.*)\]([^]]*)$ ]]; then sec=${BASH_REMATCH[1]}; k=${BASH_REMATCH[2]}; fi
   case $shape in
     eq|sp|colon|ini|sh) _AN=$nocmt _AF=$shape _AO=$op _AK=$k _AS=$sec _AV=$v _AR=$re LC_ALL=C _app_awk_kv "$f" ;;
-    yaml|json|xml|php)  _AF=$shape _AO=$op _AK=$k _AS="" _AV=$v _AR=$re LC_ALL=C "_app_awk_$shape" "$f" ;;
+    nest|brace|sect|tag|lua|words) _AF=${shape/words/sp} _AO=$op _AK=$k _AS="" _AV=$v _AR=$re LC_ALL=C _app_awk_tree "$f" ;;
+    yaml|json|xml|php)  [[ $op == all ]] && { op=get; local -x APP_RAW=1; }
+                        [[ $op == add ]] && return 3
+                        _AF=$shape _AO=$op _AK=$k _AS="" _AV=$v _AR=$re LC_ALL=C "_app_awk_$shape" "$f" ;;
     *) echo "no editor for the shape '$shape'" >&2; return 3 ;;
   esac
 }
@@ -65,7 +74,7 @@ _app_awk_kv() {
     # cut(r): VV = the value in r, VT = what follows it (blanks, a comment).
     function cut(r,   q, i, c, len, re) {
       len = length(r); q = substr(r, 1, 1)
-      if (ENVIRON["_AN"] == 1) { VV = r; sub(/[ \t\r]+$/, "", VV); VT = substr(r, length(VV) + 1); return }
+      if (ENVIRON["_AN"] + 0) { VV = r; sub(/[ \t\r]+$/, "", VV); VT = substr(r, length(VV) + 1); return }
       if (q == "\"" || q == "\047") {
         for (i = 2; i <= len; i++) { c = substr(r, i, 1); if (c == "\\" && q == "\"") { i++; continue } if (c == q) break }
         if (i <= len && substr(r, i + 1) ~ /^[ \t\r]*$|^[ \t]+[#;]/) { VV = substr(r, 1, i); VT = substr(r, i + 1); return } }
@@ -80,6 +89,8 @@ _app_awk_kv() {
       NOSEP = 0; KR = substr(t, p + 1); KP = p; while (KR ~ /^[ \t]/) { KR = substr(KR, 2); KP++ }
       if (FORM == "sh") sub(/^export[ \t]+/, "", KK); else KK = bare(KK) }
     function same(k) { return FORM == "sh" ? k == KEY : tolower(k) == tolower(KEY) }
+    # inside(i): line i is empty or a comment, and the value above goes on behind it
+    function inside(i) { if (ltrim(L[i]) !~ /^(#|$)/) return 0; for (i++; i <= n; i++) if (ltrim(L[i]) !~ /^(#|$)/) return L[i] ~ /^[ \t]/; return 0 }
     function closed(r, q,   i, c) { for (i = 2; i <= length(r); i++) { c = substr(r, i, 1); if (c == "\\" && q == "\"") { i++; continue } if (c == q) return 1 } return 0 }
     END {
       insec = (FORM != "ini" || SEC == ""); seen = insec; end = 0; ex = 0; open = 0; m = 0; ind = ""; sep = ""; firsthdr = 0
@@ -89,6 +100,7 @@ _app_awk_kv() {
           if (how == "b") { RAW[open] = RAW[open] " " t; OWN[i] = open; if (insec) end = i; if (t !~ /\\[ \t\r]*$/) open = 0; else sub(/[ \t]*\\[ \t\r]*$/, "", RAW[open]); continue }
           if (how == "a") { RAW[open] = RAW[open] " " trim(t); OWN[i] = open; if (insec) end = i; if (t ~ /\]/) open = 0; continue }
           if (how == "q") { RAW[open] = RAW[open] " " trim(t); OWN[i] = open; if (insec) end = i; if (index(t, qq)) open = 0; continue }
+          if (how == "w") { if (inside(i)) continue; if (t != "" && t !~ /^#/ && line ~ /^[ \t]/) { RAW[open] = trim(RAW[open] " " trim(t)); OWN[i] = open; end = i; continue } }
           if (how == "p" && line ~ /^[ \t]+[^ \t\r#;\[]/ && !index(t, "=")) { RAW[open] = trim(RAW[open] " " trim(t)); OWN[i] = open; if (insec) end = i; continue }
           open = 0 }
         if (t == "") continue
@@ -101,8 +113,10 @@ _app_awk_kv() {
           if (!firsthdr) firsthdr = i
           insec = (tolower(name) == tolower(SEC)); if (insec) { seen = 1; end = i; hdr = i }
           continue }
+        if (ENVIRON["_AN"] == 3 && t ~ /^begin[ \t]/) insec = 0
         part(t)
-        if (KR ~ /\\[ \t\r]*$/) { how = "b"; open = i; sub(/[ \t]*\\[ \t\r]*$/, "", KR) }
+        if (ENVIRON["_AN"] == 2) { how = "w"; open = i }
+        else if (KR ~ /\\[ \t\r]*$/) { how = "b"; open = i; sub(/[ \t]*\\[ \t\r]*$/, "", KR) }
         else if (FORM != "sp" && KR ~ /^\[/ && KR !~ /\]/) { how = "a"; open = i }
         else if (FORM == "sh" && KR ~ /^["\047]/ && !closed(KR, substr(KR, 1, 1))) { how = "q"; qq = substr(KR, 1, 1); open = i }
         else if (FORM == "ini") { how = "p"; open = i }
@@ -111,7 +125,12 @@ _app_awk_kv() {
         end = i; ind = line; sub(/[^ \t].*$/, "", ind)
         if (same(KK)) { A[++m] = i; PFX[i] = substr(line, 1, length(line) - length(t) + KP); if (NOSEP) BARE[i] = 1 } }
       eff = FIRST ? A[1] : A[m]
-      if (OP == "get") { if (!m) exit 1; cut(RAW[eff]); print bare(VV); exit 0 }
+      if (OP == "get") { if (!m) exit 1; cut(RAW[eff]); print shown(VV); exit 0 }
+      if (OP == "all") { if (!m) exit 1; for (j = 1; j <= m; j++) { cut(RAW[A[j]]); print VV } exit 0 }
+      if (OP == "add" && m) {
+        for (j = 1; j <= m; j++) { cut(RAW[A[j]]); if (good(VV)) UNSET = "ok" }
+        if (UNSET != "ok") { i = A[m]; q = PFX[i]; while (i < n && OWN[i + 1] == A[m]) i++; AFTER[i] = q VAL ((L[1] ~ /\r$/) ? "\r" : ""); UNSET = "ok" }
+        m = 0 }
       if (OP == "drop") { for (j = 1; j <= m; j++) { cut(RAW[A[j]]); if (hit(VV)) CUTL[A[j]] = 1 } }
       else if (m) {
         for (j = 1; j <= m; j++) { i = A[j]; cut(RAW[i]); if (good(VV)) continue
@@ -126,7 +145,7 @@ _app_awk_kv() {
         if (FORM == "sp") sep = " "; else if (FORM == "colon") sep = ": "; else if (FORM == "sh") sep = "="
         v = VAL; if (FORM == "sh" && bare(VAL) == VAL) v = "\"" VAL "\""
         cr = (L[1] ~ /\r$/) ? "\r" : ""
-        add = (FORM == "sh" ? "" : ind) KEY sep v cr
+        add = (FORM == "sh" ? "" : ind) KEY (ENVIRON["APP_FLAG"] ? "" : sep v) cr
         if (!seen) { atend = "[" SEC "]" cr "\n" add; if (n && trim(L[n]) != "") atend = cr "\n" atend }
         else if (ex) AFTER[ex] = add
         else if (end) { AFTER[end] = add }
@@ -224,7 +243,7 @@ _app_awk_yaml() {
       if (OP == "get") {
         for (j = 1; j <= np; j++) if (matches(ORDER[j], KEY)) p = ORDER[j]
         if (p == "") exit 1
-        if (LIST[p]) { out = ""; for (j = 0; j < CNT[p]; j++) out = out (j ? " " : "") bare(PV[p "/" j]); print out } else print bare(PV[p]); exit 0 }
+        if (LIST[p]) { out = ""; for (j = 0; j < CNT[p]; j++) out = out (j ? " " : "") bare(PV[p "/" j]); print out } else print shown(PV[p]); exit 0 }
       if (OP == "drop") {
         for (j = 1; j <= np; j++) { p = ORDER[j]; if (!matches(p, KEY) || !(KIDS[p] ? anyhit(p) : hit(PV[p]))) continue; found = 1
           if (FIRSTK[p]) exit 3
@@ -290,7 +309,7 @@ _app_awk_json() {
           r = substr(r, len + 1); c += len }
         if (bad) exit 3 }
       if (d || KIND[""] == "") exit 3
-      if (OP == "get") { if (!(KEY in SEEN)) exit 1; print bare(text(KEY)); exit 0 }
+      if (OP == "get") { if (!(KEY in SEEN)) exit 1; print shown(text(KEY)); exit 0 }
       if (OP == "drop") { if ((KEY in SEEN) && hit(text(KEY))) { split(PE[KEY], b, SUBSEP)
           if (KEY in NEXTC) { split(KS[KEY] != "" ? KS[KEY] : PS[KEY], a, SUBSEP); split(NEXTC[KEY], b, SUBSEP); k = b[2] + 1; if (substr(L[b[1]], k, 1) == " ") k++; splice(a[1], a[2], b[1], k, "") }
           else { split(KS[KEY] != "" ? KS[KEY] : PS[KEY], a, SUBSEP); splice(a[1], a[2], b[1], b[2], "")
@@ -393,7 +412,7 @@ _app_awk_php() {
         if (t ~ /^[ \t]*\?>[ \t\r]*$/) close_ = i
         if (outer(t) && pick(t)) { A[++m] = i; AP[i] = PRE; AVV[i] = VV; AT[i] = POST } }
       eff = FIRST ? A[1] : A[m]
-      if (OP == "get") { if (!m) exit 1; print bare(AVV[eff]); exit 0 }
+      if (OP == "get") { if (!m) exit 1; print shown(AVV[eff]); exit 0 }
       if (OP == "drop") { for (j = 1; j <= m; j++) if (hit(AVV[A[j]])) L[A[j]] = "// disabled by cp scripts: " L[A[j]] }
       else if (m) { for (j = 1; j <= m; j++) { i = A[j]; if (good(AVV[i])) continue
           if (i == eff) L[i] = AP[i] VAL AT[i]; else L[i] = "// disabled by cp scripts: " L[i] } }
@@ -447,7 +466,7 @@ _app_args() {
     if [[ -z $hit ]]; then out+=("$w"); continue; fi
     found=0
     if (( eqv )); then res=${w#*=}
-    elif [[ $op == drop && $val != value ]] || [[ $op == set && $val == - ]] || (( i + 1 >= ${#APP_W[@]} )) || [[ ${APP_W[i+1]} == -* && $op == get ]]; then res=""
+    elif [[ $op == drop && $val != value ]] || [[ $op == set && $val == - ]] || (( i + 1 >= ${#APP_W[@]} )) || [[ ${APP_W[i+1]} == -* && ${APP_W[i+1]} != -[0-9]* && $op != drop ]]; then res=""   # the next option is no value of this one; -1 is
     else i=$((i+1)); res=${APP_W[i]}; fi
     if [[ $op == set ]] && (( ! done )); then
       done=1

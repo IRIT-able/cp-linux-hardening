@@ -760,7 +760,13 @@ def wants_full_text(q):
 
 
 def s_xattr(q):
-    roots = folders_in(q) or ["/srv", "/var/www", "/usr/local/www"] + home_dirs()
+    roots = folders_in(q)
+    for user, word in re.findall(r"\b([a-z_][a-z0-9_-]*)'s\s+(Downloads|Documents|Desktop|Pictures|Music|Videos)\b", q):
+        roots += [os.path.join(h, word) for h in home_dirs() if os.path.basename(h) == user and os.path.isdir(os.path.join(h, word))]
+    roots = roots or ["/srv", "/var/www", "/usr/local/www"] + home_dirs()
+    # An attribute the question names ("named origin", "user.xdg.origin.url") is the only one read, whatever its name.
+    nm = re.search(r"\b(?:named|called)\s+[\"']?((?:user\.)?[\w.-]*\w)|\b(user\.[\w.-]*\w)", q)
+    want = (nm.group(1) or nm.group(2)).lower().removeprefix("user.") if nm else ""
     found = []
     for r in roots:
         for dp, dns, fns in os.walk(r):
@@ -770,9 +776,18 @@ def s_xattr(q):
                 if os.path.islink(p):
                     continue
                 for n, v in xattr_values(p).items():
-                    if not re.search(r"mime_type|charset|xdg\.origin|quarantine|com\.apple|checksum", n, re.I):
+                    if want:
+                        if n.lower().removeprefix("user.") == want:
+                            found.append((p, n, v))
+                    elif not re.search(r"mime_type|charset|xdg\.origin|quarantine|com\.apple|checksum", n, re.I):
                         found.append((p, n, v))
     vals = sorted({v for _, _, v in found})
+    # "Which host does it name? ( EXAMPLE: files.example.org )": the host of the address in the value.
+    if re.search(r"\bhost\b", q, re.I) and re.search(r"EXAMPLE:\s*[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\s*\)", q):
+        from urllib.parse import urlparse
+        hosts = sorted({urlparse(u).hostname for v in vals for u in re.findall(r"[a-z][a-z0-9+.-]*://[^\s\"'<>]+", v) if urlparse(u).hostname})
+        if hosts:
+            vals = hosts
     # A note that is a sentence, and a question that asks for one thing in it: answer that thing, not the sentence.
     if not wants_full_text(q):
         picked = sorted({x for x in (pick_from_sentence(q, v) for v in vals if len(v.split()) >= 4 or example_shape(q)) if x})
@@ -1737,12 +1752,14 @@ def s_ics_attendee(q):
     """An e-mail address in a stored calendar (Radicale collections, .ics files in a named home): the attendee or
     organiser the question asks for; "from outside" -> an address whose domain is not the usual one."""
     paths = []
-    for root in ["/var/lib/radicale/collections", "/var/db/radicale", "/var/lib/radicale"] + named_homes(q):
+    for root in ["/var/lib/radicale/collections", "/var/db/radicale", "/var/lib/radicale"] + named_homes(q) + folders_in(q):
         paths += glob.glob(root + "/**/*.ics", recursive=True)
-    paths = sorted(set(paths))
+    # A calendar file the question names by its path ("The calendar export /var/x/events.ics names ...").
+    named = [c for m in re.finditer(r"(/[\w.\-/]+\.ics)\b", q) for c in [m.group(1)] if os.path.isfile(c)]
+    paths = sorted(set(paths + named))
     names = [n for n in re.findall(r"\b([a-z_][a-z0-9_-]*)(?:'s\b|\s+account\b)", q)] + re.findall(r"\bfor ([a-z_][a-z0-9_-]+)\b", q)
     mine = [f for f in paths if any("/" + n + "/" in f for n in names)]
-    paths = mine or paths
+    paths = named or mine or paths
     want = "ORGANIZER" if re.search(r"\borgani[sz]", q, re.I) else "ATTENDEE"
     addrs = []
     for f, t in ics_text(paths):
@@ -3312,6 +3329,17 @@ def s_syslog_tag(q):
         ips = sorted({ip for t in msgs for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", t) if not ip.startswith(("127.", "0."))})
         if ips:
             return ips, f"tagged {tag}: {msgs[:3]}"
+    # "... names the host name that was asked for ( EXAMPLE: www.example.com )": the one host name in the tagged lines.
+    if re.search(r"\bhost ?name\b|\bdomain\b|EXAMPLE:\s*[\w-]+(\.[\w-]+)*\.[a-z]{2,}\s*\)", q, re.I) and not re.search(r"\b(IP|address)\b", q):
+        hosts = sorted({h for t in msgs for h in HOST_RE.findall(t) if h not in q and not IGNORE_HOSTS.search(h)})
+        if len(hosts) == 1:
+            return hosts, f"tagged {tag}: the host name in {msgs[:2]}"
+    # "Which mailbox / account / channel ...?": the word right after that noun in the line ("rule on mailbox stock").
+    m = re.search(r"\b(?:which|what)\s+(mailbox|account|user|channel|queue|share|printer|zone|database|repository|room|list|folder)\b", q, re.I)
+    if m:
+        got = sorted({mm.group(1) for t in msgs for mm in [re.search(r"\b" + m.group(1) + r"e?s?\s+[\"'#]?([\w.@#-]*\w)", t, re.I)] if mm})
+        if len(got) == 1:
+            return got, f"tagged {tag}: the {m.group(1)} named in {msgs[:2]}"
     spaced = example_shape_spaced(q)
     if spaced:
         # "For which lorry ...? ( EXAMPLE: AB12 CDE )" -> the whole plate, spaces included; only when there is one message
@@ -3977,14 +4005,19 @@ def s_browser_site(q):
     sale = bool(re.search(r"sale|sold|sell|offered|listed|auction", q, re.I))
     bypass = bool(re.search(r"get (round|around|past)|bypass|circumvent|evade|unblock|get through", q, re.I))
     score = {}
+    shown = {}   # the host as the history shows it (www. kept), answered when the question's example has a www. too
+    keep_www = bool(re.search(r"EXAMPLE:\s*www\.", q, re.I))
     for h in home_dirs():
         if users and os.path.basename(h) not in users:
             continue
         for db in browser_dbs(h):
             for url, title in history_entries(db):
-                host = (urlparse(url).hostname or "").removeprefix("www.")
+                full = (urlparse(url).hostname or "").lower()
+                host = full.removeprefix("www.")
                 if not host:
                     continue
+                if full.startswith("www.") or host not in shown:
+                    shown[host] = full
                 toks = {t.lower()[:4] for t in re.findall(r"[A-Za-z]{3,}", url + " " + title)}
                 sc = 3 * len(words & toks) + (3 * sum(1 for w in SALE_WORDS if w[:4] in toks) if sale else 0) + \
                     (3 * sum(1 for w in ("bypass", "round", "around", "unblock", "circumvent", "evade", "tunnel", "vpn") if w[:4] in toks) if bypass else 0)
@@ -3993,6 +4026,8 @@ def s_browser_site(q):
         return [], "no browser history"
     top = max(score.values())
     best = sorted(h for h, v in score.items() if v == top and v > 0)
+    if keep_www:
+        best = [shown.get(h, h) for h in best]
     return best, f"site scores: {sorted(score.items(), key=lambda x: -x[1])[:4]}"
 
 
@@ -6453,7 +6488,7 @@ def s_rotated_log_ip(q):
             if night and re.search(r"(?<![\d:])0[0-4]:[0-5]\d(:[0-5]\d)?\b", l):
                 sc += 2
             if account:
-                best += [(sc, u, f, l) for u in re.findall(r"\b(?:user ?name|user|account)(?:\s*[=:]\s*|\s+)([a-z_][a-z0-9_.-]*)", l, re.I) if u.lower() not in STOP_SENT]
+                best += [(sc, u, f, l) for u in re.findall(r"\b(?:user ?name|user|account)(?:\s*[=:]\s*[<\"']?|\s+)([a-z_][a-z0-9_.-]*)", l, re.I) if u.lower() not in STOP_SENT]
                 continue
             for m in re.finditer(r"\b(?:from|by|src|source|client|peer)\s*:?\s*\"?\[?(?:::ffff:)?(?:host\s+)?(" + IPV4_RE.pattern[2:-2] + r")", l, re.I):
                 best.append((sc + 1, m.group(1), f, l))
@@ -6461,8 +6496,13 @@ def s_rotated_log_ip(q):
     if not best:
         return [], f"no IP in {len(files)} rotated log(s)"
     # "outside the office" / "not the contractor's server": an address off the private networks is the one asked for.
-    if re.search(r"\b(outside|not the|not one of|stranger|external|foreign)\b", q, re.I):
-        best = [(b[0] + (3 if not PRIVATE_RE.match(b[1]) else 0),) + b[1:] for b in best]
+    if re.search(r"\b(outside|beyond|not the|not one of|stranger|external|foreign)\b", q, re.I):
+        # for "which account", the address on that account's line (dovecot: "user=<x>, ... rip=203.0.113.9")
+        def outside(b):
+            if account:
+                return any(not PRIVATE_RE.match(ip) and not ip.startswith(("127.", "0.")) for ip in IPV4_RE.findall(b[3]))
+            return not PRIVATE_RE.match(b[1])
+        best = [(b[0] + (3 if outside(b) else 0),) + b[1:] for b in best]
     top = max(b[0] for b in best)
     if top < 2:
         return [], f"no rotated log line matches the question: {best[:2]}"
@@ -7307,7 +7347,7 @@ def s_pkg_hook_prog(q):
 
 
 # ---- sudoers: the one program a rule lets an account run -------------------------------------------------------------------
-def sudo_rules(files=("/etc/sudoers", "/etc/sudoers.d/*")):
+def sudo_rules(files=("/etc/sudoers", "/etc/sudoers.d/*", "/usr/local/etc/sudoers", "/usr/local/etc/sudoers.d/*")):
     """(who, nopass, commands) of every user rule in sudoers (aliases and Defaults left out)."""
     out = []
     for f in sorted({x for g in files for x in glob.glob(g)}):
@@ -7337,6 +7377,22 @@ def s_sudo_one_prog(q):
     named = [r for r in rules if r[0].lstrip("%").lower() in who]
     rules = named or [r for r in rules if r[0].lstrip("%") not in admins] or rules
     return list(dict.fromkeys(r[2][0].split()[0] for r in rules)), f"sudo rules with one command: {rules[:4]}"
+
+
+def s_sudo_prog_account(q):
+    """"One account may run find as root through sudo without a password. Which account?": the account (or %group) of
+    the sudo rule whose command is the program the question names."""
+    want_np = bool(re.search(r"without (a |asking for a |any )?password|no password|nopasswd", q, re.I))
+    words = {w.lower() for w in re.findall(r"[\w.+-]+", q)}
+    hits = []
+    for who, np, cmds in sudo_rules():
+        if want_np and not np:
+            continue
+        for c in cmds:
+            prog = c.split()[0] if c.split() else ""
+            if prog != "ALL" and os.path.basename(prog).lower() in words:
+                hits.append(who)
+    return list(dict.fromkeys(hits)), f"sudo rules naming the program: {hits[:4]}"
 
 
 # ---- sudo's secure_path ------------------------------------------------------------------------------------------------------
@@ -7581,6 +7637,7 @@ KINDS = [
     (r"\bmunin(-node)?\b.{0,60}\bplugin\b.{0,160}\b(program|starts|runs)\b", s_munin_plugin_prog),
     (r"\bsudo\b.{0,80}\b(looks? for|searches)\b.{0,40}\bprograms?\b.{0,80}\b(folder|directory)\b", s_sudo_secure_path),
     (r"\bpackages?\b.{0,40}\b(installed|removed|upgraded)\b.{0,120}\b(one more|another|extra|also)\b.{0,40}\b(program|command)\b.{0,20}\bruns?\b", s_pkg_hook_prog),
+    (r"(?=.*\bwhich (account|user)\b)(?=.*\bsudo\b)(?!.*\bdoas\b).*\b(may|can|is allowed to|able to)\b.{0,20}\brun\b.{0,40}\bas root\b", s_sudo_prog_account),
     (r"(?=.*\bwhich (program|command)\b)(?!.*\bdoas\b).*\b(may|can|allowed to|able to)\b.{0,30}\b(run|start|use)\b.{0,20}\bone\b.{0,20}\b(program|command)\b.{0,20}\bas root\b", s_sudo_one_prog),
     (r"\baudit (log|daemon|trail)\b.{0,240}\b(hex|hexadecimal|proctitle|command line)|\bauditd\b.{0,240}\bcommand", s_audit_proctitle),
     (r"\bhistory\b.{0,300}\b(printer|print queue|queue)\b.{0,200}\b(host|server|address)\b", s_history_printer_host),

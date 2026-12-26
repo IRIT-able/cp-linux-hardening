@@ -78,9 +78,9 @@ for p in $(cat "$f"); do echo "tcp LISTEN 0 128 0.0.0.0:$p 0.0.0.0:* users:((\"$
   else
     _stand_in uname 'case ${1:-} in -r) echo 15.0-RELEASE ;; -m) echo amd64 ;; *) echo FreeBSD ;; esac'
     _stand_in freebsd-version 'echo 15.0-RELEASE'
-    _stand_in stat 'case $1 in -f) f=$2; shift 2 ;; *) echo "stat: illegal option -- c" >&2; exit 1 ;; esac
-[[ -e $1 || -L $1 ]] || exit 1; m=$(/usr/bin/stat -c %a "$1"); g=$(/usr/bin/stat -c %G "$1")
-f=${f//%Lp/$m}; f=${f//%Su/$(/usr/bin/stat -c %U "$1")}; f=${f//%Sg/$g}; f=${f//%Sf/-}; f=${f//%m/$(/usr/bin/stat -c %Y "$1")}; f=${f//%z/$(/usr/bin/stat -c %s "$1")}; echo "$f"'
+    _stand_in stat 'l=""; case $1 in -f) f=$2; shift 2 ;; -Lf) f=$2; l=-L; shift 2 ;; *) echo "stat: illegal option -- c" >&2; exit 1 ;; esac
+[[ -e $1 || -L $1 ]] || exit 1; s() { /usr/bin/stat $l -c "$1" "$2"; }; m=$(s %a "$1"); g=$(s %G "$1")
+f=${f//%Mp/}; f=${f//%Lp/$m}; f=${f//%Su/$(s %U "$1")}; f=${f//%Sg/$g}; f=${f//%Sf/-}; f=${f//%m/$(s %Y "$1")}; f=${f//%z/$(s %s "$1")}; echo "$f"'
     _stand_in service "SD=$SD; D=$FAKE/svc-do"'; n=$1; [[ -e /etc/rc.d/$n || -e /usr/local/etc/rc.d/$n ]] || { echo "$n does not exist in /etc/rc.d or the local startup directories"; exit 1; }
 case $2 in rcvar) echo "# $n"; echo "${n//-/_}_enable=\"YES\"" ;; enabled) [[ -e $SD/enabled/$n ]] ;;
  onestatus|status) if "$D" status "$n"; then echo "$n is running as pid $(cat "$SD/pid/$n" 2>/dev/null || echo 1)."; else echo "$n is not running."; exit 1; fi ;;
@@ -110,6 +110,7 @@ PATH=$FAKE:\$PATH; hash -r
 cp_init "DISPLAY-MANAGER" "\$1"
 . "$REPO/lib/apps.sh"
 apps_run
+readme_settings_run
 cp_done
 E
   env PATH="$FAKE:$PATH" CP_STATE_DIR="$HW/state" CP_CONFIG="$HW/run.conf" CP_TS="t$N_RUN" CP_ALLOW_NON_FREEBSD=1 CP_ASSUME_YES=1 \

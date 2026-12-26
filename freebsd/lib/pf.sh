@@ -36,13 +36,23 @@ svc_ports() {
   esac
 }
 
+# usual_live SERVICE PORT/proto...: those stock ports, less the TCP ones it does not listen on when it listens on at least one
+# of them (a running ngIRCd with no TLS certificate has no 6697). Not listening at all: all of them. UDP ports and ranges stay.
+usual_live() {
+  local s=$1 p lis hit=0; shift; lis=" $(svc_listen "$s" | tr '\n' ' ') "
+  for p; do [[ $p == */tcp && $p != *:* && $lis == *" ${p%/tcp} "* ]] && hit=1; done
+  for p; do if (( ! hit )) || [[ $p != */tcp || $p == *:* || $lis == *" ${p%/tcp} "* ]]; then echo "$p"; fi; done
+}
+
 # svc_usual SERVICE: the stock ports of services without a line in svc_ports. They are let in whether it runs now or not:
 # 50-services.sh starts it later in the run. Databases and caches are not among them.
 svc_usual() {
   case $(svc_key "$1") in
     squid) echo 3128/tcp ;; tinyproxy) echo 8888/tcp ;; mosquitto) echo 1883/tcp; echo 8883/tcp ;; tomcat*) echo 8080/tcp ;; jenkins) echo 8180/tcp ;; gitea|grafana*) echo 3000/tcp ;;
-    slapd) echo 389/tcp; echo 636/tcp ;; radiusd) echo 1812/udp; echo 1813/udp ;; webmin) echo 10000/tcp ;; minidlna) echo 8200/tcp; echo 1900/udp ;; murmur) echo 64738/tcp; echo 64738/udp ;;
+    slapd) echo 389/tcp; echo 636/tcp ;; radiusd) echo 1812/udp; echo 1813/udp ;; webmin) echo 10000/tcp ;; minidlna) echo 8200/tcp; echo 1900/udp ;; murmur|mumble_server) echo 64738/tcp; echo 64738/udp ;;
     ngircd|inspircd|ircd*) echo 6667/tcp; echo 6697/tcp ;; prosody|ejabberd) echo 5222/tcp; echo 5269/tcp ;; asterisk) echo 5060/tcp; echo 5060/udp ;; nsd|pdns|pdns_recursor|dnsdist) echo 53/tcp; echo 53/udp ;;
+    conserver) echo 782/tcp ;; musicpd|mpd) echo 6600/tcp ;; netatalk) echo 548/tcp ;; saned) echo 6566/tcp ;; uhub) echo 1511/tcp ;; bitlbee) echo 6667/tcp ;; snapserver) echo 1704/tcp; echo 1780/tcp ;; sniproxy) echo 80/tcp; echo 443/tcp ;;
+    chronyd) grep -qisE '^[[:space:]]*allow([[:space:]]|$)' "${CP_LOCALETC:-/usr/local/etc}/chrony.conf" && echo 123/udp ;;   # without "allow" it only asks others for the time
     nrpe*) echo 5666/tcp ;; zabbix_agentd) echo 10050/tcp ;; vncserver|x11vnc) echo 5900:5909/tcp ;; tac_plus) echo 49/tcp ;; tincd) echo 655/tcp; echo 655/udp ;;
   esac
 }
@@ -97,6 +107,15 @@ EOF
   return 0
 }
 
+# pf_f2b_anchor: a ruleset on stdin, with the anchor fail2ban's pf action writes its rules into, in front of the first pass rule
+# (without it fail2ban blocks nobody). Already there: as it is.
+pf_f2b_anchor() {
+  awk '{ L[NR] = $0; l = $0; sub(/#.*/, "", l); if (l ~ /^[ \t]*anchor[ \t]+"?f2b\/[*]/) have = 1
+      if (!at && !d && !more && l ~ /^[ \t]*pass([ \t]|$)/) at = NR
+      more = (l ~ /\\[ \t]*$/); d += gsub(/[{]/, "", l) - gsub(/[}]/, "", l) }
+    END { for (i = 1; i <= NR; i++) { if (i == at && !have) print "anchor \"f2b/*\"   # cp scripts"; print L[i] }
+      if (!at && !have) print "anchor \"f2b/*\"   # cp scripts" }'
+}
 # pf_anchor_files file -> "NAME FILE" for every 'load anchor "NAME" from "FILE"' line in the ruleset; an anchor's
 # pass rules live in FILE, where pf_inbound on pf.conf alone never sees them.
 pf_anchor_files() {

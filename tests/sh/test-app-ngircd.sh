@@ -34,5 +34,28 @@ done
 apps_env linux ngircd; apps_conf 'REQUIRED_SERVICES=(ngircd)'; cp "$HW/stock" $STOCK; chmod 644 $STOCK; chown root:root $STOCK; rm -rf /etc/ngircd/ngircd.conf.d; svc ngircd
 app_run --apply; eq "stock file: settings untouched" "" "$(diff "$HW/stock" $STOCK)"; eq "stock file: private" "640 root:irc" "$(mode $STOCK)"
 apps_conf 'NGIRCD_PASSWORD="long enough 1"'; app_run --apply; eq "README password" "long enough 1" "$(app_v Password $STOCK)"; eq "README password not shown" 0 "$(cat "$OUT" "$LOG" | grep -c 'long enough')"
+# The README's values: limits and timeouts, two options, a weak operator gets the README's password and a mask; the
+# good operator and its own mask stay. A higher limit comes down, a lower one stays; ngircd still accepts the file.
+apps_env linux ngircd; C=/etc/ngircd/ngircd.conf; rm -rf /etc/ngircd/ngircd.conf.d; weak $C; mkdir -p /var/run/ngircd; chown irc: /var/run/ngircd; svc ngircd
+printf '[Limits]\n\tMaxJoins = 0\n\tPingTimeout = 86400\n\tPongTimeout = 5\n' >>$C
+apps_conf 'REQUIRED_SERVICES=(ngircd)' 'NGIRCD_MAX_CONNECTIONS="100"' 'NGIRCD_MAX_CONNECTIONS_IP="5"' 'NGIRCD_MAX_JOINS="10"' \
+  'NGIRCD_PING_TIMEOUT="120"' 'NGIRCD_PONG_TIMEOUT="30"' 'NGIRCD_AUTH_PING="yes"' 'NGIRCD_PREDEF_ONLY="yes"' \
+  'NGIRCD_OPER_PASSWORD="Kiln-Oper#Sash-2027"' 'NGIRCD_OPER_MASK="*!*@10.20.30.*"'
+app_run --apply
+eq "README limits (a lower PongTimeout stays)" "100 5 10 120 5" "$(app_v MaxConnections $C) $(app_v MaxConnectionsIP $C) $(app_v MaxJoins $C) $(app_v PingTimeout $C) $(app_v PongTimeout $C)"
+eq "README options" "yes yes" "$(app_v RequireAuthPing $C) $(app_v PredefChannelsOnly $C)"
+eq "weak operator: README password, good one kept" "1 1 0" "$(grep -c 'Password = Kiln-Oper#Sash-2027' $C) $(grep -c 'Password = j4-Truhe-Wolke-88' $C) $(grep -c 'boss123' $C)"
+eq "open operator gets the mask, the other keeps its own" "1 1" "$(grep -cF 'Mask = *!*@10.20.30.*' $C) $(grep -cF 'Mask = *!*@192.0.2.*' $C)"
+eq "no password in output or log" 0 "$(cat "$OUT" "$LOG" | grep -cE 'boss123|Truhe|Kiln-Oper')"
+eq "ngircd accepts it" 0 "$(ngircd --configtest -f $C </dev/null >/dev/null 2>&1; echo $?)"
+cp $C "$HW/once"; app_run --apply; eq "a second run changes nothing" "" "$(diff "$HW/once" $C)"
+# A README password that is itself short is not used; the weak operator is only reported.
+apps_env linux ngircd; weak $C; svc ngircd; apps_conf 'REQUIRED_SERVICES=(ngircd)' 'NGIRCD_OPER_PASSWORD="short1"'
+app_run --apply; eq "short README password: not used, reported" "1 1 1" "$(grep -c 'boss123' $C) $(has 'NGIRCD_OPER_PASSWORD is weak') $(has "operator 'boss' has a weak password")"
+# The largest README number that fits in one pattern (10000) is set; one above it (100000) is reported, not used.
+apps_env linux ngircd; weak $C; svc ngircd; apps_conf 'REQUIRED_SERVICES=(ngircd)' 'NGIRCD_MAX_CONNECTIONS="10000"' 'NGIRCD_MAX_CONNECTIONS_IP="100000"'
+app_run --apply; eq "10000 set, 100000 reported" "10000 1" "$(app_v MaxConnections $C) $(has "'100000' for MaxConnectionsIP is not a whole number from 1 to 10000")"
+eq "100000: the file has no such number" 0 "$(grep -c '100000' $C)"
+eq "ngircd accepts it (10000)" 0 "$(ngircd --configtest -f $C </dev/null >/dev/null 2>&1; echo $?)"
 apps_env linux ngircd; app_run --audit; eq "not required: not reviewed" 1 "$(has 'ngIRCd is installed but not in REQUIRED_SERVICES')"
 apps_end
