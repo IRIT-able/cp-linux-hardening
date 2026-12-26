@@ -33,4 +33,11 @@ eq "a router nobody asked for" "off 0" "$(fwd nginx 1 no)"; eq "jails" " 1" "$(f
 eq "\"off\" switches it off all the same" "off 0" "$(fwd jail 1 off)"; eq "\"yes\"" "skip 0" "$(fwd nginx 1 yes)"
 echo 'client' >"$T/etc/openvpn/a.conf"; eq "an OpenVPN client" "off 0" "$(fwd openvpn 1 no)"; echo 'server 10.8.0.0 255.255.255.0' >"$T/etc/openvpn/a.conf"; eq "an OpenVPN server" " 1" "$(fwd openvpn 1 no)"
 echo 'nat on em0 from 10.0.0.0/24 to any -> (em0)' >"$T/pf.conf"; eq "translation in pf.conf is named" "off 1" "$(fwd nginx 1 no)"
+# rc.conf's log_in_vain: set to 1 unless it is 1 or 2; RC_HARDEN=no only reports
+LIV=$(awk '/^  liv=\$\(rc_get log_in_vain\)/ {p=1} p {print} p && /^  fi$/ {exit}' "$M")
+eq "the log_in_vain block is there" 1 "$([[ -n $LIV ]] && echo 1)"
+liv() { ( CUR=$1 RC_HARDEN=$2 O=kept; rc_get() { [[ $1 == log_in_vain ]] && echo "$CUR"; }; rc_set() { O="$1=$2"; }
+  fix() { shift; "$@"; }; report() { O=report; }; eval "$LIV"; echo "$O" ); }
+eq "unset is set to 1" "log_in_vain=1" "$(liv "" yes)"; eq "0 is set to 1" "log_in_vain=1" "$(liv 0 yes)"
+eq "1 is kept" kept "$(liv 1 yes)"; eq "2 is kept" kept "$(liv 2 yes)"; eq "RC_HARDEN=no only reports" report "$(liv 0 no)"
 echo "sysctl-more: $PASS passed, $FAIL failed"; (( FAIL == 0 ))

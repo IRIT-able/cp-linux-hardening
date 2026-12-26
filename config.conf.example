@@ -223,6 +223,11 @@ COCKPIT_PORT=""                  # the port the README gives Cockpit; empty: 909
 COCKPIT_IDLE=15                  # minutes before Cockpit logs an idle user out (0 or a longer limit is lowered to this)
 NSD_FIX="yes"                    # nsd: username nsd, hide-version/hide-identity/refuse-any yes, no provide-xfr/allow-notify for every address without a key, key files 640
 MUNIN_FIX="yes"                  # munin-node: no allow for every address, no [*] user root, plugins from no package removed, plugin-conf.d 640
+MUNIN_TIMEOUT="60"               # munin-node: most seconds one plugin may run (the README's "at most" number)
+MUNIN_GLOBAL_TIMEOUT="900"       # munin-node: most seconds one whole run may take (15 minutes = 900)
+MUNIN_LOG_LEVEL="4"              # munin-node: log_level above this is lowered (4 is not debugging)
+MUNIN_DF_WARNING="92"            # munin df plugins: warn at this percent full or less (the README's number)
+MUNIN_DF_CRITICAL="98"           # munin df plugins: critical at this percent full or less (the README's number)
 EXIM_FIX="yes"                   # exim4: no relaying for every address or domain, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640
 NETDATA_FIX="yes"                # netdata: own account, dashboard not open to all, management local, stock plugins, no streamed-in metrics, no unknown alert program
 NETDATA_ALLOW=""                 # who may see the netdata dashboard, e.g. "localhost 10.48.0.*"; "" = this machine and the private ranges
@@ -235,6 +240,10 @@ PROSODY_FIX="yes"                # Prosody: no account registration from clients
 PROSODY_REGISTRATION="no"        # "yes" when the README says people may create their own chat accounts
 RADICALE_FIX="yes"               # /etc/radicale/config: htpasswd sign-in, RADICALE_RIGHTS, no storage hook, masked passwords, no CORS header
 RADICALE_RIGHTS="owner_only"     # rights type for "none"/"authenticated": owner_only, owner_write or from_file ("" leaves it)
+RADICALE_MAX_CONNECTIONS="8"     # Radicale: most connections at once (the README's "at most" number)
+RADICALE_MAX_CONTENT_LENGTH="100000000"  # Radicale: largest request in bytes (10 MB = 10000000)
+RADICALE_TIMEOUT="30"            # Radicale: most seconds a connection may be idle (the README's number)
+RADICALE_WEB=""                  # "none" when the README does not need Radicale's built-in web page
 SSH_CLIENT_FIX="yes"             # ssh_config and ~/.ssh/config: LocalCommand off, ProxyCommand from no package commented out
 APT_PIN_FIX="yes"                # APT preferences stanzas with a negative Pin-Priority (they block updates) commented out
 APT_PIN_KEEP=()                  # packages whose negative pin the README keeps, e.g. (snapd)
@@ -647,3 +656,8 @@ OPENHAB_CONSOLE_REMOTE="no"      # "yes" when the README wants its console (port
 MINIUPNPD_FIX="yes"              # miniupnpd (UPnP / NAT-PMP port mapping)
 MINIUPNPD_NATPMP=""              # "yes" when the README needs NAT-PMP/PCP; otherwise an enabled one is switched off
 MINIUPNPD_MAX_LIFETIME="86400"   # the most seconds a mapping may live (the README's number)
+SSHGUARD_FIX="yes"               # sshguard (blocks addresses that keep failing to log in)
+SSHGUARD_THRESHOLD="30"          # attack points before an address is blocked (the README's "at most" number)
+SSHGUARD_BLOCK_TIME="120"        # least seconds a blocked address stays out (the README's number)
+SSHGUARD_DETECTION_TIME="1800"   # least seconds sshguard remembers attempts (the README's number)
+SSHGUARD_POST_PARSER_KEEP="no"   # "yes" when the README keeps a POST_PARSER command; otherwise it is commented out

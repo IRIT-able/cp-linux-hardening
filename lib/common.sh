@@ -1375,10 +1375,15 @@ dconf_read_as() {
 #  [auth] type none/denyall, or no type (Radicale 3.1 then asks for no password) -> htpasswd (with htpasswd_filename
 #  when missing); [rights] type none/authenticated -> $3;
 #  [storage] hook = <command> commented out with its continuation lines; [logging] mask_passwords off -> True;
-#  [headers] Access-Control-Allow-* lines commented out (they let web pages on other sites read the calendars).
+#  [headers] Access-Control-Allow-* lines commented out (they let web pages on other sites read the calendars);
+#  [auth] delay below 1 -> 1; [server] max_connections, max_content_length, timeout above RADICALE_MAX_CONNECTIONS,
+#  RADICALE_MAX_CONTENT_LENGTH, RADICALE_TIMEOUT (Radicale's own 8, 100000000, 30) or 0 -> that number;
+#  [logging] level debug -> warning (Radicale's default); RADICALE_WEB="none": [web] type none.
 radicale_stream() {
-  awk -v users="$2" -v rights="$3" -v enc="${4:-}" -v keepauth="${5:-}" '
+  awk -v users="$2" -v rights="$3" -v enc="${4:-}" -v keepauth="${5:-}" -v mc="${RADICALE_MAX_CONNECTIONS:-8}" \
+    -v ml="${RADICALE_MAX_CONTENT_LENGTH:-100000000}" -v to="${RADICALE_TIMEOUT:-30}" -v web="${RADICALE_WEB:-}" '
     function low(x) { return tolower(x) }
+    function most(v, max) { return max ~ /^[0-9]+$/ && (v !~ /^[0-9]+$/ || v + 0 > max + 0 || v + 0 == 0) }
     function auth_end() {
       if (users == "" || s != "auth") return
       if (!seen_type) { print "type = htpasswd"; fix_auth = 1 }
@@ -1387,10 +1392,11 @@ radicale_stream() {
     function sec_end() {
       auth_end()
       if (s == "logging" && !seen_mp) print "mask_passwords = True"
-      fix_auth = 0; seen_hf = 0; seen_mp = 0; seen_type = 0; seen_enc = 0; off = 0
+      if (s == "web" && low(web) == "none" && !seen_wt) print "type = none"
+      fix_auth = 0; seen_hf = 0; seen_mp = 0; seen_type = 0; seen_enc = 0; seen_wt = 0; off = 0
     }
     FNR == NR { l = low($0); if (l ~ /^[ \t]*\[/) sc = l; if (sc ~ /^[ \t]*\[auth\]/) { had_auth = 1; if (l ~ /^[ \t]*type[ \t]*[=:][ \t]*(none|denyall)?[ \t]*$/) will = 1; if (l ~ /^[ \t]*type[ \t]*[=:]/) typed = 1 }; next }
-    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; print; next }
+    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; if (s == "web") had_web = 1; print; next }
     /^[ \t]*[#;]/ || /^[ \t]*$/ { print; next }
     { match($0, /^[ \t]*/); ind = RLENGTH }
     off && ind > offind { print "# disabled by cp scripts (part of the line above): " $0; next }
@@ -1404,9 +1410,16 @@ radicale_stream() {
     s == "rights" && kl == "type" && rights != "" && (low(v) == "none" || (low(v) == "authenticated" && keepauth != "yes")) { print "type = " rights; next }
     s == "storage" && kl == "hook" && v != "" { print "# disabled by cp scripts (runs a command after every change): " $0; off = 1; offind = ind; next }
     s == "logging" && kl == "mask_passwords" { seen_mp = 1; if (low(v) ~ /^(false|no|0|off)$/) { print "mask_passwords = True"; next } }
+    s == "auth" && kl == "delay" && (v !~ /^[0-9]+([.][0-9]+)?$/ || v + 0 < 1) { print "delay = 1"; next }
+    s == "server" && kl == "max_connections" && most(v, mc) { print "max_connections = " mc; next }
+    s == "server" && kl == "max_content_length" && most(v, ml) { print "max_content_length = " ml; next }
+    s == "server" && kl == "timeout" && most(v, to) { print "timeout = " to; next }
+    s == "logging" && kl == "level" && low(v) == "debug" { print "level = warning"; next }
+    s == "web" && kl == "type" { seen_wt = 1; if (low(web) == "none" && low(v) != "none") { print "type = none"; next } }
     s == "headers" && kl ~ /^access-control-allow-/ { print "# disabled by cp scripts (other sites may read the calendars): " $0; off = 1; offind = ind; next }
     { print }
-    END { sec_end(); if (!had_auth && users != "") { print "[auth]"; s = "auth"; auth_end() } }' "$1" "$1"
+    END { sec_end(); if (!had_auth && users != "") { print "[auth]"; s = "auth"; auth_end() }
+          if (!had_web && low(web) == "none") { print "[web]"; print "type = none" } }' "$1" "$1"
 }
 # radicale_users_kind FILE: how the passwords in an htpasswd file are stored, as htpasswd_encryption calls it (plain,
 # bcrypt, md5); nothing when the lines differ.
@@ -2842,19 +2855,44 @@ cockpit_socket_stream() {
             else print l[i] } }' "$1"
 }
 # munin-node.conf, to stdout: an allow line that matches every address (allow ^.*$, allow .*) or a cidr_allow of
-# 0.0.0.0/0 or ::/0 lets anyone read the graphs data and run plugins; commented out. "host", "port" and the other
-# allow lines stay.
+# 0.0.0.0/0 or ::/0 lets anyone read the graphs data and run plugins; commented out. A timeout, global_timeout or
+# log_level above MUNIN_TIMEOUT, MUNIN_GLOBAL_TIMEOUT, MUNIN_LOG_LEVEL (the package's 60, 900 and 4) is lowered to it.
+# "host", "port" and the other allow lines stay.
 munin_node_conf_stream() {
-  awk '
+  CP_MN_T=${MUNIN_TIMEOUT:-60} CP_MN_G=${MUNIN_GLOBAL_TIMEOUT:-900} CP_MN_L=${MUNIN_LOG_LEVEL:-4} awk '
+    function lower(k, v, max) { if (v !~ /^[0-9]+$/ || v + 0 > max + 0) { print k " " max; return 1 } return 0 }
+    BEGIN { T = ENVIRON["CP_MN_T"]; G = ENVIRON["CP_MN_G"]; L = ENVIRON["CP_MN_L"] }
     /^[ \t]*allow[ \t]+\^?\.\*\$?[ \t]*$/ || /^[ \t]*cidr_allow[ \t]+(0\.0\.0\.0\/0|::\/0)[ \t]*$/ { print "# disabled by cp scripts (every address): " $0; next }
+    $1 == "timeout" && T ~ /^[0-9]+$/ && lower("timeout", $2, T) { next }
+    $1 == "global_timeout" && G ~ /^[0-9]+$/ && lower("global_timeout", $2, G) { next }
+    $1 == "log_level" && L ~ /^[0-9]+$/ && lower("log_level", $2, L) { next }
     { print }' "$1"
 }
 # munin plugin-conf.d file, to stdout: "user root" in the [*] section runs every plugin as root instead of the account
-# its own section names; commented out. Per-plugin sections ([diskstats] user root, the package defaults) stay.
+# its own section names; commented out. Per-plugin sections ([diskstats] user root, the package defaults) stay. A
+# "command" line whose program is a file from no package runs it in place of the plugin, as the plugin's user:
+# commented out. In the [df*] sections env.warning and env.critical above MUNIN_DF_WARNING and MUNIN_DF_CRITICAL (the
+# package's 92 and 98) are lowered to them.
 munin_plugin_conf_stream() {
-  awk '
+  local bad=" " n l w ws
+  while IFS= read -r l; do
+    n=${l%%:*}; read -ra ws <<<"${l#*:}"
+    for w in "${ws[@]}"; do
+      [[ $w == command ]] && continue
+      w=${w#[\"\']}; w=${w%[\"\']}
+      [[ $w == *=* ]] && continue        # VAR=value in front of the program
+      [[ $w == /* && -f $w ]] && ! is_pkg_file "$w" && bad+="$n "
+      break
+    done
+  done < <(grep -nE '^[[:space:]]*command[[:space:]]' "$1")
+  CP_MN_BAD=$bad CP_MN_W=${MUNIN_DF_WARNING:-92} CP_MN_C=${MUNIN_DF_CRITICAL:-98} awk '
+    function lower(k, v, max) { if (v !~ /^[0-9]+$/ || v + 0 > max + 0) { print k " " max; return 1 } return 0 }
+    BEGIN { BAD = ENVIRON["CP_MN_BAD"]; W = ENVIRON["CP_MN_W"]; C = ENVIRON["CP_MN_C"] }
     /^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); print; next }
+    index(BAD, " " NR " ") { print "# disabled by cp scripts (runs a program from no package): " $0; next }
     s == "*" && /^[ \t]*user[ \t]+root[ \t]*$/ { print "# disabled by cp scripts (every plugin as root): " $0; next }
+    s ~ /^df/ && $1 == "env.warning" && W ~ /^[0-9]+$/ && lower("env.warning", $2, W) { next }
+    s ~ /^df/ && $1 == "env.critical" && C ~ /^[0-9]+$/ && lower("env.critical", $2, C) { next }
     { print }' "$1"
 }
 # Exim (Debian exim4) update-exim4.conf.conf, to stdout. $1 the file.
