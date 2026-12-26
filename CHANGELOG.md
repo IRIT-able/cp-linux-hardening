@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows: a local policy file entry that switches a protection off is now taken out of the file. The sync with the run's own values had rewritten it to the safe value first, so the removal no longer saw it and the entry stayed in the file (test: Test-PolSyncLeavesUnsafe.ps1).
 
 - HAProxy: a second settings file that listens on a port the config lets in (FW_ALLOW/UFW_ALLOW, or the usual port of another required service) is kept and hardened like its own, and reported with HAPROXY_EXTRA_CONF as the way to decide; without such a port it still goes.
 

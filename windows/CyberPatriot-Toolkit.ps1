@@ -1148,10 +1148,13 @@ function Sync-PolFiles {
         $want = @{}; $root = if ($scope -eq 'Machine') { '^HKLM:\\' } else { '^Registry::HKEY_USERS\\S-1-5-21-[^\\]+\\' }
         foreach ($d in $Desired) { if ($d.Kind -eq 'reg' -and $d.Type -in 'DWord', 'String' -and $d.Path -match $root) { $want["$($d.Path -replace $root)|$($d.Name)"] = $d } }
         if (-not $want.Count) { continue }
+        # An entry the unsafe-entry list knows is left as it is: Remove-BadPolEntries takes it out of the file. Rewritten here
+        # to the safe value it would stay in the file and no longer be seen as planted.
+        $leave = @{}; foreach ($b in @(try { Get-BadPolEntries 'Security' $pol } catch { })) { $leave["$($b.Key)|$($b.Name)"] = $true }
         try {
             $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8); $fixed = @()
             foreach ($e in (Read-PolFile $pol)) {
-                $name = $e.Name -replace '^\*\*del\.'; $d = $want["$($e.Key)|$name"]; $raw = $e.Raw   # **del.X: the policy removes the value
+                $name = $e.Name -replace '^\*\*del\.'; $d = if ($leave["$($e.Key)|$($e.Name)"]) { $null } else { $want["$($e.Key)|$name"] }; $raw = $e.Raw   # **del.X: the policy removes the value
                 if ($d) {
                     $type = if ($d.Type -eq 'DWord') { 4 } else { 1 }
                     [byte[]]$data = if ($type -eq 4) { [BitConverter]::GetBytes([int]$d.Value) } else { $u.GetBytes("$($d.Value)`0") }
