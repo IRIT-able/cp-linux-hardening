@@ -500,6 +500,10 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `APCUPSD_BATTERYLEVEL` | `""` | the README's "shut down at N per cent battery" (empty: a level below the package's 5 becomes 10) |
 | `MINIUPNPD_NATPMP` | `""` | "yes" when the README needs NAT-PMP/PCP; otherwise an enabled one is switched off |
 | `MINIUPNPD_MAX_LIFETIME` | `"86400"` | the most seconds a mapping may live (the README's number) |
+| `RADICALE_MAX_CONNECTIONS` | `"8"` | Radicale: most connections at once (the README's "at most" number) |
+| `RADICALE_MAX_CONTENT_LENGTH` | `"100000000"` | Radicale: largest request in bytes (10 MB = 10000000) |
+| `RADICALE_TIMEOUT` | `"30"` | Radicale: most seconds a connection may be idle (the README's number) |
+| `RADICALE_WEB` | `""` | "none" when the README does not need Radicale's built-in web page |
 | `MUNIN_TIMEOUT` | `"60"` | munin-node: most seconds one plugin may run (the README's "at most" number) |
 | `MUNIN_GLOBAL_TIMEOUT` | `"900"` | munin-node: most seconds one whole run may take (15 minutes = 900) |
 | `MUNIN_LOG_LEVEL` | `"4"` | munin-node: log_level above this is lowered (4 is not debugging) |

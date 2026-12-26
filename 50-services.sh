@@ -410,7 +410,8 @@ if [[ -f $tpf ]] && command -v tinyproxy >/dev/null; then
 fi
 
 section "Radicale settings (RADICALE_FIX)"
-# radicale_stream in lib/common.sh has the rules. The password file stays readable by root and the radicale group only.
+# radicale_stream in lib/common.sh has the rules. The password file stays readable by root and the radicale group only,
+# the data folder closed to other users.
 # Radicale is restarted; if it does not come back, the old config is put back.
 rcf=/etc/radicale/config
 if [[ -f $rcf ]]; then
@@ -466,6 +467,11 @@ PY
       rad_users_mode() { chown "root:$2" "$1" && chmod 640 "$1"; }
       fix "chmod 640 $rusers, group $grp (was $m: passwords readable by others)" rad_users_mode "$rusers" "$grp"
     fi
+  fi
+  # The calendars and address books: others may not read them, only Radicale's own account and group change them.
+  if [[ -d $rdir ]] && m=$(stat -Lc %a "$rdir") && (( 8#$m & 8#027 )); then
+    if [[ ${RADICALE_FIX:-yes} == [Nn][Oo] ]]; then report "radicale: $rdir is mode $m (others may read the calendars)"
+    else rad_dir_mode() { chmod g-w,o-rwx "$1"; }; fix "chmod g-w,o-rwx $rdir (was $m: other users could read the calendars)" rad_dir_mode "$rdir"; fi
   fi
 fi
 

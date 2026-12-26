@@ -1375,10 +1375,15 @@ dconf_read_as() {
 #  [auth] type none/denyall, or no type (Radicale 3.1 then asks for no password) -> htpasswd (with htpasswd_filename
 #  when missing); [rights] type none/authenticated -> $3;
 #  [storage] hook = <command> commented out with its continuation lines; [logging] mask_passwords off -> True;
-#  [headers] Access-Control-Allow-* lines commented out (they let web pages on other sites read the calendars).
+#  [headers] Access-Control-Allow-* lines commented out (they let web pages on other sites read the calendars);
+#  [auth] delay below 1 -> 1; [server] max_connections, max_content_length, timeout above RADICALE_MAX_CONNECTIONS,
+#  RADICALE_MAX_CONTENT_LENGTH, RADICALE_TIMEOUT (Radicale's own 8, 100000000, 30) or 0 -> that number;
+#  [logging] level debug -> warning (Radicale's default); RADICALE_WEB="none": [web] type none.
 radicale_stream() {
-  awk -v users="$2" -v rights="$3" -v enc="${4:-}" -v keepauth="${5:-}" '
+  awk -v users="$2" -v rights="$3" -v enc="${4:-}" -v keepauth="${5:-}" -v mc="${RADICALE_MAX_CONNECTIONS:-8}" \
+    -v ml="${RADICALE_MAX_CONTENT_LENGTH:-100000000}" -v to="${RADICALE_TIMEOUT:-30}" -v web="${RADICALE_WEB:-}" '
     function low(x) { return tolower(x) }
+    function most(v, max) { return max ~ /^[0-9]+$/ && (v !~ /^[0-9]+$/ || v + 0 > max + 0 || v + 0 == 0) }
     function auth_end() {
       if (users == "" || s != "auth") return
       if (!seen_type) { print "type = htpasswd"; fix_auth = 1 }
@@ -1387,10 +1392,11 @@ radicale_stream() {
     function sec_end() {
       auth_end()
       if (s == "logging" && !seen_mp) print "mask_passwords = True"
-      fix_auth = 0; seen_hf = 0; seen_mp = 0; seen_type = 0; seen_enc = 0; off = 0
+      if (s == "web" && low(web) == "none" && !seen_wt) print "type = none"
+      fix_auth = 0; seen_hf = 0; seen_mp = 0; seen_type = 0; seen_enc = 0; seen_wt = 0; off = 0
     }
     FNR == NR { l = low($0); if (l ~ /^[ \t]*\[/) sc = l; if (sc ~ /^[ \t]*\[auth\]/) { had_auth = 1; if (l ~ /^[ \t]*type[ \t]*[=:][ \t]*(none|denyall)?[ \t]*$/) will = 1; if (l ~ /^[ \t]*type[ \t]*[=:]/) typed = 1 }; next }
-    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; print; next }
+    /^[ \t]*\[/ { sec_end(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); s = low(s); if (s == "logging") had_log = 1; if (s == "web") had_web = 1; print; next }
     /^[ \t]*[#;]/ || /^[ \t]*$/ { print; next }
     { match($0, /^[ \t]*/); ind = RLENGTH }
     off && ind > offind { print "# disabled by cp scripts (part of the line above): " $0; next }
@@ -1404,9 +1410,16 @@ radicale_stream() {
     s == "rights" && kl == "type" && rights != "" && (low(v) == "none" || (low(v) == "authenticated" && keepauth != "yes")) { print "type = " rights; next }
     s == "storage" && kl == "hook" && v != "" { print "# disabled by cp scripts (runs a command after every change): " $0; off = 1; offind = ind; next }
     s == "logging" && kl == "mask_passwords" { seen_mp = 1; if (low(v) ~ /^(false|no|0|off)$/) { print "mask_passwords = True"; next } }
+    s == "auth" && kl == "delay" && (v !~ /^[0-9]+([.][0-9]+)?$/ || v + 0 < 1) { print "delay = 1"; next }
+    s == "server" && kl == "max_connections" && most(v, mc) { print "max_connections = " mc; next }
+    s == "server" && kl == "max_content_length" && most(v, ml) { print "max_content_length = " ml; next }
+    s == "server" && kl == "timeout" && most(v, to) { print "timeout = " to; next }
+    s == "logging" && kl == "level" && low(v) == "debug" { print "level = warning"; next }
+    s == "web" && kl == "type" { seen_wt = 1; if (low(web) == "none" && low(v) != "none") { print "type = none"; next } }
     s == "headers" && kl ~ /^access-control-allow-/ { print "# disabled by cp scripts (other sites may read the calendars): " $0; off = 1; offind = ind; next }
     { print }
-    END { sec_end(); if (!had_auth && users != "") { print "[auth]"; s = "auth"; auth_end() } }' "$1" "$1"
+    END { sec_end(); if (!had_auth && users != "") { print "[auth]"; s = "auth"; auth_end() }
+          if (!had_web && low(web) == "none") { print "[web]"; print "type = none" } }' "$1" "$1"
 }
 # radicale_users_kind FILE: how the passwords in an htpasswd file are stored, as htpasswd_encryption calls it (plain,
 # bcrypt, md5); nothing when the lines differ.

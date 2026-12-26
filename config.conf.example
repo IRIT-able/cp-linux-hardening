@@ -240,6 +240,10 @@ PROSODY_FIX="yes"                # Prosody: no account registration from clients
 PROSODY_REGISTRATION="no"        # "yes" when the README says people may create their own chat accounts
 RADICALE_FIX="yes"               # /etc/radicale/config: htpasswd sign-in, RADICALE_RIGHTS, no storage hook, masked passwords, no CORS header
 RADICALE_RIGHTS="owner_only"     # rights type for "none"/"authenticated": owner_only, owner_write or from_file ("" leaves it)
+RADICALE_MAX_CONNECTIONS="8"     # Radicale: most connections at once (the README's "at most" number)
+RADICALE_MAX_CONTENT_LENGTH="100000000"  # Radicale: largest request in bytes (10 MB = 10000000)
+RADICALE_TIMEOUT="30"            # Radicale: most seconds a connection may be idle (the README's number)
+RADICALE_WEB=""                  # "none" when the README does not need Radicale's built-in web page
 SSH_CLIENT_FIX="yes"             # ssh_config and ~/.ssh/config: LocalCommand off, ProxyCommand from no package commented out
 APT_PIN_FIX="yes"                # APT preferences stanzas with a negative Pin-Priority (they block updates) commented out
 APT_PIN_KEEP=()                  # packages whose negative pin the README keeps, e.g. (snapd)
