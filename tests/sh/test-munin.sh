@@ -10,13 +10,16 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 C=/etc/munin/munin-node.conf; cp -a /etc/munin /root/qa-munin
 printf 'allow ^10\\.47\\.0\\.5$\nallow ^.*$\ncidr_allow 0.0.0.0/0\n' >>$C
+sed -i -E '/^[#[:space:]]*(timeout|global_timeout|log_level)[[:space:]]/d' $C; printf 'timeout 600\nglobal_timeout 7200\nlog_level 9\n' >>$C
+mkdir -p /usr/local/lib/qa; printf '#!/bin/sh\nexec "$@"\n' >/usr/local/lib/qa/uptime-wrap; chmod 755 /usr/local/lib/qa/uptime-wrap
+printf '[uptime]\ncommand /usr/local/lib/qa/uptime-wrap %%c\n\n[cpu]\ncommand /usr/bin/nice -n 5 %%c\n\n[df*]\nenv.warning 99\nenv.critical 100\n' >/etc/munin/plugin-conf.d/zz-qb
 printf '[*]\nuser root\nenv.qa 1\n\n[qa_disk]\nuser root\n' >/etc/munin/plugin-conf.d/zz-qa
 printf '#!/bin/sh\n/usr/local/lib/.qa-pull "$1"\n' >/etc/munin/plugins/qa_disk; chmod 755 /etc/munin/plugins/qa_disk
 ln -sf /usr/local/lib/.qa-graph /etc/munin/plugins/qa_graph
 chmod 644 /etc/munin/plugin-conf.d/munin-node
 nlinks=$(find /etc/munin/plugins -type l -lname '/usr/share/munin/plugins/*' | wc -l)
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
-printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(munin-node)\n' >>"$W/config.conf"
+printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(munin-node)\nMUNIN_DF_WARNING="85"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
@@ -31,6 +34,11 @@ eq "per-plugin user root kept" 1 "$(awk '/^\[qa_disk\]/{s=1;next} /^\[/{s=0} s &
 eq "plugin file from no package removed" 1 "$([ -e /etc/munin/plugins/qa_disk ]; echo $?)"
 eq "plugin link to no package removed" 1 "$([ -L /etc/munin/plugins/qa_graph ] && echo 0 || echo 1)"
 eq "packaged plugin links kept" "$nlinks" "$(find /etc/munin/plugins -type l -lname '/usr/share/munin/plugins/*' | wc -l)"
+eq "timeouts and log level back to the package's" "60 900 4" "$(awk '$1 ~ /^(timeout|global_timeout|log_level)$/ {printf "%s ", $2}' $C | sed 's/ $//')"
+eq "a command from no package commented, the packaged one kept" "0 1" "$(grep -c '^command /usr/local/lib/qa/uptime-wrap' /etc/munin/plugin-conf.d/zz-qb) $(grep -c '^command /usr/bin/nice' /etc/munin/plugin-conf.d/zz-qb)"
+eq "df limits: the README's warning, the package's critical" "85 98" "$(awk '$1 == "env.warning" {w = $2} $1 == "env.critical" {c = $2} END {print w, c}' /etc/munin/plugin-conf.d/zz-qb)"
+eq "the package file gets the README warning too, its critical stays" "85 98" "$(awk '/^\[df\*\]/{s=1;next} /^\[/{s=0} s && $1 == "env.warning" {w = $2} s && $1 == "env.critical" {c = $2} END {print w, c}' /etc/munin/plugin-conf.d/munin-node)"
+eq "munin's own parser reads the settings" ok "$(perl -MMunin::Node::Config -e 'Munin::Node::Config->instance->parse_config_from_file($ARGV[0]); print "ok"' $C 2>&1)"
 eq "plugin-conf.d/munin-node 640" 640 "$(stat -c %a /etc/munin/plugin-conf.d/munin-node)"
 eq "a second run: nothing left" 1 "$(cd "$W" && CP_TS=qa1 yes | bash ./50-services.sh --apply 2>&1 | grep -c 'munin-node: no allow for every address')"
 printf 'allow ^.*$\n' >>$C; cp -a $C $W/before

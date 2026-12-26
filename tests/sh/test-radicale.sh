@@ -11,8 +11,12 @@ C=/etc/radicale/config; mkdir -p /etc/radicale; [[ -f $C ]] && cp -a $C /root/qa
 cat >$C <<'CONF'
 [server]
 hosts = 0.0.0.0:5232
+max_connections = 500
+max_content_length = 0
+timeout = 900
 [auth]
 type = none
+delay = 0
 [rights]
 type = authenticated
 [storage]
@@ -20,12 +24,16 @@ filesystem_folder = /var/lib/radicale/collections
 hook = /usr/local/sbin/qa-push %(user)s
 [logging]
 mask_passwords = False
+level = debug
 [headers]
 Access-Control-Allow-Origin = *
+[web]
+type = internal
 CONF
+mkdir -p /var/lib/radicale/collections; chmod 777 /var/lib/radicale/collections
 printf 'qa:$apr1$x$y\n' >/etc/radicale/users; chmod 644 /etc/radicale/users
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
-printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(radicale)\n' >>"$W/config.conf"
+printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(radicale)\nRADICALE_MAX_CONTENT_LENGTH="10000000"\nRADICALE_WEB="none"\n' >>"$W/config.conf"
 export CP_STATE_DIR="$W/state" CP_TS=qa; mkdir -p "$CP_STATE_DIR"
 mkdir -p "$W/stub"; printf '#!/bin/sh\n[ -n "$QA_DOWN" ] || exit 0\n[ "$1" = restart ] && : >"$0.down"\n[ "$1" = is-active ] && [ -e "$0.down" ] && exit 3\nexit 0\n' >"$W/stub/systemctl"
 chmod +x "$W/stub/systemctl"; export PATH="$W/stub:$PATH"
@@ -39,6 +47,10 @@ eq "passwords masked" True "$(val logging mask_passwords)"
 eq "no CORS header" "" "$(val headers Access-Control-Allow-Origin)"
 eq "listen address kept" 0.0.0.0:5232 "$(val server hosts)"
 eq "users file 640" 640 "$(stat -c %a /etc/radicale/users)"
+eq "limits: Radicale's connections and timeout, the README's request size" "8 10000000 30" "$(val server max_connections) $(val server max_content_length) $(val server timeout)"
+eq "a wait after a failed login, no debug log" "1 warning" "$(val auth delay) $(val logging level)"
+eq "RADICALE_WEB=none: no web page" none "$(val web type)"
+eq "the data folder closed to others" 750 "$(stat -c %a /var/lib/radicale/collections)"
 if command -v radicale >/dev/null; then
   eq "radicale reads the result" 0 "$(timeout 5 radicale --config $C --verify-storage >/dev/null 2>&1; r=$?; (( r == 0 || r == 124 )) && echo 0 || echo $r)"
 fi

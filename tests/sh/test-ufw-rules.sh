@@ -205,6 +205,15 @@ fresh; echo graphnode >"$W/units"; echo 37 >"$W/pid.graphnode"; printf 'tcp LIST
 run c20 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp" "from 192.0.2.40 to any port 4949 proto tcp")'
 eq "an address rule in UFW_ALLOW: the module goes on and switches ufw on" "0 yes 1" "$(n '\[ERROR\]|unbound variable' c20) $(grep -q '^ENABLED=yes' /etc/ufw/ufw.conf && echo yes || echo no) $(n 'summary for 40-firewall' c20)"
 eq "an address rule in UFW_ALLOW: that rule is there, and the port is not opened to everyone" "yes no" "$(has 'allow from 192.0.2.40 to any port 4949 proto tcp') $(has 'allow 4949/tcp')"
+# A planted rule opens that port to everyone: it goes, the address rule stays; without the address rule it is kept.
+fresh; echo graphnode >"$W/units"; echo 37 >"$W/pid.graphnode"; printf 'tcp LISTEN 0 5 0.0.0.0:4949 0.0.0.0:* users:(("graphnode",pid=37,fd=4))\n' >"$W/ss"; U allow 4949/tcp
+run c21 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp" "from 192.0.2.40 to any port 4949 proto tcp")'
+eq "a planted open rule for a port UFW_ALLOW limits to an address goes" "no yes" "$(has 'allow 4949/tcp') $(has 'allow from 192.0.2.40 to any port 4949 proto tcp')"
+run c22 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp" "from 192.0.2.40 to any port 4949 proto tcp")'
+eq "a second run changes nothing" 0 "$(n '\[CHANGED\]' c22)"
+fresh; echo graphnode >"$W/units"; echo 37 >"$W/pid.graphnode"; printf 'tcp LISTEN 0 5 0.0.0.0:4949 0.0.0.0:* users:(("graphnode",pid=37,fd=4))\n' >"$W/ss"; U allow 4949/tcp
+run c23 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp")'
+eq "no address rule: the required service's port stays open to all" "yes 0" "$(has 'allow 4949/tcp') $(n 'ufw delete allow 4949/tcp' c23)"
 eq "no shell error in any run" "" "$(grep -lE 'unbound variable|syntax error|command not found|: line [0-9]+:' "$W"/[a-j][0-9]* | tr '\n' ' ')"
 (( fail )) && grep -hE 'ERROR|: line [0-9]+:' "$W"/[a-i][0-9] | sort | uniq -c | head -20
 rm -f /etc/ufw/applications.d/qa-*
