@@ -1558,9 +1558,10 @@ $ToolFilePattern = '\.torrent$|wireshark|zenmap|netcat|mimikatz|hashcat|ophcrack
     '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft' +
     # sign-in password capture: network provider loggers (NPPSpy and look-alikes), SSP / password-filter loggers
     '|nppspy|npplog|mimilib|memssp|passwordfilter\.dll' +
-    # password guessing: brute-force and spraying scripts or programs, and the best-known password list. A plain word list
+    # password guessing: brute-force and spraying scripts or programs, by name too (a script called *spray* is one; a
+    # paint-spray schedule is a document, not a script), and the best-known password list. A plain word list
     # (a school's spelling list) is only listed, not deleted
-    '|(wordlist|brute|passlist)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|brute.?forc|password.?spray|rockyou'
+    '|(wordlist|brute|passlist|spray)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|brute.?forc|password.?spray|rockyou'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.
@@ -2419,6 +2420,20 @@ function Set-DefaultBrowserChrome {
     if (-not $Auto) { Start-Process 'ms-settings:defaultapps' -ErrorAction SilentlyContinue }
 }
 
+# A config may name an app the way a README does ("Notepad++", "7-Zip") instead of by its winget id. The update step
+# only knows ids, so a plain name used to fall straight through to "update it by hand". Known names map to their id.
+$AppIdAliases = [ordered]@{
+    '^notepad\+\+$' = 'Notepad++.Notepad++'; '^(google )?chrome$' = 'Google.Chrome'; '^(mozilla )?firefox$' = 'Mozilla.Firefox'
+    '^(mozilla )?thunderbird$' = 'Mozilla.Thunderbird'; '^libre ?office$' = 'TheDocumentFoundation.LibreOffice'
+    '^7-?zip$' = '7zip.7zip'; '^putty$' = 'PuTTY.PuTTY'
+}
+function Resolve-AppId([string]$Name) {
+    if ($Name -match '\.') { return $Name }
+    foreach ($k in $AppIdAliases.Keys) { if ($Name.Trim() -match "(?i)$k") { Info "UpdateApps: '$Name' read as winget id $($AppIdAliases[$k])"; return $AppIdAliases[$k] } }
+    Warn "UpdateApps: '$Name' is not a winget id (like Notepad++.Notepad++) - trying it as written"
+    $Name
+}
+
 # Same as Update-NamedApps, but in a separate window.
 function Start-NamedAppUpdates([string[]]$Ids) {
     Start-InNewWindow 'CP app updates' "Update-NamedApps $(ConvertTo-PSList $Ids)"
@@ -2434,7 +2449,7 @@ function Update-NamedApps([string[]]$Ids) {
     # Fast path first: the app's own updater or a small official installer. winget only if the image already has it -
     # installing winget is ~300 MB and big installers (Chrome MSI, LibreOffice) stall for minutes on CP VMs.
     $haveWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
-    foreach ($id in $Ids) {
+    foreach ($id in @($Ids | ForEach-Object { Resolve-AppId $_ })) {
         Info "Updating $id..."
         if (Install-Direct $id) { continue }
         if ($haveWinget) {
