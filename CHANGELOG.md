@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Firewall (40-firewall.sh): a planted rule that opens a required service's port to everyone is deleted when an address rule in UFW_ALLOW limits that port; the named address still gets in.
 - Radicale (50-services.sh): [auth] delay below 1 goes to 1; max_connections, max_content_length and timeout above RADICALE_MAX_CONNECTIONS, RADICALE_MAX_CONTENT_LENGTH, RADICALE_TIMEOUT (Radicale's own 8, 100000000, 30) or 0 are lowered; a debug log level goes to warning; RADICALE_WEB="none" turns the built-in web page off; the data folder is closed to other users.
 - munin-node (50-services.sh): timeout, global_timeout and log_level above MUNIN_TIMEOUT, MUNIN_GLOBAL_TIMEOUT, MUNIN_LOG_LEVEL (the package's 60, 900, 4) are lowered; df env.warning/env.critical above MUNIN_DF_WARNING/MUNIN_DF_CRITICAL (92, 98) are lowered; a plugin-conf.d "command" that runs a program from no package is commented out.
 - FreeBSD 90-sysctl.sh: rc.conf log_in_vain is set to 1 as well (rc.d/netoptions sets the two sysctls from it at boot); 1 or 2 is kept, RC_HARDEN="no" only reports.

@@ -397,6 +397,9 @@ while read -r line; do
   [[ ${UFW_PRUNE,,} == no ]] && continue
   needed "$r" && continue
   who=""; for i in "${!SVC_KEEP[@]}"; do for x in $(rule_ports "$r"); do port_within "$x" "${SVC_KEEP[i]}" && who=${SVC_KEEP_WHO[i]}; done; done
+  # The config lets only certain addresses reach that port (an address rule in UFW_ALLOW): the rule for everyone goes.
+  lim=0; for x in $(rule_ports "$r"); do lim=1; within_any "$x" "${ADDR_WANT[@]}" || { lim=0; break; }; done
+  if [[ -n $who ]] && (( lim )); then fix "ufw delete $verb $r (the config lets only certain addresses reach that port of '$who')" rule_del "$line" "$r"; continue; fi
   if [[ -n $who ]]; then report "ufw rule kept, required service '$who' uses that port: $line - delete it if the README does not need it from the network"; continue; fi
   fix "ufw delete $verb $r (not needed by the README / config)" rule_del "$line" "$r"
 done < <(ufw_rules "allow|limit")
