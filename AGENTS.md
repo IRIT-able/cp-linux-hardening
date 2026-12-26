@@ -1,3 +1,4 @@
+
 # AGENTS.md
 
 Instructions for any AI coding agent (Grok, Codex, Cursor, Gemini, Claude or another) and for human
@@ -24,6 +25,7 @@ Both repos are PUBLIC. Remotes: `fork` = 8866CJ/cp-linux-hardening, `origin` = I
 | `run-all.sh` | menu, or `--audit` / `--apply` for all or selected modules |
 | `10-users.sh` ... `120-updates.sh` | one module per category (users, PAM and passwords, ssh, firewall, services, software, media, permissions, sysctl, persistence, apps and desktop, updates); each takes `--audit` (default) or `--apply` |
 | `lib/common.sh` | shared code: logging, backups, config loading, protection rules |
+| `lib/apps.sh`, `lib/apps/` | settings of server programs, one file each, for Linux and FreeBSD (`docs/apps-hardeners.md` says how to add one) |
 | `forensics-helpers.sh`, `forensics-answer.py` | read-only forensics search and decode tools; the python script answers questions from evidence |
 | `recon.sh` | read-only reconnaissance of what the image author changed |
 | `collect.sh` | practice only: ships the run log to a receiver |

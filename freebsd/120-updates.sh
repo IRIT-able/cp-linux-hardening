@@ -195,6 +195,7 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   svc_enabled "$k" && svc_blind "$k" && continue
   down=1
   if ! on REQUIRED_SERVICES_START; then report "required service $k is not running - service $k start"; continue; fi
+  lpd_spool_dirs "$k"
   fix "start required service $k (it was not running after all steps)" start_required "$k" "$(svc_rcvar "$k")"
   is_apply && sleep 2 && ! svc_running "$k" && report "required service $k is still not running - read /var/log/messages and start it by hand: service $k start"
 done

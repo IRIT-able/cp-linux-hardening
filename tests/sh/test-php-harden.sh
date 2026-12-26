@@ -23,10 +23,10 @@ eq "display_errors Off" Off "$(v display_errors)"
 eq "commented cgi.fix_pathinfo replaced by 0" 0 "$(v cgi.fix_pathinfo)"
 eq "empty session.cookie_httponly -> 1" 1 "$(v session.cookie_httponly)"
 eq "allow_url_include Off kept, other settings kept" "Off|128M" "$(v allow_url_include)|$(v memory_limit)"
-eq "nothing appended when every key had a line" 8 "$(wc -l <<<"$out")"
+eq "nothing appended but session.use_strict_mode when every other key had a line" 9 "$(wc -l <<<"$out")"
 printf '[PHP]\nmemory_limit = 64M\n' >"$T/min.ini"
-eq "missing keys added at the end (allow_url_include default is safe)" 6 "$(php_ini_stream "$T/min.ini" | wc -l)"
-printf '[PHP]\nexpose_php = Off\ndisplay_errors = stderr\ncgi.fix_pathinfo = 0\nsession.cookie_httponly = On\n' >"$T/ok.ini"
+eq "missing keys added at the end (allow_url_include default is safe)" 7 "$(php_ini_stream "$T/min.ini" | wc -l)"
+printf '[PHP]\nexpose_php = Off\ndisplay_errors = stderr\ncgi.fix_pathinfo = 0\nsession.cookie_httponly = On\nsession.use_strict_mode = 1\n' >"$T/ok.ini"
 eq "a hardened php.ini is left as it is" "" "$(diff <(php_ini_stream "$T/ok.ini") "$T/ok.ini")"
 cat >"$T/www.conf" <<'C'
 [www]
@@ -53,6 +53,7 @@ php_admin_value[auto_prepend_file] =
 php_admin_flag[display_errors] = off
 php_admin_value[allow_url_fopen] = 1
 php_admin_value[session.cookie_httponly] = 1
+pm.max_requests = 200
 C
 eq "a pool's own protection stays" "" "$(diff <(php_fpm_pool_stream "$T/own.conf" "") "$T/own.conf")"
 printf '[p]\nphp_admin_value[disable_functions] =\nphp_value[open_basedir] = none\nphp_flag[session.cookie_httponly] = off\nphp_value[cgi.fix_pathinfo] = 1\n' >"$T/weak.conf"
@@ -68,7 +69,7 @@ eq "a socket pool and .php7 are left as they are" "" "$(diff <(php_fpm_pool_stre
 fpm=$(ls /usr/sbin/php-fpm[0-9]* 2>/dev/null | head -1)
 if [[ -n $fpm ]]; then
   ver=${fpm#/usr/sbin/php-fpm}; ini=/etc/php/$ver/fpm/php.ini; pd=/etc/php/$ver/fpm/pool.d
-  eq "stock php.ini: only cgi.fix_pathinfo and session.cookie_httponly change" "cgi.fix_pathinfo = 0|session.cookie_httponly = 1" "$(diff <(php_ini_stream "$ini") "$ini" | sed -n "s/^< //p" | paste -sd"|")"
+  eq "stock php.ini: only cgi.fix_pathinfo, strict sessions and session.cookie_httponly change" "cgi.fix_pathinfo = 0|session.use_strict_mode = 1|session.cookie_httponly = 1" "$(diff <(php_ini_stream "$ini") "$ini" | sed -n "s/^< //p" | paste -sd"|")"
   eq "stock pool file is left as it is" "" "$(diff <(php_fpm_pool_stream "$pd/www.conf" "") "$pd/www.conf")"
   php_ini_stream "$ini" >"$T/i" && cat "$T/i" >"$ini"
   sed 's/^listen = .*/listen = 9000/' "$T/www.conf" | sed 's/^user = www$/user = www-data/' >"$pd/qa.conf"

@@ -1379,10 +1379,7 @@ section "fail2ban settings (F2B_FIX, F2B_IGNOREIP, F2B_DESTEMAIL)"
 # the .local and .d files override).
 [[ ${F2B_FIX,,} != no ]] && fail2ban_harden
 
-section "dnsdist settings (DNSDIST_FIX, DNSDIST_KEEP_SPOOF)"
-# dnsdist_harden in lib/common.sh for /etc/dnsdist/dnsdist.conf and the folders it includes.
-[[ ${DNSDIST_FIX,,} != no && -f /etc/dnsdist/dnsdist.conf ]] && dnsdist_harden /etc/dnsdist/dnsdist.conf
-
+# dnsdist, collectd and apcupsd: lib/apps (module 110), the same code for Linux and FreeBSD.
 section "tac_plus settings (TACPLUS_FIX, TACPLUS_USERS)"
 # tacplus_harden in lib/common.sh: no "default authentication" for every account of this machine (unless a device user
 # has no other login), no unknown authorization program, no user but TACPLUS_USERS (empty: reported), tac_plus.conf 600. tacacs_plus is
@@ -1395,74 +1392,6 @@ tacplus_restart_l() {
 tac_unit=""; for u in tacacs_plus tac_plus; do systemctl is-active --quiet "$u" 2>/dev/null && { tac_unit=$u; break; }; done
 if [[ ${TACPLUS_FIX,,} != no ]]; then
   for tc in /etc/tacacs+/tac_plus.conf /etc/tac_plus.conf; do [[ -f $tc ]] && tacplus_harden "$tc" tacplus_restart_l; done
-fi
-
-section "collectd settings (COLLECTD_FIX, COLLECTD_SERVERS, COLLECTD_SECURITY_LEVEL)"
-# collectd_conf_stream in lib/common.sh over collectd.conf and every file it includes: no forwarding of the readings
-# it receives, a Server outside only as the README names it (COLLECTD_SERVERS; empty: reported), SecurityLevel None
-# raised in a Listen block with an AuthFile, a control socket closed to others, and no Exec of a program from no
-# package. AuthFile password files lose read access for others, and the config files write access. collectd -t must
-# accept the result; collectd is restarted when it ran, and every file put back if it does not come back.
-CDD=/etc/collectd
-if [[ -f $CDD/collectd.conf && ${COLLECTD_FIX,,} != no ]]; then
-  cd_files=("$CDD/collectd.conf"); while IFS= read -r f; do [[ $f == "$CDD/collectd.conf" ]] || cd_files+=("$f"); done < <(collectd_includes "$CDD/collectd.conf")
-  cd_bad=""; while IFS= read -r p; do [[ -n $p ]] && ! is_protected_path "$p" || continue; if [[ ! -e $p ]] || ! is_pkg_file "$p"; then cd_bad+="$p"$'\n'; fi; done < <(collectd_exec_programs "${cd_files[@]}")
-  cd_srv="${COLLECTD_SERVERS[*]}"; cd_left=0
-  cd_stream() { collectd_conf_stream "$1" "$cd_bad" "$cd_srv" "$COLLECTD_SECURITY_LEVEL"; }
-  if [[ -z $cd_srv ]]; then
-    while IFS= read -r l; do cd_left=1; report "collectd sends its readings to a server outside this network: $l - if the README does not name it, take the line out; COLLECTD_SERVERS lists the ones to keep"; done < <(collectd_outside_servers "" "${cd_files[@]}")
-  fi
-  while IFS= read -r l; do cd_left=1; report "collectd takes readings from any sender: $l - it needs an AuthFile with a user per sender before SecurityLevel${COLLECTD_SECURITY_LEVEL:+ $COLLECTD_SECURITY_LEVEL} can be set (without one collectd closes the port)"; done < <(collectd_open_listens "${cd_files[@]}")
-  cd_auth=(); while IFS= read -r p; do [[ -f $p ]] && (( 8#$(stat -Lc %a "$p") & 8#007 )) && cd_auth+=("$p"); done < <(awk "$COLLECTD_AWK"' key($0) == "authfile" { print arg($0, 2) }' "${cd_files[@]}" </dev/null | sort -u)
-  cd_chg=(); for f in "${cd_files[@]}"; do { ! cmp -s <(cd_stream "$f") "$f" || (( 8#$(stat -Lc %a "$f") & 8#022 )); } && cd_chg+=("$f"); done
-  if (( ${#cd_chg[@]} == 0 && ${#cd_auth[@]} == 0 )); then (( cd_left )) || ok "collectd: no forwarding, no outside server, closed socket, no unknown Exec, password files not readable by others"
-  else
-    for f in "${cd_chg[@]}"; do diff <(cd_stream "$f") "$f" | grep '^>' | while IFS= read -r l; do report "collectd: $f: ${l#> }"; done; done
-    for p in "${cd_auth[@]}"; do report "collectd: password file $p is readable by other users"; done
-    cd_fix() {
-      local b f was; b=$(mktemp -d) || return 1; was=$(systemctl is-active collectd 2>/dev/null)
-      files_save "$b" "${cd_chg[@]}" || { rm -rf "$b"; return 1; }
-      for f in "${cd_chg[@]}"; do edit_file_with "$f" cd_stream "$f" || { files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; return 1; }; chmod go-w "$f"; done
-      for f in "${cd_auth[@]}"; do backup_file "$f"; chmod o-rwx "$f"; done
-      if command -v collectd >/dev/null && ! collectd -t -C "$CDD/collectd.conf" >/dev/null 2>&1; then
-        files_back "$b" "${cd_chg[@]}"; rm -rf "$b"; echo "collectd -t rejects the edited settings - files put back"; return 1
-      fi
-      if [[ $was == active ]]; then
-        systemctl restart collectd 2>/dev/null; sleep 3
-        if ! systemctl is-active --quiet collectd; then
-          files_back "$b" "${cd_chg[@]}"; rm -rf "$b"
-          systemctl restart collectd 2>/dev/null; echo "collectd did not start with the new settings - files put back"; return 1
-        fi
-      fi
-      rm -rf "$b"
-    }
-    if forensics_gate "edit collectd's settings"; then fix "collectd settings in ${cd_chg[*]:-(modes only)} (checked with collectd -t; restarted when it ran)" cd_fix; fi
-  fi
-fi
-
-section "apcupsd settings (APCUPSD_FIX, APCUPSD_BATTERYLEVEL, APCUPSD_MINUTES, APCUPSD_NISIP)"
-# apcupsd_conf_stream in lib/common.sh: shutdown thresholds back to at least the README's (or Debian's) values, event
-# scripts only from /etc/apcupsd, and the status server on this machine only. apcupsd.conf loses write access for group
-# and others. apcupsd is restarted when it was running, and the file put back if it does not come back.
-AC=/etc/apcupsd/apcupsd.conf
-if [[ -f $AC && ${APCUPSD_FIX,,} != no ]]; then
-  if cmp -s <(apcupsd_conf_stream "$AC") "$AC" && ! (( 8#$(stat -Lc %a "$AC") & 8#022 )); then ok "apcupsd: shutdown thresholds, event scripts from /etc/apcupsd, status server on ${APCUPSD_NISIP:-127.0.0.1}, file not writable by others"
-  else
-    diff <(apcupsd_conf_stream "$AC") "$AC" | grep '^>' | while IFS= read -r l; do report "apcupsd: $AC: ${l#> }"; done
-    ap_fix() {
-      local b was; b=$(mktemp -d) || return 1; files_save "$b" "$AC" || return 1; was=$(systemctl is-active apcupsd 2>/dev/null)
-      edit_file_with "$AC" apcupsd_conf_stream "$AC" || { files_back "$b" "$AC"; rm -rf "$b"; return 1; }
-      chmod go-w "$AC"
-      if [[ $was == active ]]; then
-        systemctl restart apcupsd 2>/dev/null; sleep 3
-        if ! systemctl is-active --quiet apcupsd; then
-          files_back "$b" "$AC"; rm -rf "$b"; systemctl restart apcupsd 2>/dev/null; echo "apcupsd did not start with the new settings - file put back"; return 1
-        fi
-      fi
-      rm -rf "$b"
-    }
-    if forensics_gate "edit apcupsd's settings"; then fix "apcupsd settings in $AC (restarted when it ran; put back if it does not start)" ap_fix; fi
-  fi
 fi
 
 section "NRPE (NRPE_FIX, NRPE_ALLOWED_HOSTS, NRPE_ARGS)"
@@ -1823,6 +1752,8 @@ if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
             "/etc/cups/cups-files.conf LogFilePerm" "/etc/cups/cups-files.conf ConfigFilePerm"; do
     f=${kv% *}; k=${kv##* }; [[ -f $f ]] || continue
     cur=$(cups_kv_get "$f" "$k"); want=$(cups_want "$k" "$cur")
+    [[ $k == SystemGroup ]] && for g in $cur; do a=$(cups_group_admins "$g" | paste -sd' ')
+      [[ -n $a && ! $g =~ ^(lpadmin|root|sys|wheel)$ ]] && report "CUPS SystemGroup keeps $g: it holds the README's administrator(s) $a"; done
     if [[ -z $want ]]; then ok "CUPS $k is ${cur:-unset (default)} in $f"
     else fix "CUPS: $k ${cur:-unset} -> $want in $f" cups_set "$f" "$k" "$want" && cups_changed=1; fi
   done

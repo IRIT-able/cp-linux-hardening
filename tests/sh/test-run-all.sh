@@ -25,4 +25,14 @@ note() { printf "$1" >c.conf; echo no | bash "$T/r/run-all.sh" --apply --config 
 for v in 'yes' '"yes"' "'yes'" 'YES' '"Yes"   # done' '"no"\nFORENSICS_DONE="yes"' '"yes"\r'; do eq "note with $v" 0 "$(note "FORENSICS_DONE=$v\n")"; done
 for v in '"no"' '' '"yes"\nFORENSICS_DONE="no"' '"not yes"'; do eq "note with $v" 1 "$(note "FORENSICS_DONE=$v\n")"; done
 eq "note with a commented line" 1 "$(note '#FORENSICS_DONE="yes"\n')"
+# a port 110-apps-desktop.sh closed: 40-firewall.sh runs once more at the end, then the flag is gone
+printf 'echo "RAN 40 $*"\n' >"$T/r/40-firewall.sh"
+printf 'mkdir -p "$CP_STATE_DIR/cp-state"; echo "miniupnpd udp/5351" >>"$CP_STATE_DIR/cp-state/firewall-again"; echo "RAN 110 $*"\n' >"$T/r/110-apps-desktop.sh"
+export CP_STATE_DIR="$T/st"
+eq "a closed port: the firewall again after 110" "0 10 --audit default|30 --audit default|40 --audit|100 --audit default|110 --audit|40 --audit|last --audit" "$(run --audit)"
+eq "... the flag is gone" no "$([[ -e $T/st/cp-state/firewall-again ]] && echo yes || echo no)"
+eq "... the port is named" 1 "$(grep -c 'ports closed by 110-apps-desktop.sh (udp/5351): 40-firewall.sh runs again' "$T/out")"
+eq "without 40 in the run, no second firewall run" "0 110 --audit" "$(run --audit 110)"
+eq "an old flag from before does not count" "0 10 --audit default" "$(echo 'x udp/1' >"$T/st/cp-state/firewall-again"; run --audit 10)"
+rm -f "$T/r/40-firewall.sh" "$T/r/110-apps-desktop.sh"; unset CP_STATE_DIR
 echo "run-all: $pass passed, $fail failed"; (( fail == 0 ))

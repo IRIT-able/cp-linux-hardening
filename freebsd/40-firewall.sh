@@ -25,6 +25,14 @@ fw_ports() { # PORT/tcp|udp...: into TCP and UDP, names as numbers
     elif [[ $pr == udp ]]; then UDP+=("$n"); else TCP+=("$n"); fi
   done
 }
+# haproxy_socket_ports: TCP ports of "stats socket" lines that other machines reach, in its own file and its -f files
+haproxy_socket_ports() {
+  local c f w; c=$(rc_get haproxy_config 2>/dev/null) || c=""; c=${c:-/usr/local/etc/haproxy.conf}
+  w=$(rc_get haproxy_flags 2>/dev/null) || w=""
+  for f in "$c" $(awk '{ for (i = 1; i < NF; i++) if ($i == "-f") print $(i + 1) }' <<<"$w"); do
+    [[ -f $f ]] && sed -nE 's/^[[:space:]]*stats[[:space:]]+socket[[:space:]]+(ipv[46]@)?([^[:space:]]+):([0-9]+)([[:space:]].*)?$/\2 \3/p' "$f"
+  done | awk '$1 !~ /^(127\.|localhost|\[::1\]|::1)/ { print $2 }' | sort -u | tr '\n' ' '
+}
 for p in "${FW_ALLOW[@]}"; do [[ $p == *[!0-9]* ]] || p=$p/tcp; fw_ports "$p"; done
 for s in "${REQUIRED_SERVICES[@]}"; do
   mapfile -t known < <(svc_ports "$s"); (( ${#known[@]} )) || mapfile -t known < <(svc_usual "$s"); fw_ports "${known[@]}"
@@ -34,6 +42,12 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   # svc_listen lists TCP only: a service whose usual ports are all UDP (an SNMP agent) still answers on them, so its other
   # TCP ports (a management or sub-agent socket) are extra ones, not its usual port moved.
   (( ${#known[@]} )) && [[ " ${known[*]} " != */tcp\ * ]] && usual=1
+  # 110-apps-desktop.sh puts HAProxy's admin socket on this machine (HAPROXY_REMOTE_SOCKET): its TCP port is not let in.
+  if [[ $(svc_key "$s") == haproxy ]] && on HAPROXY_FIX && [[ ${HAPROXY_REMOTE_SOCKET:-no} != [Yy]* ]] && (( ${#more[@]} )); then
+    sk=" $(haproxy_socket_ports) "; keep=()
+    for p in "${more[@]}"; do if [[ $sk == *" $p "* ]]; then end_warn "haproxy's admin socket on port $p is put on this machine only (110-apps-desktop.sh; HAPROXY_REMOTE_SOCKET=\"yes\" keeps it open), so it is not let in"; else keep+=("$p"); fi; done
+    more=("${keep[@]}")
+  fi
   # 110-apps-desktop.sh and 50-services.sh bind these two to this machine: a rule made now would go again in the next run.
   loc=""
   case $(svc_key "$s") in

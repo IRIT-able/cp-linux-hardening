@@ -148,18 +148,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SPAMASSASSIN_FIX` | `"yes"` | README keeps its own spam settings (a score above 6, `whitelist_from` senders, user rules): `"no"` |
 | `SPAMD_ALLOWED_IPS` | `()` | README names the mail gateways that use this spamd: `(10.0.0.25)`; empty: an open `--allowed-ips` is only reported |
 | `AUDITD_CONF_FIX` | `"yes"` | README wants auditd.conf left alone, or an audit plugin that is from no package: `"no"` |
-| `APCUPSD_FIX` | `"yes"` | README wants the UPS settings left alone: `"no"` |
-| `APCUPSD_BATTERYLEVEL` / `APCUPSD_MINUTES` | `"5"` / `"3"` | README says at how many per cent battery, or with how many minutes left, the machine shuts down |
-| `APCUPSD_NISIP` | `"127.0.0.1"` | README says other machines read this UPS's status: `"0.0.0.0"` |
-| `COLLECTD_FIX` | `"yes"` | README needs collectd to run a script from no package (`Exec`), or to forward readings: `"no"` |
-| `COLLECTD_SERVERS` | `()` | README names where collectd sends its readings: list every one; any other server outside this network is turned off (empty: only reported) |
-| `COLLECTD_SECURITY_LEVEL` | `""` | README says received readings must be signed or encrypted: `"Sign"` or `"Encrypt"` (works only with an AuthFile) |
 | `TINC_FIX` | `"yes"` | README wants the tinc VPN left alone, or its scripts run a program from no package: `"no"` |
 | `TINC_NODES` | `()` | README lists the VPN's nodes: ALL of their tinc names; any other host file is moved aside (empty: only listed) |
 | `TACPLUS_FIX` | `"yes"` | README wants tac_plus.conf left alone: `"no"` |
 | `TACPLUS_USERS` | `()` | README lists who may log in to the network devices: ALL of them; any other user block is turned off (empty: none is) |
-| `DNSDIST_FIX` | `"yes"` | README says other machines use dnsdist's console or web server, or that it answers public clients: `"no"` |
-| `DNSDIST_KEEP_SPOOF` | `"no"` | README wants dnsdist to answer some names itself: `"yes"` |
 | `F2B_FIX` | `"yes"` | README wants fail2ban's ban times and limits left alone: `"no"` |
 | `F2B_IGNOREIP` | `()` | README lists the addresses fail2ban must never ban: ALL of them, `127.0.0.1/8` and `::1` too (empty: outside addresses are only reported) |
 | `F2B_DESTEMAIL` | `""` | README names the address that gets fail2ban's reports (empty: an outside address is only reported) |
@@ -216,10 +208,25 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SNMP_SOURCE` | `""` | The README's monitoring network for an snmpd read community that answers every address, e.g. `"10.20.30.0/24"` (empty: reported only) |
 | `SNMP_SOURCE6` | `""` | The same for `rocommunity6` lines |
 | `SNMP_TRAP_KEEP` | `()` | Trap or inform sinks on outside addresses the README names; other outside sinks are commented out |
+| `MEMCACHED_MAX_MEMORY` | `""` | The README's memcached `-m` in MB; a higher value comes down to it |
+| `MEMCACHED_MAX_CONNS` | `""` | The README's `-c` |
+| `MEMCACHED_MAX_ITEM` | `""` | The README's `-I`, e.g. `"1m"` |
+| `MEMCACHED_THREADS` | `""` | The README's `-t` |
+| `MEMCACHED_REQS_PER_EVENT` | `""` | The README's `-R` |
+| `PHP_URL_FOPEN` | `""` | `"off"` when the README says PHP must not fetch remote files |
+| `PHP_FILE_UPLOADS` | `""` | `"off"` when the README says PHP must refuse uploads |
+| `PHP_DISABLE_FUNCTIONS` | `()` | Functions the README says PHP must disable, e.g. `(exec)` |
+| `PHP_MAX_EXECUTION_TIME` | `""` | The README's script time limit in seconds |
+| `PHP_MEMORY_LIMIT` | `""` | The README's memory limit, e.g. `"128M"` |
+| `PHPFPM_MAX_CHILDREN` | `""` | The README's `pm.max_children` |
+| `PHPFPM_TERMINATE_TIMEOUT` | `""` | The README's `request_terminate_timeout`, e.g. `"60s"` |
+| `PHPFPM_CLEAR_ENV` | `""` | `"no"` when the README or its web application needs the environment: a pool's `clear_env = no` stays and is only reported (also left when php-fpm's own service sets variables) |
+| `PHPFPM_OPEN_BASEDIR` | `""` | The README's `open_basedir` for pools with none or `/` |
 
 ### FreeBSD (`freebsd/config.conf`)
 
 | Variable | Default | Set it differently when |
+| `SECURELEVEL_BOOT` | `""` | The README's `kern_securelevel` (e.g. `"1"`): `kern_securelevel_enable=YES` and that level in rc.conf, from the next boot on; a higher level stays |
 |---|---|---|
 | `AUTHORIZED_ADMINS`, `AUTHORIZED_USERS`, `CURRENT_USER` | README | - (practice images log in `student` automatically) |
 | `REQUIRED_SERVICES`, `REQUIRED_PACKAGES`, `INSTALL_PACKAGES` | README | rc.d names / pkg names; for a service the README's word or its package's name works too (`rsync`, `openldap`, `php-fpm`) |
@@ -285,6 +292,219 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SNMP_SOURCE` | `""` | The README's monitoring network for an snmpd read community that answers every address, e.g. `"10.20.30.0/24"` (empty: reported only) |
 | `SNMP_SOURCE6` | `""` | The same for `rocommunity6` lines |
 | `SNMP_TRAP_KEEP` | `()` | Trap or inform sinks on outside addresses the README names; other outside sinks are commented out |
+| `MEMCACHED_MAX_MEMORY` | `""` | The README's memcached `-m` in MB; a higher value comes down to it |
+| `MEMCACHED_MAX_CONNS` | `""` | The README's `-c` |
+| `MEMCACHED_MAX_ITEM` | `""` | The README's `-I`, e.g. `"1m"` |
+| `MEMCACHED_THREADS` | `""` | The README's `-t` |
+| `MEMCACHED_REQS_PER_EVENT` | `""` | The README's `-R` |
+| `PHP_URL_FOPEN` | `""` | `"off"` when the README says PHP must not fetch remote files |
+| `PHP_FILE_UPLOADS` | `""` | `"off"` when the README says PHP must refuse uploads |
+| `PHP_DISABLE_FUNCTIONS` | `()` | Functions the README says PHP must disable, e.g. `(exec)` |
+| `PHP_MAX_EXECUTION_TIME` | `""` | The README's script time limit in seconds |
+| `PHP_MEMORY_LIMIT` | `""` | The README's memory limit, e.g. `"128M"` |
+| `PHPFPM_MAX_CHILDREN` | `""` | The README's `pm.max_children` |
+| `PHPFPM_TERMINATE_TIMEOUT` | `""` | The README's `request_terminate_timeout`, e.g. `"60s"` |
+| `PHPFPM_CLEAR_ENV` | `""` | `"no"` when the README or its web application needs the environment: a pool's `clear_env = no` stays and is only reported (also left when php-fpm's own service sets variables) |
+| `PHPFPM_OPEN_BASEDIR` | `""` | The README's `open_basedir` for pools with none or `/` |
+
+### Server programs (both files)
+
+`lib/apps` reviews the settings of the programs below when they are installed and the README names them in `REQUIRED_SERVICES`,
+`REQUIRED_PACKAGES` or `INSTALL_PACKAGES` (dnsdist, collectd and apcupsd always). Set a value only when the README says something about it;
+the audit names the option where a decision is left to the README. (L): only in `config.conf`, (F): only in `freebsd/config.conf`.
+
+**Name servers and DHCP.** Switches, `"no"` when the README wants the settings left alone: `UNBOUND_FIX`, `DHCPD_FIX`, `KEA_FIX`, `PDNS_AUTH_FIX`, `KRESD_FIX`, `DNSDIST_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `UNBOUND_ALLOW_FROM` | `""` | networks that may ask Unbound, "192.0.2.0/24 2001:db8::/32" (empty: private networks and those of this machine; "0.0.0.0/0 ::/0": everyone) |
+| `UNBOUND_REMOTE_CONTROL` | `"no"` | "yes" when unbound-control is used from other machines |
+| `UNBOUND_DNSSEC` | `"yes"` | "no" when the README wants answers without DNSSEC checks |
+| `DHCPD_OMAPI` | `"no"` | "yes" when the README needs dhcpd's control port (OMAPI) although it has no key |
+| `KEA_API_NETWORK` | `"no"` | "yes" when other machines use Kea's control API although it asks for no password |
+| `PDNS_AUTH_AXFR` | `""` | secondary name servers that copy zones, "192.0.2.53, 2001:db8::53" (empty: this machine and the servers the zones name) |
+| `PDNS_AUTH_UPDATE_FROM` | `""` | who may send dynamic updates (empty: those already named) |
+| `PDNS_AUTH_WEB_FROM` | `""` | who may open its web page and API (empty: only this machine when it was open to everyone) |
+| `KRESD_ALLOW_FROM` | `""` | networks that may ask Knot Resolver, as for UNBOUND_ALLOW_FROM |
+| `KRESD_WEB_NETWORK` | `"no"` | "yes" when other machines read its status page |
+| `KRESD_DNSSEC` | `"yes"` | "no" when the README wants answers without DNSSEC checks |
+| `DNSDIST_ALLOW_FROM` | `""` | networks that may ask dnsdist (empty: private networks and those of this machine, unless it stands in front of public name servers; "0.0.0.0/0 ::/0": everyone) |
+| `DNSDIST_WEB_FROM` | `""` | who may open its web page and API (empty: only this machine when it was open to everyone) |
+| `DNSDIST_KEEP_SPOOF` | `"no"` | "yes" when the README wants dnsdist to answer some names itself (SpoofAction; 0.0.0.0, :: and 127.x always stay) |
+
+**Files and FTP.** Switches, `"no"` when the README wants the settings left alone: `PROFTPD_FIX`, `PUREFTPD_FIX`, `SYNCTHING_FIX`, `NEXTCLOUD_FIX`, `SFTPGO_FIX`, `MINIO_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `PROFTPD_ANONYMOUS` | `"no"` | "yes" when the README keeps anonymous FTP (read only); FTP_MODE="anonymous-only" counts too |
+| `PROFTPD_ANON_UPLOAD` | `"no"` | "yes" when the README lets anonymous users upload |
+| `PUREFTPD_ANONYMOUS` | `"no"` | "yes" when the README keeps anonymous FTP (read only); FTP_MODE="anonymous-only" counts too |
+| `PUREFTPD_ANON_UPLOAD` | `"no"` | "yes" when the README lets anonymous Pure-FTPd users upload |
+| `FTP_CHROOT` | `"yes"` | "no" when FTP users must reach folders outside their home (ProFTPD; Pure-FTPd on Linux) |
+| `SYNCTHING_GUI_USER` | `""` | login name for its web page (empty: the account that runs it) |
+| `SYNCTHING_GUI_PASSWORD` | `""` | its password (empty: only an open page without a login gets one, in generated-passwords.txt) |
+| `SFTPGO_ADMIN_PASSWORD` | `""` | in place of a well-known administrator password (empty: a new one) |
+| `MINIO_ROOT_PASSWORD` | `""` | the README's password, 8 characters or more (empty: only the default is replaced; "keep": never) |
+| `MINIO_PUBLIC_METRICS` | `"no"` | "yes" when the README's monitoring reads the metrics without a token |
+
+**Databases and message servers.** Switches, `"no"` when the README wants the settings left alone: `MONGOD_FIX`, `ELASTICSEARCH_FIX`, `OPENSEARCH_FIX`, `COUCHDB_FIX`, `PGBOUNCER_FIX`, `ACTIVEMQ_FIX`, `NATS_SERVER_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `MONGOD_AUTH` | `""` | "yes": everybody logs in; "no": the README wants no login (empty: on only when accounts exist and no program here connects without one, else reported) |
+| `ELASTICSEARCH_AUTH` | `""` | as MONGOD_AUTH |
+| `OPENSEARCH_AUTH` | `""` | as MONGOD_AUTH |
+| `COUCHDB_REQUIRE_LOGIN` | `""` | "yes": CouchDB answers nobody without a login |
+| `PGBOUNCER_AUTH` | `""` | as MONGOD_AUTH |
+| `DATABASES_LOCAL_ONLY` | `()` | programs only this machine uses, they then listen on 127.0.0.1: mongod elasticsearch opensearch couchdb pgbouncer activemq nats-server |
+
+**Directory and login servers.** Switches, `"no"` when the README wants the settings left alone: `SLAPD_FIX`, `DIRSRV_FIX`, `KRB5_KDC_FIX`, `LDAP_ACCOUNT_MANAGER_FIX`, `PHPLDAPADMIN_FIX`, `YPSERV_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `SLAPD_ANONYMOUS` | `"yes"` | "no": nobody reads the OpenLDAP directory without a login |
+| `SLAPD_REQUIRE_TLS` | `"no"` | "yes": no passwords over unencrypted connections (needs a certificate) |
+| `SLAPD_ADMIN_PASSWORD` | `""` | new password of the directory administrator |
+| `DIRSRV_ANONYMOUS` | `"yes"` | "no": nobody reads it without a login |
+| `DIRSRV_REQUIRE_TLS` | `"no"` | "yes": no passwords over unencrypted connections |
+| `LAM_PASSWORD` | `""` | its configuration password (empty: a new one in place of the shipped "lam") |
+| `PHPLDAPADMIN_ANONYMOUS` | `"no"` | "yes": it may be used without a login |
+| `YPSERV_NETWORKS` | `()` | networks of the NIS clients, e.g. (192.0.2.0/24) |
+
+**Mail.** Switches, `"no"` when the README wants the settings left alone: `CYRUS_IMAPD_FIX`, `COURIER_IMAP_FIX`, `RSPAMD_FIX`, `CLAMAV_DAEMON_FIX`, `AMAVIS_FIX`, `OPENDMARC_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `MAIL_REQUIRE_TLS` | `"no"` | "yes": both take no password over an unencrypted connection (needs a certificate, and mail programs that use TLS) |
+| `CLAMAV_TCP_ADDR` | `""` | address of clamd's TCP port, e.g. "127.0.0.1" (empty: an open port is only reported) |
+| `AMAVIS_NETWORKS` | `()` | other mail servers that hand mail to Amavis over the network; this machine is always allowed |
+| `OPENDMARC_REJECT` | `"no"` | "yes": mail that fails DMARC is refused, not only marked |
+| `MAIL_KEEP_PROGRAMS` | `()` | full paths of own programs the README wants the mail services to run; others from no package are switched off |
+
+**Web applications (also reviewed when only the web server is required).** Switches, `"no"` when the README wants the settings left alone: `WORDPRESS_FIX`, `MEDIAWIKI_FIX`, `DOKUWIKI_FIX`, `DRUPAL_FIX`, `PHPMYADMIN_FIX`, `ROUNDCUBE_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `DRUPAL_HOSTS` | `()` | host names of the Drupal site |
+| `PHPMYADMIN_ALLOW_ROOT` | `""` | "no": the database's root cannot sign in through phpMyAdmin |
+| `WIKI_ANON_EDIT` | `""` | MediaWiki, DokuWiki without an account: "no": no editing, "yes": the README wants it (empty: reported) |
+| `WEB_SIGNUP` | `""` | WordPress, MediaWiki, DokuWiki, people make accounts themselves: "no", "yes" (empty: reported) |
+
+**Web servers and proxies.** Switches, `"no"` when the README wants the settings left alone: `HAPROXY_FIX`, `CADDY_FIX`, `PRIVOXY_FIX`, `DANTED_FIX`, `SSLH_FIX`, `H2O_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `HAPROXY_STATS_LOGIN` | `"yes"` | "no": its statistics page stays open to everyone |
+| `HAPROXY_STATS_PASSWORD` | `""` | password of that page, user admin (empty: a new one) |
+| `HAPROXY_REMOTE_SOCKET` | `"no"` | "yes": the admin socket on a TCP port stays open to other computers |
+| `HAPROXY_EXTRA_CONF` | `""` | settings files outside its own folder the README lets it start with (full paths; any other -f file is no longer used) |
+| `HAPROXY_STATS_PAGE` | `""` | "no": the README wants no statistics page; its stats lines are taken out |
+| `HAPROXY_NETWORKS` | `""` | the README's networks, e.g. "10.0.0.0/8": backend servers outside them and an allow rule ahead of a deny go (empty: both are reported) |
+| `CADDY_REMOTE_ADMIN` | `"no"` | "yes": its admin API stays open to other computers |
+| `CADDY_LISTING` | `"yes"` | "no": no folder listings |
+| `PRIVOXY_CLIENTS` | `()` | networks that may use Privoxy (empty: an open one is reported) |
+| `DANTED_CLIENTS` | `()` | networks that may use it (empty: an open one is reported) |
+| `DANTED_METHOD` | `""` | login it asks for: username, pam.username, bsdauth or gssapi |
+| `DANTED_LOCAL` | `"no"` | "yes": its clients may reach services that only listen on this computer |
+| `H2O_STATUS` | `"no"` | "yes": its status page stays |
+| `H2O_LISTING` | `"yes"` | "no": no folder listings |
+
+**VPN.** Switches, `"no"` when the README wants the settings left alone: `OPENVPN_FIX`, `WIREGUARD_FIX`, `STRONGSWAN_FIX`, `OCSERV_FIX`, `XL2TPD_FIX` (L), `PPTPD_FIX` (L).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `OPENVPN_CLIENT_CERT` | `""` | "yes": every client must show a certificate |
+| `OPENVPN_DUPLICATE_CN` | `""` | "no": one connection for each certificate |
+| `STRONGSWAN_OLD_CLIENTS` | `""` | "no": weak proposals and aggressive mode go even where a connection has nothing else |
+
+**Monitoring, logs and measurements.** Switches, `"no"` when the README wants the settings left alone: `GRAFANA_FIX`, `PROMETHEUS_FIX`, `NAGIOS4_FIX`, `ZABBIX_FIX`, `ICINGA2_FIX`, `NTOPNG_FIX`, `SYSLOG_NG_FIX`, `TELEGRAF_FIX`, `COLLECTD_FIX`, `KIBANA_FIX`, `GRAPHITE_CARBON_FIX` (L), `LOKI_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `GRAFANA_ANONYMOUS` | `""` | "no": everybody signs in; "yes": viewing without a login is wanted (empty: reported) |
+| `GRAFANA_SIGNUP` | `"no"` | "yes": visitors may make their own account |
+| `PROMETHEUS_LISTEN` | `""` | ADDRESS:PORT from the README, e.g. 127.0.0.1:9090 |
+| `NODE_EXPORTER_LISTEN` | `""` | the same for the node exporter (port 9100) |
+| `ALERTMANAGER_LISTEN` | `""` | the same for Alertmanager (port 9093) |
+| `ZABBIX_SERVER` | `""` | server(s) that may ask the agent, e.g. 192.0.2.5 or 192.0.2.5,mon.example.org |
+| `ZABBIX_REMOTE_COMMANDS` | `"no"` | "yes": the README has Zabbix run commands on this machine |
+| `COLLECTD_SERVERS` | `()` | hosts the README says collectd sends to; any other server outside this network is turned off (empty: only reported) |
+| `COLLECTD_SECURITY_LEVEL` | `""` | the README's level for received readings, "Sign" or "Encrypt" (empty: Sign); only where a Listen block has an AuthFile |
+| `COLLECTD_FORWARD` | `"no"` | "yes" when the README wants collectd to pass on the readings it receives |
+| `LOGGING_PROGRAMS_KEEP` | `()` | full paths of programs from no package that syslog-ng, Telegraf or collectd may start |
+| `KIBANA_LISTEN` | `""` | the address it listens on, e.g. 127.0.0.1 behind a web server (empty: reported) |
+| `KIBANA_ANONYMOUS` | `""` | "no": nobody uses it without signing in (empty: reported) |
+| `GRAPHITE_CARBON_LISTEN` (L) | `""` | the address it receives on (empty: reported); 127.0.0.1 closes the query port too |
+| `LOKI_LISTEN` | `""` | the address it listens on (empty: reported) |
+
+**Code and backup servers.** Switches, `"no"` when the README wants the settings left alone: `JENKINS_FIX`, `SVNSERVE_FIX`, `GIT_DAEMON_FIX`, `CGIT_FIX`, `BACULA_DIR_FIX`, `BACKUPPC_FIX`, `BURP_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `JENKINS_ANONYMOUS_READ` | `""` | reading jobs and logs without signing in: "no": never, "yes": the README wants it (empty: reported) |
+| `JENKINS_SIGNUP` | `"no"` | "yes" when people may make their own Jenkins account |
+| `SVNSERVE_ANON_READ` | `""` | reading repositories without a login: "no", "yes" (empty: reported) |
+| `GIT_DAEMON_PUSH` | `"no"` | "yes" when the README wants pushing over git://, which has no logins |
+| `GIT_HOOKS_KEEP` | `""` | git hooks, or programs they run, the README names (full paths, blanks between): kept on |
+| `GIT_DAEMON_EXPORT_ALL` | `""` | "no": the README wants only marked repositories handed out (--export-all goes even when some are not marked); "yes" keeps it |
+| `BACULA_DIRECTORS` | `()` | directors the Bacula daemons obey, monitor included, e.g. (backup-dir backup-mon) (empty: reported) |
+| `BACULA_MONITORS` | `()` | directors and consoles that may only look at the status, e.g. (backup-mon) |
+| `BACKUPPC_ADMINS` | `""` | who administers its web page, "alice bob" (empty: as it is, but not everybody) |
+| `BURP_STATUS_OPEN` | `""` | status port from other machines: "no", "yes": the README has a monitor there (empty: reported) |
+| `BURP_SUPER_CLIENTS` | `()` | clients that may read the backups of all others (empty: reported) |
+
+**Chat and telephony.** Switches, `"no"` when the README wants the settings left alone: `NGIRCD_FIX`, `INSPIRCD_FIX`, `IRCD_HYBRID_FIX`, `ZNC_FIX`, `EJABBERD_FIX`, `ASTERISK_FIX`, `COTURN_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `NGIRCD_PASSWORD` | `""` | password every user must give, when the README asks for one |
+| `INSPIRCD_PASSWORD` | `""` | password every user must give, when the README asks for one |
+| `INSPIRCD_OPER_PASSWORD` | `""` | new password for IRC operators whose password is weak (empty: reported) |
+| `EJABBERD_REGISTRATION` | `"no"` | "yes": people may create accounts from their chat program |
+| `EJABBERD_ANONYMOUS` | `"no"` | "yes": guests without an account may log in |
+| `ASTERISK_GUESTS` | `"no"` | "yes": calls from callers without an account are wanted, also from a provider that has no entry here |
+| `ASTERISK_ADMIN_LOCAL` | `""` | "yes": manager interface and web server only on this machine, for its accounts too (empty: reported) |
+| `ASTERISK_HTTP` | `""` | the built-in web server: "yes": stays, "no": goes (empty: goes when nothing in the settings uses it) |
+| `ASTERISK_TRANSFERS` | `""` | "no": nobody passes a call on (empty: reported) |
+| `ASTERISK_MANAGER_RIGHTS` | `""` | what manager accounts that may run commands may write instead, e.g. "call,reporting" (empty: reported) |
+| `ASTERISK_MANAGER_PASSWORD` | `""` | new secret for manager accounts whose secret is weak; the program that uses them needs it too (empty: reported) |
+| `COTURN_REALM` | `""` | realm of the TURN logins (empty: the one in turnserver.conf, else the host name) |
+| `COTURN_USERS` | `()` | TURN logins the README names, "name:password"; without any login everybody may relay |
+
+**Media, downloads, games and printing.** Switches, `"no"` when the README wants the settings left alone: `TRANSMISSION_DAEMON_FIX`, `ICECAST2_FIX`, `JELLYFIN_FIX`, `DELUGED_FIX`, `DELUGE_WEB_FIX`, `MINETEST_SERVER_FIX`, `LPRNG_FIX`, `P910ND_FIX`, `LPD_FIX` (F).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `TRANSMISSION_AUTH` | `"yes"` | "no": the README wants its web page without a login |
+| `TRANSMISSION_PASSWORD` | `""` | its web password; "new": a random one when it is empty or well known |
+| `TRANSMISSION_ALLOW` | `()` | addresses that may use its web page, e.g. (192.0.2.*); 127.0.0.1 is always added |
+| `TRANSMISSION_SCRIPT` | `""` | script the README wants run for finished downloads |
+| `ICECAST_ADMIN_PASSWORD` | `""` | (empty: a random one in place of the shipped "hackme"; "new": in place of any weak one) |
+| `ICECAST_SOURCE_PASSWORD` | `""` | for programs that send a stream: a password or "new" (empty: reported) |
+| `ICECAST_RELAY_PASSWORD` | `""` | the same for relay servers |
+| `ICECAST_SCRIPTS` | `"no"` | "yes": on-connect and on-disconnect programs from no package stay |
+| `DELUGE_WEB_PASSWORD` | `""` | its password; "new": a random one when it is well known |
+| `DELUGE_EXECUTE` | `"no"` | "yes": the Execute plugin stays although its commands are from no package |
+| `MINETEST_REQUIRE_PASSWORD` | `"no"` | "yes": players without a password cannot join |
+| `LPRNG_ALLOW` | `()` | networks that may print with LPRng, e.g. (192.0.2.0/24) |
+| `P910ND_ALLOW` (L) | `()` | networks that may print with p910nd, through /etc/hosts.allow |
+| `LPD_ALLOW` (F) | `()` | hosts that may print, in place of "+" in /etc/hosts.lpd |
+
+**Time, UPS, network discovery, home automation.** Switches, `"no"` when the README wants the settings left alone: `NTPSEC_FIX`, `OPENNTPD_FIX`, `AVAHI_DAEMON_FIX`, `NUT_FIX`, `APCUPSD_FIX`, `MINIUPNPD_FIX`, `OPENHAB_FIX`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `NTP_SERVERS` | `()` | the README's time servers for both, e.g. (192.0.2.2 0.debian.pool.ntp.org); other server and pool lines go (empty: unknown ones are reported) |
+| `AVAHI_REFLECTOR` | `""` | "no": announcements are not passed on between networks (empty: reported) |
+| `NUT_LISTEN` | `()` | the README's addresses for upsd, e.g. (127.0.0.1); they replace every LISTEN line (empty: an open one is reported) |
+| `APCUPSD_BATTERYLEVEL` | `""` | the README's "shut down at N per cent battery" (empty: a level below the package's 5 becomes 10) |
+| `MINIUPNPD_NATPMP` | `""` | "yes" when the README needs NAT-PMP/PCP; otherwise an enabled one is switched off |
+| `MINIUPNPD_MAX_LIFETIME` | `"86400"` | the most seconds a mapping may live (the README's number) |
+| `APCUPSD_MINUTES` | `""` | the README's "shut down with N minutes left" (empty: less than the package's 3 becomes 5) |
+| `APCUPSD_NISIP` | `"127.0.0.1"` | "0.0.0.0" only when the README says other machines read this UPS's status |
+| `OPENHAB_LOGIN` | `""` | "yes": nobody sees or switches items without signing in (empty: reported) |
+| `OPENHAB_CORS` | `"no"` | "yes" when a web page on another host uses its REST API |
+| `OPENHAB_CONSOLE_REMOTE` | `"no"` | "yes" when the README wants its console (port 8101) from other machines |
 
 ## Output
 

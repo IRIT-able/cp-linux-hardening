@@ -4,7 +4,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-for fn in cups_kv_get cups_kv_stream cups_want cups_backend_stock cups_alias_stream cups_convs_bad; do
+for fn in cups_kv_get cups_kv_stream cups_want _cups_in_group cups_group_admins cups_backend_stock cups_alias_stream cups_convs_bad; do
   eval "$(awk -v f="$fn" '$0 ~ "^" f "\\(\\)" {on=1} on {print} on && (/^}/ || /^[a-z_]+\(\) \{.*\}; *$/) {exit}' "$REPO/lib/common.sh")"
 done
 cat >"$T/cupsd.conf" <<'C'
@@ -57,7 +57,21 @@ eq "AccessLogLevel none" actions "$(cups_want AccessLogLevel none)"
 eq "AccessLogLevel actions kept" "" "$(cups_want AccessLogLevel actions)"
 eq "Sandboxing relaxed" strict "$(cups_want Sandboxing Relaxed)"
 eq "Sandboxing strict kept" "" "$(cups_want Sandboxing strict)"
-eq "LogFilePerm 0666" 0644 "$(cups_want LogFilePerm 0666)"
+eq "LogFilePerm 0666" 0640 "$(cups_want LogFilePerm 0666)"
+eq "LogFilePerm 0644 (others read)" 0640 "$(cups_want LogFilePerm 0644)"
+eq "LogFilePerm 0600 kept" "" "$(cups_want LogFilePerm 0600)"
+CUPS_SYSGROUP_DEFAULT=wheel; eq "sysgroup FreeBSD extra" "wheel" "$(cups_want SystemGroup "wheel nogroup")"; eq "sysgroup FreeBSD stranger only" "wheel" "$(cups_want SystemGroup "printdesk")"; unset CUPS_SYSGROUP_DEFAULT
+getent() { case $1:$2 in group:printdesk) echo "printdesk:x:2001:zorvat,brannoch" ;; group:techs) echo "techs:x:2002:" ;; group:lpadmin) echo "lpadmin:x:120:ada" ;;
+  group:wheel) echo "wheel:x:0:root,ada" ;; group:operator) echo "operator:x:5:root,ada" ;; passwd:ada) echo "ada:x:1007:1007::/home/ada:/bin/sh" ;;
+  passwd:brannoch) echo "brannoch:x:1005:1005::/home/brannoch:/bin/sh" ;; passwd:tefka) echo "tefka:x:1006:2002::/home/tefka:/bin/sh" ;; *) return 2 ;; esac; }
+AUTHORIZED_ADMINS=(brannoch tefka)
+eq "sysgroup keeps a group with an admin as member" "" "$(cups_want SystemGroup "lpadmin printdesk")"
+eq "sysgroup keeps a group that is an admin's primary group" "" "$(cups_want SystemGroup "lpadmin techs")"
+eq "which admins" "brannoch" "$(cups_group_admins printdesk)"
+AUTHORIZED_ADMINS=(zorvat2); eq "no admin in it: dropped" "lpadmin" "$(cups_want SystemGroup "lpadmin printdesk")"
+AUTHORIZED_ADMINS=(ada); eq "an admin who is in lpadmin keeps no other group" "lpadmin" "$(cups_want SystemGroup "lpadmin operator")"
+CUPS_SYSGROUP_DEFAULT=wheel; eq "FreeBSD: an admin in wheel keeps no other group" "wheel" "$(cups_want SystemGroup "wheel operator")"; unset CUPS_SYSGROUP_DEFAULT
+unset -f getent; AUTHORIZED_ADMINS=()
 eq "LogFilePerm 0640 kept" "" "$(cups_want LogFilePerm 0640)"
 eq "ConfigFilePerm 0644" 0640 "$(cups_want ConfigFilePerm 0644)"
 eq "ConfigFilePerm 0640 kept" "" "$(cups_want ConfigFilePerm 0640)"

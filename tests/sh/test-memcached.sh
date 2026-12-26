@@ -5,7 +5,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-eval "$(sed -n '/^memcached_args_fix() {/,/^}$/p; /^memcached_conf_stream() {/,/^}$/p' "$REPO/lib/common.sh")"
+eval "$(sed -n '/^_mc_bytes() {/,/^}$/p; /^_mc_cap() {/,/^}$/p; /^memcached_args_fix() {/,/^}$/p; /^memcached_conf_stream() {/,/^}$/p' "$REPO/lib/common.sh")"
 eq "every address, UDP and shutdown fixed" "-l 127.0.0.1 -U 0 -m 64" "$(memcached_args_fix '-l 0.0.0.0 -U 11211 -A -m 64' no)"
 eq "no -l: loopback added" "-l 127.0.0.1 -m 64 -U 0" "$(memcached_args_fix '-m 64 -U 0' no)"
 eq "--listen= and --enable-shutdown" "-l 127.0.0.1 -c 512" "$(memcached_args_fix '--listen=0.0.0.0 --enable-shutdown -c 512' no)"

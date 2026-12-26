@@ -179,7 +179,19 @@ fi
 dd=$(rc_get dumpdev); [[ -n $dd && ${dd^^} != NO ]] && info "rc.conf: dumpdev=$dd (crash dumps can hold passwords; the hardening menu sets dumpdev=NO - change only if the README allows)"
 sl=$(rc_get kern_securelevel_enable); slv=$(rc_get kern_securelevel)
 info "rc.conf: kern_securelevel_enable=${sl:-unset} kern_securelevel=${slv:-unset}; running kern.securelevel=$(sysctl -n kern.securelevel 2>/dev/null)"
-yes_value "$sl" && [[ $slv =~ ^[0-9]+$ ]] && (( slv > 0 )) && report "securelevel $slv is set at boot: schg/sappnd flags, pf rules and some sysctls cannot be changed after boot - set kern_securelevel_enable=NO and reboot if a fix is blocked"
+# SECURELEVEL_BOOT (the README's level, e.g. 1): kern_securelevel_enable=YES and kern_securelevel=N in rc.conf, for the
+# next boot only (raising it now would lock files and settings that later steps still change). A higher level that is set
+# already stays. Not set: nothing changes, and a level set at boot is only reported.
+want_sl=${SECURELEVEL_BOOT:-}
+if [[ -n $want_sl && ! $want_sl =~ ^[0-3]$ ]]; then report "SECURELEVEL_BOOT=\"$want_sl\" is not a level from 0 to 3: left as it is"; want_sl=""; fi
+if [[ -n $want_sl ]]; then
+  if yes_value "$sl" && [[ $slv =~ ^[0-9]+$ ]] && (( slv >= want_sl )); then ok "securelevel $slv is set at boot (the README asks for at least $want_sl)"
+  else
+    sl_boot() { rc_set kern_securelevel_enable YES && rc_set kern_securelevel "$want_sl" && [[ $(rc_get kern_securelevel) == "$want_sl" ]] && yes_value "$(rc_get kern_securelevel_enable)"; }
+    fix "kern_securelevel_enable=YES, kern_securelevel=$want_sl in rc.conf (was ${sl:-unset}/${slv:-unset}; from the next boot on)" sl_boot
+    is_apply && report "securelevel $want_sl from the next boot on: system flags (schg, sappnd) and some settings can then be changed only after a reboot with kern_securelevel_enable=NO"
+  fi
+elif yes_value "$sl" && [[ $slv =~ ^[0-9]+$ ]] && (( slv > 0 )); then report "securelevel $slv is set at boot: schg/sappnd flags, pf rules and some sysctls cannot be changed after boot - set kern_securelevel_enable=NO and reboot if a fix is blocked"; fi
 
 section "Settings in $F that are not in the list above (read them)"
 grep -Ev '^[[:space:]]*(#|$)' "$F" 2>/dev/null | sed 's/^/      /' | tee -a "$CP_LOG"

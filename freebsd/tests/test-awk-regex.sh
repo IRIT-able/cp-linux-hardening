@@ -8,6 +8,12 @@ eq() { if [[ $2 == "$3" ]]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); printf
 # an escaped character counts as a letter: "(\*|a)" has no empty part
 hits=$(cd "$R" && for f in lib/common.sh freebsd/*.sh freebsd/lib/*.sh; do sed 's/\\./x/g' "$f" | grep -nE '[(][^()]*[|][)][$*+?/]|[(][|][A-Za-z0-9_$[^]' | grep -vE '^[0-9]+:[[:space:]]*#' | sed "s|^|$f:|"; done | cut -c1-160)
 eq "no empty alternative in a regex" "" "$hits"
+# The same for every spelling and every shared file: escaped characters and [bracket expressions] count as a letter, then
+# "(|", "|)" and "||" between two parts are looked for. "s|a||" of sed and "||" of awk between two tests are no such place.
+hits=$(cd "$R" && for f in lib/*.sh lib/apps/*.sh freebsd/*.sh freebsd/lib/*.sh; do
+  sed -E 's/^[[:space:]]*#.*//; s/\\./E/g; s/\[\^?\]?(\[:[a-z]+:\]|[^][])*\]/B/g; s/s[|][^|]*[|][^|]*[|]//g' "$f" |
+    grep -nE '[(][|]([^|]|$)|(^|[^|])[|][)]|[^[:space:]|&"][|][|][^[:space:]|&]' | sed "s|^|$f:|"; done | grep -v 'a line with @[|])' | cut -c1-160)
+eq "no empty alternative in any library or module" "" "$hits"
 if [[ -n ${AWK_BIN:-} ]]; then awk() { command "$AWK_BIN" "$@"; }; echo "awk: $AWK_BIN"; fi
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 eval "$(sed -n '/^php_ini_stream() {/,/^}$/p; /^php_fpm_pool_stream() {/,/^}$/p' "$R/lib/common.sh")"

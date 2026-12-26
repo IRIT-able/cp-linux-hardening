@@ -51,6 +51,7 @@ for s in "${REQUIRED_SERVICES[@]}"; do
     # Not running: its last lines in /var/log/messages go into the output, so the reason is kept with the run log.
     [[ $run == yes ]] || { m=$(grep -E "[[:space:]]$n(\[[0-9]+\])?:" /var/log/messages 2>/dev/null | tail -15)
       [[ -n $m ]] && { info "$n: its last lines in /var/log/messages:"; sed 's/^/      | /' <<<"$m" | tee -a "${CP_LOG:-/dev/null}"; }; }
+    lpd_spool_dirs "$n"
     fix "enable and start required service $n ($rv=YES; was enabled=$en running=$run)" start_required "$n" "$rv"
   else report "required service $n: enabled=$en running=$run"; fi
 done
@@ -236,16 +237,19 @@ fi
 
 section "Pure-FTPd settings (PUREFTPD_FIX)"
 # pureftpd_conf_stream in lib/common.sh. PUREFTPD_ANONYMOUS="yes" when the README keeps anonymous FTP. The file goes
-# to root and no more than 644; pure-ftpd is restarted only when it runs.
-PF_CONF=/usr/local/etc/pure-ftpd.conf
+# to root and no more than 644; pure-ftpd is restarted only when it runs. As on Linux (lib/apps/files-sync.sh), FTP_MODE="anonymous-only"
+# keeps anonymous FTP too, and anonymous users only read unless PUREFTPD_ANON_UPLOAD="yes".
+PF_CONF=/usr/local/etc/pure-ftpd.conf; pf_anon=${PUREFTPD_ANONYMOUS:-no}; pf_anon=${pf_anon,,}; pf_up=${PUREFTPD_ANON_UPLOAD:-no}; pf_up=${pf_up,,}
+[[ ${FTP_MODE:-} == [Aa][Nn][Oo][Nn][Yy][Mm][Oo][Uu][Ss]-[Oo][Nn][Ll][Yy] ]] && pf_anon=yes
 if [[ ! -f $PF_CONF ]]; then ok "no $PF_CONF"
 else
-  pf_mode=$(file_mode "$PF_CONF"); pf_new=$(pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}")
+  [[ $pf_anon == yes ]] && grep -qiE '^[[:space:]]*NoAnonymous[[:space:]]+yes' "$PF_CONF" && report "Pure-FTPd: the config keeps anonymous FTP, but NoAnonymous in $PF_CONF forbids it - set it to no when the README wants anonymous FTP"
+  pf_mode=$(file_mode "$PF_CONF"); pf_new=$(pureftpd_conf_stream "$PF_CONF" "$pf_anon" "$pf_up")
   if [[ $pf_new == "$(cat "$PF_CONF")" ]] && (( (8#${pf_mode:-644} & 8#133) == 0 )); then ok "Pure-FTPd: no anonymous, chroot, no FXP, MinUID 1000, safe umask, $PF_CONF ${pf_mode}"
   else
     diff <(grep -Ev '^[[:space:]]*(#|$)' "$PF_CONF") <(grep -Ev '^[[:space:]]*(#|$)' <<<"$pf_new") | grep -E '^[<>]' | while IFS= read -r l; do report "Pure-FTPd: $l"; done
     pf_fix() {
-      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "${PUREFTPD_ANONYMOUS:-no}" >"$PF_CONF.cp-new" && put_back "$PF_CONF.cp-new" "$PF_CONF" || { rm -f "$PF_CONF.cp-new"; return 1; }
+      backup_file "$PF_CONF"; pureftpd_conf_stream "$PF_CONF" "$pf_anon" "$pf_up" >"$PF_CONF.cp-new" && put_back "$PF_CONF.cp-new" "$PF_CONF" || { rm -f "$PF_CONF.cp-new"; return 1; }
       chown root "$PF_CONF"; chmod go-w,a-x "$PF_CONF"
       service pure-ftpd status >/dev/null 2>&1 && service pure-ftpd restart >/dev/null 2>&1; return 0
     }
@@ -256,14 +260,15 @@ fi
 
 section "memcached settings (MEMCACHED_FIX)"
 # As on Linux (memcached_args_fix in lib/common.sh): memcached_flags in rc.conf only on 127.0.0.1 unless
-# MEMCACHED_REMOTE=yes, no UDP port, no -A shutdown command. Restarted when it runs.
+# MEMCACHED_REMOTE=yes, no UDP port, no -A shutdown command, not as root, no -vv, and the README's limits
+# (MEMCACHED_MAX_MEMORY and the others). Restarted when it runs.
 if [[ -x /usr/local/bin/memcached ]]; then
   mcf_cur=$(rc_get memcached_flags); mcf_new=$(memcached_args_fix "$mcf_cur" "${MEMCACHED_REMOTE:-no}")
   if [[ $(echo $mcf_cur) != "$mcf_new" ]]; then
     bsd_mc_fix() { rc_set memcached_flags "$mcf_new" || return 1; svc_running memcached && { service memcached restart >/dev/null 2>&1 || return 1; }; return 0; }
     if [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] ]]; then report "memcached_flags left (MEMCACHED_FIX=no): $mcf_cur"
-    else fix "memcached_flags=\"$mcf_new\" (was \"$mcf_cur\": loopback only, no UDP, no shutdown command)" bsd_mc_fix; fi
-  else ok "memcached_flags: loopback only, no UDP, no shutdown command"; fi
+    else fix "memcached_flags=\"$mcf_new\" (was \"$mcf_cur\": loopback only, no UDP, no shutdown command, not as root, the README's limits)" bsd_mc_fix; fi
+  else ok "memcached_flags: loopback only, no UDP, no shutdown command, not as root, within the README's limits"; fi
 fi
 
 section "tinc VPN settings (TINC_FIX, TINC_NODES)"
@@ -347,6 +352,50 @@ if [[ -f $CUPSD ]]; then
       else fix "set Browsing $want in $CUPSD (was ${cur:-unset})" cups_browsing_set "$want"; fi ;;
     *) info "CUPS Browsing is ${cur:-unset}; set CUPS_BROWSING to \"no\" or \"yes\" if the README says whether printers are shared" ;;
   esac
+fi
+
+section "CUPS settings (CUPS_HARDEN, CUPS_WEB_INTERFACE)"
+# The same rules as on Linux (cups_want in lib/common.sh): ServerTokens ProductOnly, LogLevel warn or more,
+# DefaultEncryption not Never, AccessLogLevel not none, and in cups-files.conf FileDevice No, Sandboxing strict, LogFilePerm
+# and ConfigFilePerm closed to others, SystemGroup only wheel (a group holding one of the README's administrators stays).
+# cupsd -t must take the new files; cupsd is restarted when it ran and must come back, or every file is put back.
+CUPSF=/usr/local/etc/cups/cups-files.conf
+if [[ ${CUPS_HARDEN,,} != no && -f $CUPSD ]]; then
+  CUPS_SYSGROUP_DEFAULT=wheel; cups_todo=()
+  for kv in "$CUPSD ServerTokens" "$CUPSD LogLevel" "$CUPSD DefaultEncryption" "$CUPSD AccessLogLevel" \
+            "$CUPSF FileDevice" "$CUPSF SystemGroup" "$CUPSF Sandboxing" "$CUPSF LogFilePerm" "$CUPSF ConfigFilePerm"; do
+    f=${kv% *}; k=${kv##* }; [[ -f $f ]] || continue
+    cur=$(cups_kv_get "$f" "$k"); want=$(cups_want "$k" "$cur")
+    [[ $k == SystemGroup ]] && for g in $cur; do a=$(cups_group_admins "$g" | paste -sd' ' -)
+      [[ -n $a && ! $g =~ ^(lpadmin|root|sys|wheel)$ ]] && report "CUPS SystemGroup keeps $g: it holds the README's administrator(s) $a"; done
+    if [[ -z $want ]]; then ok "CUPS $k is ${cur:-unset (default)} in $f"
+    else report "CUPS: $k ${cur:-unset} -> $want in $f"; cups_todo+=("$f|$k|$want"); fi
+  done
+  case ${CUPS_WEB_INTERFACE,,} in
+    no|yes) want=$([[ ${CUPS_WEB_INTERFACE,,} == no ]] && echo No || echo Yes); cur=$(cups_kv_get "$CUPSD" WebInterface)
+            [[ ${cur,,} == "${want,,}" ]] || cups_todo+=("$CUPSD|WebInterface|$want") ;;
+  esac
+  [[ -n $(diff <(cups_alias_stream "$CUPSD" "${CUPS_SERVER_ALIAS:-}") "$CUPSD") ]] && cups_todo+=("$CUPSD|ServerAlias|")
+  cups_bsd_apply() {
+    local b t f k v; b=$(mktemp -d) || return 1
+    files_save "$b" "$CUPSD" "$CUPSF" || { rm -rf "$b"; echo "no copy of the CUPS files could be made - nothing changed"; return 1; }
+    for t in "${cups_todo[@]}"; do IFS='|' read -r f k v <<<"$t"
+      if [[ $k == ServerAlias ]]; then edit_file_with "$f" cups_alias_stream "$f" "${CUPS_SERVER_ALIAS:-}"
+      else edit_file_with "$f" cups_kv_stream "$f" "$k" "$v"; fi || { files_back "$b" "$CUPSD" "$CUPSF"; rm -rf "$b"; return 1; }
+    done
+    if command -v cupsd >/dev/null && ! cupsd -t >/dev/null 2>&1; then
+      files_back "$b" "$CUPSD" "$CUPSF"; rm -rf "$b"; echo "cupsd -t refuses the new settings - the CUPS files were put back"; return 1; fi
+    if svc_running cupsd; then
+      service cupsd restart >/dev/null 2>&1; sleep 2
+      if ! svc_running cupsd; then files_back "$b" "$CUPSD" "$CUPSF"; service cupsd start >/dev/null 2>&1
+        rm -rf "$b"; echo "cupsd did not come back with the new settings - the old files were put back"; return 1; fi
+    fi
+    rm -rf "$b"; return 0
+  }
+  if (( ${#cups_todo[@]} )); then
+    if ! is_apply; then would "CUPS settings: ${cups_todo[*]}"
+    else fix "CUPS: ${#cups_todo[@]} setting(s) in cupsd.conf and cups-files.conf (cupsd -t checked; restarted when it ran)" cups_bsd_apply; fi
+  fi
 fi
 
 section "Every enabled rc.d service (read this list)"
