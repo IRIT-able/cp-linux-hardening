@@ -117,7 +117,7 @@ USUAL=" /usr/bin/su /usr/bin/passwd /usr/bin/yppasswd /usr/bin/chpass /usr/bin/c
  /usr/bin/lpq /usr/bin/lpr /usr/bin/lprm /usr/bin/btsockstat /usr/bin/netstat /usr/bin/fstat
  /sbin/ping /sbin/ping6 /sbin/shutdown /sbin/poweroff /sbin/mksnap_ffs /usr/sbin/traceroute /usr/sbin/traceroute6
  /usr/sbin/timedc /usr/sbin/trpt /usr/sbin/authpf /usr/sbin/authpf-noip /usr/sbin/ppp /usr/sbin/lpc
- /usr/libexec/ssh-keysign /usr/libexec/dma /usr/libexec/dma-mbox-create /usr/libexec/sendmail/sendmail
+ /usr/libexec/ssh-keysign /usr/libexec/dma /usr/libexec/dma-mbox-create /usr/libexec/sendmail/sendmail /usr/libexec/ulog-helper
  /usr/local/bin/sudo /usr/local/bin/sudoedit /usr/local/bin/doas /usr/local/libexec/Xorg.wrap /usr/local/bin/Xorg
  /usr/local/libexec/dbus-daemon-launch-helper /usr/local/lib/polkit-1/polkit-agent-helper-1 /usr/local/bin/pkexec
  /usr/local/share/chromium/chrome-sandbox /usr/local/bin/fusermount /usr/local/bin/fusermount3 /usr/local/sbin/lightdm-guest-account
@@ -146,7 +146,8 @@ while IFS= read -r -d '' f; do
     [[ $USUAL == *" $f "* || $USUAL == *" $f"$'\n'* ]] && continue
     # A base-system program outside the usual list whose inode changed after the install (chmod sets the ctime,
     # not the mtime) had the bit added after the install, which turns a harmless tool into a way to read any file.
-    if [[ ${owner:-FreeBSD-} == FreeBSD-* && ${SUID_FIX,,} != no ]] && (( $(stat -f %c "$f") > REF + 86400 )); then
+    if [[ ${owner:-FreeBSD-} == FreeBSD-* && ${SUID_FIX,,} != no ]] && (( $(stat -f %c "$f") > REF + 86400 )) &&
+      ! pkg_set_it "$owner" "$(stat -f %c "$f")"; then
       fix "remove SUID/SGID from $f ($mode; a base program that does not ship with it, mode changed $(stat -f %Sc "$f"))" chmod u-s,g-s "$f"
       continue
     fi

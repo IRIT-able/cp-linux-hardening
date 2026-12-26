@@ -18,6 +18,7 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   if svc_enabled "$n" && svc_blind "$n"; then blind=1; info "$n is enabled; its script has no status command, so look yourself whether it runs"; continue; fi
   down=1
   if [[ ${REQUIRED_SERVICES_START,,} == no ]]; then report "required service $n is not enabled or not running (REQUIRED_SERVICES_START=no)"; continue; fi
+  lpd_spool_dirs "$n"
   fix "start required service $n again (off or not running after all steps)" start_required "$n" "$(svc_rcvar "$n")"
   if is_apply && ! svc_running "$n"; then
     info "$n: its last lines in /var/log/messages:"

@@ -200,6 +200,11 @@ fresh; U allow http; U deny 22; U limit 5900/tcp; cat /etc/ufw/user*.rules /etc/
 MODE=--audit run i1 'REQUIRED_SERVICES=(ssh)' 'UFW_ALLOW=("http")'
 eq "audit changes nothing" "$(cat "$W/sum")" "$(cat /etc/ufw/user*.rules /etc/default/ufw | md5sum)"
 eq "audit: the rule of the config is present" 1 "$(n '\[OK\] rule present: allow 80/tcp' i1)"
+# A required service on a port of its own, and UFW_ALLOW lets only one address in to it: the rest of the module still runs.
+fresh; echo graphnode >"$W/units"; echo 37 >"$W/pid.graphnode"; printf 'tcp LISTEN 0 5 0.0.0.0:4949 0.0.0.0:* users:(("graphnode",pid=37,fd=4))\n' >"$W/ss"
+run c20 'REQUIRED_SERVICES=(ssh graphnode)' 'UFW_ALLOW=("22/tcp" "from 192.0.2.40 to any port 4949 proto tcp")'
+eq "an address rule in UFW_ALLOW: the module goes on and switches ufw on" "0 yes 1" "$(n '\[ERROR\]|unbound variable' c20) $(grep -q '^ENABLED=yes' /etc/ufw/ufw.conf && echo yes || echo no) $(n 'summary for 40-firewall' c20)"
+eq "an address rule in UFW_ALLOW: that rule is there, and the port is not opened to everyone" "yes no" "$(has 'allow from 192.0.2.40 to any port 4949 proto tcp') $(has 'allow 4949/tcp')"
 eq "no shell error in any run" "" "$(grep -lE 'unbound variable|syntax error|command not found|: line [0-9]+:' "$W"/[a-j][0-9]* | tr '\n' ' ')"
 (( fail )) && grep -hE 'ERROR|: line [0-9]+:' "$W"/[a-i][0-9] | sort | uniq -c | head -20
 rm -f /etc/ufw/applications.d/qa-*

@@ -2055,4 +2055,8 @@ for F in /etc/postgresql/*/main/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*\btrust\b' "$F" | while IFS= read -r l; do info "postgresql trusts without a password: $F:$l"; done
 done
 info "nothing listed above is installed? Then there was nothing to check."
+
+# Other server programs: one file each in lib/apps (docs/apps-hardeners.md). Last, so a mistake in there costs nothing above.
+. "$CP_ROOT/lib/apps.sh"
+apps_run
 cp_done

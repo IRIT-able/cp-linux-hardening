@@ -48,7 +48,23 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SNMP_SOURCE=""; SNMP_SOURCE6=""; SNMP_TRAP_KEEP=(); SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""; SQUID_BODY_MAX=""; SQUID_DNS_KEEP=()
+# lists of the server programs in lib/apps; their other options get their defaults there (app_opt)
+DATABASES_LOCAL_ONLY=(); YPSERV_NETWORKS=(); AMAVIS_NETWORKS=(); MAIL_KEEP_PROGRAMS=(); DRUPAL_HOSTS=(); PRIVOXY_CLIENTS=(); DANTED_CLIENTS=(); LOGGING_PROGRAMS_KEEP=(); BURP_SUPER_CLIENTS=(); COTURN_USERS=(); TRANSMISSION_ALLOW=(); LPRNG_ALLOW=(); P910ND_ALLOW=(); LPD_ALLOW=(); NTP_SERVERS=(); NUT_LISTEN=()
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SQUID_BODY_MAX=""; SQUID_DNS_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""; SNMP_SOURCE=""; SNMP_SOURCE6=""; SNMP_TRAP_KEEP=()
+MEMCACHED_MAX_MEMORY=""
+MEMCACHED_MAX_CONNS=""
+MEMCACHED_MAX_ITEM=""
+MEMCACHED_THREADS=""
+MEMCACHED_REQS_PER_EVENT=""
+PHP_URL_FOPEN=""
+PHP_FILE_UPLOADS=""
+PHP_DISABLE_FUNCTIONS=()
+PHP_MAX_EXECUTION_TIME=""
+PHP_MEMORY_LIMIT=""
+PHPFPM_MAX_CHILDREN=""
+PHPFPM_TERMINATE_TIMEOUT=""
+PHPFPM_OPEN_BASEDIR=""
+PHPFPM_CLEAR_ENV=""   # "no": a pool's clear_env = no stays (the README or its application needs the environment); only reported
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -291,6 +307,20 @@ cups_backend_stock() {
 # cups_want KEY VALUE -> the value the hardening wants ("" = already fine). Keys: ServerTokens, LogLevel,
 # DefaultEncryption, FileDevice, SystemGroup, BrowseRemoteProtocols, AccessLogLevel (none -> actions), Sandboxing
 # (relaxed -> strict), LogFilePerm (writable by group or others -> 0644), ConfigFilePerm (readable by others -> 0640).
+# cups_group_admins GROUP: the README's administrators (AUTHORIZED_ADMINS) in that group, one a line (members and
+# primary group) who are not in the default admin group (CUPS_SYSGROUP_DEFAULT: lpadmin, wheel on FreeBSD). A SystemGroup
+# group holding one of them stays: taking it away would lock that administrator out of CUPS. An administrator who is in the
+# default group keeps CUPS through it, so that alone keeps no other group.
+_cups_in_group() { # USER GROUP
+  local m; m=$(getent group "$2" 2>/dev/null) || return 1
+  [[ ,$(cut -d: -f4 <<<"$m"), == *,"$1",* || $(getent passwd "$1" 2>/dev/null | cut -d: -f4) == "$(cut -d: -f3 <<<"$m")" ]]
+}
+cups_group_admins() {
+  local u; getent group "$1" >/dev/null 2>&1 || return 0
+  for u in "${AUTHORIZED_ADMINS[@]}"; do
+    _cups_in_group "$u" "$1" && ! _cups_in_group "$u" "${CUPS_SYSGROUP_DEFAULT:-lpadmin}" && echo "$u"
+  done; return 0
+}
 cups_want() {
   local k=${1,,} v=${2,,}
   case $k in
@@ -298,12 +328,12 @@ cups_want() {
     loglevel) [[ -z $v || $v =~ ^(none|emerg|alert|crit|error)$ ]] && echo warn ;;
     defaultencryption) [[ $v == never ]] && echo IfRequested ;;
     filedevice) [[ $v =~ ^(yes|on|true)$ ]] && echo No ;;
-    systemgroup) local g out=""; for g in $2; do [[ $g =~ ^(lpadmin|root|sys|wheel)$ ]] && out+="$g "; done
-                 out=${out% }; [[ -z $out ]] && out=lpadmin; [[ $out != "$2" ]] && echo "$out" ;;
+    systemgroup) local g out=""; for g in $2; do [[ $g =~ ^(lpadmin|root|sys|wheel)$ ]] || cups_group_admins "$g" | grep -q . && out+="$g "; done
+                 out=${out% }; [[ -z $out ]] && out=${CUPS_SYSGROUP_DEFAULT:-lpadmin}; [[ $out != "$2" ]] && echo "$out" ;;
     browseremoteprotocols) [[ $v == *cups* ]] && { local r=${v//cups/}; r=$(echo $r); echo "${r:-dnssd}"; } ;;
     accessloglevel) [[ $v == none ]] && echo actions ;;
     sandboxing) [[ $v == relaxed ]] && echo strict ;;
-    logfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#022 )) && echo 0644 ;;
+    logfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#137 )) && echo 0640 ;;
     configfileperm) [[ $v =~ ^0?[0-7]+$ ]] && (( 8#$v & 8#007 )) && echo 0640 ;;
   esac
   return 0
@@ -634,7 +664,9 @@ app_conf_apply() {
 
 # MariaDB/MySQL option files (110-apps-desktop.sh). MY_ETC and MY_PRINT_DEFAULTS are for the offline tests.
 my_cnf_files() { find "${MY_ETC:-/etc/mysql}" -name '*.cnf' -type f 2>/dev/null | sort; }
-my_eff() { ${MY_PRINT_DEFAULTS:-my_print_defaults} --mysqld 2>/dev/null | awk -F= -v k="$1" '{n=$1; sub(/^--/,"",n); gsub(/_/,"-",n)} n==k {v=(index($0,"=")?substr($0,index($0,"=")+1):"ON")} END{print v}'; }
+# MariaDB's my_print_defaults knows --mysqld (every group its server reads); MySQL's does not, and is given the groups.
+my_defaults() { local m=${MY_PRINT_DEFAULTS:-my_print_defaults}; "$m" --mysqld 2>/dev/null || "$m" mysqld server 2>/dev/null; }
+my_eff() { my_defaults | awk -F= -v k="$1" '{n=$1; sub(/^--/,"",n); gsub(/_/,"-",n)} n==k {v=(index($0,"=")?substr($0,index($0,"=")+1):"ON")} END{print v}'; }
 my_unit() { local u; for u in mariadb mysql; do systemctl cat "$u.service" >/dev/null 2>&1 && { echo "$u"; return; }; done; }
 my_last_file() { # the option file the server reads last, for settings that are in none
   local d=${MY_ETC:-/etc/mysql}
@@ -866,32 +898,59 @@ bitlbee_stream() {
 # php.ini hardening, to stdout. $1 the file. expose_php Off (the version is not sent in every reply), display_errors
 # Off (errors are not shown to visitors), allow_url_include Off (no code included from web addresses), cgi.fix_pathinfo 0
 # (no guessing a script from the rest of the path), session.cookie_httponly 1 (scripts in the page cannot read the
-# session cookie). The active line is changed; with none, the first commented one ("; key = ...") is replaced, else the
-# line is added at the end. Values already safe are left. Other lines unchanged. With PHP_PATHINFO_KEEP set, cgi.fix_pathinfo
-# stays: when Apache hands PHP to PHP-FPM, 0 makes every address like /index.php/page answer "Access denied".
+# session cookie), session.use_strict_mode 1 (a session id the server never handed out is refused). For the web SAPIs
+# (not .../cli/php.ini): max_execution_time 0 (no limit) -> 30 and memory_limit -1 (no limit) -> 128M, or the README's
+# lower PHP_MAX_EXECUTION_TIME / PHP_MEMORY_LIMIT. From the README: PHP_URL_FOPEN="off" (allow_url_fopen Off),
+# PHP_FILE_UPLOADS="off" (file_uploads Off), PHP_DISABLE_FUNCTIONS=(exec ...) added to disable_functions.
+# auto_prepend_file / auto_append_file naming a file from no package (run before or after every page) is emptied.
+# The active line is changed; with none, the first commented one ("; key = ...") is replaced, else the line is added at
+# the end. Values already safe are left. Other lines unchanged. With PHP_PATHINFO_KEEP set, cgi.fix_pathinfo stays: when
+# Apache hands PHP to PHP-FPM, 0 makes every address like /index.php/page answer "Access denied".
 php_ini_stream() {
-  awk -v keep="${PHP_PATHINFO_KEEP:-}" '
-    function want(k) { return k == "expose_php" ? "Off" : k == "display_errors" ? "Off" : k == "allow_url_include" ? "Off" : \
-                              k == "cgi.fix_pathinfo" ? "0" : "1" }
-    function weak(k, v) { v = tolower(v); gsub(/["'\'' \t]/, "", v)
+  local web=1 drop="" k v; [[ $1 == */cli/* ]] && web=""
+  for k in auto_prepend_file auto_append_file; do
+    v=$(awk -v k="$k" '!/^[ \t]*;/ { l = $0; sub(/[ \t]*;.*/, "", l); if (l ~ "^[ \t]*" k "[ \t]*=") { sub(/^[^=]*=[ \t]*/, "", l); gsub(/["\047]/, "", l); v = l } } END { print v }' "$1")
+    [[ $v == /* && -f $v ]] && ! is_pkg_file "$v" && ! is_protected_path "$v" && drop+="$k "
+  done
+  awk -v keep="${PHP_PATHINFO_KEEP:-}" -v web="$web" -v drop="$drop" -v fopen="${PHP_URL_FOPEN:-}" -v uploads="${PHP_FILE_UPLOADS:-}" \
+      -v dis="${PHP_DISABLE_FUNCTIONS[*]:-}" -v maxt="${PHP_MAX_EXECUTION_TIME:-}" -v meml="${PHP_MEMORY_LIMIT:-}" '
+    function bytes(x,  n, u) { x = toupper(x); gsub(/[ \t"]/, "", x); n = x + 0; u = substr(x, length(x))
+      return u == "G" ? n * 1073741824 : u == "M" ? n * 1048576 : u == "K" ? n * 1024 : n }
+    function want(k) { return k == "cgi.fix_pathinfo" ? "0" : k ~ /^session\./ ? "1" : k == "max_execution_time" ? (maxt != "" ? maxt : "30") : \
+                              k == "memory_limit" ? (meml != "" ? meml : "128M") : k == "disable_functions" ? dis : (k in DROP) ? "" : "Off" }
+    function weak(k, v,  i, n, F, H) { v = tolower(v); gsub(/["'\'' \t]/, "", v)
+      if (k in DROP) return v != ""
       if (k == "cgi.fix_pathinfo") return v != "0"
-      if (k == "session.cookie_httponly") return v !~ /^(1|on|true|yes)$/
+      if (k ~ /^session\./) return v !~ /^(1|on|true|yes)$/
       if (k == "display_errors") return v !~ /^(0|off|false|no|stderr)$/
+      if (k == "max_execution_time") return v + 0 <= 0 || (maxt != "" && v + 0 > maxt + 0)
+      if (k == "memory_limit") return v + 0 < 0 || (meml != "" && bytes(v) > bytes(meml))
+      if (k == "disable_functions") { n = split(v, F, ","); for (i = 1; i <= n; i++) H[F[i]] = 1
+        n = split(tolower(dis), F, " "); for (i = 1; i <= n; i++) if (!(F[i] in H)) return 1; return 0 }
       return v !~ /^(0|off|false|no)$/ }
     function kv(l, a) { sub(/^[ \t;]*/, "", l); if (l !~ /^[A-Za-z_.]+[ \t]*=/) return ""; a = l; sub(/[ \t]*=.*/, "", a); return a }
-    BEGIN { split("expose_php display_errors allow_url_include cgi.fix_pathinfo session.cookie_httponly", K, " ")
-            for (i in K) if (K[i] != "cgi.fix_pathinfo" || keep == "") WANT[K[i]] = 1 }
+    BEGIN { split("expose_php display_errors allow_url_include cgi.fix_pathinfo session.cookie_httponly session.use_strict_mode", K, " ")
+            for (i in K) if (K[i] != "cgi.fix_pathinfo" || keep == "") WANT[K[i]] = 1
+            if (web != "") { WANT["max_execution_time"] = 1; WANT["memory_limit"] = 1 }
+            if (tolower(fopen) == "off") WANT["allow_url_fopen"] = 1
+            if (tolower(uploads) == "off") WANT["file_uploads"] = 1
+            if (dis != "") WANT["disable_functions"] = 1
+            n = split(drop, D, " "); for (i = 1; i <= n; i++) { DROP[D[i]] = 1; WANT[D[i]] = 1 } }
     { L[NR] = $0; k = kv($0)
       if (k in WANT) { if ($0 ~ /^[ \t]*;/) { if (!(k in COM)) COM[k] = NR } else ACT[k] = NR } }
     END {
       for (k in WANT) {
-        if (k in ACT) { v = L[ACT[k]]; sub(/^[^=]*=/, "", v); sub(/[ \t]*;.*/, "", v); if (weak(k, v)) L[ACT[k]] = k " = " want(k) }
-        else if (k == "allow_url_include") continue
-        else if (k in COM) L[COM[k]] = k " = " want(k)
+        if (k in ACT) { v = L[ACT[k]]; sub(/^[^=]*=/, "", v); sub(/[ \t]*;.*/, "", v); if (!weak(k, v)) continue
+          if (k == "disable_functions") { gsub(/^[ \t"]+|[ \t"]+$/, "", v); nv = v; m = split(dis, F, " ")
+            for (i = 1; i <= m; i++) if (index("," tolower(v) ",", "," tolower(F[i]) ",") == 0) nv = nv (nv == "" ? "" : ",") F[i]
+            L[ACT[k]] = k " = " nv }
+          else L[ACT[k]] = k " = " want(k) }
+        else if (k == "allow_url_include" || (k in DROP) || (k == "max_execution_time" && maxt == "") || (k == "memory_limit" && meml == "")) continue
+        else if (k in COM) L[COM[k]] = k " = " (k == "disable_functions" ? want(k) : want(k))
         else ADD[k] = 1
       }
       for (i = 1; i <= NR; i++) print L[i]
-      for (k in ADD) print k " = " want(k)
+      for (k in ADD) print k " = " (k == "disable_functions" ? want(k) : want(k))
     }' "$1"
 }
 # PHP-FPM pool file hardening, to stdout. $1 the file, $2 the README's allowed clients (PHPFPM_ALLOWED_CLIENTS) or
@@ -902,23 +961,54 @@ php_ini_stream() {
 # protection and stays, as does allow_url_fopen, which applications need); with $2,
 # listen.allowed_clients set to it in every pool that listens on a TCP port.
 php_fpm_pool_stream() {
-  awk -v ac="$2" -v keep="${PHP_PATHINFO_KEEP:-}" '
-    function flush() { if (cur != "" && tcp && ac != "" && !acdone) print "listen.allowed_clients = " ac; tcp = 0; acdone = 0 }
+  awk -v ac="$2" -v keep="${PHP_PATHINFO_KEEP:-}" -v basedir="${PHPFPM_OPEN_BASEDIR:-}" -v maxch="${PHPFPM_MAX_CHILDREN:-}" \
+      -v tmo="${PHPFPM_TERMINATE_TIMEOUT:-}" -v fopen="${PHP_URL_FOPEN:-}" -v uploads="${PHP_FILE_UPLOADS:-}" \
+      -v cekeep="${PHPFPM_CE_KEEP:-}" '
+    function flush() { if (cur != "" && cur !~ /^\[global\]/) {
+        if (tcp && ac != "" && !acdone) print "listen.allowed_clients = " ac
+        if (basedir != "" && !bddone) print "php_admin_value[open_basedir] = " basedir
+        if (tmo != "" && !tmdone) print "request_terminate_timeout = " tmo
+        if (ceoff) print "clear_env = yes" }
+      tcp = 0; acdone = 0; bddone = 0; tmdone = 0; ceoff = 0 }
     /^[ \t]*\[[^]]+\][ \t]*$/ { flush(); cur = $0; print; next }
     /^[ \t]*;/ || !/=/ { print; next }
-    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
+    { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v)
+      w = tolower(v); sub(/[ \t]*;.*/, "", w); gsub(/["\047 \t]/, "", w) }
     k == "listen" && v ~ /^([0-9.]+:|\[[0-9a-fA-F:]*\]:)?[0-9]+$/ { tcp = 1 }
     k == "listen.allowed_clients" && ac != "" { acdone = 1; if (v != ac) { print "listen.allowed_clients = " ac; next } }
+    k == "pm.max_requests" && w + 0 <= 0 { print "pm.max_requests = 500"; next }
+    k == "pm.max_children" && maxch != "" && w + 0 > maxch + 0 { print "pm.max_children = " maxch; next }
+    k == "request_terminate_timeout" && tmo != "" { tmdone = 1; t = w + 0; if (w ~ /m$/) t *= 60; if (w ~ /h$/) t *= 3600
+      m = tmo + 0; if (tmo ~ /m$/) m *= 60; if (t <= 0 || t > m) { print "request_terminate_timeout = " tmo; next } }
+    k == "clear_env" && w ~ /^(no|off|false|0)$/ && cekeep == "" { print "; " $0; ceoff = 1; next }
     k == "security.limit_extensions" { n = split(v, E, /[ \t]+/); bad = 0
       for (i = 1; i <= n; i++) if (E[i] != "" && E[i] !~ /^\.php[0-9]?$/) bad = 1
       if (bad) { print "security.limit_extensions = .php"; next } }
     k ~ /^php_(admin_)?(value|flag)\[/ { s = k; sub(/^[^[]*\[/, "", s); sub(/\].*/, "", s)
-      w = tolower(v); sub(/[ \t]*;.*/, "", w); gsub(/["\047 \t]/, "", w); on = (w !~ /^(0|off|false|no|none|stderr)?$/)
+      on = (w !~ /^(0|off|false|no|none|stderr)?$/)
+      if (s == "open_basedir" && basedir != "") { bddone = 1; if (w == "/" || w == "") { print "php_admin_value[open_basedir] = " basedir; next } }
       if ((s ~ /^(auto_prepend_file|auto_append_file|allow_url_include|display_errors|expose_php|enable_dl)$/ && on) || (s == "cgi.fix_pathinfo" && on && keep == "") ||
+          (s == "allow_url_fopen" && on && tolower(fopen) == "off") || (s == "file_uploads" && on && tolower(uploads) == "off") ||
+          (s == "memory_limit" && w + 0 < 0) || (s == "max_execution_time" && w + 0 <= 0 && w != "") ||
           (s ~ /^(session\.cookie_httponly|session\.use_strict_mode)$/ && !on) || (s ~ /^(disable_functions|disable_classes|open_basedir)$/ && w ~ /^(none)?$/)) { print "; " $0; next } }
     { print }
     END { flush() }' "$1"
 }
+# php_fpm_env_needed: why a pool's "clear_env = no" must stay: PHPFPM_CLEAR_ENV="no" (the README or the application needs
+# the environment), or php-fpm's own service environment sets variables (a systemd Environment= or EnvironmentFile= line,
+# FreeBSD's php_fpm_env), which only reach the scripts with clear_env no. Nothing (exit 1) when it may be turned round.
+php_fpm_env_needed() {
+  local f
+  [[ ${PHPFPM_CLEAR_ENV:-} == [Nn][Oo] ]] && { echo 'PHPFPM_CLEAR_ENV="no"'; return 0; }
+  for f in /etc/systemd/system/php*-fpm.service /etc/systemd/system/php*-fpm.service.d/*.conf /run/systemd/system/php*-fpm.service.d/*.conf; do
+    [[ -f $f ]] && grep -Eq '^[[:space:]]*Environment(File)?[[:space:]]*=' "$f" && { echo "the php-fpm service sets its own environment ($f)"; return 0; }
+  done
+  for f in /etc/rc.conf /etc/rc.conf.local /etc/rc.conf.d/php_fpm /etc/rc.conf.d/php-fpm; do
+    [[ -f $f ]] && grep -Eq '^[[:space:]]*php_fpm_env(_file)?=' "$f" && { echo "the php-fpm service sets its own environment (php_fpm_env in $f)"; return 0; }
+  done
+  return 1
+}
+
 # php_fpm_test: "php-fpm -t" with the first php-fpm binary found (Debian php-fpmX.Y, FreeBSD php-fpm); 0 when none.
 php_fpm_test() {
   local b; for b in /usr/local/sbin/php-fpm /usr/sbin/php-fpm[0-9]* /usr/sbin/php-fpm; do [[ -x $b ]] && { "$b" -t >/dev/null 2>&1; return; }; done
@@ -929,13 +1019,16 @@ php_fpm_test() {
 # php_fpm_pool_stream (PHPFPM_ALLOWED_CLIENTS). The changed files are kept aside; when php-fpm -t refuses the result
 # they come back. Then RELOADFN reloads PHP-FPM and the web server. PHP_HARDEN=no only reports.
 php_harden_run() {
-  local reload=$1 f mode=ini; shift
+  local reload=$1 f mode=ini cew; shift
   local ini=() pool=() chg=()
+  local PHPFPM_CE_KEEP=""; cew=$(php_fpm_env_needed) && PHPFPM_CE_KEEP=1
   for f in "$@"; do [[ $f == -- ]] && { mode=pool; continue; }; [[ -f $f ]] || continue
     if [[ $mode == ini ]]; then ini+=("$f"); diff -q <(php_ini_stream "$f") "$f" >/dev/null || chg+=("ini:$f")
     else pool+=("$f"); diff -q <(php_fpm_pool_stream "$f" "${PHPFPM_ALLOWED_CLIENTS:-}") "$f" >/dev/null || chg+=("pool:$f"); fi
   done
   for f in "${pool[@]}"; do
+    [[ -n $PHPFPM_CE_KEEP ]] && grep -Eiq '^[[:space:]]*clear_env[[:space:]]*=[[:space:]]*"?(no|off|false|0)"?[[:space:]]*(;.*)?$' "$f" &&
+      report "$f: clear_env = no left as it is ($cew); its scripts see the whole environment of php-fpm"
     awk '!/^[ \t]*;/ && $0 ~ /^[ \t]*listen[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); if (v ~ /^[0-9]+$|^(0\.0\.0\.0|\[::\]):/) print v }' "$f" | grep -q . &&
       ! grep -Eq '^[[:space:]]*listen\.allowed_clients[[:space:]]*=' "$f" && [[ -z ${PHPFPM_ALLOWED_CLIENTS:-} ]] &&
       report "$f: PHP-FPM listens on every address with no listen.allowed_clients - set PHPFPM_ALLOWED_CLIENTS to the README's web server"
@@ -954,19 +1047,40 @@ php_harden_run() {
     fi
     rm -rf "$bak"; "$reload"; return 0
   }
-  fix "PHP: expose_php Off, display_errors Off, allow_url_include Off, cgi.fix_pathinfo 0, httponly session cookies; PHP-FPM pools: only .php runs, no pool override of php.ini security settings${PHPFPM_ALLOWED_CLIENTS:+, allowed clients $PHPFPM_ALLOWED_CLIENTS} (${chg[*]})" _php_apply
+  fix "PHP: expose_php Off, display_errors Off, allow_url_include Off, cgi.fix_pathinfo 0, httponly cookies and strict session ids, time and memory limits, no prepend file from no package; PHP-FPM pools: only .php runs, workers recycled, no pool override of php.ini security settings${PHPFPM_ALLOWED_CLIENTS:+, allowed clients $PHPFPM_ALLOWED_CLIENTS} (${chg[*]})" _php_apply
 }
 
 # memcached options (memcached(1)), one string of arguments in, the hardened string out. $1 the arguments, $2 "yes" to
 # keep a listen address other machines can reach, $3 "part" for one line of several. -l/--listen on every address
 # (0.0.0.0, ::, *, each also with a port) or missing (not with a unix socket, -s) -> 127.0.0.1 (unless $2); -U/--udp-port other than 0 -> -U 0 (UDP answers can be used to flood others); -A /
 # --enable-shutdown dropped (anyone who can connect could stop it).
+# Also: -u root -> the service's own account (memcache, memcached or nobody, the first that exists); -vv and more
+# (every client command and its keys in the log) dropped; with the README's values MEMCACHED_MAX_MEMORY (-m, MB),
+# MEMCACHED_MAX_CONNS (-c), MEMCACHED_MAX_ITEM (-I, e.g. 1m), MEMCACHED_THREADS (-t) and MEMCACHED_REQS_PER_EVENT (-R)
+# a higher value comes down to it (a lower one stays; a missing one is memcached's default and stays missing).
+_mc_bytes() { local x=${1,,} n; n=${x%[kmg]}; [[ $n =~ ^[0-9]+$ ]] || { echo 0; return; }
+  case $x in *k) echo $((n * 1024)) ;; *m) echo $((n * 1048576)) ;; *g) echo $((n * 1073741824)) ;; *) echo "$n" ;; esac
+}
+_mc_cap() { # OPTION VALUE -> the value, lowered to the README's for that option
+  local m="" ; case $1 in -m) m=${MEMCACHED_MAX_MEMORY:-} ;; -c) m=${MEMCACHED_MAX_CONNS:-} ;; -I) m=${MEMCACHED_MAX_ITEM:-} ;;
+    -t) m=${MEMCACHED_THREADS:-} ;; -R) m=${MEMCACHED_REQS_PER_EVENT:-} ;; -u) [[ $2 == root ]] && { for m in memcache memcached nobody; do getent passwd "$m" >/dev/null 2>&1 && break; done; echo "$m"; return; }; echo "$2"; return ;; esac
+  local hi=""
+  if [[ -n $m && $1 == -I ]]; then (( $(_mc_bytes "$2") > $(_mc_bytes "$m") )) && hi=1
+  elif [[ -n $m && $2 =~ ^[0-9]+$ && $m =~ ^[0-9]+$ ]]; then (( 10#$2 > 10#$m )) && hi=1; fi
+  if [[ -n $hi ]]; then echo "$m"; else echo "$2"; fi
+}
 memcached_args_fix() {
-  local remote=$2 out=() a v e l i seen_l="" args=()
+  local remote=$2 out=() a v e l i seen_l="" args=() o
   read -r -a args <<<"$1"
   for ((i = 0; i < ${#args[@]}; i++)); do
     a=${args[i]}
     case $a in
+      -vv|-vvv*) continue ;;
+      -m|-c|-I|-t|-R|-u) v=${args[i+1]:-}; i=$((i+1)); out+=("$a" "$(_mc_cap "$a" "$v")"); continue ;;
+      -[mcItRu]?*) o=${a:0:2}; out+=("$o$(_mc_cap "$o" "${a:2}")"); continue ;;
+      --memory-limit=*|--conn-limit=*|--max-item-size=*|--threads=*|--max-reqs-per-event=*|--user=*)
+        case ${a%%=*} in --memory-limit) o=-m ;; --conn-limit) o=-c ;; --max-item-size) o=-I ;; --threads) o=-t ;; --max-reqs-per-event) o=-R ;; *) o=-u ;; esac
+        out+=("${a%%=*}=$(_mc_cap "$o" "${a#*=}")"); continue ;;
       -A|--enable-shutdown) continue ;;
       -U|--udp-port) out+=("-U" "0"); i=$((i+1)); continue ;;
       -U*|--udp-port=*) out+=("-U" "0"); continue ;;
@@ -1127,7 +1241,7 @@ memcached_conf_stream() {
     if [[ $l =~ ^[[:space:]]*(#|$) ]]; then echo "$l"; continue; fi
     read -r -a w <<<"$l"; r=$(memcached_args_fix "$l" "$2" part)
     if [[ $r == "${w[*]}" ]]; then echo "$l"
-    elif [[ -z $r ]]; then echo "# $l   # disabled by cp scripts: anyone could stop memcached"
+    elif [[ -z $r ]]; then echo "# $l   # disabled by cp scripts: $([[ $l =~ -vv ]] && echo 'it logs every client command' || echo 'anyone could stop memcached')"
     else echo "$r"; fi
     all+=" $l"
   done <"$1"
@@ -2084,125 +2198,6 @@ tinc_name() {
   if [[ $n == '$HOST' ]]; then n=$(hostname); n=${n:0:31}; n=${n//[^A-Za-z0-9]/_}; elif [[ $n == '$'* ]]; then n=""; fi
   printf '%s' "$n"
 }
-# dnsdist_conf_stream FILE KEEPSPOOF WHAT OFFLOGGERS: dnsdist.conf (Lua, "--" comments; a statement may go over several
-# lines) with these statements commented out:
-# - controlSocket(...) and webserver(...) on an address other than the machine itself (console and web API for anyone);
-# - setACL/addACL that let in every address (0.0.0.0/0, ::/0, a half of all with /1); the other networks of the
-#   statement stay. Without setACL dnsdist answers this machine and the private networks;
-# - TeeAction (a copy of every question to another server) and remote loggers that send to an address outside the
-#   private networks, with the actions that use such a logger;
-# - SpoofAction to an outside address and SpoofCNAME/Raw/SVCAction (dnsdist answering a name itself) unless KEEPSPOOF is
-#   yes (DNSDIST_KEEP_SPOOF, when the README wants local answers). 0.0.0.0, :: and 127.x block a name and stay.
-# WHAT: "" the new file; "open" the same for the first two only; "report" a line for each statement that stays and
-# should be looked at; "loggers" the names of the loggers turned off (OFFLOGGERS of the other files); "include" the
-# folders of includeDirectory.
-dnsdist_conf_stream() {
-  awk -v keepspoof="${2,,}" -v what="${3:-}" -v off=" ${4:-} " '
-    function lo(a) { return a ~ /^(\[?::1\]?(:[0-9]+)?$|127\.|localhost)/ }
-    function priv(a) { return lo(a) || a ~ /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|\[?f[cd][0-9a-fA-F][0-9a-fA-F]:|\[?fe80:)/ }
-    # The code of a line: comments out; D is the depth of open brackets after it, INC an open --[[ comment.
-    function code(l,   i, c, q, o) { o = ""; q = ""
-      for (i = 1; i <= length(l); i++) { c = substr(l, i, 1)
-        if (INC) { if (substr(l, i, 2) == "]]") { INC = 0; i++ }; continue }
-        if (q != "") { o = o c; if (c == "\\") { i++; o = o substr(l, i, 1) } else if (c == q) q = ""; continue }
-        if (substr(l, i, 4) == "--[[") { INC = 1; i += 3; continue }
-        if (substr(l, i, 2) == "--") break
-        if (c == "\"" || c == "\047") q = c; else if (c ~ /[({]/) D++; else if (c ~ /[)}]/) D--
-        o = o c }
-      return o }
-    # The number of calls that stand side by side in a statement (setKey only serves the console).
-    function calls(t,   i, c, d, n) { gsub(/"[^"]*"|\047[^\047]*\047/, "", t); gsub(/setKey[ \t]*\([^)]*\)/, "", t); d = n = 0
-      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c == "(") d++; else if (c == ")" && --d == 0) n++ }
-      return n }
-    function args(t, f,   i, c, d, r) { if (!match(t, f "[ \t]*\\(")) return ""; t = substr(t, RSTART + RLENGTH); d = 1; r = ""
-      for (i = 1; i <= length(t); i++) { c = substr(t, i, 1); if (c ~ /[({]/) d++; else if (c ~ /[)}]/ && --d == 0) break; r = r c }
-      return r }
-    # The first argument as a text: a string, or a variable set to a string before; UNKNOWN when it is neither.
-    function first(a) { sub(/^[ \t]+/, "", a); UNKNOWN = 0
-      if (a ~ /^"[^"]*"[ \t]*(,|$)/ || a ~ /^\047[^\047]*\047[ \t]*(,|$)/) { a = substr(a, 2); sub(/["\047].*/, "", a); return a }
-      sub(/[ \t]*,.*/, "", a); sub(/[ \t]+$/, "", a); if (a in VAL) return VAL[a]; UNKNOWN = 1; return "" }
-    function strings(a, S,   n) { n = 0; while (match(a, /"[^"]*"|\047[^\047]*\047/)) { S[++n] = substr(a, RSTART + 1, RLENGTH - 2); a = substr(a, RSTART + RLENGTH) } return n }
-    function name(t) { sub(/^[ \t]*(local[ \t]+)?/, "", t); if (t !~ /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=[^=]/) return ""; sub(/[ \t]*=.*/, "", t); return t }
-    function usesoff(t,   n, i, w) { n = split(off, w, /[ \t]+/); for (i = 1; i <= n; i++) if (w[i] != "" && t ~ ("(^|[^A-Za-z0-9_])" w[i] "([^A-Za-z0-9_]|$)")) return 1; return 0 }
-    function judge(t,   a, n, i, S, x, out) {
-      why = look = repl = ""
-      if ((x = name(t)) != "") { a = t; sub(/^[^=]*=[ \t]*/, "", a); a = first(a); if (!UNKNOWN) VAL[x] = a }
-      if (t ~ /controlSocket[ \t]*\(/) { a = first(args(t, "controlSocket")); if (UNKNOWN) look = "the address of the console cannot be read here"; else if (!lo(a)) why = "console reachable from other machines" }
-      else if (t ~ /(^|[^A-Za-z])webserver[ \t]*\(/) { a = first(args(t, "webserver")); if (UNKNOWN) look = "the address of the web server cannot be read here"; else if (!lo(a)) why = "web server reachable from other machines" }
-      else if (t ~ /(set|add)ACL(FromFile)?[ \t]*\(/) { a = args(t, "(set|add)ACL(FromFile)?"); n = strings(a, S)
-        x = first(a); if (!UNKNOWN && n == 0) { n = 1; S[1] = x }
-        if (n == 0 || t ~ /ACLFromFile/) look = "the networks of this ACL cannot be read here"
-        out = ""; for (i = 1; i <= n; i++) if (S[i] ~ /^[0-9A-Fa-f:.]+\/[01]$/) why = "lets in every address"; else out = out (out == "" ? "" : ", ") "\"" S[i] "\""
-        if (why != "" && out != "") repl = "setACL({" out "})" }
-      if (what != "open" && why == "" && look == "") {
-        if (t ~ /TeeAction[ \t]*\(/) { a = first(args(t, "TeeAction")); if (UNKNOWN || (priv(a) && !lo(a))) look = "a copy of the questions goes to another server"; else if (!lo(a)) why = "sends a copy of every question to another server" }
-        else if (t ~ /(newRemoteLogger|newFrameStreamTcpLogger)[ \t]*\(/) { a = first(args(t, "(newRemoteLogger|newFrameStreamTcpLogger)"))
-          if (UNKNOWN) look = "the address of this logger cannot be read here"; else if (!priv(a)) { why = "sends questions to an outside server"; if ((x = name(t)) != "") { off = off x " "; if (what == "loggers") print x } } }
-        else if (t ~ /(RemoteLog|DnstapLog)[A-Za-z]*Action[ \t]*\(/ && usesoff(t)) why = "sends questions to an outside server"
-        else if (keepspoof != "yes" && t ~ /Spoof(CNAME|Raw|SVC)Action[ \t]*\(/) why = "answers a name with an address of its own"
-        else if (keepspoof != "yes" && t ~ /SpoofAction[ \t]*\(/) { a = args(t, "SpoofAction"); n = strings(a, S); x = first(a); if (n == 0 && !UNKNOWN) { n = 1; S[1] = x }
-          if (n == 0) look = "the address of this answer cannot be read here"
-          for (i = 1; i <= n; i++) if (S[i] !~ /^(0\.0\.0\.0|::)$/ && !lo(S[i])) { if (priv(S[i])) look = "answers a name with an address of its own (DNSDIST_KEEP_SPOOF=yes when the README wants it)"; else why = "answers a name with an address of its own" }
-          if (why != "") look = "" }
-      }
-      if (t ~ /(^|[^A-Za-z_])(dofile|loadfile|require)[ \t]*\(?/) look = "reads another file that is not checked"
-      if (why != "" && calls(t) > 1) { look = why ", on a line with other statements"; why = repl = "" }
-    }
-    { L[NR] = $0 }
-    END {
-      for (i = 1; i <= NR; i = j + 1) {
-        D = 0; t = ""
-        for (j = i; j <= NR; j++) { t = t " " code(L[j]); if (D <= 0 && !INC) break }
-        if (j > NR) j = NR
-        judge(t)
-        if (what == "include") { if (t ~ /includeDirectory[ \t]*\(/) { a = first(args(t, "includeDirectory")); if (!UNKNOWN) print a } }
-        else if (what == "report") { if (look != "") { gsub(/[ \t]+/, " ", t); print look ":" t } }
-        else if (what != "loggers") {
-          for (n = i; n <= j; n++) print (why == "" || L[n] ~ /^[ \t]*(--.*)?$/) ? L[n] : (repl != "" ? "-- cp scripts: was " : "-- disabled by cp scripts (" why "): ") L[n]
-          if (repl != "") print repl }
-      }
-    }' "$1" </dev/null
-}
-
-# dnsdist_harden CONF: dnsdist_conf_stream on CONF and the *.conf files of its includeDirectory folders; dnsdist
-# --check-config must accept the result (else only the console, web server and ACL are closed, and the run says what is
-# left); dnsdist is restarted when it ran, and the files put back if it does not come back.
-dnsdist_harden() {
-  local c=$1 d f l left=0 files=() chg=() ks=${DNSDIST_KEEP_SPOOF:-no} dis=""
-  [[ -f $c ]] || return 0
-  files=("$c"); while IFS= read -r d; do for f in "$d"/*.conf; do [[ -f $f ]] && files+=("$f"); done; done < <(dnsdist_conf_stream "$c" "$ks" include)
-  for f in "${files[@]}"; do dis+=" $(dnsdist_conf_stream "$f" "$ks" loggers | tr '\n' ' ')"; done
-  for f in "${files[@]}"; do
-    cmp -s <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" || chg+=("$f")
-    while IFS= read -r l; do left=1; report "dnsdist: $f: $l"; done < <(dnsdist_conf_stream "$f" "$ks" report "$dis")
-  done
-  if (( ${#chg[@]} == 0 )); then (( left )) || ok "dnsdist $c: console and web server only on this machine, no ACL for everyone, no copied or spoofed answers"; return 0; fi
-  for f in "${chg[@]}"; do diff <(dnsdist_conf_stream "$f" "$ks" "" "$dis") "$f" | grep '^<' | while IFS= read -r d; do report "dnsdist: $f: ${d#< }"; done; done
-  dnsdist_check() { ! command -v dnsdist >/dev/null 2>&1 || dnsdist --check-config -C "$c" >/dev/null 2>&1; }
-  dnsdist_write() { local f; for f in "${chg[@]}"; do edit_file_with "$f" dnsdist_conf_stream "$f" "$ks" "$1" "$dis" || return 1; done; }
-  dd_left=0
-  dnsdist_fix() {
-    local b was=0; b=$(mktemp -d) || return 1; files_save "$b" "${chg[@]}" || { rm -rf "$b"; return 1; }
-    systemctl is-active --quiet dnsdist 2>/dev/null && was=1
-    if ! dnsdist_write "" || ! dnsdist_check; then
-      files_back "$b" "${chg[@]}"; dd_left=1
-      if ! dnsdist_write open || ! dnsdist_check; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; echo "dnsdist --check-config rejects the edited settings - files put back"; return 1; fi
-    fi
-    if (( was )); then
-      systemctl restart dnsdist 2>/dev/null; sleep 2
-      if ! systemctl is-active --quiet dnsdist; then files_back "$b" "${chg[@]}"; rm -rf "$b"; dd_left=2; systemctl restart dnsdist 2>/dev/null; echo "dnsdist did not come back with the new settings - files put back"; return 1; fi
-    fi
-    rm -rf "$b"
-  }
-  if forensics_gate "edit dnsdist's settings in $c"; then
-    fix "dnsdist ${chg[*]}: open console/web server, ACL for everyone, TeeAction, outside loggers and spoofed answers off" dnsdist_fix
-    case $dd_left in
-      1) end_warn "dnsdist: copied questions, outside loggers and spoofed answers listed above are STILL in effect (--check-config fails without them) - take them out of $c by hand; the console, web server and ACL are closed" ;;
-      2) end_warn "dnsdist: everything listed above is STILL in effect - edit $c by hand (dnsdist --check-config shows errors)" ;;
-    esac
-  fi
-}
-
 # tacplus_conf_stream FILE BADPROGS KEEP: tac_plus.conf with
 # - "default authentication = file /etc/passwd" commented out (it lets every Unix account of the server log in to the
 #   devices), but only when every user block that stays has a login of its own, or its group has: a user without one
@@ -2346,72 +2341,6 @@ tinc_harden() {
   }
   if forensics_gate "edit tinc's settings in $d"; then fix "tinc $d: KeyExpire <= 3600, no Cipher/Digest none, MACLength >= 4, keys 600, unknown programs in its scripts off${extra[*]:+, host files moved aside: ${extra[*]}}" tinc_fix; fi
 }
-# collectd_conf_stream FILE BAD SERVERS LEVEL: one collectd config file with, in <Plugin network>, Forward false, a
-# Server (line or block) outside this network commented out when SERVERS (space-separated, the README's) is set and
-# does not name it (with SERVERS empty it stays: collectd_outside_servers lists it), and, in a <Listen> block that has
-# an AuthFile, SecurityLevel None raised to LEVEL (default Sign) or a lower level or none at all raised to the
-# README's LEVEL (without an AuthFile collectd would not open the socket at all: collectd_open_listens lists those);
-# in <Plugin unixsock>, SocketPerms without bits for others (0660); in <Plugin exec>, Exec and NotificationExec lines
-# that run a program in BAD (newline-separated paths) commented out. collectd reads its option names in any case,
-# with or without quotes, and true/yes/on alike.
-COLLECTD_AWK='
-    function unq(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); gsub(/"/, "", x); return x }
-    function private(h) {
-      h = tolower(h)
-      if (h ~ /:/) return h ~ /^(::1$|f[cdf]|fe[89ab])/                      # loopback, private, multicast, link-local
-      if (h ~ /^(127\.|10\.|192\.168\.|169\.254\.|2(2[4-9]|3[0-9])\.)/ || h ~ /^172\.(1[6-9]|2[0-9]|3[01])\./) return 1
-      return h ~ /\.(lan|local|internal|home\.arpa|localdomain)$/ || h !~ /\./ }
-    function named(h,   i, n, S) { n = split(srv, S, /[ \t]+/); for (i = 1; i <= n; i++) if (S[i] != "" && tolower(S[i]) == tolower(h)) return 1; return 0 }
-    function outside(h) { return !private(h) && !named(h) }
-    function arg(l, n,   a, i) { sub(/^[ \t]*<?/, "", l); sub(/>[ \t]*$/, "", l); split(l, a, /[ \t]+/); return unq(a[n]) }
-    function key(l) { if (l ~ /^[ \t]*#/) return ""; sub(/^[ \t]*/, "", l); sub(/[ \t>].*$/, "", l); return tolower(l) }
-    function set(l, v,   p) { p = l; sub(/[^ \t].*$/, "", p); sub(/^[ \t]*/, "", l); sub(/[ \t].*$/, "", l); return p l " " v }
-    function yes(v) { return tolower(v) ~ /^(true|yes|on)$/ }
-    function track(l) { k = key(l); if (k == "<plugin") plug = tolower(arg(l, 2)); else if (k == "</plugin") plug = "" }'
-collectd_conf_stream() {
-  awk -v bad="$2" -v srv="$3" -v lvl="$4" "$COLLECTD_AWK"'
-    function rank(v) { v = tolower(v); return v == "encrypt" ? 2 : v == "sign" ? 1 : 0 }
-    BEGIN { m = split(bad, b, "\n"); for (i = 1; i <= m; i++) if (b[i] != "") B[b[i]] = 1 }
-    { lines[++N] = $0 }
-    END {
-      for (i = 1; i <= N; i++) {
-        l = lines[i]; track(l)
-        if (k == "") { print l; continue }
-        if (plug == "network") {
-          if (inserver) { print "# disabled by cp scripts: " l; if (k == "</server") inserver = 0; continue }
-          if ((k == "server" || k == "<server") && srv != "" && outside(arg(l, 2))) { print "# disabled by cp scripts (sends every reading to a server outside): " l; inserver = (k == "<server"); continue }
-          if (k == "forward" && yes(arg(l, 2))) { print set(l, "false"); continue }
-          if (k == "<listen") { hasauth = haslevel = 0
-            for (j = i + 1; j <= N && key(lines[j]) != "</listen"; j++) { if (key(lines[j]) == "authfile") hasauth = 1; if (key(lines[j]) == "securitylevel") haslevel = 1 }
-            print l; if (hasauth && !haslevel && lvl != "") print "    SecurityLevel " lvl; inlisten = 1; continue }
-          if (k == "</listen") inlisten = 0
-          if (inlisten && hasauth && k == "securitylevel") { want = (lvl == "") ? "Sign" : lvl
-            if (rank(arg(l, 2)) < rank(want) && (lvl != "" || rank(arg(l, 2)) == 0)) { print set(l, want); continue } }
-        }
-        if (plug == "unixsock" && k == "socketperms" && arg(l, 2) !~ /^0?[0-7][0-7]0$/) { print set(l, "\"0660\""); continue }
-        if (plug == "exec" && k ~ /^(notification)?exec$/ && (arg(l, 3) in B)) { print "# disabled by cp scripts (runs a program from no package): " l; continue }
-        print l
-      }
-    }' "$1" </dev/null
-}
-# collectd_outside_servers SERVERS FILE...: the active Server lines whose host is outside this network and not named.
-collectd_outside_servers() { local s=$1; shift; awk -v srv="$s" "$COLLECTD_AWK"' { track($0) } plug == "network" && (k == "server" || k == "<server") && outside(arg($0, 2)) { print FILENAME ": " $0 }' "$@" </dev/null; }
-# collectd_open_listens FILE...: the <Listen> blocks and Listen lines other machines reach that check no sender (no AuthFile).
-collectd_open_listens() {
-  awk "$COLLECTD_AWK"' { track($0) } plug != "network" { next }
-    k == "listen" && arg($0, 2) !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " $0 }
-    k == "<listen" { a = 0; at = $0; h = arg($0, 2) } k == "authfile" { a = 1 }
-    k == "</listen" && !a && h !~ /^(127\.|::1$|localhost$)/ { print FILENAME ": " at }' "$@" </dev/null
-}
-# collectd_exec_programs FILE...: the program of every active Exec/NotificationExec line, one per line.
-collectd_exec_programs() { awk "$COLLECTD_AWK"' { track($0) } plug == "exec" && k ~ /^(notification)?exec$/ { v = arg($0, 3); if (v != "") print v }' "$@" </dev/null; }
-# collectd_includes FILE: the files its Include lines and blocks read (a folder: its *.conf files), without FILE itself.
-collectd_includes() {
-  local p f; while IFS= read -r p; do
-    if [[ -d $p ]]; then for f in "$p"/*.conf; do [[ -f $f ]] && echo "$f"; done
-    else compgen -G "$p" | while IFS= read -r f; do [[ -f $f ]] && echo "$f"; done; fi
-  done < <(awk "$COLLECTD_AWK"' { k = key($0) } k == "include" || k == "<include" { print arg($0, 2) }' "$1" </dev/null) | sort -u
-}
 # auditd_conf_stream FILE: auditd.conf with the settings that let records be lost put back to Debian's own values:
 # write_logs yes, local_events yes, log_format not NOLOG (the old way to write nothing), flush not NONE, num_logs at
 # least 5, max_log_file_action ROTATE when it would stop or ignore, space_left_action SYSLOG and
@@ -2434,23 +2363,6 @@ auditd_conf_stream() {
     k == "log_group" && v != "root" && v != "adm" { kv(k, "adm"); next }
     k == "plugin_dir" && v !~ /^\/etc\/audit\/plugins\.d\/?$/ { kv(k, "/etc/audit/plugins.d"); next }
     { print }' "$1" </dev/null
-}
-# apcupsd_conf_stream FILE: apcupsd.conf with BATTERYLEVEL and MINUTES raised to at least APCUPSD_BATTERYLEVEL and
-# APCUPSD_MINUTES (defaults 5 and 3, Debian's own: 0 means it never shuts the machine down before the battery dies),
-# SCRIPTDIR back to /etc/apcupsd (apccontrol runs every event script from that folder as root) and NISIP, the address
-# its status server listens on, set to APCUPSD_NISIP (default 127.0.0.1); a file without NISIP gets the line, because
-# apcupsd then listens on every address. Other settings the file does not have are left out.
-apcupsd_conf_stream() {
-  awk -v bl="${APCUPSD_BATTERYLEVEL:-5}" -v mi="${APCUPSD_MINUTES:-3}" -v nis="${APCUPSD_NISIP:-127.0.0.1}" '
-    /^[ \t]*#/ || NF < 2 { print; next }
-    { k = toupper($1); v = $2 }
-    k == "BATTERYLEVEL" && (v !~ /^[0-9]+$/ || v + 0 < bl + 0) { print "BATTERYLEVEL " bl; next }
-    k == "MINUTES" && (v !~ /^[0-9]+$/ || v + 0 < mi + 0) { print "MINUTES " mi; next }
-    k == "SCRIPTDIR" && v !~ /^\/etc\/apcupsd\/?$/ { print "SCRIPTDIR /etc/apcupsd"; next }
-    k == "NISIP" { ip = 1 }
-    k == "NISIP" && v != nis { print "NISIP " nis; next }
-    { print }
-    END { if (!ip && nis != "0.0.0.0") print "NISIP " nis }' "$1" </dev/null
 }
 # mpd_conf_stream FILE: mpd.conf with follow_outside_symlinks and zeroconf_enabled "no", max_connections at most
 # MPD_MAX_CONNECTIONS (default 100, MPD's own), user "mpd" instead of root when the account exists, and, when a password

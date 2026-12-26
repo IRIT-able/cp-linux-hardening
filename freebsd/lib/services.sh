@@ -53,6 +53,28 @@ start_required() { # name rcvar. "sshd" is the server that is in use; an rc.conf
   rc_set_for "$s" "$2" YES || return 1
   svc_running "$s" || service "$s" start
 }
+# lpd_spool_list FILE: the sd= folder of every entry of a printcap file (comments skipped, "\\" continues a line).
+lpd_spool_list() {
+  awk '/^[[:space:]]*#/ && e == "" { next }
+    { l = $0; c = sub(/\\[[:space:]]*$/, "", l); e = e l; if (c) next
+      n = split(e, f, ":"); for (i = 1; i <= n; i++) { x = f[i]; sub(/^[[:space:]]+/, "", x); if (x ~ /^sd=/) print substr(x, 4) }
+      e = "" }' "$1" | sort -u
+}
+# lpd_spool_dirs NAME: for lpd only, and only in apply mode when it does not run. lpd (base system) does not start at all when a queue in /etc/printcap names a spool folder (sd=)
+# that is missing. "chkprintcap -d" makes the missing ones (owner and mode as lpd wants them); what it made is reported.
+lpd_spool_dirs() {
+  [[ $1 == lpd ]] && is_apply && ! svc_running lpd || return 0
+  [[ -f /etc/printcap ]] && command -v chkprintcap >/dev/null 2>&1 || return 0
+  local d miss=()
+  while IFS= read -r d; do [[ -n $d && ! -d $d ]] && miss+=("$d"); done < <(lpd_spool_list /etc/printcap)
+  (( ${#miss[@]} )) || return 0
+  chkprintcap -d >/dev/null 2>&1
+  for d in "${miss[@]}"; do
+    if [[ -d $d ]]; then report "lpd: made the missing spool folder $d of a queue in /etc/printcap (chkprintcap -d): check that this queue is one the README wants"
+    else report "lpd: the spool folder $d of a queue in /etc/printcap is missing, and chkprintcap -d did not make it: lpd will not start until it exists"; fi
+  done
+  return 0
+}
 # svc_blind NAME: a script without a status command (rc.subr adds it only when it knows the program) cannot say whether its
 # service runs. When it is switched on already, a second start could run a second copy.
 svc_blind() { [[ $(service "$(_svc_rc "$1")" onestatus 2>&1) == *"unknown directive"* ]]; }

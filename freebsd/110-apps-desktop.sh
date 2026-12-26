@@ -893,4 +893,8 @@ for F in /var/db/postgres/data*/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*[[:space:]]trust([[:space:]]|$)' "$F" | while IFS= read -r l; do report "postgresql trusts without a password: $F:$l"; done
 done
 rb_drop
+
+# Other server programs: one file each in lib/apps, shared with Linux (docs/apps-hardeners.md).
+. "$CP_BSD/../lib/apps.sh"
+apps_run
 cp_done

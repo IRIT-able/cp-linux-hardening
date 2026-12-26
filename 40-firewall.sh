@@ -46,12 +46,15 @@ rule_ports() { # rule -> one PORT[:PORT][/proto] per line; nothing for a name no
 }
 port_within() { # A B: every port of A is one of B. No protocol in B means all; no protocol in A counts as tcp
   local a=${1%/*} b=${2%/*} pa=tcp
+  # Only a port or a range compares: a rule with an address ("from ... to any port 80") is not one.
+  [[ $a =~ ^[0-9]+(:[0-9]+)?$ && $b =~ ^[0-9]+(:[0-9]+)?$ ]] || return 1
   [[ $1 == */* ]] && pa=${1#*/}
   [[ $2 == */* && $pa != "${2#*/}" ]] && return 1
   (( ${a%:*} >= ${b%:*} && ${a#*:} <= ${b#*:} ))
 }
 port_overlap() { # A B: they share a port and a protocol
   local a=${1%/*} b=${2%/*}
+  [[ $a =~ ^[0-9]+(:[0-9]+)?$ && $b =~ ^[0-9]+(:[0-9]+)?$ ]] || return 1
   [[ $1 == */* && $2 == */* && ${1#*/} != "${2#*/}" ]] && return 1
   (( ${a%:*} <= ${b#*:} && ${b%:*} <= ${a#*:} ))
 }
@@ -173,7 +176,8 @@ addr_rule() {
   while read -r l; do
     [[ $l =~ $ere && ${BASH_REMATCH[3]} != any ]] || continue
     within_any "$1" $(rule_ports "${BASH_REMATCH[5]}${BASH_REMATCH[7]:+/${BASH_REMATCH[7]}}") && return 0
-  done < <(ufw show added 2>/dev/null); return 1
+  done < <(ufw show added 2>/dev/null; for l in "${UFW_ALLOW[@]}"; do l=${l#ufw }; l=${l#allow }; printf 'ufw allow %s\n' "$l"; done)   # the config's too: it adds them later
+  return 1
 }
 
 section "Ports of required services"

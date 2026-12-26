@@ -50,6 +50,7 @@ run_modules() { # mode, module numbers... (none = all)
   local mode=$1 m num; shift
   pick_modules "$@" || { echo "nothing was run"; return 2; }
   set -- "${PICK[@]}"
+  local fwa="${CP_STATE_DIR:-/root}/cp-state/firewall-again"; rm -f "$fwa"
   if [[ $mode == apply ]]; then
     cat <<EOF
 ${RED}${B}
@@ -75,6 +76,13 @@ EOF
       [[ -w ${CP_LOG:-/root/cp-log-$CP_TS.txt} ]] && printf '%s [RUN-ALL] [ERROR] module %s exited with status %s: its later steps did not run\n' "$(date +%T)" "$m" "$rc" >>"${CP_LOG:-/root/cp-log-$CP_TS.txt}"
     }
   done
+  # A program in 110-apps-desktop.sh closed a port that 40-firewall.sh had let in for it: the firewall looks again.
+  if [[ -s $fwa ]] && { (( ! $# )) || printf '%s\n' "$@" | grep -qx 40; }; then
+    m=$(cd "$HERE" && ls 40-*.sh 2>/dev/null | head -1)
+    echo "${B}ports closed by 110-apps-desktop.sh ($(awk '{ print $NF }' "$fwa" | sort -u | paste -sd' ' -)): $m runs again${R}"
+    [[ -n $m ]] && bash "$HERE/$m" "--$mode" </dev/null
+    rm -f "$fwa"
+  fi
   # After every module (not for a chosen few): a required service still down gets one more start.
   (( $# )) || bash "$HERE/lib/required-last.sh" "--$mode" || true
   echo

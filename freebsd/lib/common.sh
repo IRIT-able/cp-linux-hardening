@@ -39,7 +39,7 @@ MEDIA_DELETE="yes"
 # 80 permissions
 PERM_FIX="yes"; WORLD_WRITABLE_FIX="yes"; SUID_FIX="yes"; CHFLAGS_FIX="yes"
 # 90 sysctl / loader / rc.conf
-SYSCTL_FIX="yes"; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_ACCEPT_RA="no"; BLACKLISTD_ENABLE="yes"
+SYSCTL_FIX="yes"; SECURELEVEL_BOOT=""; SYSCTL_EXTRA="yes"; LOADER_FIX="yes"; RC_HARDEN="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_ACCEPT_RA="no"; BLACKLISTD_ENABLE="yes"
 # 100 persistence
 CRON_FIX="yes"; RCLOCAL_FIX="yes"; RCD_FIX="yes"; SHELL_RC_FIX="yes"; KLD_FIX="yes"; LISTENER_KILL="yes"
 KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
@@ -487,12 +487,13 @@ kv_eq_set() { # file key value
 # pure-ftpd.conf ("Key value" lines), to stdout. $1 the file, $2 "yes" when the README keeps anonymous FTP.
 # NoAnonymous yes (unless $2), ChrootEveryone, ProhibitDotFilesWrite, AntiWarez and CustomerProof yes, AllowUserFXP and
 # AllowAnonymousFXP no, MinUID at least 1000, and an Umask that lets group or others write becomes 133:022. A key no
-# active line sets is added at the end. Other lines stay as they are.
+# active line sets is added at the end. Other lines stay as they are. With $2 yes, anonymous users only read unless $3 is "yes".
 pureftpd_conf_stream() {
-  awk -v anon="${2:-no}" '
+  awk -v anon="${2:-no}" -v upload="${3:-no}" '
     BEGIN { want["ChrootEveryone"] = "yes"; want["ProhibitDotFilesWrite"] = "yes"; want["AntiWarez"] = "yes"
             want["CustomerProof"] = "yes"; want["AllowUserFXP"] = "no"; want["AllowAnonymousFXP"] = "no"
-            if (anon != "yes") want["NoAnonymous"] = "yes"; n = split("NoAnonymous ChrootEveryone ProhibitDotFilesWrite AntiWarez CustomerProof AllowUserFXP AllowAnonymousFXP MinUID Umask", order, " ") }
+            if (anon != "yes") want["NoAnonymous"] = "yes"; else if (upload != "yes") { want["AnonymousCantUpload"] = "yes"; want["AnonymousCanCreateDirs"] = "no" }
+            n = split("NoAnonymous AnonymousCantUpload AnonymousCanCreateDirs ChrootEveryone ProhibitDotFilesWrite AntiWarez CustomerProof AllowUserFXP AllowAnonymousFXP MinUID Umask", order, " ") }
     function wr(u,   d) { if (u !~ /^[0-7][0-7][0-7]$/) return 1; d = substr(u, 2, 1) + 0; if (int(d / 2) % 2 == 0) return 1
                           d = substr(u, 3, 1) + 0; return int(d / 2) % 2 == 0 }
     /^[ \t]*(#|$)/ { print; next }
@@ -717,6 +718,14 @@ is_pkgbase() { pkg query -g '%n' 'FreeBSD-*' 2>/dev/null | grep -q .; }   # base
 # (freebsd-update also gives new mtimes, which is why this is a hint, not proof).
 BASE_DIRS=(/bin /sbin /lib /libexec /usr/bin /usr/sbin /usr/lib /usr/lib32 /usr/libexec /boot/kernel /rescue)
 base_ref_mtime() { file_mtime /bin/freebsd-version || file_mtime /bin/sh; }
+# pkg_set_it PACKAGE CTIME: the file's inode last changed when that package was installed (or within ten minutes
+# after), so its mode is the package's own: a base package updated or put back after the install sets it again.
+pkg_set_it() {
+  local t
+  [[ -n $1 && $2 =~ ^[0-9]+$ ]] || return 1
+  t=$(pkg query %t "$1" 2>/dev/null | head -1)
+  [[ $t =~ ^[0-9]+$ ]] && (( $2 <= t + 600 ))
+}
 in_base_tree() { local d; for d in "${BASE_DIRS[@]}"; do [[ $1 == "$d"/* ]] && return 0; done; return 1; }
 # is_base_file PATH: a file of the base set. In /etc (rc.d scripts, pccard_ether, rc.suspend) it must be the stock copy
 # etcupdate keeps, where there is one.
