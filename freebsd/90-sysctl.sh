@@ -66,6 +66,12 @@ else
   # A connection attempt to a port where nothing listens is logged: scans and probes show up in the messages log.
   want net.inet.tcp.log_in_vain 1 "log TCP connection attempts to closed ports" "!0"
   want net.inet.udp.log_in_vain 1 "log UDP packets to closed ports" "!0"
+  # rc.d/netoptions sets both again at boot from rc.conf's log_in_vain, so the switch is set there as well.
+  liv=$(rc_get log_in_vain)
+  if [[ ! $liv =~ ^[12]$ ]]; then
+    if [[ ${RC_HARDEN,,} == no ]]; then report "rc.conf log_in_vain=${liv:-0}: connections to closed ports are not logged from rc.conf (set it to 1)"
+    else fix "rc.conf: log_in_vain=1 (was ${liv:-not set}; connections to closed ports are logged after a reboot too)" rc_set log_in_vain 1; fi
+  fi
   # Strong end system model (RFC 1122): a packet is accepted only on the interface that owns its address, so a host
   # on one network cannot reach services bound to this machine's address on another.
   want net.inet.ip.rfc1122_strong_es 1 "RFC 1122 strong end system (packets only for the receiving interface's address)"

@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- FreeBSD 90-sysctl.sh: rc.conf log_in_vain is set to 1 as well (rc.d/netoptions sets the two sysctls from it at boot); 1 or 2 is kept, RC_HARDEN="no" only reports.
 - sshguard (lib/apps/sshguard.sh, Linux and FreeBSD): an address is blocked after at most SSHGUARD_THRESHOLD points, for at least SSHGUARD_BLOCK_TIME seconds, attempts are remembered at least SSHGUARD_DETECTION_TIME seconds, a block covers a sensible network, a POST_PARSER goes unless SSHGUARD_POST_PARSER_KEEP="yes", a friends-list entry for every address goes, FreeBSD start-up flags that overrule the settings go, settings only root changes; a BACKEND or LOGREADER from no package is reported.
 
 - HAProxy: a second settings file that listens on a port the config lets in (FW_ALLOW/UFW_ALLOW, or the usual port of another required service) is kept and hardened like its own, and reported with HAPROXY_EXTRA_CONF as the way to decide; without such a port it still goes.
