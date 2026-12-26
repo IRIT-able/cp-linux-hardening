@@ -1340,7 +1340,7 @@ sn_ro_stream() {
 }
 if (( ${#SNF[@]} == 0 )); then info "no snmpd.conf - skipped"
 else
-  sn_todo=()
+  sn_todo=() sn_plans=()
   for f in "${SNF[@]}"; do
     is_protected_path "$f" && continue
     [[ ${SNMP_WRITE,,} != yes && $(sn_ro_stream "$f") != "$(<"$f")" ]] &&
@@ -1353,6 +1353,12 @@ else
       nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
     done < <(snmp_prog_lines "$f")
     (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
+    pl=$(mktemp); sn_plans+=("$pl")
+    if [[ ${SNMP_WRITE,,} == yes ]]; then snmp_conf_plan "$f" >"$pl"; else snmp_conf_plan <(sn_ro_stream "$f") >"$pl"; fi
+    while IFS=$'\t' read -r kind n l why; do
+      if [[ $kind == note ]]; then info "$f line $n: $l - $why"; else report "$f line $n: $l - $why"; fi
+    done <"$pl"
+    grep -qv '^note' "$pl" && sn_todo+=("plan:$f:$pl")
     m=$(stat -c %a "$f"); (( 8#$m & 8#077 )) && sn_todo+=("mode:$f")
   done
   snmp_apply() {
@@ -1364,6 +1370,7 @@ else
         rw) edit_file_with "$f" sn_ro_stream "$f" || return 1 ;;
         prog) # shellcheck disable=SC2086
               edit_file_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
+        plan) edit_file_with "$f" snmp_plan_stream "$f" "${rest#*:}" || return 1 ;;
         mode) chmod 600 "$f" || return 1 ;;
       esac
     done
@@ -1376,7 +1383,8 @@ else
   }
   if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
   elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
-  else fix "snmpd: write access read-only, programs from no package off, files mode 600 (restart; rolled back if snmpd does not come back)" snmp_apply; fi
+  else fix "snmpd: write access read-only, programs from no package off, community sources, trap sinks and AgentX checked, files mode 600 (restart; rolled back if snmpd does not come back)" snmp_apply; fi
+  rm -f "${sn_plans[@]}"
 fi
 
 section "Application settings files the README names (APP_CONF_FILES)"

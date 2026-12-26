@@ -400,6 +400,9 @@ APP_CONF_FILES=()                # settings files the README names for an app, e
 # snmpd: rw communities/users made read-only, extend/exec/pass lines running a program from no package off, files 600.
 SNMP_HARDEN="yes"
 SNMP_WRITE="no"                  # "yes" only when the README says an SNMP manager must change settings (rw lines stay)
+SNMP_SOURCE=""                   # the README's monitoring network for a read community that answers every address, e.g. "10.20.30.0/24" ("": reported)
+SNMP_SOURCE6=""                  # the same for rocommunity6 lines, e.g. "fd00:50::/64"
+SNMP_TRAP_KEEP=()                # trap/inform sinks on outside addresses the README names (others are commented out)
 FTP_MODE=""                      # "anonymous-only" (README: only anonymous logins) | "local" (local accounts only, chrooted, no anonymous, transfers logged)
 FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing or empty; when other files are there it stays, and FTP_ROOT itself is used unless FTP_ROOT is empty.

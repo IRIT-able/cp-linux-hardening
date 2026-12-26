@@ -48,7 +48,7 @@ SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=(
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SQUID_BODY_MAX=""; SQUID_DNS_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SNMP_SOURCE=""; SNMP_SOURCE6=""; SNMP_TRAP_KEEP=(); SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""; SQUID_BODY_MAX=""; SQUID_DNS_KEEP=()
 
 # ---------- logging ----------
 _log() { # status color message...
@@ -195,6 +195,61 @@ snmp_rw_to_ro_stream() { sed -E 's/^([[:space:]]*)rw(community6?|user)([[:space:
 snmp_prog_lines() {
   awk '/^[[:space:]]*#/ {next}
        tolower($1) ~ /^(extend|extendfix|exec|sh|pass|pass_persist)$/ { for (i = 2; i <= NF; i++) if ($i ~ /^\//) { print NR "\t" $i; break } }' "$1"
+}
+# snmp_conf_plan FILE: net-snmp settings to change in FILE, one record a line, "kind<TAB>LINENO<TAB>text<TAB>why":
+#   src   a rocommunity/rocommunity6 line that answers every address: text is the line with SNMP_SOURCE as its source
+#   off   a line to comment out: trap2sink/trapsink/informsink to an outside address (not private, not loopback, not in
+#         SNMP_TRAP_KEEP), an agentXSocket on a TCP or UDP port other than this machine's own
+#   set   authtrapenable 2 (no trap for a wrong community): text is "authtrapenable 1"
+#   note  reported only: a community open to every address with no SNMP_SOURCE, "public"/"private" as a community, a
+#         trap sink by host name
+snmp_conf_plan() {
+  local f=$1 n k a b rest h src
+  while IFS=$'\t' read -r n k a b rest; do
+    case ${k,,} in
+      rocommunity|rocommunity6)
+        [[ -z $b || ${b,,} =~ ^(default|0\.0\.0\.0/0|::/0|0/0)$ ]] || { [[ ${a,,} =~ ^(public|private)$ ]] && printf 'note\t%s\t%s %s\t"%s" is the community everybody tries first\n' "$n" "$k" "$a" "$a"; continue; }
+        [[ ${a,,} =~ ^(public|private)$ ]] && printf 'note\t%s\t%s %s\t"%s" is the community everybody tries first\n' "$n" "$k" "$a" "$a"
+        src=${SNMP_SOURCE:-}; [[ ${k,,} == rocommunity6 ]] && src=${SNMP_SOURCE6:-}
+        if [[ -n $src ]]; then printf 'src\t%s\t%s %s %s%s\tthe community answered every address\n' "$n" "$k" "$a" "$src" "${rest:+ $rest}"
+        else printf 'note\t%s\t%s %s %s\tanswers every address (set SNMP_SOURCE to the README'"'"'s monitoring network)\n' "$n" "$k" "$a" "${b:-(no source)}"; fi ;;
+      trap2sink|trapsink|informsink)
+        h=${a#udp:}; h=${h#tcp:}; h=${h#udp6:}; h=${h#tcp6:}; h=${h#[}; h=${h%%]*}; [[ $h == *.*.*.*:* ]] && h=${h%:*}
+        [[ " ${SNMP_TRAP_KEEP[*]:-} " == *" $h "* ]] && continue
+        if [[ $h =~ ^[0-9.]+$ || $h == *:*:* ]]; then
+          [[ $h =~ ^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.|::1$|f[cd]|fe80:) ]] && continue
+          printf 'off\t%s\t%s %s\ttraps go to an outside machine (SNMP_TRAP_KEEP keeps one)\n' "$n" "$k" "$a"
+        else [[ ${h,,} =~ ^(localhost|localhost\.localdomain)$ ]] || printf 'note\t%s\t%s %s\ttraps go to a machine by name - check it is the README'"'"'s station\n' "$n" "$k" "$a"; fi ;;
+      agentxsocket)
+        [[ ${a,,} =~ ^(tcp6?|udp6?): ]] || continue
+        h=${a#*:}; [[ ${h,,} =~ ^(127\.|localhost|\[::1\]|::1) ]] && continue
+        printf 'off\t%s\t%s %s\tthe AgentX socket listens on the network (any program could add answers; the default is a local socket)\n' "$n" "$k" "$a" ;;
+      authtrapenable)
+        [[ $a == 2 ]] && printf 'set\t%s\tauthtrapenable 1\ta wrong community sent no trap\n' "$n" ;;
+    esac
+  done < <(awk '/^[[:space:]]*#/ || NF == 0 { next } { sub(/[[:space:]]+#.*/, ""); r = ""; for (i = 4; i <= NF; i++) r = r (i > 4 ? " " : "") $i
+                printf "%d\t%s\t%s\t%s\t%s\n", NR, $1, $2, $3, r }' "$f")
+}
+# snmp_plan_stream FILE PLANFILE: FILE with the plan's src/set lines replaced and its off lines commented out, one line
+# for one line (the old line kept in a comment at its end).
+snmp_plan_stream() {
+  awk -F'\t' 'NR == FNR { if ($1 == "off") O[$2] = 1; else if ($1 == "src" || $1 == "set") R[$2] = $3; next }
+              FNR in O { print "# disabled by cp scripts: " $0; next }
+              FNR in R { o = $0; gsub(/#/, "", o); print R[FNR] "   # cp-linux-hardening (was: " o ")"; next } { print }' "$2" "$1"
+}
+# bsnmpd (FreeBSD base, /etc/snmpd.config). bsnmp_plan FILE: "kind<TAB>LINENO<TAB>text<TAB>why" records:
+#   off   the write community line (begemotSnmpdCommunityString.0.2 = ...): any manager with it may change settings;
+#         a begemotSnmpdModulePath line whose module the caller finds foreign (lines "mod<TAB>LINENO<TAB>path" go to it)
+#   note  read := "public" or "private"; a traphost := that is an outside address
+# Module lines are printed as "mod" records for the caller to check (is the .so from a package?).
+bsnmp_plan() {
+  awk '/^[[:space:]]*#/ || NF == 0 { next }
+       { l = $0; sub(/[[:space:]]+#.*/, "", l) }
+       l ~ /^[[:space:]]*begemotSnmpdCommunityString\.0\.2[[:space:]]*=/ { printf "off\t%d\t%s\tthe write community lets a manager change settings\n", NR, l; next }
+       l ~ /^[[:space:]]*begemotSnmpdModulePath\./ { if (match(l, /"\/[^"]+"/)) printf "mod\t%d\t%s\n", NR, substr(l, RSTART + 1, RLENGTH - 2); next }
+       l ~ /^[[:space:]]*read[[:space:]]*:=/ && tolower(l) ~ /"(public|private)"/ { printf "note\t%d\t%s\tthe read community is one everybody tries first\n", NR, l; next }
+       l ~ /^[[:space:]]*traphost[[:space:]]*:=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); gsub(/"/, "", v)
+         if (v ~ /^[0-9.]+$/ && v !~ /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)/) printf "note\t%d\t%s\ttraps go to an outside machine\n", NR, l }' "$1"
 }
 # FILE LINENO... -> FILE with those lines commented out.
 lines_comment_stream() {

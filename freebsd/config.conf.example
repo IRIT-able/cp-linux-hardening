@@ -207,9 +207,13 @@ MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless
 CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
 CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)
 FIREFOX_POLICY="yes"             # /usr/local/lib/firefox/distribution/policies.json: block pop-ups, no telemetry
-# net-snmp snmpd: rw lines read-only, programs from no package off, files 600. SNMP_WRITE="yes" keeps rw lines.
+# net-snmp snmpd: rw lines read-only, programs from no package off, open read communities get SNMP_SOURCE, outside trap sinks and a network AgentX socket off, authtrapenable 1, files 600. SNMP_WRITE="yes" keeps rw lines.
+# bsnmpd (/etc/snmpd.config): the write community line and modules from no package off, mode 600 (same two options).
 SNMP_HARDEN="yes"
 SNMP_WRITE="no"
+SNMP_SOURCE=""                   # the README's monitoring network for a read community that answers every address, e.g. "10.20.30.0/24" ("": reported)
+SNMP_SOURCE6=""                  # the same for rocommunity6 lines
+SNMP_TRAP_KEEP=()                # trap/inform sinks on outside addresses the README names (others are commented out)
 # Firefox saves no site passwords (PasswordManagerEnabled, OfferToSaveLogins false). "yes" when the README lets users keep them.
 FIREFOX_PASSWORD_MANAGER="no"
 # LightDM auto-login for any account other than CURRENT_USER is commented out. "no" only reports it.

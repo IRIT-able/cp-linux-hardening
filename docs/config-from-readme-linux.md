@@ -213,6 +213,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `DNSMASQ_TFTP_ROOT` | `""` | the README names the folder dnsmasq serves TFTP from: `"/srv/boot"` |
 | `DNSMASQ_SERVERS` | `()` | the README names the upstream DNS servers: `("10.0.0.1")` |
 | `SYSTEM_SHELL_KEEP` | `(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga)` | the README says a service account must keep its login shell |
+| `SNMP_SOURCE` | `""` | The README's monitoring network for an snmpd read community that answers every address, e.g. `"10.20.30.0/24"` (empty: reported only) |
+| `SNMP_SOURCE6` | `""` | The same for `rocommunity6` lines |
+| `SNMP_TRAP_KEEP` | `()` | Trap or inform sinks on outside addresses the README names; other outside sinks are commented out |
 
 ### FreeBSD (`freebsd/config.conf`)
 
@@ -279,6 +282,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `NFS_EXPORTS` | `()` | README names the exported folders: `(/var/data/share)` (other export lines go). Fill it in whenever the README names shares: empty with NFS required, no line goes, and shares mapped to root are mapped to nobody |
 | `NFS_MAPROOT_KEEP` | `"no"` | README wants a client's root to keep root rights on an export: `"yes"` |
 | `SYSCTL_WX` | `"yes"` | README needs a program whose JIT maps memory both writable and executable: `"no"` |
+| `SNMP_SOURCE` | `""` | The README's monitoring network for an snmpd read community that answers every address, e.g. `"10.20.30.0/24"` (empty: reported only) |
+| `SNMP_SOURCE6` | `""` | The same for `rocommunity6` lines |
+| `SNMP_TRAP_KEEP` | `()` | Trap or inform sinks on outside addresses the README names; other outside sinks are commented out |
 
 ## Output
 

@@ -266,7 +266,7 @@ section "SNMP agent (net-snmp snmpd)"
 SNF=(); for f in "$LE"/snmp/snmpd.conf "$LE"/snmpd.conf; do [[ -f $f ]] && SNF+=("$f"); done
 if (( ${#SNF[@]} == 0 )); then info "no net-snmp snmpd.conf - skipped"
 else
-  sn_todo=()
+  sn_todo=() sn_plans=()
   for f in "${SNF[@]}"; do
     is_protected_path "$f" && continue
     if [[ ${SNMP_WRITE,,} != yes ]]; then
@@ -279,6 +279,12 @@ else
       nl+=("$n"); report "$f line $n makes snmpd run $prog (from no package)"
     done < <(snmp_prog_text "$f")
     (( ${#nl[@]} )) && sn_todo+=("prog:$f:${nl[*]}")
+    pl=$(mktemp); sn_plans+=("$pl")
+    if [[ ${SNMP_WRITE,,} == yes ]]; then snmp_conf_plan "$f" >"$pl"; else snmp_conf_plan <(snmp_ro_stream "$f") >"$pl"; fi
+    while IFS=$'\t' read -r kind n l why; do
+      if [[ $kind == note ]]; then info "$f line $n: $l - $why"; else report "$f line $n: $l - $why"; fi
+    done <"$pl"
+    grep -qv '^note' "$pl" && sn_todo+=("plan:$f:$pl")
     (( 8#$(stat -f %Lp "$f") & 8#077 )) && sn_todo+=("mode:$f")
   done
   snmp_apply() {
@@ -289,6 +295,7 @@ else
         rw) edit_with "$f" snmp_ro_stream "$f" || return 1 ;;
         prog) # shellcheck disable=SC2086
               edit_with "$f" lines_comment_stream "$f" ${rest#*:} || return 1 ;;
+        plan) edit_with "$f" snmp_plan_stream "$f" "${rest#*:}" || return 1 ;;
         mode) rb_save "$f" && chmod 600 "$f" || return 1 ;;
       esac
     done
@@ -298,7 +305,40 @@ else
   }
   if (( ${#sn_todo[@]} == 0 )); then ok "snmpd: no write access, no programs from no package, files not open to others"
   elif [[ ${SNMP_HARDEN,,} == no ]]; then report "snmpd hardening not applied (SNMP_HARDEN=no)"
-  else fix "snmpd: write access read-only, programs from no package off, files mode 600 (restart; rolled back if it does not come back)" snmp_apply; fi
+  else fix "snmpd: write access read-only, programs from no package off, community sources, trap sinks and AgentX checked, files mode 600 (restart; rolled back if it does not come back)" snmp_apply; fi
+  rm -f "${sn_plans[@]}"
+fi
+
+section "SNMP agent of the base system (bsnmpd)"
+# /etc/snmpd.config: the write community line is commented out (SNMP_WRITE="yes" keeps it), a module (.so) from no
+# package is not loaded (a module runs inside bsnmpd as root), the file gets mode 600 (it holds the communities);
+# "public" as the read community and an outside trap host are reported. bsnmpd is restarted when it runs and must still
+# run, or the old file comes back. Option SNMP_HARDEN.
+BSC=/etc/snmpd.config
+if [[ ! -f $BSC ]]; then info "no /etc/snmpd.config - skipped"
+elif ! svc_enabled bsnmpd && ! is_protected_service bsnmpd && ! svc_running bsnmpd; then info "bsnmpd is not enabled or required - its settings are not edited"
+elif is_protected_path "$BSC"; then info "$BSC is a protected path - left alone"
+else
+  bs_off=() bs_mode=""
+  while IFS=$'\t' read -r kind n l why; do
+    case $kind in
+      off) [[ ${SNMP_WRITE,,} == yes ]] && { info "$BSC line $n keeps the write community (SNMP_WRITE=yes)"; continue; }
+           bs_off+=("$n"); report "$BSC line $n: $l - $why" ;;
+      mod) foreign "$l" || continue
+           bs_off+=("$n"); report "$BSC line $n loads $l (from no package) into bsnmpd" ;;
+      note) info "$BSC line $n: $l - $why" ;;
+    esac
+  done < <(bsnmp_plan "$BSC")
+  (( 8#$(stat -f %Lp "$BSC") & 8#077 )) && bs_mode=1
+  bsnmp_apply() {
+    if (( ${#bs_off[@]} )); then edit_with "$BSC" lines_comment_stream "$BSC" "${bs_off[@]}" || return 1; fi
+    if [[ -n $bs_mode ]]; then rb_save "$BSC" && chmod 600 "$BSC" || return 1; fi
+    svc_restart_ok bsnmpd && return 0
+    restore "$BSC"; svc_back bsnmpd restart; echo "bsnmpd did not come back; the old file was put back"; return 1
+  }
+  if (( ${#bs_off[@]} == 0 )) && [[ -z $bs_mode ]]; then ok "bsnmpd: no write community, no module from no package, file not open to others"
+  elif [[ ${SNMP_HARDEN,,} == no ]]; then report "bsnmpd hardening not applied (SNMP_HARDEN=no)"
+  else fix "bsnmpd: write community off, modules from no package off, file mode 600 (restart; rolled back if it does not come back)" bsnmp_apply; fi
 fi
 
 section "apache24"
