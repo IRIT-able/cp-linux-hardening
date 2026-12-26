@@ -223,6 +223,11 @@ COCKPIT_PORT=""                  # the port the README gives Cockpit; empty: 909
 COCKPIT_IDLE=15                  # minutes before Cockpit logs an idle user out (0 or a longer limit is lowered to this)
 NSD_FIX="yes"                    # nsd: username nsd, hide-version/hide-identity/refuse-any yes, no provide-xfr/allow-notify for every address without a key, key files 640
 MUNIN_FIX="yes"                  # munin-node: no allow for every address, no [*] user root, plugins from no package removed, plugin-conf.d 640
+MUNIN_TIMEOUT="60"               # munin-node: most seconds one plugin may run (the README's "at most" number)
+MUNIN_GLOBAL_TIMEOUT="900"       # munin-node: most seconds one whole run may take (15 minutes = 900)
+MUNIN_LOG_LEVEL="4"              # munin-node: log_level above this is lowered (4 is not debugging)
+MUNIN_DF_WARNING="92"            # munin df plugins: warn at this percent full or less (the README's number)
+MUNIN_DF_CRITICAL="98"           # munin df plugins: critical at this percent full or less (the README's number)
 EXIM_FIX="yes"                   # exim4: no relaying for every address or domain, CFILEMODE 644, no plain-text passwords, normal logging, no unknown system filter, passwd.client 640
 NETDATA_FIX="yes"                # netdata: own account, dashboard not open to all, management local, stock plugins, no streamed-in metrics, no unknown alert program
 NETDATA_ALLOW=""                 # who may see the netdata dashboard, e.g. "localhost 10.48.0.*"; "" = this machine and the private ranges

@@ -715,7 +715,8 @@ else
 fi
 
 section "munin-node settings (MUNIN_FIX)"
-# munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address, no [*] user root.
+# munin_node_conf_stream and munin_plugin_conf_stream in lib/common.sh: no allow line for every address, no [*] user root,
+# no "command" from no package, timeouts, log level and df limits no higher than the package's (or the README's).
 # A plugin in /etc/munin/plugins that came with no package (not a link to munin's own plugins) runs as munin-node's
 # user whenever the server asks: removed (a copy stays in the backup folder). plugin-conf.d may hold database
 # passwords: root:munin 640. Restarted; if munin-node does not come back, the old files are put back.

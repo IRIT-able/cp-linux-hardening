@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- munin-node (50-services.sh): timeout, global_timeout and log_level above MUNIN_TIMEOUT, MUNIN_GLOBAL_TIMEOUT, MUNIN_LOG_LEVEL (the package's 60, 900, 4) are lowered; df env.warning/env.critical above MUNIN_DF_WARNING/MUNIN_DF_CRITICAL (92, 98) are lowered; a plugin-conf.d "command" that runs a program from no package is commented out.
 - FreeBSD 90-sysctl.sh: rc.conf log_in_vain is set to 1 as well (rc.d/netoptions sets the two sysctls from it at boot); 1 or 2 is kept, RC_HARDEN="no" only reports.
 - sshguard (lib/apps/sshguard.sh, Linux and FreeBSD): an address is blocked after at most SSHGUARD_THRESHOLD points, for at least SSHGUARD_BLOCK_TIME seconds, attempts are remembered at least SSHGUARD_DETECTION_TIME seconds, a block covers a sensible network, a POST_PARSER goes unless SSHGUARD_POST_PARSER_KEEP="yes", a friends-list entry for every address goes, FreeBSD start-up flags that overrule the settings go, settings only root changes; a BACKEND or LOGREADER from no package is reported.
 

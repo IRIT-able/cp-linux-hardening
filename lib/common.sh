@@ -2842,19 +2842,44 @@ cockpit_socket_stream() {
             else print l[i] } }' "$1"
 }
 # munin-node.conf, to stdout: an allow line that matches every address (allow ^.*$, allow .*) or a cidr_allow of
-# 0.0.0.0/0 or ::/0 lets anyone read the graphs data and run plugins; commented out. "host", "port" and the other
-# allow lines stay.
+# 0.0.0.0/0 or ::/0 lets anyone read the graphs data and run plugins; commented out. A timeout, global_timeout or
+# log_level above MUNIN_TIMEOUT, MUNIN_GLOBAL_TIMEOUT, MUNIN_LOG_LEVEL (the package's 60, 900 and 4) is lowered to it.
+# "host", "port" and the other allow lines stay.
 munin_node_conf_stream() {
-  awk '
+  CP_MN_T=${MUNIN_TIMEOUT:-60} CP_MN_G=${MUNIN_GLOBAL_TIMEOUT:-900} CP_MN_L=${MUNIN_LOG_LEVEL:-4} awk '
+    function lower(k, v, max) { if (v !~ /^[0-9]+$/ || v + 0 > max + 0) { print k " " max; return 1 } return 0 }
+    BEGIN { T = ENVIRON["CP_MN_T"]; G = ENVIRON["CP_MN_G"]; L = ENVIRON["CP_MN_L"] }
     /^[ \t]*allow[ \t]+\^?\.\*\$?[ \t]*$/ || /^[ \t]*cidr_allow[ \t]+(0\.0\.0\.0\/0|::\/0)[ \t]*$/ { print "# disabled by cp scripts (every address): " $0; next }
+    $1 == "timeout" && T ~ /^[0-9]+$/ && lower("timeout", $2, T) { next }
+    $1 == "global_timeout" && G ~ /^[0-9]+$/ && lower("global_timeout", $2, G) { next }
+    $1 == "log_level" && L ~ /^[0-9]+$/ && lower("log_level", $2, L) { next }
     { print }' "$1"
 }
 # munin plugin-conf.d file, to stdout: "user root" in the [*] section runs every plugin as root instead of the account
-# its own section names; commented out. Per-plugin sections ([diskstats] user root, the package defaults) stay.
+# its own section names; commented out. Per-plugin sections ([diskstats] user root, the package defaults) stay. A
+# "command" line whose program is a file from no package runs it in place of the plugin, as the plugin's user:
+# commented out. In the [df*] sections env.warning and env.critical above MUNIN_DF_WARNING and MUNIN_DF_CRITICAL (the
+# package's 92 and 98) are lowered to them.
 munin_plugin_conf_stream() {
-  awk '
+  local bad=" " n l w ws
+  while IFS= read -r l; do
+    n=${l%%:*}; read -ra ws <<<"${l#*:}"
+    for w in "${ws[@]}"; do
+      [[ $w == command ]] && continue
+      w=${w#[\"\']}; w=${w%[\"\']}
+      [[ $w == *=* ]] && continue        # VAR=value in front of the program
+      [[ $w == /* && -f $w ]] && ! is_pkg_file "$w" && bad+="$n "
+      break
+    done
+  done < <(grep -nE '^[[:space:]]*command[[:space:]]' "$1")
+  CP_MN_BAD=$bad CP_MN_W=${MUNIN_DF_WARNING:-92} CP_MN_C=${MUNIN_DF_CRITICAL:-98} awk '
+    function lower(k, v, max) { if (v !~ /^[0-9]+$/ || v + 0 > max + 0) { print k " " max; return 1 } return 0 }
+    BEGIN { BAD = ENVIRON["CP_MN_BAD"]; W = ENVIRON["CP_MN_W"]; C = ENVIRON["CP_MN_C"] }
     /^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); print; next }
+    index(BAD, " " NR " ") { print "# disabled by cp scripts (runs a program from no package): " $0; next }
     s == "*" && /^[ \t]*user[ \t]+root[ \t]*$/ { print "# disabled by cp scripts (every plugin as root): " $0; next }
+    s ~ /^df/ && $1 == "env.warning" && W ~ /^[0-9]+$/ && lower("env.warning", $2, W) { next }
+    s ~ /^df/ && $1 == "env.critical" && C ~ /^[0-9]+$/ && lower("env.critical", $2, C) { next }
     { print }' "$1"
 }
 # Exim (Debian exim4) update-exim4.conf.conf, to stdout. $1 the file.

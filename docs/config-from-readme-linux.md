@@ -500,6 +500,11 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `APCUPSD_BATTERYLEVEL` | `""` | the README's "shut down at N per cent battery" (empty: a level below the package's 5 becomes 10) |
 | `MINIUPNPD_NATPMP` | `""` | "yes" when the README needs NAT-PMP/PCP; otherwise an enabled one is switched off |
 | `MINIUPNPD_MAX_LIFETIME` | `"86400"` | the most seconds a mapping may live (the README's number) |
+| `MUNIN_TIMEOUT` | `"60"` | munin-node: most seconds one plugin may run (the README's "at most" number) |
+| `MUNIN_GLOBAL_TIMEOUT` | `"900"` | munin-node: most seconds one whole run may take (15 minutes = 900) |
+| `MUNIN_LOG_LEVEL` | `"4"` | munin-node: log_level above this is lowered (4 is not debugging) |
+| `MUNIN_DF_WARNING` | `"92"` | munin df plugins: warn at this percent full or less (the README's number) |
+| `MUNIN_DF_CRITICAL` | `"98"` | munin df plugins: critical at this percent full or less (the README's number) |
 | `SSHGUARD_THRESHOLD` | `"30"` | attack points before an address is blocked (the README's "at most" number) |
 | `SSHGUARD_BLOCK_TIME` | `"120"` | least seconds a blocked address stays out (the README's number) |
 | `SSHGUARD_DETECTION_TIME` | `"1800"` | least seconds sshguard remembers attempts (the README's number) |
