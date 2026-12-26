@@ -490,7 +490,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `P910ND_ALLOW` (L) | `()` | networks that may print with p910nd, through /etc/hosts.allow |
 | `LPD_ALLOW` (F) | `()` | hosts that may print, in place of "+" in /etc/hosts.lpd |
 
-**Time, UPS, network discovery, home automation.** Switches, `"no"` when the README wants the settings left alone: `NTPSEC_FIX`, `OPENNTPD_FIX`, `AVAHI_DAEMON_FIX`, `NUT_FIX`, `APCUPSD_FIX`, `MINIUPNPD_FIX`, `OPENHAB_FIX`.
+**Time, UPS, network discovery, home automation.** Switches, `"no"` when the README wants the settings left alone: `NTPSEC_FIX`, `OPENNTPD_FIX`, `AVAHI_DAEMON_FIX`, `NUT_FIX`, `APCUPSD_FIX`, `MINIUPNPD_FIX`, `SSHGUARD_FIX`, `OPENHAB_FIX`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -500,6 +500,10 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `APCUPSD_BATTERYLEVEL` | `""` | the README's "shut down at N per cent battery" (empty: a level below the package's 5 becomes 10) |
 | `MINIUPNPD_NATPMP` | `""` | "yes" when the README needs NAT-PMP/PCP; otherwise an enabled one is switched off |
 | `MINIUPNPD_MAX_LIFETIME` | `"86400"` | the most seconds a mapping may live (the README's number) |
+| `SSHGUARD_THRESHOLD` | `"30"` | attack points before an address is blocked (the README's "at most" number) |
+| `SSHGUARD_BLOCK_TIME` | `"120"` | least seconds a blocked address stays out (the README's number) |
+| `SSHGUARD_DETECTION_TIME` | `"1800"` | least seconds sshguard remembers attempts (the README's number) |
+| `SSHGUARD_POST_PARSER_KEEP` | `"no"` | "yes" when the README keeps a POST_PARSER command; otherwise it is commented out |
 | `APCUPSD_MINUTES` | `""` | the README's "shut down with N minutes left" (empty: less than the package's 3 becomes 5) |
 | `APCUPSD_NISIP` | `"127.0.0.1"` | "0.0.0.0" only when the README says other machines read this UPS's status |
 | `OPENHAB_LOGIN` | `""` | "yes": nobody sees or switches items without signing in (empty: reported) |
