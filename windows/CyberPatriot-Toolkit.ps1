@@ -1558,10 +1558,13 @@ $ToolFilePattern = '\.torrent$|wireshark|zenmap|netcat|mimikatz|hashcat|ophcrack
     '|mailpv|mailpassview|webbrowserpassview|wbpv|netpass|pstpassword|bulletspassview|chromepass|passwordfox|iepv|pspv|wirelesskeyview|dialupass|vncpassview|routerpassview|mspass|operapassview|nirsoft' +
     # sign-in password capture: network provider loggers (NPPSpy and look-alikes), SSP / password-filter loggers
     '|nppspy|npplog|mimilib|memssp|passwordfilter\.dll' +
-    # password guessing: brute-force and spraying scripts or programs, by name too (a script called *spray* is one; a
-    # paint-spray schedule is a document, not a script), and the best-known password list. A plain word list
-    # (a school's spelling list) is only listed, not deleted
-    '|(wordlist|brute|passlist|spray)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|brute.?forc|password.?spray|rockyou'
+    # password guessing: brute-force and spraying scripts or programs, and the best-known password list. A script with
+    # "spray" in its name is one; a program (.exe, .jar) only when its name also names logins (SprayLogins.exe), since a
+    # firm's own program can be called that (a paint shop's SprayBooth.exe) and its folder would go to quarantine. A
+    # paint-spray schedule is a document, not a script. A plain word list (a school's spelling list) is only listed, not deleted
+    '|(wordlist|brute|passlist)[^\\]*\.(py|ps1|bat|cmd|vbs|js|exe|pl|rb|sh|jar)$|spray[^\\]*\.(py|ps1|bat|cmd|vbs|js|pl|rb|sh)$' +
+    '|(?:^|\\)(?=[^\\]*(?:pass|login|logon|user|account|smb|ftp|ssh|rdp|ldap|kerb|owa|o365|cred)[^\\]*$)[^\\]*spray[^\\]*\.(exe|jar)$' +
+    '|brute.?forc|password.?spray|rockyou'
 
 # Never scanned for files: "All Users" and "Default User" are links to ProgramData / Default (which the scan skips, but
 # Get-ChildItem follows the link), and these scripts' own folder and download.

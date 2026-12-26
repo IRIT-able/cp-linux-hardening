@@ -24,7 +24,7 @@ $null = Resolve-AppId 'Some Editor'
 if (-not ($script:Warned -match "'Some Editor' is not a winget id")) { $fails += 'an unknown plain name was not reported' }
 # the run must resolve the names before it updates them
 if ((Get-Content -LiteralPath $Toolkit -Raw) -notmatch 'foreach \(\$id in @\(\$Ids \| ForEach-Object \{ Resolve-AppId \$_ \}\)\)') { $fails += 'Update-NamedApps does not resolve the names' }
-foreach ($n in 'ftp-spray.py', 'smb_spray.ps1', 'SprayLogins.exe', 'password-spray.txt') { if ($n -notmatch $ToolFilePattern) { $fails += "$n is not matched as a guessing tool" } }
-foreach ($n in 'spray-booth-schedule.xlsx', 'paint spray notes.docx', 'sprayer-manual.pdf') { if ($n -match $ToolFilePattern) { $fails += "business file $n would be removed" } }
+foreach ($n in 'ftp-spray.py', 'smb_spray.ps1', 'SprayLogins.exe', 'password-spray.txt', 'C:\Users\alice\Downloads\ftp-spray.exe', 'o365spray.jar') { if ($n -notmatch $ToolFilePattern) { $fails += "$n is not matched as a guessing tool" } }
+foreach ($n in 'spray-booth-schedule.xlsx', 'paint spray notes.docx', 'sprayer-manual.pdf', 'SprayBooth.exe', 'spraycontrol.exe', 'C:\Program Files\Booth\SprayBooth.exe') { if ($n -match $ToolFilePattern) { $fails += "business file $n would be removed" } }
 if ($fails) { $fails | ForEach-Object { "FAIL: $_" }; exit 1 }
-'PASS: README app names resolve to winget ids; spraying scripts are matched, documents about spraying are not'
+'PASS: README app names resolve to winget ids; spraying scripts and login-spraying programs are matched, a program or document merely named for spraying is not'
