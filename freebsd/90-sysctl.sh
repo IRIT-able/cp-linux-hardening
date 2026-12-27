@@ -44,6 +44,7 @@ else
   want security.bsd.unprivileged_chroot 0 "FreeBSD default; 1 lets any user chroot(2) with set-UID programs disabled"
   want security.bsd.hardlink_check_gid 1 "$S"
   want kern.sugid_coredump 0 "$S (set-id programs write no core dumps holding their secrets)"
+  want kern.geom.debugflags 0 "geom(4): 16 lets root write straight to a disk that is in use, under a mounted file system"
 
   section "Network stack"
   want net.inet.tcp.blackhole 2 "$S (closed ports answer nothing)"

@@ -452,6 +452,25 @@ hook_remove() { remove_kept "$1"; }
 chain_foreign() { ! owned "$1"; }
 chain_progs() { prog_words "$1" | awk -F'\t' '$1 == "C" || $1 == "S" { print $2 }'; }
 CHAIN_FOREIGN=chain_foreign CHAIN_REQUIRED=required_prog CHAIN_RM=hook_remove CHAIN_PROGS=chain_progs
+# tmpfiles_open_lines FILE: lines that give a path outside the shared temporary folders a mode others can write, or let
+# others read the password hashes or sudo's rules ("z /etc/shadow 0644", "z /usr/local/sbin/job 0777"). A sticky
+# folder (1777) is how /tmp is meant to be.
+tmpfiles_open_lines() {
+  awk '
+    /^[[:space:]]*(#|$)/ { next }
+    { t = $1; sub(/[+!=~^-]+$/, "", t); if (t !~ /^[zZmMfFwdDeEvqQaACLcbp]$/) next
+      p = $2; m = $3; sub(/^[~:]+/, "", m); if (m !~ /^[0-7][0-7][0-7][0-7]?$/) next
+      if (length(m) == 4 && substr(m, 1, 1) ~ /[1357]/) next
+      if (p ~ "^/(tmp|var/tmp|dev/shm|run/lock|var/lock|var/crash|run/user|run/screen)(/|$)") next
+      o = substr(m, length(m), 1) + 0
+      if (o == 2 || o == 3 || o == 6 || o == 7) { print; next }
+      if (o >= 4 && p ~ "^/etc/(g?shadow-?|sudoers(\\.d)?(/.*)?)$") print }' "$1"
+}
+tmpfiles_open_stream() {
+  CP_LINES=$(tmpfiles_open_lines "$1") awk 'BEGIN { n = split(ENVIRON["CP_LINES"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") bad[a[i]] = 1 }
+    ($0 in bad) { print "# disabled by cp scripts (opens a mode to others): " $0; next } { print }' "$1"
+}
+tmpfiles_open_off() { edit_file_with "$1" tmpfiles_open_stream "$1"; }
 tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
 ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
 HOOKS_CHANGED=0; HOOK_HITS=0
@@ -1219,13 +1238,33 @@ for f in /etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desktop /root/
   if ! is_apply; then would "remove autostart entry $f"
   elif forensics_gate "remove $f"; then fix "remove autostart entry $f (runs $p; copy in the backup folder)" hook_remove "$f"; fi
 done
-# polkit local authority (.pkla) granting every user (unix-user:* / unix-group:*) administrative actions without a
-# password: removed when from no package. JavaScript rules that return YES are reported.
+# polkit local authority (.pkla) granting every user (unix-user:* / unix-group:*), or an account or group that is no
+# authorized administrator, actions without a password: removed when from no package. JavaScript rules that return YES
+# are reported.
+# pkla_who FILE: prints who the file's Identity lines name that is not an authorized administrator (or the sudo, admin
+# or wheel group); fails when they name only administrators.
+pkla_who() {
+  local id x who=""
+  while IFS= read -r id; do
+    id=${id#*=}; IFS=';' read -ra xs <<<"$id"
+    for x in "${xs[@]}"; do
+      x=${x//[[:space:]]/}
+      case $x in unix-user:\*|unix-group:\*) who+="every user "; continue ;; esac
+      case $x in
+        unix-user:*) x=${x#unix-user:}; in_list "$x" "${AUTHORIZED_ADMINS[@]}" || is_self "$x" || who+="$x " ;;
+        unix-group:*) x=${x#unix-group:}; case $x in sudo|admin|wheel) ;; *) who+="group $x " ;; esac ;;
+        unix-netgroup:*) who+="netgroup ${x#unix-netgroup:} " ;;
+      esac
+    done
+  done < <(grep -E '^[[:space:]]*Identity[[:space:]]*=' "$1")
+  [[ -n $who ]] && echo "${who% }"
+}
 for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/*/*.pkla; do
   [[ -f $f ]] || continue; is_pkg_file "$f" && continue
-  grep -qE '^[[:space:]]*Identity[[:space:]]*=.*unix-(user|group):\*' "$f" || continue
   grep -qE '^[[:space:]]*Result(Any|Inactive|Active)[[:space:]]*=[[:space:]]*yes' "$f" || continue
-  report "polkit rule $f lets every user do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password"
+  pkw=$(pkla_who "$f") || continue
+  if hook_kept "$f"; then report "polkit rule $f lets $pkw do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password - kept, the README names it"; continue; fi
+  report "polkit rule $f lets $pkw do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove polkit rule $f"
   elif forensics_gate "remove $f"; then fix "remove polkit rule $f (every user, no password; copy in the backup folder)" hook_remove "$f"; fi
@@ -1249,6 +1288,14 @@ for f in /etc/tmpfiles.d/*.conf /usr/lib/tmpfiles.d/*.conf /run/tmpfiles.d/*.con
     [[ ${HOOK_FIX,,} == no ]] && continue
     if ! is_apply; then would "comment out the set-UID/set-GID lines of tmpfiles rule $f"
     elif forensics_gate "edit $f"; then fix "tmpfiles rule $f: set-UID/set-GID lines commented out (copy in the backup folder)" tmpfiles_suid_off "$f"; fi
+    continue
+  fi
+  if [[ -n $(tmpfiles_open_lines "$f") ]] && ! grep -Eq 'sudoers' "$f"; then
+    report "tmpfiles rule from no package opens a file to other accounts at every boot: $f: $(tmpfiles_open_lines "$f" | paste -sd';')"
+    hook_kept "$f" && { info "$f stays as it is (HOOK_KEEP)"; continue; }
+    [[ ${HOOK_FIX,,} == no ]] && continue
+    if ! is_apply; then would "comment out the lines of tmpfiles rule $f that open a mode to others"
+    elif forensics_gate "edit $f"; then fix "tmpfiles rule $f: lines that open a mode to others commented out (copy in the backup folder)" tmpfiles_open_off "$f"; fi
     continue
   fi
   grep -Eq 'sudoers' "$f" || continue

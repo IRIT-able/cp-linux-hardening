@@ -32,21 +32,21 @@ REQUIRED_SERVICES=(); REQUIRED_PACKAGES=(); INSTALL_PACKAGES=()
 DISABLE_SERVICES=(); REMOVE_PACKAGES=()
 GROUPS_CREATE=(); GROUP_ADD=(); NEW_USERS=(); SET_PASSWORDS=(); FORCE_PW_CHANGE=()
 MEDIA_KEEP_PATHS=(/srv /var/www)
-SSH_KEYS_KEEP=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
-UFW_ALLOW=(); TINYPROXY_FIX="yes"; TINYPROXY_ALLOW=(); TINYPROXY_UPSTREAM_KEEP="no"; TINYPROXY_MAX_CLIENTS=""; TINYPROXY_TIMEOUT=""; TINYPROXY_CONNECT_PORTS=""; RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
+SSH_KEYS_KEEP=(); SSH_MATCH_FREE=(); SAMBA_GUEST_SHARES=(); UPGRADE_PACKAGES=()
+UFW_ALLOW=(); TINYPROXY_FIX="yes"; TINYPROXY_ALLOW=(); TINYPROXY_UPSTREAM_KEEP="no"; TINYPROXY_MAX_CLIENTS=""; TINYPROXY_TIMEOUT=""; TINYPROXY_CONNECT_PORTS=""; RSYSLOG_FIX="yes"; RSYSLOG_ALLOWED_SENDERS=""; XRDP_FIX="yes"; XRDP_GROUP=""; CHRONY_FIX="yes"; CHRONY_ALLOW=(); CHRONY_SERVERS=(); CHRONY_LOCAL_KEEP="no"; VSFTPD_USER_ROOTS=(); VSFTPD_HARDEN="yes"; VSFTPD_ANON_UPLOAD="no"; VSFTPD_CHROOT_LIST_KEEP="no"; SYSTEM_SHELL_KEEP=(postgres git gitea gitlab git-daemon gitolite gitolite3 backuppc jenkins nagios icinga); DNSMASQ_SERVERS=(); DNSMASQ_TFTP_ROOT=""; DNSMASQ_FIX="yes"
 FORENSICS_DONE="no"
 PASS_MINLEN=12; PASS_MAX_DAYS=90; PASS_MIN_DAYS=2; PASS_REMEMBER=5; PASS_DIFOK=5; LOCKOUT_DENY=5
 ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin root shadow disk kmem)
-CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=()
+CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; PAM_GRANTS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=(); THUNDERBIRD_FIX="yes"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
 APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
-UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
+UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); SUDO_NOPASSWD_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
 # lists of the server programs in lib/apps; their other options get their defaults there (app_opt)
 DATABASES_LOCAL_ONLY=(); YPSERV_NETWORKS=(); AMAVIS_NETWORKS=(); MAIL_KEEP_PROGRAMS=(); DRUPAL_HOSTS=(); PRIVOXY_CLIENTS=(); DANTED_CLIENTS=(); LOGGING_PROGRAMS_KEEP=(); BURP_SUPER_CLIENTS=(); COTURN_USERS=(); TRANSMISSION_ALLOW=(); LPRNG_ALLOW=(); P910ND_ALLOW=(); LPD_ALLOW=(); NTP_SERVERS=(); NUT_LISTEN=(); README_SETTINGS=()
@@ -540,6 +540,74 @@ is_protected_path() {
 
 # systemd helpers for required services (50-services.sh and lib/required-last.sh).
 unit_exists() { systemctl cat "$1" >/dev/null 2>&1; }
+# unit_files UNIT: the unit's own file, then its drop-ins in the order systemd reads them (by name; one in /etc hides one of the
+# same name in /run or below /usr). UNIT without ".service". Read from the files, so that a drop-in nobody reloaded yet counts.
+unit_files() {
+  local d f u=${1%.service} seen=" "
+  for d in /etc /run /usr/local/lib /usr/lib /lib; do [[ -f $d/systemd/system/$u.service ]] && { echo "$d/systemd/system/$u.service"; break; }; done
+  for d in /etc /run /usr/local/lib /usr/lib /lib; do
+    for f in "$d/systemd/system/$u.service.d"/*.conf; do
+      [[ -f $f && $seen != *" ${f##*/} "* ]] && { seen+="${f##*/} "; printf '%s\t%s\n' "${f##*/}" "$f"; }
+    done
+  done | LC_ALL=C sort | cut -f2-
+}
+# unit_exec UNIT: "FILE<TAB>COMMAND" for the ExecStart in effect (the last one; an empty "ExecStart=" in a drop-in clears the
+# ones before), lines that go on with a backslash joined, the -@:+! prefixes gone and $VAR / ${VAR} filled in from Environment=
+# and EnvironmentFile= (whose values win, as in systemd). FILE is the unit file or drop-in that has that line. 1 when none.
+unit_exec() {
+  local -a files; local -A env=(); local x k v w r f cmd=""
+  mapfile -t files < <(unit_files "$1"); (( ${#files[@]} )) || return 1
+  r=$(awk '
+    FNR == 1 { sec = ""; cont = "" }
+    { l = $0; sub(/\r$/, "", l) }
+    cont != "" { l = cont l; cont = "" }
+    l ~ /\\[ \t]*$/ { sub(/\\[ \t]*$/, " ", l); cont = l; next }
+    l ~ /^[ \t]*[#;]/ { next }
+    l ~ /^[ \t]*\[/ { sec = l; gsub(/[][ \t]/, "", sec); next }
+    sec != "Service" { next }
+    { i = index(l, "="); if (!i) next; k = substr(l, 1, i - 1); gsub(/[ \t]/, "", k); v = substr(l, i + 1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v) }
+    k == "ExecStart" { if (v == "") { c = ""; cf = "" } else { c = v; cf = FILENAME } }
+    k == "Environment" || k == "EnvironmentFile" { print (k == "Environment" ? "E" : "F") "\t" v }
+    END { if (c != "") print "X\t" cf "\t" c }' "${files[@]}")
+  while IFS=$'\t' read -r k v w; do
+    case $k in
+      E) [[ -z $v ]] && { env=(); continue; }
+         while IFS= read -r x; do [[ $x == [A-Za-z_]*=* ]] && env[${x%%=*}]=${x#*=}; done < <(xargs -n1 printf '%s\n' <<<"$v" 2>/dev/null) ;;
+      X) f=$v; cmd=$w ;;
+    esac
+  done <<<"$r"
+  while IFS=$'\t' read -r k v; do   # the files after Environment=: their values win
+    [[ $k == F && -n $v ]] || continue; v=${v#-}
+    [[ -f $v ]] || continue
+    while IFS= read -r x || [[ -n $x ]]; do
+      [[ $x =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+      k=${BASH_REMATCH[2]}; x=${BASH_REMATCH[3]}; x=${x%"${x##*[![:space:]]}"}
+      if [[ $x == \"*\" || $x == \'*\' ]]; then x=${x:1:${#x}-2}; fi
+      env[$k]=$x
+    done <"$v"
+  done <<<"$r"
+  [[ -n $cmd ]] || return 1
+  cmd=${cmd#"${cmd%%[!@:+!-]*}"}
+  for k in "${!env[@]}"; do cmd=${cmd//\$\{$k\}/${env[$k]}}; cmd=$(sed -E "s/\\\$$k([^A-Za-z0-9_]|\$)/$(sed 's/[&/\]/\\&/g' <<<"${env[$k]}")\\1/g" <<<"$cmd"); done
+  cmd=$(sed -E 's/\$\{?[A-Za-z_][A-Za-z0-9_]*\}?//g; s/[[:space:]]+/ /g; s/ $//' <<<"$cmd")   # what is set nowhere is empty
+  printf '%s\t%s\n' "$f" "$cmd"
+}
+# unit_exec_words UNIT: the words of that command, one a line (quotes as systemd reads them).
+unit_exec_words() { local x; x=$(unit_exec "$1") || return 1; xargs -n1 printf '%s\n' <<<"${x#*$'\t'}" 2>/dev/null; }
+# unit_exec_stream FILE FUNCTION: FILE with its last ExecStart line in [Service] (joined when it went on over several lines) given
+# to FUNCTION, which prints the new line; everything else stays.
+unit_exec_stream() {
+  local f=$1 fn=$2 a b l
+  read -r a b < <(awk '
+    { l = $0 }
+    l ~ /^[ \t]*\[/ { s = l; gsub(/[][ \t\r]/, "", s); sec = s }
+    !more && sec == "Service" && l ~ /^[ \t]*ExecStart[ \t]*=[ \t]*[^ \t\r]/ { st = NR }
+    { more = (l ~ /\\[ \t\r]*$/); if (st && !more && !en[st]) { en[st] = NR } }
+    END { if (st) print st, en[st] }' "$f")
+  [[ -n $a ]] || { cat "$f"; return 0; }
+  l=$(sed -n "${a},${b}p" "$f" | sed -e ':a' -e '/\\[[:space:]]*$/{N;s/\\[[:space:]]*\n[[:space:]]*/ /;ba' -e '}')
+  sed -n "1,$((a-1))p" "$f"; "$fn" "$l"; sed -n "$((b+1)),\$p" "$f"
+}
 # svc_id NAME: the unit behind a name. redis.service is only an alias of redis-server.service: systemctl refuses to enable
 # it, and it goes away when the real unit is disabled.
 svc_id() { local id; id=$(systemctl show -p Id --value "$1.service" 2>/dev/null); [[ $id == *.service ]] && echo "${id%.service}" || echo "$1"; }
@@ -3133,14 +3201,17 @@ exim_update_conf_stream() {
 }
 # exim_list_close LIST: an Exim list without its entries for every address or domain, the others as they were written. The
 # separator is ":" or the character after a leading "<", and doubled it stands for itself (::::1 in a ":" list is ::1).
+# A list that ends in a negated entry matches everything it does not name (the Exim spec, "Negated items in lists"): "!*" goes
+# behind it. (update-exim4.conf puts 127.0.0.1 and ::1 behind dc_relay_nets, so only the macros can end that way.)
 exim_list_close() {
   CP_LIST=$1 awk 'function item(   v) { v = raw; gsub(/[ \t]/, "", v); if (sep == ":") gsub(/::/, ":", v)
       if (v == "*" || v ~ /^[0:.]*\/0+$/ || v ~ /^(0\.0\.0\.0|128\.0\.0\.0|::0?|8000::)\/1$/) cut = 1
-      else if (v != "") { keep = keep (keep == "" ? "" : sep) raw } raw = "" }
+      else if (v != "") { keep = keep (keep == "" ? "" : sep) raw; last = v } raw = "" }
     BEGIN { l = ENVIRON["CP_LIST"]; sep = ":"; r = l; if (l ~ /^<[^A-Za-z0-9 \t]/) { sep = substr(l, 2, 1); r = substr(l, 3) }
       for (i = 1; i <= length(r); i++) { c = substr(r, i, 1); if (c != sep) { raw = raw c; continue }
         if (substr(r, i + 1, 1) == sep) { raw = raw c c; i++ } else item() }
-      item(); if (!cut) { print l; exit }
+      item(); if (last ~ /^!/ && last != "!*") { cut = 1; sub(/[ \t]+$/, "", keep); keep = keep " " sep " !*" }
+      if (!cut) { print l; exit }
       gsub(/^[ \t]+|[ \t]+$/, "", keep); if (keep != "") print (sep == ":" ? "" : "<" sep " ") keep }' </dev/null
 }
 # Exim local macros (exim4.conf.localmacros or conf.d/main/*), to stdout: a macro that takes passwords over unencrypted
@@ -3148,9 +3219,31 @@ exim_list_close() {
 # a SYSTEM_FILTER whose file came with no package (it can copy or divert every message) are commented out.
 # MAIN_RELAY_NETS and MAIN_RELAY_TO_DOMAINS override dc_relay_nets and dc_relay_domains: an entry for every address or
 # every domain goes, the others stay.
+# Also commented out (exim4-config's README, the Exim spec): REMOTE_SMTP(_SMARTHOST)_HOSTS_AVOID_TLS for every host (all mail
+# leaves in plain text), MAIN_KEEP_ENVIRONMENT or keep_environment "*" (every variable of the caller reaches the programs Exim
+# starts), acl_smtp_vrfy = accept (anyone tries out which addresses exist), queue_list_requires_admin false (any user reads the
+# queue), and SYSTEM_ALIASES_PIPE_TRANSPORT (a "|command" in /etc/aliases runs) unless an alias pipes into a packaged program
+# (then it is reported). MAIN_LOG_SELECTOR loses -connection_reject and -size_reject (refused connections and messages unlogged).
+exim_alias_pipes() { # -> the programs "|command" entries of /etc/aliases and the :include: files it names start, one a line
+  local f=/etc/aliases l x; [[ -f $f ]] || return 0
+  { grep -vE '^[[:space:]]*#' "$f" | grep -oE '"?\|[^",]+' | sed -E 's/^"?\|[[:space:]]*//'
+    for x in $(grep -vE '^[[:space:]]*#' "$f" | grep -oE ':include:[^[:space:],]+' | sed 's/^:include://'); do
+      [[ -f $x ]] && grep -vE '^[[:space:]]*#' "$x" | grep -oE '"?\|[^",]+' | sed -E 's/^"?\|[[:space:]]*//'; done; } | awk '{ print $1 }' | while read -r l; do printf '%s\n' "$l"; done
+}
 exim_macros_stream() {
-  local l f k v
+  local l f k v p keep=0
+  while read -r p; do is_pkg_file "$p" && keep=1; done < <(exim_alias_pipes)
   while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ ^[[:space:]]*REMOTE_SMTP_(SMARTHOST_)?HOSTS_AVOID_TLS[[:space:]]*=[[:space:]]*(\*|0\.0\.0\.0/0|::/0)?[[:space:]]*$ && -n ${BASH_REMATCH[2]} ]] ||
+       [[ $l =~ ^[[:space:]]*(MAIN_KEEP_ENVIRONMENT|keep_environment)[[:space:]]*=[[:space:]]*\*[[:space:]]*$ ]] ||
+       [[ ${l,,} =~ ^[[:space:]]*acl_smtp_vrfy[[:space:]]*=[[:space:]]*accept[[:space:]]*$ ]] ||
+       [[ ${l,,} =~ ^[[:space:]]*queue_list_requires_admin[[:space:]]*=[[:space:]]*(false|no)[[:space:]]*$ ]]; then
+      printf '# disabled by cp scripts (weaker than Exim'"'"'s default): %s\n' "$l"; continue; fi
+    if [[ $l =~ ^[[:space:]]*SYSTEM_ALIASES_PIPE_TRANSPORT[[:space:]]*= ]] && (( ! keep )); then
+      printf '# disabled by cp scripts (lets /etc/aliases run commands): %s\n' "$l"; continue; fi
+    if [[ $l =~ ^[[:space:]]*MAIN_LOG_SELECTOR[[:space:]]*= && ! $l =~ -all && $l =~ -(connection|size)_reject ]]; then
+      k=${l%%=*}; v=$(awk '{ for (i = 1; i <= NF; i++) if ($i != "-connection_reject" && $i != "-size_reject") o = o (o == "" ? "" : " ") $i; print o }' <<<"${l#*=}")
+      if [[ -n $v && $v != MAIN_LOG_SELECTOR ]]; then printf '%s= %s\n' "$k" "$v"; else printf '# disabled by cp scripts (refused connections went unlogged): %s\n' "$l"; fi; continue; fi
     if [[ $l =~ ^[[:space:]]*(MAIN_RELAY_NETS|MAIN_RELAY_TO_DOMAINS)[[:space:]]*=[[:space:]]*(.*)$ ]]; then
       k=${BASH_REMATCH[1]}; v=$(exim_list_close "${BASH_REMATCH[2]}")
       if [[ $v != "${BASH_REMATCH[2]}" ]]; then printf '# disabled by cp scripts (relays for everyone): %s\n' "$l"; [[ -n $v ]] && printf '%s = %s\n' "$k" "$v"; continue; fi
@@ -3164,6 +3257,80 @@ exim_macros_stream() {
     fi
     printf '%s\n' "$l"
   done <"$1"
+}
+# exim_conf_stream FILE [scan]: Exim's ACL, authenticator, router and transport settings (Debian's conf.d/acl, auth, router and
+# transport files, or exim4.conf.template), to stdout; "scan" prints what is only reported, one a line. Commented out:
+#  - in the RCPT ACL, an "accept" whose only test is sender_domains (anyone who writes that sender relays through the server);
+#    one that also asks for authenticated, hosts or (recipient) domains stays;
+#  - in a plaintext authenticator (PLAIN or LOGIN), a server_condition that is always true (yes, true, 1, ${if eq{x}{x}...});
+#  - nothing else changes but the mode of a transport's files: others lose their rights (mode = 0666 becomes 0660).
+# Reported: a router with "unseen" that sends a copy of mail to an address outside the local domains.
+# In conf.d/acl, a file without its own ACL name belongs to the ACL the files before it opened.
+exim_conf_stream() {
+  local f=$1 lbl="" g
+  if [[ $f == */conf.d/acl/* ]]; then
+    for g in "${f%/*}"/*; do [[ $g < "$f" && -f $g ]] || continue; g=$(grep -oE '^[[:space:]]*[A-Za-z0-9_]+:[[:space:]]*$' "$g" | tail -1 | tr -d ' \t:'); [[ -n $g ]] && lbl=$g; done
+  fi
+  command -v python3 >/dev/null || { [[ ${2:-} == scan ]] || cat "$f"; return 0; }
+  python3 -I - "$f" "${2:-stream}" "$lbl" "$(sed -n "s/^dc_other_hostnames=//p" /etc/exim4/update-exim4.conf.conf 2>/dev/null | tr -d "'\"") $(cat /etc/mailname 2>/dev/null) $(hostname -f 2>/dev/null) localhost" <<'PY'
+import re, sys
+path, mode, label, local = sys.argv[1], sys.argv[2], sys.argv[3], {d.strip().lower() for d in re.split(r"[\s:;]+", sys.argv[4]) if d.strip()}
+lines = open(path, errors="surrogateescape").read().split("\n")
+sect = {"acl": "acl", "auth": "authenticators", "router": "routers", "transport": "transports"}.get(path.split("/")[-2], "") if "/conf.d/" in path else ""
+OFF = "# disabled by cp scripts (%s): "
+out, reports = list(lines), []
+def act(l): return l.strip() and not l.lstrip().startswith("#") and not l.lstrip().startswith(".")
+def kv(l):
+    m = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", l); return (m.group(1).lower(), m.group(2)) if m else (None, None)
+VERB = re.compile(r"\s*(accept|deny|defer|discard|drop|require|warn)\b(.*)$")
+def truth(v):
+    v = re.sub(r"\s+", "", v.strip().strip('"')).lower()
+    if v in ("yes", "true", "1"): return True
+    m = re.fullmatch(r"\$\{if(?:eq|eqi|==|=)\{([^{}$]*)\}\{([^{}$]*)\}(?:\{(?:yes|true|1)\}(?:\{(?:no|false|0)\})?)?\}", v)
+    return bool(m and m.group(1) == m.group(2))
+n = len(lines); cur, start, name, bsec, blocks = sect, 0, label, sect, []   # blocks: (first line, end, name, section)
+for j, l in enumerate(lines):
+    m = re.match(r"\s*begin\s+(\w+)\s*$", l)
+    if m or (cur in ("acl", "routers", "transports", "authenticators") and re.match(r"[A-Za-z0-9_]+:\s*$", l)):
+        blocks.append((start, j, name, bsec)); start, name, bsec = j, ("" if m else l.strip().rstrip(":")), cur
+        if m: cur = bsec = m.group(1).lower()
+blocks.append((start, n, name, bsec))
+for a, b, name, sc in blocks:
+    if sc == "acl" and "rcpt" in name.lower():   # ACL statements: a verb, then its conditions
+        st = None
+        for j in range(a, b + 1):
+            l = lines[j] if j < n else ""
+            m = VERB.match(l) if j < b and act(l) else None
+            if st and (j >= b or m or not l.strip() or not act(l) and not l.lstrip().startswith("#")):
+                s0, conds = st
+                keys = {k for k, v in conds if k}
+                if "sender_domains" in keys and not keys & {"authenticated", "hosts", "domains", "local_parts", "recipients", "encrypted"}:
+                    for x in range(s0, j):
+                        if act(lines[x]): out[x] = OFF % "anyone who names this sender domain could relay" + lines[x]
+                st = None
+            if m:
+                rest = m.group(2).strip(); st = (j, [kv(rest)] if rest else [])
+            elif st and j < b and act(l): st[1].append(kv(l))
+    if sc == "authenticators":
+        body = range(a + 1, b); drv = next((kv(lines[j])[1] for j in body if act(lines[j]) and kv(lines[j])[0] == "driver"), "")
+        if drv.strip().lower() == "plaintext":
+            for j in body:
+                k, v = kv(lines[j]) if act(lines[j]) else (None, None)
+                if k == "server_condition" and not v.endswith("\\") and truth(v): out[j] = OFF % "it let every password in" + lines[j]
+    if sc == "transports":
+        for j in range(a, b):
+            k, v = kv(lines[j]) if act(lines[j]) else (None, None)
+            if k == "mode" and re.fullmatch(r"0?[0-7]{3}", v or "") and int(v, 8) & 0o007:
+                out[j] = re.sub(r"(=\s*)" + re.escape(v), lambda m: m.group(1) + "0%o" % (int(v, 8) & 0o770), lines[j], count=1)
+    if sc == "routers":
+        body = range(a + 1, b); ks = {kv(lines[j])[0]: kv(lines[j])[1] for j in body if act(lines[j]) and kv(lines[j])[0]}
+        uns = any(act(lines[j]) and lines[j].strip().lower() in ("unseen", "unseen = true", "unseen = yes", "unseen=true") for j in body) or (ks.get("unseen", "").lower() in ("true", "yes"))
+        if uns and ks.get("data"):
+            far = [x for x in re.findall(r"[\w.+-]+@([\w.-]+)", ks["data"]) if x.lower() not in local]
+            if far: reports.append("router %s (%s) sends a copy of mail (unseen) to %s - check it against the README" % (name, path, ks["data"]))
+if mode == "scan": print("\n".join(reports))
+else: sys.stdout.write("\n".join(out))
+PY
 }
 # motion_plain FILE...: motion takes "name value", "name=value" and quotes around the value; the first form of each, line for line.
 motion_plain() {
@@ -4493,12 +4660,16 @@ cron_install() {
 
 # ---------- PAM ----------
 pam_sane() { # structural check of a pam.d file; there is no official PAM validator
+  pam_sane_lines "$1" && grep -qE 'pam_unix\.so|^[[:space:]]*@include[[:space:]]+common-|^[[:space:]]*(auth|account|password|session)[[:space:]]+include[[:space:]]+[[:alnum:]_-]+' < <(tr '[:upper:]' '[:lower:]' <"$1")
+}
+# pam_sane_lines FILE: every active line is a PAM line (a service's own stack with a module of its own, such as a
+# virtual users' password file, has no pam_unix to look for).
+pam_sane_lines() {
   awk '
     /^[[:space:]]*(#|$)/ { next }
     $1 == "@include" { if (NF < 2) bad = 1; next }
     { t = tolower($1); sub(/^-/, "", t); if (t !~ /^(auth|account|password|session)$/ || NF < 3) bad = 1 }
-    END { exit bad }' "$1" && grep -qE 'pam_unix\.so|^[[:space:]]*@include[[:space:]]+common-|^[[:space:]]*(auth|account|password|session)[[:space:]]+include[[:space:]]+[[:alnum:]_-]+' < <(tr '[:upper:]' '[:lower:]' <"$1")
-  # su, login... get pam_unix by an include: Debian "@include common-auth", FreeBSD/OpenPAM "auth include system"
+    END { exit bad }' "$1"
 }
 
 # Smallest value of key=N across active lines naming the module ("" if no such line, 0 if a line lacks the key).

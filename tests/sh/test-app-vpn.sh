@@ -46,6 +46,13 @@ O
   eq "wg: peers with every address are named, all peers stay" "2 3" "$(grep -c 'REPORT.*may use every address' "$OUT") $(wg-quick strip $D/wg0.conf | grep -c '^PublicKey')"
   eq "wg: the tunnel is not taken down" "" "$(svc_calls)"
   eq "wg: no private key in output or log" 0 "$(cat "$OUT" "$LOG" | grep -cF "$(cat $D/privatekey)")"
+  if [[ $sys == freebsd ]]; then   # a file of the same name in the folder wg-quick reads first
+    apps_env $sys vpn; apps_conf "REQUIRED_SERVICES=($U)"; mkdir -p /etc/wireguard; cp $D/wg0.conf /etc/wireguard/wg0.conf; printf '[Interface]\nPrivateKey = x\n' >/etc/wireguard/wg9.conf
+    app_cycle $D/wg0.conf /etc/wireguard/wg0.conf /etc/wireguard/wg9.conf
+    eq "wg: the earlier copy of wg0 is moved aside, another name stays" "0 1 1 1" "$([[ -e /etc/wireguard/wg0.conf ]] && echo 1 || echo 0) $([[ -e /etc/wireguard/wg0.conf.disabled-by-cp ]] && echo 1 || echo 0) $([[ -e /etc/wireguard/wg9.conf ]] && echo 1 || echo 0) $([[ -e $D/wg0.conf ]] && echo 1 || echo 0)"
+    eq "wg: ... and it is named" 1 "$(grep -c 'wg0.conf.disabled-by-cp: wg-quick read it in place of' "$OUT")"
+    rm -rf /etc/wireguard
+  fi
 
   # ---------- tinc ----------
   apps_env $sys vpn; D=$E/tinc/office; rm -rf $E/tinc; mkdir -p $D/hosts "$HW/peer/hosts"; U=$([[ $sys == linux ]] && echo tinc@office || echo tincd); apps_conf "REQUIRED_SERVICES=($([[ $sys == linux ]] && echo tinc || echo tincd))"

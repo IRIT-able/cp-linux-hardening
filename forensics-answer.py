@@ -8467,14 +8467,15 @@ def ev_mail_lines(text, limit=10):
     for k, raw in enumerate(msgs[-limit:], 1):
         m = email.message_from_string(raw)
         out.append(f"== message {k}")
-        for h in ("From", "To", "Cc", "Reply-To", "Date", "Subject", "X-Mailer"):
-            v = m.get(h)
-            if v is not None:
-                try:
-                    v = str(make_header(decode_header(v)))
-                except Exception:
-                    pass
-                out.append(f"{h}: {' '.join(str(v).split())}")
+        # every header in its order (Received, X-Originating-IP, Message-ID: questions ask for them), the MIME ones left out
+        for h, v in list(m.items())[:40]:
+            if h.lower() in ("mime-version", "content-type", "content-transfer-encoding"):
+                continue
+            try:
+                v = str(make_header(decode_header(v)))
+            except Exception:
+                pass
+            out.append(f"{h}: {' '.join(str(v).split())}")
         for part in m.walk():
             if part.is_multipart():
                 continue
@@ -8788,6 +8789,14 @@ def ev_changed_home_files(home, n=6, limit=64 * 1024):
         except OSError:
             pass
     base = min(ts) if ts else 0
+    # The account's own copies of the skeleton (/etc/skel, FreeBSD's /usr/share/skel/dot.NAME) are not notes; a file an
+    # image wrote seconds after the account was made is (the old 60 s margin left such notes out).
+    skel = set()
+    for d in ("/etc/skel", "/usr/share/skel"):
+        for dp, _, fns in os.walk(d):
+            for f in fns:
+                r = os.path.relpath(os.path.join(dp, f), d)
+                skel.add("." + r[4:] if r.startswith("dot.") else r)
     out = []
     for dp, dns, fns in ev_walk(home, 5, max_depth=8):
         dns[:] = [x for x in dns if x != ".git" and not (dp == home and x in ("Maildir", "Mail"))]
@@ -8811,7 +8820,7 @@ def ev_changed_home_files(home, n=6, limit=64 * 1024):
                 continue
             if not os.path.isfile(p) or os.path.islink(p) or st.st_size > limit or st.st_size == 0:
                 continue
-            if base and st.st_mtime <= base + 60:
+            if rel in skel or (base and st.st_mtime <= base + 1):
                 continue
             out.append((st.st_mtime, p))
     out.sort(reverse=True)

@@ -305,9 +305,21 @@ openvpn_server() { # the rest, for a server; uses the variables of openvpn_conf
 }
 
 # ---------- WireGuard ----------
+# On FreeBSD wg-quick looks in /etc/wireguard before /usr/local/etc/wireguard: a file there with the name of a tunnel of
+# /usr/local/etc/wireguard is the one that comes up, with its own peers and commands. It is moved aside (NAME.conf.disabled-by-cp).
+wireguard_aside() { mv -f -- "$1" "$1.disabled-by-cp"; }
+wireguard_unaside() { [[ -e $1.disabled-by-cp ]] && mv -f -- "$1.disabled-by-cp" "$1"; return 0; }
 wireguard_harden() {
-  local dir=$APP_ETC/wireguard f n x k c l any=0
-  [[ $APP_OS == freebsd && ! -d $dir ]] && dir=/etc/wireguard   # wg-quick looks in both
+  local dir=$APP_ETC/wireguard first=/etc/wireguard f n x k c l any=0
+  if [[ $APP_OS == freebsd && -d $dir && $first != "$dir" ]]; then
+    for f in "$first"/*.conf; do
+      [[ -f $f && -f $dir/${f##*/} ]] || continue
+      n=$(grep -ciE '^[[:space:]]*\[peer\]' "$f")
+      if is_protected_path "$f"; then report "$APP_TITLE: $f comes up in place of $dir/${f##*/} (wg-quick reads $first first; $n peer(s)) - kept, the README names it"; continue; fi
+      app_do "$f is now ${f##*/}.disabled-by-cp: wg-quick read it in place of $dir/${f##*/} ($n peer(s)); bring the tunnel down and up again to use the real one" wireguard_aside wireguard_unaside "$f"
+    done
+  fi
+  [[ $APP_OS == freebsd && ! -d $dir ]] && dir=$first   # wg-quick looks in both
   # Only files with a key in them: a script somebody else runs from here keeps its mode.
   while IFS= read -r f; do vpn_private "$f" "private keys are in it"; done < <(find "$dir" -type f -exec grep -lE '(^|[[:space:]=])[A-Za-z0-9+/]{42}[A-Za-z0-9+/=]=' {} + 2>/dev/null | sort)
   for f in "$dir"/*.conf; do

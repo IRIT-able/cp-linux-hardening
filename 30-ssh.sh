@@ -189,6 +189,8 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   want_without KexAlgorithms 'group1-sha1|group14-sha1|group-exchange-sha1' "CIS: no SHA-1 key exchange"
   want_without HostKeyAlgorithms '^ssh-dss' "DSA keys are 1024 bits; OpenSSH switched them off in 7.0"
   want_without PubkeyAcceptedAlgorithms '^ssh-dss' "DSA keys are 1024 bits; OpenSSH switched them off in 7.0"
+  # A CA that signs with ssh-rsa (SHA-1) or DSA: a forged certificate is within reach. OpenSSH 8.2 took ssh-rsa out of the default.
+  want_without CASignatureAlgorithms '^ssh-(rsa|dss)$' "certificates signed with SHA-1 (ssh-rsa) or DSA are not trusted (OpenSSH 8.2+ default)"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored
 # AllowTcpForwarding and GatewayPorts). Set it to "yes" only when the README needs port forwarding or tunnels.
@@ -449,6 +451,76 @@ for f in "${SSHF[@]}"; do
   report "$f has Match blocks - settings inside them can override the above for some users; read them:"
   awk "$AWK_LINE"' k == "match" { m = 1 } m' "$f" | sed 's/^/      /' | tee -a "$CP_LOG"
 done
+
+# Logins by certificate (sshd_config(5)): every key in the TrustedUserCAKeys file may sign a login for any account, and every
+# name in a user's AuthorizedPrincipalsFile is a certificate principal that logs in as that user. The README names the CA and
+# the principals, so more than one CA key and principals other than the account's own name are reported.
+section "Certificate authorities and principals"
+ca=$(effective trustedusercakeys)
+if [[ -n $ca && $ca != none && -f $ca ]]; then
+  n=$(grep -cvE '^[[:space:]]*(#|$)' "$ca")
+  if (( n > 1 )); then end_warn "$ca (TrustedUserCAKeys) holds $n CA keys: each one may sign a login for any account - keep only the CA the README names: $(grep -vE '^[[:space:]]*(#|$)' "$ca" | awk '{ print $1, $NF }' | paste -sd';' -)"
+  else ok "TrustedUserCAKeys $ca holds one CA key"; fi
+fi
+if grep -isqE '^[[:space:]]*AuthorizedPrincipalsFile[[:space:]=]+[^[:space:]]' "${SSHF[@]}"; then
+  while IFS=: read -r u _ uid _ _ h sh; do
+    [[ $sh == *nologin || $sh == */false ]] && continue
+    p=$(sshd -T "${SOPTS[@]}" -C "user=$u,host=,addr=" 2>/dev/null | awk '$1 == "authorizedprincipalsfile" { print $2; exit }')
+    [[ -n $p && $p != none ]] || continue
+    p=${p//%%/$'\1'}; p=${p//%u/$u}; p=${p//%U/$uid}; p=${p//%h/$h}; p=${p//$'\1'/%}; [[ $p == /* ]] || p=$h/$p
+    [[ -f $p ]] || continue
+    x=$(grep -vE '^[[:space:]]*(#|$)' "$p" | awk '{ print $NF }' | grep -vxF -- "$u" | paste -sd' ' -)
+    [[ -n $x ]] && end_warn "$p (AuthorizedPrincipalsFile of $u): certificates for $x log in as $u - keep only the principals the README names"
+  done < <(getent passwd)
+fi
+
+# sshd keeps the first value it reads, and the drop-ins in sshd_config.d come before the rest of $CFG: one from no package that
+# switches the revocation list off (RevokedKeys none) wins over the list $CFG names. Such lines are commented out.
+section "Drop-ins read before $CFG"
+rk_stream() { awk "$AWK_LINE"' k == "match" { m = 1 } !m && k == "revokedkeys" && tolower(a[2]) == "none" { print "# disabled by cp scripts (switched the revocation list off): " $0; next } { print }' "$1"; }
+rk_files=(); for f in "${SSHF[@]:1}"; do is_pkg_file "$f" && continue; same_text <(rk_stream "$f") "$f" || rk_files+=("$f"); done
+rk_fix() { local f; for f in "${rk_files[@]}"; do edit_checked "$f" rk_stream "$f" || return 1; done; }
+if (( ${#rk_files[@]} == 0 )); then ok "no drop-in switches the key revocation list off"
+elif [[ ${SSH_EXTRA,,} == no ]]; then report "RevokedKeys none in ${rk_files[*]}: revoked keys log in again"
+else fix "comment out RevokedKeys none in ${rk_files[*]} (revoked keys would log in again)" rk_fix && is_apply && RELOAD=1; fi
+
+# A Match block read before a group's one can free a member of that group from its ChrootDirectory or ForceCommand: in Match
+# blocks too the first value counts. sshd -T -C user=NAME says what each member gets. The line that frees the member, in a block
+# that names the user, is commented out when sshd -T then gives the group's value; otherwise it is reported. SSH_MATCH_FREE lists
+# the accounts a README lets out.
+section "Match blocks that free a member from a group's chroot or forced command"
+mg_lines() { # FILE -> "group<TAB>key<TAB>value" for ChrootDirectory/ForceCommand in a "Match Group LIST" block
+  awk "$AWK_LINE"' k == "match" { g = (n == 3 && tolower(a[2]) == "group") ? a[3] : ""; next }
+    g != "" && (k == "chrootdirectory" || k == "forcecommand") && tolower(a[2]) != "none" { v = t; sub(/^[^ \t=]+[ \t]*=?[ \t]*/, "", v); ng = split(g, gs, ","); for (i = 1; i <= ng; i++) if (gs[i] !~ /[*?!]/) print gs[i] "\t" k "\t" v }' "$1"
+}
+mu_stream() { # FILE USER KEY -> the KEY lines of Match blocks whose User list names USER commented out
+  awk -v u="$2" -v key="$3" "$AWK_LINE"' k == "match" { m = 0; for (i = 2; i < n; i++) if (tolower(a[i]) == "user") { nu = split(a[i + 1], us, ","); for (j = 1; j <= nu; j++) if (us[j] == u) m = 1 } print; next }
+    m && k == key { print "# disabled by cp scripts (freed " u " from the group'"'"'s setting): " $0; next } { print }' "$1"
+}
+mu_eff() { sshd -T "${SOPTS[@]}" -C "user=$1,host=,addr=" 2>/dev/null | awk -v k="$2" '$1 == k { $1 = ""; print substr($0, 2); exit }'; }
+mu_fix() { # USER KEY WANTED
+  local f d=(); for f in "${SSHF[@]}"; do same_text <(mu_stream "$f" "$1" "$2") "$f" || d+=("$f"); done
+  (( ${#d[@]} )) || return 1
+  undo_save "${d[@]}" || return 1
+  for f in "${d[@]}"; do edit_file_with "$f" mu_stream "$f" "$1" "$2" || { undo_back "${d[@]}"; return 1; }; done
+  if sshd -t && [[ $(mu_eff "$1" "$2") == "$3" ]]; then undo_drop; return 0; fi
+  echo "sshd -T still does not give $1 the group's $2; restoring"; undo_back "${d[@]}"; return 1
+}
+mg_n=0
+while IFS=$'\t' read -r g k v; do
+  gid=$(getent group "$g" | cut -d: -f3) || continue
+  for u in $( { getent group "$g" | cut -d: -f4 | tr ',' '\n'; getent passwd | awk -F: -v g="$gid" '$4 == g { print $1 }'; } | sort -u); do
+    id "$u" >/dev/null 2>&1 || continue
+    e=$(mu_eff "$u" "$k"); [[ -n $e && $e != "$v" ]] || continue
+    mg_n=$((mg_n+1)); why="$u is in group $g, whose Match block sets $k $v, but an earlier Match block gives $u $k $e"
+    can=0; for f in "${SSHF[@]}"; do same_text <(mu_stream "$f" "$u" "$k") "$f" || can=1; done
+    if in_list "$u" "${SSH_MATCH_FREE[@]}"; then info "$why (SSH_MATCH_FREE)"
+    elif (( ! can )) || [[ ${SSH_EXTRA,,} == no ]]; then end_warn "$why - change it by hand, or set SSH_MATCH_FREE if the README lets $u out"
+    elif fix "$why: that line commented out" mu_fix "$u" "$k" "$v"; then is_apply && RELOAD=1
+    else end_warn "$why - change it by hand, or set SSH_MATCH_FREE if the README lets $u out"; fi
+  done
+done < <(for f in "${SSHF[@]}"; do mg_lines "$f"; done | sort -u)
+(( mg_n )) || ok "no Match block frees a member of a group from its chroot or forced command"
 
 # An edit is only worth something when sshd reads it: compare what it says now with what was wanted.
 if is_apply; then

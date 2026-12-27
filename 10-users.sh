@@ -470,6 +470,34 @@ sudo_cmds_packaged() { # "HOST=(RUNAS) COMMANDS": every command is a program a p
   (( n ))
 }
 # "systemctl reload UNIT" and the like, with the unit named, have no shell escape: replaced by a harmless command.
+# sudo_nopasswd_kept RULE: 0 when SUDO_NOPASSWD_KEEP lets this rule keep NOPASSWD: every member is named there, as
+# "name" (any named commands) or "name:/path" (only commands that start with /path), the rule names commands (not ALL),
+# none has a shell escape, and no SETENV. The rest of SUDOERS_FIX still runs.
+sudo_nopasswd_kept() {
+  local m x k ok cmds c w=("${SU_WHO[@]}") rest=$SU_REST
+  (( ${#SUDO_NOPASSWD_KEEP[@]} )) || return 1
+  [[ $1 =~ SETENV ]] && return 1
+  sudo_split "$1"; cmds=$(sed -E 's/^[^=]*=[[:space:]]*(\([^)]*\))?[[:space:]]*//; s/^([A-Z_]+[[:space:]]*:[[:space:]]*)+//' <<<"$SU_REST")
+  local wh=("${SU_WHO[@]}"); SU_WHO=("${w[@]}"); SU_REST=$rest
+  [[ -n $cmds ]] || return 1
+  IFS=, read -ra cl <<<"$cmds"
+  for c in "${cl[@]}"; do c=${c#"${c%%[![:space:]]*}"}; [[ -z $c || $c == ALL || $c == ALL[[:space:]]* || $c == '!'* ]] && return 1; done
+  sudo_rule_escape "%x $cmds" >/dev/null && return 1
+  for m in "${wh[@]}"; do
+    SU_EX=(); sudo_expand "$m"
+    for x in "${SU_EX[@]}"; do
+      x=${x//\"/}; x=${x#%}; ok=0
+      for k in "${SUDO_NOPASSWD_KEEP[@]}"; do
+        [[ ${k%%:*} == "$x" ]] || continue
+        if [[ $k != *:* ]]; then ok=1; break; fi
+        ok=1; for c in "${cl[@]}"; do c=${c#"${c%%[![:space:]]*}"}; [[ $c == "${k#*:}"* ]] || { ok=0; break; }; done
+        (( ok )) && break
+      done
+      (( ok )) || return 1
+    done
+  done
+  return 0
+}
 sudo_unit_cmds() { sed -E 's#/bin/systemctl[[:space:]]+(start|stop|restart|reload|try-restart|reload-or-restart|is-active)[[:space:]]+[A-Za-z0-9@._-]+[[:space:]]*(,|$)#/bin/true\2#g' <<<"$1"; }
 # sudo_bad MEMBER "HOST=(RUNAS) COMMANDS": 0 when this member may not have the rule (WHY says why), 2 when it is a
 # service account's rule that is only reported, 1 otherwise. SUDO_GROUPS_KEEP names groups or users to leave.
@@ -499,6 +527,8 @@ sudo_bad() {
   fi
   [[ -n $n ]] && id "$n" >/dev/null 2>&1 || return 1
   if in_list "$n" "${AUTHORIZED_ADMINS[@]}" "${SUDO_GROUPS_KEEP[@]}" || is_self "$n" || other_capitals "$n" "${AUTHORIZED_ADMINS[@]}"; then return 1; fi
+  # a single-command rule the README allows (SUDO_NOPASSWD_KEEP names the user): not every command
+  in_list "$n" "${SUDO_NOPASSWD_KEEP[@]%%:*}" && ! sudo_rule_all "$r" && return 1
   if ! sudo_rule_all "$r"; then   # named commands for a service's account
     esc=$(sudo_rule_escape "%x $(sudo_unit_cmds "$2")")
     if required_account "$n"; then [[ ${esc##*/} =~ ^(ba|da|z|k|c|tc|fi)?sh$ ]] || return 2
@@ -621,6 +651,8 @@ for f in "${SUDO_FILES[@]}"; do
           info "$f (shipped by a package): no-password rule for one command: $line"
         elif self_needs_nopasswd; then
           end_warn "$f: kept, because your account $SELF_USER has a LOCKED password and could not use sudo with it asked. Set one (passwd $SELF_USER), then run this module again: $line"
+        elif sudo_nopasswd_kept "$rule"; then
+          info "$f: no-password rule kept (SUDO_NOPASSWD_KEEP): $line"
         elif [[ ${SUDOERS_FIX,,} != no ]]; then
           fix "$f: require a password and a clean environment again (remove NOPASSWD/SETENV): $line" \
             sudoers_edit "$f" "$line" "$(sed -E 's/NOPASSWD[[:space:]]*:[[:space:]]*//g; s/(^|[[:space:]:=,)])SETENV[[:space:]]*:[[:space:]]*/\1/g' <<<"$rule")" swap

@@ -78,6 +78,18 @@ eq "words on one line" "1 0 1" "$(act $C 'hide-version: yes') $(act $C 'hide-ver
 eq "the secondary in a range keeps its copy, refusals stay" "1 0 2" "$(act $C 'provide-xfr: 192.168.4.2 NOKEY') $(act $C '192.168.4.0/24') $(act $C 'BLOCKED')"
 eq "root on the command line only" 'nsd_flags="" nsd nsd 640 192.168.4.80 0' "$(grep nsd_flags /etc/rc.conf) $(ps -o user= -p "$(cat "$SD/pid/nsd")") $(/usr/bin/stat -c %U $V/xfrd.state) $(/usr/bin/stat -c %a $Z/corp.test) $(ask www.corp.test A) $(has refused)"
 
+# a settings file in the data folder its account may write, a copy of every query to another program, limits on the command line
+fresh; printf 'server:\n%s\n\tusername: nsd\n\ttcp-count: 100\ninclude: "%s/season.conf"\ninclude: "%s/site.conf"\ndnstap:\n\tdnstap-enable: yes\n\tdnstap-socket-path: "/var/run/tap.sock"\nzone:\n\tname: "corp.test"\n\tzonefile: "corp.test"\n' "$(port)" $V $E >$C
+printf 'server:\n\tverbosity: 1\n' >$V/season.conf; printf 'server:\n\thide-identity: yes\n' >$E/site.conf; chown nsd $V/season.conf
+printf 'nsd_flags="-n 3000 -N 8"\n' >>/etc/rc.conf; : >$V/xfrd.state; chmod 644 $Z/corp.test
+svc nsd 53; svc_hook nsd "nsd -d -c $C & echo \$! >\$PIDFILE; sleep 1.5; kill -0 \$!"; "$FAKE/svc-do" restart nsd; app_cycle $C /etc/rc.conf $V/season.conf $E/site.conf
+eq "the include from the data folder goes, the own folder's stays" "0 1" "$(act $C "include: \"$V/season.conf\"") $(act $C "include: \"$E/site.conf\"")"
+eq "dnstap off" "1 0" "$(act $C 'dnstap-enable: no') $(act $C 'dnstap-enable: yes')"
+eq "the command line no longer overrules the limits" 'nsd_flags=""' "$(grep nsd_flags /etc/rc.conf)"
+eq "it answers" 192.168.4.80 "$(ask www.corp.test A)"
+apps_conf 'NSD_DNSTAP=yes'; printf 'server:\n%s\n\tusername: nsd\ndnstap:\n\tdnstap-enable: yes\nzone:\n\tname: "corp.test"\n\tzonefile: "corp.test"\n' "$(port)" >$C; app_run --apply
+eq "NSD_DNSTAP=yes keeps it" 1 "$(act $C 'dnstap-enable: yes')"
+
 # the port's sample: comments only, so three lines come in; and a second server of rc.conf
 fresh; printf '# nsd.conf\nserver:\n%s\n\t# username: nsd\n\t# hide-version: no\nremote-control:\n\t# control-enable: no\n' "$(port)" >$C; cp $C $E/nsd-two.conf; cp $C "$HW/s"; real
 app_run --apply; eq "the sample gets three lines" "3 0" "$(diff "$HW/s" $C | grep -c '^>') $(diff "$HW/s" $C | grep -c '^<')"

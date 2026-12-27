@@ -778,12 +778,33 @@ section "Exim settings (EXIM_FIX)"
 # every domain, CFILEMODE 644, no passwords over unencrypted connections, normal logging, no system filter from no
 # package; passwd.client (the outgoing provider's passwords) root:Debian-exim 640. update-exim4.conf writes the new
 # configuration and exim4 -bV must read it, or every file is put back; exim4 is restarted only if it was running.
+# exim_conf_stream does the ACL, authenticator, router and transport files of the configuration in use (relay by sender domain,
+# authenticators that let every password in, mail spools others can read; unseen copies to outside addresses are reported).
 ex_files=(); ex_fn=()
 [[ -f /etc/exim4/update-exim4.conf.conf ]] && ! cmp -s <(exim_update_conf_stream /etc/exim4/update-exim4.conf.conf) /etc/exim4/update-exim4.conf.conf &&
   { ex_files+=(/etc/exim4/update-exim4.conf.conf); ex_fn+=(exim_update_conf_stream); }
 for f in /etc/exim4/exim4.conf.localmacros /etc/exim4/conf.d/main/*; do
   [[ -f $f ]] || continue
   cmp -s <(exim_macros_stream "$f") "$f" || { ex_files+=("$f"); ex_fn+=(exim_macros_stream); }
+done
+# The ACL, authenticator, router and transport settings exim really uses: conf.d with the split configuration, else the template.
+ex_split=$(sed -n "s/^dc_use_split_config=//p" /etc/exim4/update-exim4.conf.conf 2>/dev/null | tr -d "'\"")
+if [[ $ex_split == true ]]; then ex_c=(/etc/exim4/conf.d/acl/* /etc/exim4/conf.d/auth/* /etc/exim4/conf.d/router/* /etc/exim4/conf.d/transport/*); else ex_c=(/etc/exim4/exim4.conf.template); fi
+for f in "${ex_c[@]}"; do
+  [[ -f $f ]] || continue
+  cmp -s <(exim_conf_stream "$f") "$f" || { ex_files+=("$f"); ex_fn+=(exim_conf_stream); }
+  while IFS= read -r l; do [[ -n $l ]] && end_warn "exim: $l"; done < <(exim_conf_stream "$f" scan)
+done
+# A "|command" in a list that /etc/aliases reads with :include: runs that command for every message to the alias.
+if [[ -f /etc/aliases ]]; then
+  for x in $(grep -vE '^[[:space:]]*#' /etc/aliases | grep -oE ':include:[^[:space:],]+' | sed 's/^:include://' | sort -u); do
+    [[ -f $x ]] || continue
+    while IFS= read -r l; do end_warn "exim: $x (an :include: list of /etc/aliases) pipes mail into a command: $l - comment it out unless the README names it"; done < <(grep -vE '^[[:space:]]*#' "$x" | grep -E '(^|[[:space:],"])\|')
+  done
+fi
+for f in /etc/exim4/exim4.conf.localmacros /etc/exim4/conf.d/main/*; do
+  [[ -f $f ]] && grep -Eq '^[[:space:]]*SYSTEM_ALIASES_PIPE_TRANSPORT[[:space:]]*=' <(exim_macros_stream "$f") &&
+    report "exim $f: SYSTEM_ALIASES_PIPE_TRANSPORT lets /etc/aliases run commands; an alias pipes into a packaged program, so it stays - check it against the README"
 done
 for i in "${!ex_files[@]}"; do
   diff <(grep -Ev '^[[:space:]]*(#|$)' "${ex_files[i]}") <(${ex_fn[i]} "${ex_files[i]}" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' |

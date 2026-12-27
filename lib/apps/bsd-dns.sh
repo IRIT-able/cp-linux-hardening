@@ -12,6 +12,7 @@ app_opt_list CHRONY_ALLOW; app_opt_list CHRONY_SERVERS; app_opt CHRONY_LOCAL_KEE
 
 app_opt_list NSD_SECONDARIES         # the README's other name servers: only they may copy the zones (provide-xfr)
 app_opt NSD_REMOTE_CONTROL "no"      # yes: nsd-control is used from other machines
+app_opt NSD_DNSTAP "no"              # yes: the README sends a copy of every query to a collector (dnstap)
 app_opt_list BIND_ZONES_KEEP
 app_opt BIND_RECURSION ""            # "no": the README's name server only answers for its own zones
 app_opt_list BIND_RECURSION_ALLOW    # networks that may ask it about everything else (empty: the private ones, when it was open to all)
@@ -256,9 +257,11 @@ chrony_harden() {
 #  - with the README's secondaries, provide-xfr lines for everybody
 #    become theirs and those for others go;
 #  - remote control on this machine only, unless REMOTE is yes; a logfile that is /dev/null and a rate limit of 0 go;
-#  - "verifier:" programs that no package installed (BAD) go.
+#  - "verifier:" programs that no package installed (BAD) go;
+#  - dnstap (a copy of every query to another program) off unless DNSTAP is yes;
+#  - an include: of a file outside DIR (its own folder: a data folder its account may write, a home) goes.
 nsd_wrap() {
-  nsd_lines "$1" | _NS=$2 _NR=$3 _NB=" $4 " awk '
+  nsd_lines "$1" | _NS=$2 _NR=$3 _NB=" $4 " _ND=$5 _NE=$6 awk '
     function every(a) { return a ~ /^(0\.0\.0\.0|::0?)(\/0|&0\.0\.0\.0)$/ || a == "0.0.0.0-255.255.255.255" }
     function off(why) { print "# disabled by cp scripts (" why "): " $0 }
     BEGIN { ns = split(ENVIRON["_NS"], S, " "); for (i = 1; i <= ns; i++) IS[S[i]] = 1 }
@@ -269,6 +272,8 @@ nsd_wrap() {
     (k == "rrl-ratelimit" || k == "rrl-whitelist-ratelimit") && v ~ /^0+$/ { off("no limit at all"); next }
     k == "control-interface" && ENVIRON["_NR"] != "yes" && v !~ /^(127\.|::1(@|$)|\/|lo[0-9]*$)/ { p = ""; if (match(v, /@[0-9]+$/)) p = substr(v, RSTART); off("remote control from this machine only"); if (!ctl++) print ind "control-interface: 127.0.0.1" p; next }
     k == "verifier" { p = v; sub(/[ \t].*/, "", p); gsub(/"/, "", p); if (index(ENVIRON["_NB"], " " p " ")) { off("a program from no package"); next } }
+    k == "dnstap-enable" && tolower(v) == "yes" && ENVIRON["_ND"] != "yes" { off("a copy of every query went to another program"); print ind "dnstap-enable: no"; next }
+    k == "include" && ENVIRON["_NE"] != "" && v ~ /^\// && index(v, ENVIRON["_NE"] "/") != 1 { off("settings from outside " ENVIRON["_NE"]); next }
     # "provide-xfr: [AXFR|UDP] address key|NOKEY|BLOCKED [tls-auth]"; a range may have had the wanted servers in it
     k == "provide-xfr" && ns { n = split(v, a, /[ \t]+/); i = (a[1] == "AXFR" || a[1] == "UDP") ? 2 : 1; q = a[i]; sub(/[@].*/, "", q); w = a[i + 1]; for (i += 2; i <= n; i++) w = w " " a[i]
       if (w != "BLOCKED" && !(q in IS) && q !~ /^(127\.|::1$)/) { off("the README names who may copy the zones")
@@ -303,8 +308,11 @@ nsd_harden() {
       bsd_dns_own nsd "${x[@]}"
       app_arg_drop rc:nsd_flags -u "nsd gives up root" value if='^(root|toor|0)([.:].*)?$'
     fi
+    # -n (TCP connections) and -N (server processes) on the command line overrule tcp-count and server-count of nsd.conf.
+    app_arg_drop rc:nsd_flags -n "nsd.conf decides how many TCP connections (tcp-count)" value
+    app_arg_drop rc:nsd_flags -N "nsd.conf decides how many server processes (server-count)" value
     for f in "${_APP_LAYERS[@]}"; do
-      app_edit "$f" "own account, no zone copies or changes from everyone, control from here only, limits and log on" nsd_wrap "${NSD_SECONDARIES[*]}" "${NSD_REMOTE_CONTROL,,}" "$bad"
+      app_edit "$f" "own account, no zone copies or changes from everyone, control from here only, limits and log on" nsd_wrap "${NSD_SECONDARIES[*]}" "${NSD_REMOTE_CONTROL,,}" "$bad" "${NSD_DNSTAP,,}" "${conf%/*}"
       [[ -z $srv ]] && grep -qE '^[[:space:]]*server[[:space:]]*:' "$f" && srv=$f
     done
     app_apart

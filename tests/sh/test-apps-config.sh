@@ -9,7 +9,7 @@ L=config.conf.example F=freebsd/config.conf.example D=docs/config-from-readme-li
 for f in $L $F; do eq "$f: no key twice" "" "$(grep -oE '^[A-Z][A-Z0-9_]*=' $f | sort | uniq -d | tr '\n' ' ')"; done
 val() { sed -nE "s/^$2=(\"[^\"]*\"|\([^)]*\)).*/\1/p" "$1"; }
 only() { case $1 in XL2TPD_FIX|PPTPD_FIX|GRAPHITE_CARBON_*|P910ND_ALLOW) echo linux ;; LPD_FIX|LPD_ALLOW) echo freebsd ;;   # programs one system does not have
-  BIND_FORWARDERS|BIND_RATE_LIMIT|BIND_RECURSION|BIND_RECURSION_ALLOW|BIND_REMOTE_CONTROL|DNSMASQ_LOCAL_SERVICE|FIREBIRD_SYSDBA_PASSWORD|NSD_REMOTE_CONTROL|NSD_SECONDARIES|PG_LOCAL_TRUST|PROSODY_ANONYMOUS|RADIUS_CLIENT_SECRETS|TOR_EXIT) echo freebsd ;; esac; }   # Linux has the program and not (yet) the option
+  BIND_FORWARDERS|BIND_RATE_LIMIT|BIND_RECURSION|BIND_RECURSION_ALLOW|BIND_REMOTE_CONTROL|DNSMASQ_LOCAL_SERVICE|FIREBIRD_SYSDBA_PASSWORD|NSD_DNSTAP|NSD_REMOTE_CONTROL|NSD_SECONDARIES|PG_LOCAL_TRUST|PROSODY_ANONYMOUS|RADIUS_CLIENT_SECRETS|TOR_EXIT) echo freebsd ;; esac; }   # Linux has the program and not (yet) the option
 want() { # key default
   local o; o=$(only "$1")
   [[ $o == freebsd ]] || eq "$1 in $L" "$2" "$(val $L "$1")"

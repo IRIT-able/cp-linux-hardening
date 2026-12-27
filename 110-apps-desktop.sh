@@ -592,8 +592,16 @@ reviewed() { # service label : only review settings of services the README requi
   info "$2 is installed but not in REQUIRED_SERVICES - its settings are not reviewed (disable it in 50-services.sh instead)"
   return 1
 }
-if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
-  F=/etc/vsftpd.conf
+# The file vsftpd really reads is the one its command line names (a drop-in may start it with another one), and "-oKEY=VALUE"
+# options there win over every file.
+VS_F=/etc/vsftpd.conf; VS_EXEC=""; VS_O=()
+if x=$(unit_exec vsftpd 2>/dev/null); then
+  VS_EXEC=${x%%$'\t'*}; mapfile -t w < <(unit_exec_words vsftpd)
+  for o in "${w[@]:1}"; do case $o in -o?*) VS_O+=("${o#-o}") ;; -*) ;; /*) VS_F=$o ;; esac; done
+fi
+if [[ -f $VS_F ]] && reviewed vsftpd vsftpd; then
+  F=$VS_F
+  [[ $F != /etc/vsftpd.conf ]] && info "vsftpd reads $F (named on its command line in $VS_EXEC), not /etc/vsftpd.conf: that file is checked"
   # As vsftpd reads its file: spaces before a key do not count, YES, TRUE and 1 are the same, and with no anonymous_enable
   # line anonymous visitors are let in. vs_raw gives the value as written.
   vs_raw() { awk -v k="$1" '{ sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, ""); i = index($0, "="); if (i && substr($0, 1, i - 1) == k) v = substr($0, i + 1) } END { print v }' "${2:-$F}"; }
@@ -615,6 +623,37 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
     fi
     undo_drop
   }
+  # A "-oKEY=VALUE" on the command line that switches a protection off, from a unit file or drop-in of no package, goes (the
+  # setting in the file then counts); the rest of the line and the drop-in's other lines (LimitNOFILE ...) stay.
+  vs_weak() { # KEY=VALUE -> 0 when it switches a protection off
+    local k=${1%%=*} v=${1#*=}; v=${v^^}; case $v in TRUE|1) v=YES ;; FALSE|0) v=NO ;; esac
+    case $k in
+      anon_upload_enable|anon_mkdir_write_enable|anon_other_write_enable|ls_recurse_enable|pasv_promiscuous|port_promiscuous|virtual_use_local_privs|\
+      chroot_list_enable|ssl_sslv2|ssl_sslv3|ssl_tlsv1|ssl_tlsv1_1) [[ $v == YES ]] ;;
+      anonymous_enable) [[ $v == YES && ${FTP_MODE,,} != anonymous-only ]] ;;
+      xferlog_enable|anon_world_readable_only|ssl_enable|force_local_logins_ssl|force_local_data_ssl|chroot_local_user|require_ssl_reuse|hide_ids) [[ $v == NO && $(vs_get "$k") != NO ]] ;;
+      local_umask|anon_umask) [[ $v =~ ^[0-7]+$ ]] && case ${v: -1} in 2|3|6|7) false ;; *) true ;; esac ;;
+      *) false ;;
+    esac
+  }
+  vs_o_bad=(); for o in "${VS_O[@]}"; do vs_weak "$o" && vs_o_bad+=("$o"); done
+  vs_exec_line() { # LINE -> without the weak -o words
+    local l=$1 o; for o in "${vs_o_bad[@]}"; do l=$(KEY="-o$o" awk '{ n = split($0, w, /[ \t]+/); s = ""; for (i = 1; i <= n; i++) if (w[i] != ENVIRON["KEY"]) s = s (s == "" ? "" : " ") w[i]; print s }' <<<"$l"); done; printf '%s\n' "$l"
+  }
+  vs_exec_fix() {
+    undo_save "$VS_EXEC" || return 1
+    edit_file_with "$VS_EXEC" unit_exec_stream "$VS_EXEC" vs_exec_line || { undo_back "$VS_EXEC"; return 1; }
+    systemctl daemon-reload; systemctl restart vsftpd; sleep 1
+    if ! systemctl is-active --quiet vsftpd; then
+      echo "vsftpd did not start without the options; restoring $VS_EXEC"; undo_back "$VS_EXEC"; systemctl daemon-reload; systemctl restart vsftpd; return 1
+    fi
+    undo_drop
+  }
+  if (( ${#vs_o_bad[@]} )); then
+    if [[ $VS_EXEC == /etc/* || $VS_EXEC == /run/* ]] && ! is_pkg_file "$VS_EXEC" && [[ ${VSFTPD_HARDEN,,} != no ]]; then
+      fix "vsftpd: $VS_EXEC starts it with $(printf -- "-o%s " "${vs_o_bad[@]}") (over the settings in $F): those options taken out, then restart" vs_exec_fix
+    else report "vsftpd: $VS_EXEC starts it with $(printf -- "-o%s " "${vs_o_bad[@]}"), which wins over $F"; fi
+  fi
   if [[ ${FTP_MODE,,} == anonymous-only ]]; then
     # README: "allow users to log in only as anonymous". Upload/mkdir off is standard vsftpd hardening.
     # None of this is in an answer key: UNTESTED for score.
@@ -679,12 +718,44 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
     mlf=$(vs_get max_login_fails); [[ $mlf =~ ^[0-9]+$ ]] && (( mlf > 3 || mlf == 0 )) && todo+=("max_login_fails=3")
     dfl=$(vs_get delay_failed_login); [[ $dfl == 0 ]] && todo+=("delay_failed_login=1")
     for k in ls_recurse_enable pasv_promiscuous port_promiscuous; do [[ $(vs_get $k) == YES ]] && todo+=("$k=NO"); done
+    # vsftpd reads an octal option without its leading 0 as a decimal number: anon_umask=77 is 0115, which lets others write.
     for k in local_umask anon_umask; do
       u=$(vs_get $k); [[ $u =~ ^[0-7]{1,4}$ ]] || continue
-      case ${u: -1} in 2|3|6|7) ;; *) todo+=("$k=022") ;; esac
+      case ${u: -1} in 2|3|6|7) [[ $u == 0* ]] || todo+=("$k=0$u") ;; *) todo+=("$k=022") ;; esac
     done
+    for k in file_open_mode chown_upload_mode; do u=$(vs_get $k); [[ $u =~ ^[1-7][0-7]{2,3}$ ]] && todo+=("$k=0$u"); done
+    # virtual_use_local_privs: virtual users (guest_enable) get the rights of local accounts instead of the anonymous ones.
+    [[ $(vs_get guest_enable) == YES && $(vs_get virtual_use_local_privs) == YES ]] && todo+=("virtual_use_local_privs=NO")
+    # With chroot_local_user=YES the chroot list names the users who are NOT locked into their folder.
+    if [[ $(vs_get chroot_local_user) == YES && $(vs_get chroot_list_enable) == YES ]]; then
+      cl=$(vs_raw chroot_list_file); cl=${cl:-/etc/vsftpd.chroot_list}; cn=$(grep -vE '^[[:space:]]*(#|$)' "$cl" 2>/dev/null | paste -sd' ' -)
+      if [[ ${VSFTPD_CHROOT_LIST_KEEP,,} == yes ]]; then report "vsftpd: chroot_list_enable=YES with chroot_local_user=YES: ${cn:-nobody} ($cl) may leave the FTP folder (VSFTPD_CHROOT_LIST_KEEP)"
+      else report "vsftpd: chroot_list_enable=YES with chroot_local_user=YES let ${cn:-nobody} ($cl) out of the FTP folder"; todo+=("chroot_list_enable=NO"); fi
+    fi
     if (( ${#todo[@]} )); then fix "vsftpd hardening: ${todo[*]} in $F, then restart vsftpd [vsftpd.conf(5), CIS]" vs_apply "${todo[@]}"
     else ok "vsftpd: anonymous read-only, transfers logged, login failures limited, no ls -R, no FXP/bounce, uploads not world-writable"; fi
+    # The PAM service vsftpd asks (pam_service_name): "auth sufficient pam_succeed_if.so user = NAME" lets NAME in with any
+    # password. Virtual users' files (pam_pwdfile, pam_userdb) have no pam_unix, so module 20 leaves them; the line is commented out
+    # here, as long as another auth line still checks the password.
+    vp=$(vs_raw pam_service_name); vp=/etc/pam.d/${vp:-vsftpd}
+    vs_psi='^[[:space:]]*-?auth[[:space:]]+(sufficient|\[[^]]*success=(done|ok)[^]]*\])[[:space:]]+([^[:space:]]*/)?pam_succeed_if\.so'
+    vs_pam_ok() { awk '/^[[:space:]]*(#|$)/ { next } $1 == "@include" { inc = 1; next } { t = tolower($1); sub(/^-/, "", t); if (t !~ /^(auth|account|password|session)$/ || NF < 3) bad = 1
+        if (t == "auth" && $0 !~ /pam_(succeed_if|permit|deny|env|shells|listfile|nologin|faildelay|warn)\.so/) chk = 1 } END { exit bad || !(chk || inc) }' "$1"; }
+    if [[ -f $vp ]] && ! is_protected_path "$vp" && grep -Eiq "$vs_psi" "$vp"; then
+      fix "vsftpd: $vp: comment out '$(grep -Ei "$vs_psi" "$vp" | paste -sd';')' (that account logs in with any password)" safe_sed "$vp" vs_pam_ok "s#^(${vs_psi#^}.*)\$#\# disabled by cp scripts: \\1#I"
+    fi
+    # Files only vsftpd needs: its private key (rsa/dsa_private_key_file, or the certificate file that holds it) for root alone.
+    for k in rsa_private_key_file dsa_private_key_file rsa_cert_file; do
+      kf=$(vs_raw $k); [[ -f $kf ]] || continue
+      [[ $k == rsa_cert_file ]] && { [[ -n $(vs_raw rsa_private_key_file) ]] || ! grep -q 'PRIVATE KEY' "$kf"; } && continue
+      m=$(stat -c %a "$kf"); (( 8#$m & 8#077 )) && fix "vsftpd: $kf (its private key) mode 600 (was $m)" chmod 600 "$kf"
+    done
+    # TCP wrappers: "setenv VSFTPD_LOAD_CONF FILE" in hosts.allow gives the clients of that line other settings (another
+    # anonymous root, write rights). Commented out.
+    if [[ -f /etc/hosts.allow ]] && grep -Eiq '^[^#]*setenv[[:space:]]+VSFTPD_LOAD_CONF' /etc/hosts.allow; then
+      while IFS= read -r l; do report "vsftpd: /etc/hosts.allow gives some clients other settings: $l"; done < <(grep -Ei '^[^#]*setenv[[:space:]]+VSFTPD_LOAD_CONF' /etc/hosts.allow)
+      fix "vsftpd: comment out the VSFTPD_LOAD_CONF lines of /etc/hosts.allow" safe_sed /etc/hosts.allow true 's/^([^#]*setenv[[:space:]]+VSFTPD_LOAD_CONF.*)$/# disabled by cp scripts: \1/I'
+    fi
   fi
   # Per-account settings (user_config_dir): a local_root of / or a system folder hands that account the whole disk.
   # VSFTPD_USER_ROOTS ("user=/folder") gives the README's folder; anything else is reported.
@@ -698,7 +769,17 @@ if [[ -f /etc/vsftpd.conf ]] && reviewed vsftpd vsftpd; then
         fix "vsftpd: $uf local_root=$want_lr (was ${lr:-unset}) [VSFTPD_USER_ROOTS]" kv_eq_set "$uf" local_root "$want_lr"
       elif [[ -z $want_lr && $lr =~ ^/(etc|root|boot|usr|var|bin|sbin|lib|home)?/?$ ]]; then
         end_warn "vsftpd: $uf gives $un local_root=$lr (the whole disk or a system folder) - set the README's folder in VSFTPD_USER_ROOTS (\"$un=/folder\")"
+      elif [[ -z $want_lr && -n $lr ]]; then
+        # The account's own folder: its home, or for a virtual user the main local_root with $USER, or a folder named after it.
+        uh=$(getent passwd "$un" | cut -d: -f6); mr=$(vs_raw local_root); tok=$(vs_raw user_sub_token)
+        [[ -z $uh && -n $tok && $mr == *"$tok"* ]] && uh=${mr//"$tok"/$un}
+        if [[ -n $uh && ${lr%/} != "${uh%/}" && $lr != "${uh%/}"/* ]] || [[ -z $uh && "/${lr#/}/" != */"$un"/* ]]; then
+          end_warn "vsftpd: $uf gives $un local_root=$lr, outside its own folder${uh:+ ($uh)} - set the README's folder in VSFTPD_USER_ROOTS (\"$un=/folder\")"
+        fi
       fi
+      for k in write_enable anon_other_write_enable anon_upload_enable anon_mkdir_write_enable; do
+        [[ $(vs_raw $k "$uf" | tr a-z A-Z) =~ ^(YES|TRUE|1)$ ]] && report "vsftpd: $uf lets $un write ($k=YES) - check it against the README"
+      done
       m=$(stat -c %a "$uf"); (( 8#$m & 8#022 )) && fix "chmod go-w $uf (was $m)" chmod go-w "$uf"
     done
   fi
@@ -1646,18 +1727,37 @@ section "BIND DNS server"
 # name sends its clients elsewhere). BIND_ZONES_KEEP lists zones the README says this server serves. named-checkconf
 # checks every edit, then a restart; /etc/bind and /etc/default/named are restored if named does not come back.
 # Option BIND_HARDEN.
+# The settings file named really reads: "-c FILE" on its command line (the unit, a drop-in from no package, OPTIONS in
+# /etc/default/named) wins over /etc/bind/named.conf, so that is the file checked, with every file it includes.
 BIND_UNIT=""; for u in named bind9; do systemctl cat "$u.service" >/dev/null 2>&1 && { BIND_UNIT=$u; break; }; done
-if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
+BIND_CONF=/etc/bind/named.conf; BIND_ARGS=(); BIND_EXEC=""; bind_u=""
+if [[ -n $BIND_UNIT ]]; then mapfile -t BIND_ARGS < <(unit_exec_words "$BIND_UNIT"); BIND_EXEC=$(unit_exec "$BIND_UNIT" | cut -f1); fi
+for ((i = 1; i < ${#BIND_ARGS[@]}; i++)); do
+  case ${BIND_ARGS[i]} in -c) BIND_CONF=${BIND_ARGS[i+1]:-$BIND_CONF} ;; -c?*) BIND_CONF=${BIND_ARGS[i]#-c} ;; -u) bind_u=${BIND_ARGS[i+1]:-} ;; -u?*) bind_u=${BIND_ARGS[i]#-u} ;; esac
+done
+if [[ ( -d /etc/bind || -f $BIND_CONF ) && -n $BIND_UNIT ]]; then
   bind_todo=()
+  [[ $BIND_CONF != /etc/bind/named.conf ]] && info "named reads $BIND_CONF (-c on its command line, $BIND_EXEC), not /etc/bind/named.conf: that file is checked"
   DEFN=/etc/default/named; [[ -f $DEFN ]] || DEFN=/etc/default/bind9
-  if [[ -f $DEFN ]] && id bind >/dev/null 2>&1; then
+  # bind_exec_user LINE: an ExecStart line with "-u bind" (in place of another account, or added behind the program).
+  bind_exec_user() {
+    if [[ $1 =~ [[:space:]]-u[[:space:]]*[^[:space:]] ]]; then sed -E 's/([[:space:]])-u[[:space:]]*[^[:space:]]+/\1-u bind/' <<<"$1"
+    else sed -E 's/^([[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[-@:+!]*[^[:space:]]+)/\1 -u bind/' <<<"$1"; fi
+  }
+  bind_exec_raw=""; [[ -f $BIND_EXEC ]] && bind_exec_raw=$(unit_exec_stream "$BIND_EXEC" echo | grep -E '^[[:space:]]*ExecStart[[:space:]]*=' | tail -1)
+  if (( ${#BIND_ARGS[@]} )) && id bind >/dev/null 2>&1 && [[ ! $bind_exec_raw =~ \$\{?OPTIONS ]]; then
+    # The command line in effect does not read OPTIONS (a drop-in wrote its own): /etc/default/named would change nothing.
+    if [[ -n $bind_u && $bind_u != root && $bind_u != 0 ]]; then ok "named runs as $bind_u ($BIND_EXEC)"
+    elif [[ $BIND_EXEC == /etc/* ]] && ! is_pkg_file "$BIND_EXEC"; then report "$BIND_EXEC: named does not run as bind: ${bind_exec_raw}"; bind_todo+=("exec")
+    else report "$BIND_EXEC: named does not run as bind: ${bind_exec_raw}"; fi
+  elif [[ -f $DEFN ]] && id bind >/dev/null 2>&1; then
     ol=$(grep -E '^[[:space:]]*OPTIONS[[:space:]]*=' "$DEFN" | tail -1)
     # With no OPTIONS line named starts without -u, as root, unless the unit itself has it.
     if [[ ! $ol =~ -u[[:space:]]*bind([[:space:]\"\']|$) ]] && { [[ -n $ol ]] || ! systemctl cat "$BIND_UNIT.service" 2>/dev/null | grep -Eq '^ExecStart=.*-u[[:space:]]*bind'; }; then
       report "$DEFN: named does not run as bind: ${ol:-no OPTIONS line}"; bind_todo+=("opts")
     else ok "named runs as the bind account ($DEFN)"; fi
   fi
-  for k in /etc/bind/*.key /etc/bind/rndc.conf; do
+  for k in /etc/bind/*.key /etc/bind/rndc.conf $([[ ${BIND_CONF%/*} != /etc/bind ]] && printf '%s ' "${BIND_CONF%/*}"/*.key); do
     [[ -f $k ]] || continue
     m=$(stat -c %a "$k"); (( 8#$m & 8#007 )) && { report "$k is readable by others (mode $m)"; bind_todo+=("key:$k"); }
   done
@@ -1667,9 +1767,10 @@ if [[ -d /etc/bind && -n $BIND_UNIT ]]; then
   # for an NS name without one, and "file PATH" for each file "fix" writes. No line moves (the zone ranges below stay right).
   bind_xfer() { # scan|fix
     local own dflt=1 v; own=$(hostname -I 2>/dev/null); v=$(named -v 2>/dev/null | grep -oE '9\.[0-9]+' | head -1); [[ -n $v ]] && (( ${v#9.} >= 20 )) && dflt=0
-    python3 -I - "$1" "$own" "$dflt" <<'PY'
+    python3 -I - "$1" "$own" "$dflt" "$BIND_CONF" <<'PY'
 import os, re, sys
-mode, own, dflt = sys.argv[1], set(sys.argv[2].split()), sys.argv[3] == "1"
+mode, own, dflt, main = sys.argv[1], set(sys.argv[2].split()), sys.argv[3] == "1", sys.argv[4]
+base = os.path.dirname(main) or "/etc/bind"
 TOK = re.compile(r'//[^\n]*|#[^\n]*|/\*.*?\*/|"[^"\n]*"|[{};]|[^\s{};"]+|\s+', re.S)
 files, order = {}, []
 def load(p):   # tokens as [text, file, is code]
@@ -1677,17 +1778,17 @@ def load(p):   # tokens as [text, file, is code]
     files[p] = [[t, not (t.isspace() or t[:2] in ("//", "/*") or t[0] == "#")] for t in TOK.findall(open(p, errors="surrogateescape").read())]; order.append(p)
     code = [t[0] for t in files[p] if t[1]]
     for a, b in zip(code, code[1:]):
-        if a == "include": load(os.path.join("/etc/bind", b.strip('"')))
-load("/etc/bind/named.conf")
+        if a == "include": load(os.path.join(base, b.strip('"')))
+load(main)
 def flat(p, seen=()):
     code = [t for t in files.get(p, []) if t[1]]; i = 0
     while i < len(code):
         if code[i][0] == "include" and i + 1 < len(code):
-            q = os.path.join("/etc/bind", code[i + 1][0].strip('"'))
+            q = os.path.join(base, code[i + 1][0].strip('"'))
             if q not in seen: yield from flat(q, seen + (p,))
             i += 3; continue
         yield code[i] + [p]; i += 1
-toks = list(flat("/etc/bind/named.conf"))
+toks = list(flat(main))
 def parse(i):   # statements: lists of tokens and nested blocks
     out, st = [], []
     while i < len(toks):
@@ -1777,13 +1878,292 @@ if mode == "scan":
     for p in sorted(peers): print("peer", p)
     for z, n in unknown: print("unknown", z, n)
     for p in sorted(changed): print("file", p)
+    for p in order: print("conf", p)
 else:
     for p in changed: open(p, "w", errors="surrogateescape").write("".join(x[0] for x in files[p]))
 PY
   }
-  bind_xf=(); bx=""
-  if [[ -f /etc/bind/named.conf ]] && command -v python3 >/dev/null; then
-    bx=$(bind_xfer scan); mapfile -t bind_xf < <(sed -n 's/^file //p' <<<"$bx")
+  # bind_weak scan|fix: settings that open the server or blind it, read from the file named uses and all it includes, views too
+  # (named-checkconf -p shows the same). Fixed: an acl whose entries add up to every address (0.0.0.0/1 + 128.0.0.0/1, ::/1 +
+  # 8000::/1, any) that allows look-ups, transfers, updates or a view that looks names up (its wide entries go; "localhost;
+  # localnets;" when nothing is left), rndc on every address or for everyone (127.0.0.1, localhost; BIND_REMOTE_CONTROL="yes"
+  # keeps it), a view for outside clients (not the first one, or "!x; any;") that looks up any name for them (recursion no),
+  # rate-limit log-only yes, validate-except "." (no answer is checked with DNSSEC), a security, default, general, config or
+  # update-security log category sent to null, a dnssec-policy with RSA keys under 2048 bits or NSEC3 iterations or a salt
+  # (RFC 9276), and an include of a file from a hidden or temporary place (/var/cache, /tmp, a ".folder") that adds a forward
+  # zone (commented out). Reported, for the README or both sides of a link to decide: hmac-md5 keys, allow-transfer with a key
+  # and addresses that need none, update-policy grants over a whole zone (zonesub ANY), an open resolver in options, an RPZ
+  # record that answers with an address, and wpad/isatap records that point outside the local networks. No line moves.
+  bind_weak() { # scan|fix
+    python3 -I - "$1" "$BIND_CONF" "${BIND_REMOTE_CONTROL:-no}" <<'PY'
+import ipaddress, os, re, sys
+mode, main, remote = sys.argv[1], sys.argv[2], sys.argv[3] == "yes"
+base = os.path.dirname(main) or "/etc/bind"
+TOK = re.compile(r'//[^\n]*|#[^\n]*|/\*.*?\*/|"[^"\n]*"|[{};]|[^\s{};"]+|\s+', re.S)
+files, order = {}, []
+def load(p):
+    if p in files or not os.path.isfile(p): return
+    files[p] = [[t, not (t.isspace() or t[:2] in ("//", "/*") or t[0] == "#")] for t in TOK.findall(open(p, errors="surrogateescape").read())]; order.append(p)
+incs = []   # (file, first token, last token, target)
+def flat(p, seen=()):
+    t = files.get(p, []); code = [i for i, x in enumerate(t) if x[1]]; n = 0
+    while n < len(code):
+        i = code[n]
+        if t[i][0] == "include" and n + 1 < len(code):
+            q = t[code[n + 1]][0].strip('"'); q = q if q.startswith("/") else os.path.join(base, q)
+            end = code[n + 2] if n + 2 < len(code) and t[code[n + 2]][0] == ";" else code[n + 1]
+            incs.append((p, i, end, q)); load(q)
+            if q not in seen and q != p: yield from flat(q, seen + (p,))
+            n += 3 if end != code[n + 1] else 2; continue
+        yield (p, i); n += 1
+load(main)
+toks = list(flat(main))
+def tx(r): return files[r[0]][r[1]][0]
+def setx(r, v): files[r[0]][r[1]][0] = v; changed.add(r[0])
+class St:   # a statement: words (refs) and blocks, the ref of its ";"
+    def __init__(s): s.items = []; s.end = None
+def parse(i):
+    out, st = [], St()
+    while i < len(toks):
+        r = toks[i]; t = tx(r)
+        if t == "{":
+            blk, i, close = parse(i + 1); st.items.append(("blk", blk, r, close)); continue
+        i += 1
+        if t == "}": return out + ([st] if st.items else []), i, r
+        if t == ";":
+            st.end = r
+            if st.items: out.append(st)
+            st = St()
+        else: st.items.append(("w", r))
+    return out + ([st] if st.items else []), i, None
+tree = parse(0)[0]
+def word(s, n=0):
+    w = [x for x in s.items if x[0] == "w"]; return tx(w[n][1]).strip('"') if len(w) > n else None
+def blocks(s): return [x for x in s.items if x[0] == "blk"]
+def body(s): b = blocks(s); return b[0][1] if b else []
+def get(b, k): return next((s for s in b if word(s) == k), None)
+def every(b, k): return [s for s in b if word(s) == k]
+changed, reports, fixes = set(), [], []
+def rep(m): reports.append(m)
+def fixed(m): fixes.append(m)
+priv = "localhost; localnets;"
+ALL4, ALL6 = ipaddress.ip_network("0.0.0.0/0"), ipaddress.ip_network("::/0")
+opts = next((body(s) for s in tree if word(s) == "options"), [])
+acls = {word(s, 1): s for s in tree if word(s) == "acl" and word(s, 1)}
+def elems(blk):   # entries of an address list: (negated, statement)
+    out = []
+    for s in blk:
+        w = word(s); neg = w is not None and w.startswith("!")
+        out.append((neg, s))
+    return out
+def nets(s, seen=()):   # the networks an entry stands for (positive meaning)
+    w = word(s)
+    if w is None: return [n for neg, e in elems(body(s)) if not neg for n in nets(e, seen)]
+    w = w.lstrip("!")
+    if w == "any": return [ALL4, ALL6]
+    if w in ("none", "localhost", "localnets", "key"): return []
+    if w in acls and w not in seen: return [n for neg, e in elems(body(acls[w])) if not neg for n in nets(e, seen + (w,))]
+    try: return [ipaddress.ip_network(w, strict=False)]
+    except ValueError: return []
+def wide(blk, seen=()):   # the entries before the first negation add up to everyone (IPv4 or IPv6)
+    got = []
+    for neg, e in elems(blk):
+        if neg: break
+        got += nets(e, seen)
+    v4 = list(ipaddress.collapse_addresses([n for n in got if n.version == 4]))
+    v6 = list(ipaddress.collapse_addresses([n for n in got if n.version == 6]))
+    return ALL4 in v4 or ALL6 in v6
+def big(s):   # an entry of a list that alone covers a large share of the addresses
+    w = word(s)
+    if w is None or w.startswith("!"): return False
+    if w == "any": return True
+    try: n = ipaddress.ip_network(w, strict=False)
+    except ValueError: return False
+    return n.prefixlen < (8 if n.version == 4 else 16)
+def drop_entry(s):   # an entry of a list away, with its ";"
+    for x in s.items:
+        if x[0] == "w": setx(x[1], "")
+    if s.end: setx(s.end, "")
+def comment_range(p, a, b, why):   # tokens a..b of a file commented out line by line; the number of lines stays
+    t = files[p]; text = "".join(x[0] for x in t[a:b + 1])
+    for i in range(a, b + 1): t[i][0] = ""
+    t[a][0] = "\n".join("// disabled by cp scripts (" + why + "): " + l if l.strip() else l for l in text.split("\n")); changed.add(p)
+def comment_out(s, why):
+    refs = [x[1] for x in s.items if x[0] == "w"] + [x[3] for x in s.items if x[0] == "blk" and x[3]] + ([s.end] if s.end else [])
+    p = refs[0][0]; comment_range(p, min(r[1] for r in refs if r[0] == p), max(r[1] for r in refs if r[0] == p), why)
+def where(s):
+    r = next((x[1] for x in s.items if x[0] == "w"), None); return r[0] if r else main
+# ---- uses of address lists ----
+USE = ("allow-query", "allow-query-cache", "allow-recursion", "allow-transfer", "allow-update", "allow-update-forwarding", "allow-notify", "match-clients", "blackhole")
+uses = {}   # acl name -> {use}
+views = [s for s in tree if word(s) == "view"]
+def scan_uses(b, ctx, view=None):
+    for s in b:
+        k = word(s)
+        if k in USE:
+            for neg, e in elems(body(s)):
+                w = word(e)
+                if w and w.lstrip("!") in acls: uses.setdefault(w.lstrip("!"), set()).add((k, view))
+        if k == "view": scan_uses(body(s), ctx, s)
+        if k in ("options", "zone"): scan_uses(body(s), ctx, view)
+scan_uses(tree, None)
+def rec_on(view):
+    r = get(body(view), "recursion") if view else None
+    r = r or get(opts, "recursion")
+    return not r or word(r, 1) in ("yes", "true", "1")
+for name, s in acls.items():
+    if not wide(body(s)): continue
+    u = uses.get(name, set()); risky = sorted({k for k, v in u if k not in ("allow-query", "blackhole") and not (k == "match-clients" and not rec_on(v))})
+    if not risky:
+        rep("acl %s adds up to every address (%s)%s" % (name, where(s), " - used for " + ", ".join(sorted({k for k, v in u})) if u else "")); continue
+    for neg, e in elems(body(s)):
+        if big(e): drop_entry(e)
+    if not any(not neg and word(e) and word(e) != "key" and nets(e) for neg, e in elems(body(s)) if not big(e)):
+        b = blocks(s)[0]; setx(b[2], "{ " + priv)
+    fixed("acl %s added up to every address and was used for %s: its wide entries are gone" % (name, ", ".join(risky)))
+# ---- controls ----
+for s in every(tree, "controls"):
+    for c in body(s):
+        if word(c) != "inet" or remote: continue
+        ws = [x[1] for x in c.items if x[0] == "w"]
+        a = tx(ws[1]) if len(ws) > 1 else ""
+        if a in ("*", "0.0.0.0", "::"): setx(ws[1], "127.0.0.1"); fixed("controls: rndc listened on every address (inet %s), now 127.0.0.1" % a)
+        for i, x in enumerate(c.items):
+            if x[0] == "w" and tx(x[1]) == "allow" and i + 1 < len(c.items) and c.items[i + 1][0] == "blk":
+                blk = c.items[i + 1]
+                if wide(blk[1]):
+                    for neg, e in elems(blk[1]):
+                        if big(e) or (word(e) or "") in acls: drop_entry(e)
+                    setx(blk[2], "{ localhost;"); fixed("controls: rndc was allowed from every address, now from localhost")
+# ---- keys, transfers, updates ----
+def all_blocks():
+    yield tree, None
+    for v in views: yield body(v), v
+for b, v in all_blocks():
+    for s in every(b, "key"):
+        a = get(body(s), "algorithm")
+        if a and (word(a, 1) or "").lower() == "hmac-md5":
+            rep("key %s uses hmac-md5: make a new one (tsig-keygen -a hmac-sha256) on both sides, then set its algorithm with README_SETTINGS or by hand" % word(s, 1))
+def walk(b, path):
+    for s in b:
+        k = word(s)
+        if k in ("options", "view", "zone"): walk(body(s), path + [k + (" " + word(s, 1) if word(s, 1) and k != "options" else "")])
+        if k == "allow-transfer":
+            es = elems(body(s)); keys = [e for neg, e in es if word(e) == "key"]
+            adr = [word(e) for neg, e in es if not neg and word(e) not in ("key", "none", None) and nets(e)]
+            if keys and adr: rep("%s: allow-transfer has a key and also lets %s copy the zone without it" % (" ".join(path) or "top", ", ".join(adr)))
+        if k == "update-policy":
+            for g in body(s):
+                ws = [tx(x[1]) for x in g.items if x[0] == "w"]
+                if ws and ws[0] == "grant" and "zonesub" in ws and ws[-1].upper() == "ANY":
+                    rep("%s: update-policy lets %s change every name and type of the zone (%s)" % (" ".join(path), ws[1] if len(ws) > 1 else "?", " ".join(ws)))
+        if k == "rate-limit":
+            lo = get(body(s), "log-only")
+            if lo and word(lo, 1) in ("yes", "true", "1"):
+                setx([x[1] for x in lo.items if x[0] == "w"][1], "no"); fixed("%s: rate-limit only logged (log-only yes), now it limits" % (" ".join(path) or "options"))
+        if k == "validate-except":
+            es = elems(body(s)); root = [e for neg, e in es if word(e) in (".",)]
+            if root:
+                if len(root) == len(es): comment_out(s, "it switched DNSSEC checks off for every name")
+                else:
+                    for e in root: drop_entry(e)
+                fixed("%s: validate-except named the root (.), so no answer was checked with DNSSEC" % (" ".join(path) or "options"))
+walk(tree, [])
+# ---- a view for outside clients that looks up names for them ----
+for n, v in enumerate(views):
+    mc = get(body(v), "match-clients"); es = elems(body(mc)) if mc else []
+    if not mc or not any(word(e) == "any" or (word(e) in acls and wide(body(acls[word(e)]))) or big(e) for neg, e in es if not neg): continue
+    outside = n > 0 or any(neg for neg, e in es)
+    if not outside: continue
+    ar = get(body(v), "allow-recursion"); r = get(body(v), "recursion")
+    if r and word(r, 1) in ("no", "false", "0"): continue
+    if r: setx([x[1] for x in r.items if x[0] == "w"][1], "no")
+    elif (ar and wide(body(ar))) or (not ar and get(opts, "allow-recursion") and wide(body(get(opts, "allow-recursion")))) or (r is None and get(opts, "recursion") and word(get(opts, "recursion"), 1) == "yes"):
+        b = blocks(v)[0]; setx(b[2], "{ recursion no;")
+    else: continue
+    fixed("view %s answers outside clients and looked up any name for them: recursion no" % word(v, 1))
+for k in ("allow-recursion", "allow-query-cache"):
+    s = get(opts, k)
+    if s and wide(body(s)) and rec_on(None) and not views: rep("options: %s lets every address use this server to look up any name (an open resolver) - set the README's networks with README_SETTINGS" % k)
+# ---- logging ----
+for s in every(tree, "logging"):
+    for c in every(body(s), "category"):
+        if word(c, 1) in ("security", "update-security", "default", "general", "config") and [word(e) for neg, e in elems(body(c))] == ["null"]:
+            e = elems(body(c))[0][1]; setx([x[1] for x in e.items if x[0] == "w"][0], "default_syslog"); fixed("logging: %s messages were thrown away (null), now to syslog" % word(c, 1))
+# ---- dnssec-policy ----
+for s in every(tree, "dnssec-policy"):
+    for c in body(s):
+        if word(c) == "keys":
+            for kst in body(c):
+                ws = [x[1] for x in kst.items if x[0] == "w"]; t = [tx(r).lower() for r in ws]
+                if "algorithm" in t:
+                    i = t.index("algorithm")
+                    if i + 2 < len(t) and t[i + 1].startswith("rsa") and t[i + 2].isdigit() and int(t[i + 2]) < 2048:
+                        setx(ws[i + 2], "2048"); fixed("dnssec-policy %s: %s key of %s bits, now 2048" % (word(s, 1), t[i + 1], t[i + 2]))
+        if word(c) == "nsec3param":
+            ws = [x[1] for x in c.items if x[0] == "w"]; t = [tx(r).lower() for r in ws]
+            for k in ("iterations", "salt-length"):
+                if k in t and t.index(k) + 1 < len(t) and t[t.index(k) + 1].isdigit() and int(t[t.index(k) + 1]) > 0:
+                    setx(ws[t.index(k) + 1], "0"); fixed("dnssec-policy %s: NSEC3 %s %s, now 0 (RFC 9276)" % (word(s, 1), k, t[t.index(k) + 1]))
+# ---- an include from a hidden or temporary place that adds a forward zone ----
+def odd(p):
+    return any(c.startswith(".") for c in p.split("/") if c) or re.match(r"/(tmp|var/tmp|dev/shm|run|var/cache|var/lib|var/spool|home|root)/", p)
+for p, a, b, q in incs:
+    if not odd(q) or not os.path.isfile(q): continue
+    sub = re.sub(r'//[^\n]*|#[^\n]*|/\*.*?\*/', "", open(q, errors="replace").read(), flags=re.S)
+    if re.search(r'\btype\s+forward\s*;', sub):
+        comment_range(p, a, b, "a forward zone from a hidden or temporary place")
+        fixed("%s: include \"%s\" (a hidden or temporary place) sent questions for a zone to another server: commented out" % (p, q))
+    else: rep("%s: include \"%s\" reads settings from a hidden or temporary place - read it" % (p, q))
+# ---- zone data: RPZ answers with an address, wpad/isatap outside the local networks ----
+wdir = "/var/cache/bind"
+if get(opts, "directory"): wdir = word(get(opts, "directory"), 1)
+LOCAL = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10")]
+def local(a):   # the private networks; the documentation ones count as outside, as they do on the Internet
+    try: x = ipaddress.ip_address(a)
+    except ValueError: return True
+    return any(x in n for n in LOCAL if n.version == x.version)
+def records(path, origin):
+    org = origin.rstrip(".").lower() + "."; owner = org
+    try: lines = open(path if path.startswith("/") else os.path.join(wdir, path), errors="replace").read().split("\n")
+    except OSError: return
+    for l in lines:
+        l = re.sub(r";.*", "", l); f = l.split()
+        if not f: continue
+        if f[0][:1] == "$" and f[0][1:].upper() == "ORIGIN" and len(f) > 1: org = f[1] if f[1].endswith(".") else f[1] + "." + org; continue
+        if f[0][0] == "$": continue
+        if not l[0].isspace(): owner = (f[0] if f[0].endswith(".") else org if f[0] == "@" else f[0] + "." + org).lower(); f = f[1:]
+        u = [x.upper() for x in f]
+        for t in ("A", "AAAA", "CNAME", "NS"):
+            if t in u and u.index(t) + 1 < len(f): yield owner, t, f[u.index(t) + 1]; break
+rpz = set()
+for b, v in all_blocks():
+    for s in every(b if v else opts, "response-policy"):
+        for e in body(s):
+            if word(e) == "zone": rpz.add((word(e, 1) or "").rstrip(".").lower())
+for b, v in all_blocks():
+    for z in every(b, "zone"):
+        f = get(body(z), "file"); ty = get(body(z), "type")
+        if not f or not ty or word(ty, 1) not in ("master", "primary"): continue
+        name = (word(z, 1) or "").rstrip(".").lower()
+        rr = list(records(word(f, 1), name)); ns = {(v if v.endswith(".") else v + "." + name + ".").lower() for o, t, v in rr if t == "NS"}
+        for owner, t, val in rr:
+            if name in rpz and t in ("A", "AAAA") and owner not in ns and owner != name + ".":
+                rep("response-policy zone %s answers %s with the address %s (not NXDOMAIN with CNAME . or NODATA with CNAME *.) - check it against the README" % (name, owner.rstrip(".")[:-len(name) - 1] if owner.rstrip(".").endswith("." + name) else owner, val))
+            first = owner.split(".")[0]
+            if first in ("wpad", "isatap") and ((t in ("A", "AAAA") and not local(val)) or (t == "CNAME" and val.endswith(".") and not ("." + val.lower()).endswith("." + name + "."))):
+                rep("zone %s: %s points to %s, outside the local networks: browsers or IPv6 tunnels there would send their traffic to it" % (name, owner.rstrip("."), val))
+if mode == "scan":
+    for m in dict.fromkeys(fixes): print("fix\t" + m)
+    for m in dict.fromkeys(reports): print("report\t" + m)
+    for p in order: print("conf\t" + p)
+else:
+    for p in changed: open(p, "w", errors="surrogateescape").write("".join(x[0] for x in files[p]))
+PY
+  }
+  bind_xf=(); bx=""; bind_files=(/etc/bind/named.conf.local /etc/bind/named.conf)
+  if [[ -f $BIND_CONF ]] && command -v python3 >/dev/null; then
+    bx=$(bind_xfer scan); mapfile -t bind_xf < <(sed -n 's/^file //p' <<<"$bx"); mapfile -t bind_files < <(sed -n 's/^conf //p' <<<"$bx")
     if grep -q '^open ' <<<"$bx"; then
       report "bind: anyone may copy these zones (zone transfer): $(sed -n 's/^open //p' <<<"$bx" | paste -sd' ')"
       bp=$(sed -n 's/^peer //p' <<<"$bx" | paste -sd' ')
@@ -1791,7 +2171,12 @@ PY
       grep -q '^unknown ' <<<"$bx" && end_warn "bind: another name server's address is not in the zone ($(sed -n 's/^unknown //p' <<<"$bx" | paste -sd',')): $( (( ${#bind_xf[@]} )) && echo "add it to allow-transfer if it copies the zone" || echo "transfers were left open - set allow-transfer to its address by hand")"
     fi
   fi
-  for c in /etc/bind/named.conf.local /etc/bind/named.conf; do
+  if [[ -f $BIND_CONF ]] && command -v python3 >/dev/null; then
+    bw=$(bind_weak scan); bw_fix=0
+    while IFS=$'\t' read -r k m; do case $k in fix) report "bind: $m"; bw_fix=1 ;; report) end_warn "bind: $m" ;; esac; done <<<"$bw"
+    (( ${bw_fix:-0} )) && bind_todo+=("weak")
+  fi
+  for c in "${bind_files[@]}"; do
     [[ -f $c ]] || continue
     while IFS=$'\t' read -r a b zn zt zf; do
       [[ $zt == master || $zt == primary ]] || continue
@@ -1807,7 +2192,7 @@ PY
   done
   bind_apply() {
     local bak t x f a b; bak=$(mktemp -d) || return 1
-    tar -C / -cf "$bak/etc.tar" etc/bind "${DEFN#/}" $(for f in "${bind_xf[@]}"; do [[ $f == /etc/bind/* ]] || echo "${f#/}"; done) 2>/dev/null
+    tar -C / -cf "$bak/etc.tar" etc/bind "${DEFN#/}" $(for f in "${bind_xf[@]}" "${bind_files[@]}" "$BIND_EXEC"; do [[ -f $f && $f != /etc/bind/* ]] && echo "${f#/}"; done | sort -u) 2>/dev/null
     for x in "$@"; do
       case $x in
         opts) backup_file "$DEFN"; t=$(mktemp); while IFS= read -r l || [[ -n $l ]]; do
@@ -1815,7 +2200,9 @@ PY
               done <"$DEFN" >"$t" && put_back "$t" "$DEFN" || { rm -f "$t"; false; }
               grep -Eq '^[[:space:]]*OPTIONS[[:space:]]*=' "$DEFN" || echo 'OPTIONS="-u bind"' >>"$DEFN" ;;
         key:*) f=${x#key:}; chgrp bind "$f" 2>/dev/null; chmod o-rwx,g-w "$f" ;;
+        exec) backup_file "$BIND_EXEC"; edit_file_with "$BIND_EXEC" unit_exec_stream "$BIND_EXEC" bind_exec_user && systemctl daemon-reload ;;
         xfer) for f in "${bind_xf[@]}"; do backup_file "$f"; done; bind_xfer fix ;;
+        weak) for f in "${bind_files[@]}"; do backup_file "$f"; done; bind_weak fix ;;
       esac
     done
     # zones last, bottom-up per file, so earlier line numbers stay right
@@ -1823,13 +2210,13 @@ PY
       IFS=: read -r _ f a b <<<"$x"; backup_file "$f"; t=$(mktemp)
       bind_comment_range "$f" "$a" "$b" >"$t" && put_back "$t" "$f" || { rm -f "$t"; false; }
     done
-    if command -v named-checkconf >/dev/null && ! named-checkconf >/dev/null 2>&1; then
-      echo "named-checkconf rejects the edits; restoring"; tar -C / -xf "$bak/etc.tar"; rm -rf "$bak"; return 1
+    if command -v named-checkconf >/dev/null && ! named-checkconf "$BIND_CONF" >/dev/null 2>&1; then
+      echo "named-checkconf rejects the edits; restoring"; tar -C / -xf "$bak/etc.tar"; systemctl daemon-reload; rm -rf "$bak"; return 1
     fi
     svc_on "$BIND_UNIT" || { rm -rf "$bak"; return 0; }
     systemctl restart "$BIND_UNIT"; sleep 2
     if ! systemctl is-active --quiet "$BIND_UNIT"; then
-      echo "$BIND_UNIT did not start; restoring"; tar -C / -xf "$bak/etc.tar"; systemctl restart "$BIND_UNIT"; rm -rf "$bak"; return 1
+      echo "$BIND_UNIT did not start; restoring"; tar -C / -xf "$bak/etc.tar"; systemctl daemon-reload; systemctl restart "$BIND_UNIT"; rm -rf "$bak"; return 1
     fi
     rm -rf "$bak"
   }
@@ -2127,6 +2514,20 @@ for x in /home/*/.config/libreoffice/*/user/registrymodifications.xcu /root/.con
   else fix "$x: LibreOffice HyperlinksWithCtrlClick true (links open only with Ctrl held down)" safe_sed "$x" true 's#(Security/Scripting"><prop oor:name="HyperlinksWithCtrlClick"[^>]*><value>)false(</value>)#\1true\2#'; fi
 done
 (( nlk )) || ok "no user has LibreOffice links that open without Ctrl"
+section "Thunderbird remote content (every user)"
+# mailnews.message_display.disable_remote_image false loads the pictures and other remote content of every message, so the
+# sender learns when and where it was read (Thunderbird's default is true). The profile's user.js and prefs.js are set back, as
+# the LibreOffice settings above; Thunderbird writes prefs.js again when it closes, so a running one is named. THUNDERBIRD_FIX.
+ntb=0; tb_re='(user_pref\([[:space:]]*"mailnews\.message_display\.disable_remote_image"[[:space:]]*,[[:space:]]*)false([[:space:]]*\))'
+for x in /home/*/.thunderbird/*/user.js /home/*/.thunderbird/*/prefs.js /root/.thunderbird/*/user.js /root/.thunderbird/*/prefs.js \
+         /home/*/snap/thunderbird/common/.thunderbird/*/user.js /home/*/snap/thunderbird/common/.thunderbird/*/prefs.js; do
+  [[ -f $x ]] && grep -Ev '^[[:space:]]*//' "$x" | grep -Eq "$tb_re" || continue
+  ntb=$((ntb+1)); o=$(stat -c %U "$x")
+  if [[ ${THUNDERBIRD_FIX:-yes} == [Nn][Oo] ]]; then report "$x: Thunderbird loads remote content in messages (THUNDERBIRD_FIX=no)"; continue; fi
+  pgrep -u "$o" -x thunderbird >/dev/null 2>&1 || pgrep -u "$o" -f '/thunderbird(-bin)?( |$)' >/dev/null 2>&1 && end_warn "Thunderbird runs for $o: close it, or it writes the old value into $x again"
+  fix "$x: Thunderbird blocks remote content in messages (mailnews.message_display.disable_remote_image true)" safe_sed "$x" true "s#^([[:space:]]*)${tb_re}#\\1\\2true\\3#"
+done
+(( ntb )) || ok "no Thunderbird profile loads remote content in messages"
 for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf; do
   [[ -f $F ]] || continue
   is_protected_service mysql || continue

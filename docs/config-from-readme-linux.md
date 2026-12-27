@@ -106,16 +106,19 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
 | `RSYNC_EXEC_KEEP` | `()` | README requires a pre-xfer or post-xfer exec program that no package installed: its path, e.g. `("/srv/app/bin/notify")` |
 | `TFTP_UPLOADS` | `"no"` | README lets devices upload files over TFTP (keeps --create and a writable folder) |
-| `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |
+| `SUDOERS_FIX` | `"yes"` | keep it on: a NOPASSWD rule the README allows goes into SUDO_NOPASSWD_KEEP. `"no"` leaves every other sudoers problem too (Defaults !authenticate, outside includes), so only when the README allows rules that cannot be named one by one |
+| `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a SUID tool, or a custom unit |
 | `SUDOERS_INCLUDE_FIX` | `"yes"` | README keeps sudo rules in a file or folder outside /etc/sudoers.d that sudoers includes (otherwise the include line is commented out) |
 | `PERSIST_FIX`, `SYSTEM_SHELL_FIX`, `SHADOW_COPY_FIX`, `CRED_FILES_FIX`, `PII_FILES_FIX`, `WEB_BACKUP_FIX`, `PWQUALITY_INSTALL` | `"yes"` | README authorizes what the switch removes (a start-up hook, a service account with a shell, a stored password list, a web-root backup) |
 | `SSH_KEYS_FIX` / `SSH_KEYS_KEEP` | `"yes"` / `()` | README says named users log in with SSH keys: list them in `SSH_KEYS_KEEP` (their keys also move out of a central key store that is switched off) |
+| `SSH_MATCH_FREE` | `()` | README says a member of an SFTP or restricted group may log in with a normal shell: list that account (an earlier `Match User` block that frees it from the group's ChrootDirectory/ForceCommand is left) |
 | `UFW_PRUNE` | `"yes"` | README needs open ports that are not in `UFW_ALLOW` |
 | `SCREEN_LOCK_FIX`, `FIREFOX_POLICY`, `NGINX_HARDEN` | `"yes"` | README says the desktop lock settings, Firefox policy or nginx config must stay as they are |
 | `FIREFOX_HTTPS_ONLY` | `"yes"` | Firefox policy HttpsOnlyMode "enabled"; README's own web pages are plain HTTP: `"no"` |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `ADMIN_ONLY_GROUPS` | `(adm lpadmin root shadow disk kmem)` | README gives a non-admin one of these groups |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE` | `"yes"` | - |
+| `THUNDERBIRD_FIX` | `"yes"` | README says mail must load remote content (pictures in messages): `"no"` |
 | `APACHE_HARDEN` | `"yes"` | - |
 | `POSTFIX_MYNETWORKS` | `"127.0.0.0/8 [::ffff:127.0.0.0]/104 [::1]/128"` | README says LAN machines relay mail: add the LAN |
 | `PURGE_GAMES_SECTION` | `"yes"` | README authorizes a game |
@@ -133,6 +136,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / another account must read a private key |
 | `IMMUTABLE_FIX` / `IMMUTABLE_KEEP` | `"yes"` / `()` | README says a file must stay unchangeable (chattr +i): list it |
 | `SUDO_GROUPS_KEEP` | `()` | README gives a group or a user that is no administrator sudo rights, full or for single commands |
+| `SUDO_NOPASSWD_KEEP` | `()` | README lets an account run one command with sudo WITHOUT a password: `(name:/usr/bin/systemctl)`; leave SUDOERS_FIX on, so the rest of sudoers is still fixed |
 | `LOGIN_FIX`, `UMASK_FIX` | `"yes"` | README sets another umask, or accounts must not expire when idle |
 | `SHELL_TMOUT` | `900` | README names an idle time for shells (seconds), or `0` to leave it |
 | `APT_SAFE_FIX`, `APT_HOLD_FIX` / `APT_HOLDS_KEEP` | `"yes"` / `()` | README pins or holds a package version: list the package in `APT_HOLDS_KEEP` |
@@ -148,6 +152,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `FTP_MODE` / `FTP_ROOT` / `FTP_ANON_ROOT` | `""` / `"/srv/ftp"` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `VSFTPD_HARDEN` | `"yes"` | README needs recursive listings, FXP or more failed logins: `"no"` |
 | `VSFTPD_ANON_UPLOAD` | `"no"` | README keeps an anonymous upload drop box: `"yes"` |
+| `VSFTPD_CHROOT_LIST_KEEP` | `"no"` | README lets the users named in vsftpd's chroot list leave the FTP folder (with chroot_local_user=YES the list frees them): `"yes"` |
 | `VSFTPD_USER_ROOTS` | `()` | README names an FTP account's folder: `("dropuser=/srv/ftp/incoming")` |
 | `UWSGI_FIX` | `"yes"` | README wants uWSGI's settings left alone: `"no"`. Not as root, raw sockets and the stats server only on this machine, logging on; a socket another machine may need and an unknown worker program are only reported |
 | `SPAMASSASSIN_FIX` | `"yes"` | README keeps its own spam settings (a score above 6, `whitelist_from` senders, user rules): `"no"` |
@@ -161,7 +166,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `F2B_IGNOREIP` | `()` | README lists the addresses fail2ban must never ban: ALL of them, `127.0.0.1/8` and `::1` too (empty: outside addresses are only reported) |
 | `F2B_DESTEMAIL` | `""` | README names the address that gets fail2ban's reports (empty: an outside address is only reported) |
 | `HITCH_FIX` | `"yes"` | README says old clients need TLS 1.0 or 1.1 through hitch: `"no"` |
-| `HOOK_FIX` | `"yes"` | README names a daily or hourly job (a script in `/etc/cron.daily` that starts a program from no package is switched off, with a line at the end of the run), or says a service needs a preloaded library (`LD_PRELOAD` in its unit) or a script from no package at boot, login or a power event: `"no"` |
+| `HOOK_FIX` | `"yes"` | keep it on: a job, hook or start-up script the README names goes into HOOK_KEEP (its program or folder; for a polkit .pkla or a tmpfiles.d rule, the file itself), and every other one is still switched off. `"no"` only when the README says a service needs a preloaded library (`LD_PRELOAD` in its unit) or scripts from no package that cannot be named |
 | `PROG_WRITE_FIX` | `"yes"` | README lets a group or other accounts change a script that root runs from cron, a unit or a hook: `"no"` (it is then only reported) |
 | `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file (a `.pth` file with an import line, `sitecustomize.py`) that no package installed: `"no"` |
 | `HOOK_KEEP` | `()` | README names a job of the business that runs its own program (a nightly script in `/srv/shop/bin`): the program or its folder, so HOOK_FIX leaves the cron line, unit or hook that runs it |
@@ -294,9 +299,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `CRON_FIX`, `RCLOCAL_FIX`, `RCD_FIX`, `SHELL_RC_FIX`, `LISTENER_KILL` | `"yes"` | - |
 | `PROG_WRITE_FIX` | `"yes"` | README lets other accounts change a script that root's cron jobs run |
 | `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file that no package installed |
+| `HOOK_FIX` | `"yes"` | keep it on: a cron job, rc hook or start-up file the README needs goes into HOOK_KEEP; `"no"` leaves every planted one only reported |
 | `HOOK_KEEP` | `()` | the programs (or folders, or patterns) a README names for its own jobs; `/`, `/usr/local/bin`, `/tmp` and the like keep nothing |
 | `CHAIN_FIX` | `"yes"` | a program a removed cron line, unit or hook ran goes too (and what it starts), when no package installed it, HOOK_KEEP does not name it and no other setting file names it; `"no"`: only the first stage goes, the rest is left |
-| `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_tap`, `if_tuntap`, `if_bridge`), a VPN or tunnel (drop `if_wg` for WireGuard, `if_gre`, `if_gif`, and `if_tuntap` for OpenVPN or tinc), traffic shaping (drop `dummynet`), or DTrace |
+| `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet mac_do)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_tap`, `if_tuntap`, `if_bridge`), a VPN or tunnel (drop `if_wg` for WireGuard, `if_gre`, `if_gif`, and `if_tuntap` for OpenVPN or tinc), traffic shaping (drop `dummynet`), or DTrace |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `APACHE_HARDEN`, `NGINX_HARDEN`, `PHP_HARDEN`, `VSFTPD_HARDEN`, `SAMBA_HARDEN`, `MYSQL_HARDEN` | `"yes"` | only act on required services; `MYSQL_HARDEN="no"` if the README says remote database clients connect |
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |
@@ -359,6 +365,7 @@ the audit names the option where a decision is left to the README. (L): only in 
 | `BIND_REMOTE_CONTROL` (F) | `"no"` | "yes" when the README uses rndc from other machines |
 | `NSD_SECONDARIES` (F) | `()` | the README's other name servers, e.g. (192.0.2.53): only they may copy NSD's zones |
 | `NSD_REMOTE_CONTROL` (F) | `"no"` | "yes" when the README uses nsd-control from other machines |
+| `NSD_DNSTAP` (F) | `"no"` | "yes" when the README sends a copy of every query to a collector (dnstap) |
 | `DNSMASQ_LOCAL_SERVICE` (F) | `"yes"` | "no" when machines outside this server's own networks may ask dnsmasq (only matters without interface= and listen-address=) |
 | `PDNS_ALLOW_FROM` | `""` | allow_from from the README, e.g. "127.0.0.0/8, ::1/128, 10.61.0.0/16" (empty: the private networks) |
 | `PDNS_WEBSERVER` | `"no"` | "yes" when the README needs the Recursor's web page (kept to this machine) |

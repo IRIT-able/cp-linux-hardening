@@ -97,6 +97,7 @@ SUDOERS_FIX="yes"
 SUDOERS_INCLUDE_FIX="yes"      # an @include/@includedir in sudoers of a file or folder outside /etc/sudoers.d is commented out (visudo -c checked)
 # A sudo rule that gives every command to a group with members who are not in AUTHORIZED_ADMINS is commented out.
 SUDO_GROUPS_KEEP=()              # groups or users the README gives sudo rights or single sudo commands to, e.g. (helpdesk)
+SUDO_NOPASSWD_KEEP=()            # single no-password sudo rules the README allows, as user or user:/path/of/command, e.g. (backup:/usr/bin/systemctl restart nightly.service); the rest of SUDOERS_FIX still runs
 # New accounts are locked 30 days after their password ran out; group passwords are removed.
 LOGIN_FIX="yes"
 SHELL_TMOUT=900                  # an idle log-in shell closes after this many seconds; 0 = never
@@ -309,6 +310,7 @@ HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name 
 SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
 PAM_PERMIT_FIX="yes"
+PAM_GRANTS_FIX="yes"             # comment out pam_group lines (group.conf) giving a powerful group to non-admins, and pam_cap lines (capability.conf) other than "none *"; "no" only reports them
 # Programs from no package run by systemd generators, udev rules, APT hooks, unit drop-ins, anacron; library
 # search paths in data/temp directories (ld.so.conf.d), LD_PRELOAD/LD_AUDIT in a unit: disabled. A script in cron.daily and the
 # like that only starts a program from no package goes too, and is named at the end of the run: "no" when the README names such a job.
@@ -321,7 +323,7 @@ PY_HOOK_FIX="yes"
 # When a step takes out a cron line, unit, hook or start-up line, the programs it called (from no package, not in HOOK_KEEP,
 # named nowhere else) go too, and what those start: two levels. "no": only the first stage goes.
 CHAIN_FIX="yes"
-HOOK_KEEP=()                     # programs (or a folder of the business's own programs) the README names: a cron line, unit or hook
+HOOK_KEEP=()                     # programs (or a folder of the business's own programs, or a polkit .pkla or tmpfiles.d file) the README names: a cron line, unit or hook
                                  # that runs one stays, though no package installed it. Example: HOOK_KEEP=("/srv/shop/bin")
 # login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).
 UMASK_FIX="yes"
@@ -352,6 +354,9 @@ KEY_PERM_FIX="yes"
 IMMUTABLE_FIX="yes"
 IMMUTABLE_KEEP=()
 SSH_KEYS_KEEP=()
+# Accounts the README lets out of their group's ChrootDirectory or ForceCommand (an earlier "Match User" block that frees them is
+# left). Every other such block line is commented out when sshd -T then gives the member the group's value.
+SSH_MATCH_FREE=()
 # Samba shares the README keeps open to guests (a public drop box), by section name, e.g. (submissions). Every other
 # share loses guest access; SMB1 and world-writable create/directory masks are fixed too (SAMBA_FIX).
 SAMBA_GUEST_SHARES=()
@@ -387,6 +392,8 @@ DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recentl
 MEDIA_AUTOMOUNT=""               # "no" when the README says USB drives must not be mounted by themselves (automount=false, locked)
 # LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
 LIBREOFFICE_FIX="yes"
+# Thunderbird, every user: mail does not load remote content (pictures that tell the sender a message was read).
+THUNDERBIRD_FIX="yes"
 
 # ---- Display manager ----
 # GDM: [security] AllowRoot=false, [xdmcp] Enable=false, root refused in every /etc/pam.d/gdm-* file.
@@ -457,6 +464,7 @@ FTP_ROOT="/srv/ftp"              # where the README says the FTP files live
 FTP_ANON_ROOT="/var/ftp"         # value written to anon_root; created as a link to FTP_ROOT if missing or empty; when other files are there it stays, and FTP_ROOT itself is used unless FTP_ROOT is empty.
 VSFTPD_HARDEN="yes"              # vsftpd in any FTP_MODE: anonymous read-only, transfers logged, max_login_fails 3, no ls -R, no FXP/bounce, uploads not world-writable
 VSFTPD_ANON_UPLOAD="no"          # "yes" when the README keeps an anonymous upload drop box
+VSFTPD_CHROOT_LIST_KEEP="no"     # "yes" when the README lets the users of the chroot list (chroot_list_enable) leave the FTP folder
 VSFTPD_USER_ROOTS=()             # the README's per-account folders, e.g. ("dropuser=/srv/ftp/incoming"): local_root in user_config_dir
                                  # The CP19 Mint image scored only with /var/ftp. Set equal to FTP_ROOT to skip the link.
 

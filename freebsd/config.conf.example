@@ -161,7 +161,7 @@ TACPLUS_USERS=()                 # the README's device users; any other tac_plus
 KLD_FIX="yes"                    # unload the modules in KLD_REMOVE and stop loading them (loader.conf, kld_list)
 PUREFTPD_FIX="yes"               # /usr/local/etc/pure-ftpd.conf: chroot, no FXP, MinUID 1000, umask 133:022, no anonymous
 PUREFTPD_ANONYMOUS="no"          # "yes" when the README keeps anonymous FTP
-KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)
+KLD_REMOVE=(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet mac_do)
 LISTENER_KILL="yes"              # kill nc/socat/shell listeners (asks)
 
 # =====================================================================================================================
@@ -344,6 +344,7 @@ BIND_REMOTE_CONTROL="no"         # "yes" when the README uses rndc from other ma
 NSD_FIX="yes"                    # nsd: own account, version and name hidden, no ANY, no zone transfer or notify for everyone, control on this machine only, keys 640
 NSD_SECONDARIES=()               # the README's other name servers, e.g. (192.0.2.53): only they may copy NSD's zones
 NSD_REMOTE_CONTROL="no"          # "yes" when the README uses nsd-control from other machines
+NSD_DNSTAP="no"                  # "yes" when the README sends a copy of every query to a collector (dnstap)
 DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, scripts from no package, answers to outside addresses
 DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
 DNSMASQ_SERVERS=()               # the README's upstream DNS servers: replace every plain server= line

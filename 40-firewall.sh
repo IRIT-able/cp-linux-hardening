@@ -340,7 +340,9 @@ elif [[ -f $UD ]]; then
       port=$(sed -nE 's/.*--dports?[[:space:]]+([0-9:,]+).*/\1/p' <<<"$l"); proto=$(sed -nE 's/.*-p[[:space:]]+([a-z]+).*/\1/p' <<<"$l")
       if [[ -n $port ]] && { in_list "$port/$proto" "${RULES[@]}" || in_list "$port" "${RULES[@]}"; }; then info "/etc/ufw/$f line $n accepts $port, which the config allows"; continue; fi
       if [[ -n $port ]] && within_any "${port%%,*}/${proto:-tcp}" "${SVC_KEEP[@]}"; then report "/etc/ufw/$f line $n accepts $port, which a required service uses: $l - better a ufw rule"; continue; fi
-      if [[ ${ALLOW_IP_FORWARD,,} == yes || ( -n $fwd && $l == *-forward* ) || ( -z $port && $l == *" -s "* ) ]]; then report "/etc/ufw/$f line $n accepts traffic outside the ufw rules: $l"; continue; fi
+      # Routing (ALLOW_IP_FORWARD=yes, or a required service that forwards) explains a line of a forward chain; a line of
+      # the input chain opens a port of this machine whatever routing is allowed.
+      if [[ ( ${ALLOW_IP_FORWARD,,} == yes || -n $fwd ) && $l == *-forward* ]] || [[ -z $port && $l == *" -s "* ]]; then report "/etc/ufw/$f line $n accepts traffic outside the ufw rules: $l"; continue; fi
       report "/etc/ufw/$f line $n opens the firewall behind ufw's back: $l"; off+=("$n")
     done < <(ufw_extra "/etc/ufw/$f" "$pr")
     (( ${#off[@]} )) && fix "/etc/ufw/$f: comment out ${#off[@]} added ACCEPT line(s)" ufw_extra_off "/etc/ufw/$f" "${off[@]}" && UFW_CHANGED=1

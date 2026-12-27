@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 40-firewall.sh: ufw's own files (IPv6, forwarding, logging, ACCEPT lines added to before.rules, a disabled unit). ufw and
+# 40-firewall.sh: ufw's own files (IPv6, forwarding, logging, ACCEPT lines added to before.rules - with routing allowed only
+# a forward chain's line stays -, a disabled unit). ufw and
 # systemctl are stand-ins. Runs as root in a container (tests/run-tests.sh).
 if (( EUID != 0 )); then echo "ufw-settings: needs root - tests/run-tests.sh runs it in a container"; exit 0; fi
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,7 +24,7 @@ plant() {
   printf 'IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\nDEFAULT_FORWARD_POLICY="ACCEPT"\n' >/etc/default/ufw
   printf 'ENABLED=yes\nLOGLEVEL=off\n' >/etc/ufw/ufw.conf
   printf '*filter\n:ufw-before-input - [0:0]\n-A ufw-before-input -i lo -j ACCEPT\n-A ufw-before-input -p icmp --icmp-type echo-request -j ACCEPT\nCOMMIT\n' >/usr/share/ufw/iptables/before.rules
-  sed 's/^COMMIT/-A ufw-before-input -p tcp --dport 4444 -j ACCEPT\n-A ufw-before-input -p tcp --dport 8443 -j ACCEPT\n-A ufw-before-input -s 10.9.8.0\/24 -j ACCEPT\n# -A x -j ACCEPT\nCOMMIT/' /usr/share/ufw/iptables/before.rules >/etc/ufw/before.rules
+  sed 's/^COMMIT/-A ufw-before-input -p tcp --dport 4444 -j ACCEPT\n-A ufw-before-forward -p tcp --dport 5555 -j ACCEPT\n-A ufw-before-input -p tcp --dport 8443 -j ACCEPT\n-A ufw-before-input -s 10.9.8.0\/24 -j ACCEPT\n# -A x -j ACCEPT\nCOMMIT/' /usr/share/ufw/iptables/before.rules >/etc/ufw/before.rules
   echo disabled >"$W/unit"; : >"$W/ufw.log"; : >"$W/sc.log"; : >"$W/rules"
 }
 run() { (cd "$W" && CP_IF_INET6=/proc/version PATH="$W/fake:$PATH" bash ./40-firewall.sh "$1" >"$W/$2" 2>&1); }
@@ -46,7 +47,8 @@ run --apply out2
 eq "second run changes nothing" 0 "$(grep -c '\[CHANGED\]' "$W/out2")"
 plant; conf yes; run --apply out3
 eq "ALLOW_IP_FORWARD keeps forwarding" 'DEFAULT_FORWARD_POLICY="ACCEPT"' "$(grep ^DEFAULT_FORWARD /etc/default/ufw)"
-eq "... and the router's rules" 0 "$(grep -c '^# disabled' $B)"
+eq "... and the router's forward rule" 1 "$(grep -c '^-A ufw-before-forward .*--dport 5555' $B)"
+eq "... but a port of this machine in the input chain is closed all the same" 1 "$(grep -c '^# disabled by cp scripts: .*--dport 4444' $B)"
 plant; conf no; sed -i 's/^REQUIRED_SERVICES=.*/REQUIRED_SERVICES=(ssh wg-quick@wg0)/' "$W/config.conf"; run --apply out4
 eq "a required VPN server keeps forwarding, as in 90-sysctl.sh" 'DEFAULT_FORWARD_POLICY="ACCEPT"' "$(grep ^DEFAULT_FORWARD /etc/default/ufw)"
 eq "... and it is named" 1 "$(grep -c 'REPORT.*forwarded traffic.*wg-quick@wg0' "$W/out4")"

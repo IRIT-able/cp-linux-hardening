@@ -85,13 +85,14 @@ pam_auth_rebuild() {
 pam_auth_edit() {
   local f=$1 t was open; shift
   t=$(mktemp) || return 1; was=$(pam_auth_sim "$f" right); open=$(pam_auth_sim "$f" wrong)
+  PAM_OWN=0; pam_sane "$f" || PAM_OWN=1   # a service's own stack without pam_unix (virtual users): the lines are checked
   "$@" >"$t" || { rm -f "$t"; return 1; }
   if ! pam_auth_good "$t" "$was" && grep -Eq '^[[:space:]]*-?auth[[:space:]].*pam_unix\.so' "$t"; then pam_auth_rebuild "$t" >"$t.n" && cat "$t.n" >"$t"; rm -f "$t.n"; fi
   if ! pam_auth_good "$t" "$was" "$open"; then rm -f "$t"; echo "$f: no safe edit found (a right password must work, a wrong one must not); left unchanged"; return 1; fi
   backup_file "$f"; put_back "$t" "$f"
 }
 pam_auth_good() { # FILE RIGHT_BEFORE [WRONG_BEFORE]
-  pam_sane "$1" && { [[ ${3:-} == grant ]] || [[ $(pam_auth_sim "$1" wrong) == deny ]]; } &&
+  { pam_sane "$1" || { (( ${PAM_OWN:-0} )) && pam_sane_lines "$1"; }; } && { [[ ${3:-} == grant ]] || [[ $(pam_auth_sim "$1" wrong) == deny ]]; } &&
     { [[ $2 != grant ]] || [[ $(pam_auth_sim "$1" right) == grant ]]; }
 }
 pam_comment_out() { sed -E "s/^(${2#^}.*)\$/# disabled by cp scripts: \\1/I" "$1"; }   # FILE ERE (libpam takes "AUTH Sufficient" too)
@@ -618,6 +619,45 @@ while read -r u; do
   fi
 done < <(human_users)
 
+CP_CAT="PAM"
+section "Groups and capabilities handed out at sign-in (pam_group, pam_cap)"
+# /etc/security/group.conf (pam_group) adds groups to an account for the time it is signed in: a line that gives a powerful
+# group (sudo, adm, shadow, disk, docker ...) to anybody but the authorized administrators makes them administrator at the
+# console. /etc/security/capability.conf (pam_cap) hands capabilities to an account at sign-in (cap_dac_read_search reads
+# every file); only "none *" is stock. Such lines are commented out; PAM_GRANTS_FIX=no only reports them.
+pam_grant_off() { sed -E "s|^${2}\$|# disabled by cp scripts: &|" "$1" >"$1.cp.$$" && cat "$1.cp.$$" >"$1"; rm -f "$1.cp.$$"; }
+pam_grant_line() { # FILE LINE WHY
+  if [[ ${PAM_GRANTS_FIX,,} == no ]]; then report "$1: $3: $2"
+  else fix "$1: comment out '$2' ($3)" pam_grant_off "$1" "$(sed -E 's/[][\\.*^$|/+?(){}]/\\&/g' <<<"$2")"; fi
+}
+ng=0
+GC=/etc/security/group.conf
+if [[ -f $GC ]]; then
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
+    IFS=';' read -r _ _ us _ gs <<<"$l"
+    us=${us//[[:space:]]/}; gs=${gs//,/ }; hit=""
+    for g in $gs; do case $g in sudo|admin|wheel|root|adm|shadow|disk|lxd|docker|lpadmin|libvirt) hit+="$g " ;; esac; done
+    [[ -n $hit ]] || continue
+    others=""
+    if [[ $us == '*' || $us == *'*'* || $us == '!'* || $us == *'%'* || $us == *'&'* || $us == *'|'* ]]; then others="$us"
+    else in_list "$us" "${AUTHORIZED_ADMINS[@]}" || is_self "$us" || others=$us; fi
+    [[ -n $others ]] || continue
+    ng=$((ng+1)); pam_grant_line "$GC" "$l" "gives ${hit% } to $others at sign-in"
+  done < <(cat "$GC")
+fi
+CC=/etc/security/capability.conf
+if [[ -f $CC ]]; then
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*(#|$) ]] && continue
+    read -r caps who _ <<<"$l"
+    [[ ${caps,,} == none ]] && continue
+    ng=$((ng+1)); pam_grant_line "$CC" "$l" "hands ${caps} to ${who:-?} at sign-in"
+  done < <(cat "$CC")
+fi
+(( ng )) || ok "pam_group and pam_cap hand out no powerful group or capability"
+
+CP_CAT="PASSWORDS"
 # An NSS module that no package installed can answer user lookups in place of the real accounts. A packaged one that is
 # not a usual source (extrausers, a database) may hold real accounts: only reported.
 section "Name service modules"

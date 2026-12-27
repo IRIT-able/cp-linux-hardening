@@ -162,6 +162,30 @@ while IFS=$'\t' read -r p m; do
   if [[ ${PROG_WRITE_FIX,,} == no ]]; then report "root runs $p from cron, which group or others may change (mode $m; PROG_WRITE_FIX=no)"
   else fix "chmod go-w $p (was $m): root runs it from a cron job, and group or others could change it" chmod go-w "$p"; fi
 done < <(root_progs_open "${cf[@]}")
+# A PATH= line in a system cron table that names a folder outside the system's own (a spool or home folder, ahead of
+# /usr/bin) makes every job of that table run whatever program of the same name is put there, as root. Those folders
+# are dropped from the line (a folder HOOK_KEEP names stays); the jobs still find the system's programs. HOOK_FIX.
+cron_path_stream() { # file: the file with outside folders dropped from its PATH= lines
+  KEEP="${HOOK_KEEP[*]}" awk '
+    function sys(d) { return d ~ /^\/(usr\/(local\/)?)?s?bin\/?$/ || d == "/etc" }   # the stock FreeBSD crontab has /etc
+    function kept(d,   n, k, i) { n = split(ENVIRON["KEEP"], k, " "); for (i = 1; i <= n; i++) if (k[i] != "" && (d == k[i] || index(k[i], d "/") == 1 || index(d, k[i] "/") == 1)) return 1; return 0 }
+    /^[ \t]*PATH[ \t]*=/ {
+      l = $0; h = l; sub(/=.*/, "=", h); v = substr(l, length(h) + 1); q = ""
+      if (v ~ /^".*"[ \t]*$/) { q = "\""; sub(/^"/, "", v); sub(/"[ \t]*$/, "", v) }
+      n = split(v, e, ":"); out = ""; m = 0
+      for (i = 1; i <= n; i++) if (sys(e[i]) || kept(e[i])) { out = out (m++ ? ":" : "") e[i] }
+      if (m && out != v) { print h q out q; next }
+    }
+    { print }' "$1"
+}
+cron_path_outside() { cmp -s <(cron_path_stream "$1") "$1" || grep -E '^[[:space:]]*PATH[[:space:]]*=' "$1" | head -1; }
+for f in /etc/crontab /etc/cron.d/* /usr/local/etc/cron.d/*; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  l=$(cron_path_outside "$f"); [[ -n $l ]] || continue
+  if [[ ${HOOK_FIX,,} == no ]]; then report "$f: its PATH names folders outside the system's, searched by every job of the file (HOOK_FIX=no): $l"
+  elif ! is_apply; then would "drop the folders outside the system's from the PATH of $f: $l"
+  else fix "$f: drop the folders outside the system's from its PATH (every job of the file searched them first): $l" edit_file_with "$f" cron_path_stream "$f"; fi
+done
 for f in /var/cron/allow /var/cron/deny; do [[ -f $f ]] && info "$f: $(tr '\n' ' ' <"$f")"; done
 for f in /var/at/jobs/*; do
   [[ -f $f ]] || continue
@@ -518,6 +542,23 @@ if [[ -f /etc/ttys ]]; then
     [[ ${HOOK_FIX,,} == no ]] || chain_remove /etc/ttys $ps
   fi
 fi
+# resolvconf(8) reads /etc/resolvconf.conf as shell and runs its *_restart commands (libc_restart, unbound_restart and
+# the like) as root every time the name servers change: a new lease, a link coming up. One that runs a program from
+# no package is commented out like the hooks above.
+for f in /etc/resolvconf.conf /usr/local/etc/resolvconf.conf; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  ls=() ps=""
+  while IFS= read -r l; do
+    v=${l#*=}; v=${v#[\"\']}; v=${v%[\"\']*}
+    p=$(unowned_prog "$v" source) || continue
+    nhk=$((nhk+1)); ls+=("$l"); [[ " $ps" == *" $p "* ]] || ps+="$p "
+  done < <(grep -E '^[[:space:]]*[A-Za-z0-9_]+_restart[[:space:]]*=' "$f")
+  (( ${#ls[@]} )) || continue
+  why="${#ls[@]} restart command(s) that run $ps(from no package) whenever the name servers change: $(printf '%s | ' "${ls[@]}")"
+  if [[ ${HOOK_FIX,,} == no ]]; then report "$f has $why"
+  elif ! is_apply; then would "comment out in $f $why"
+  else fix "$f: comment out $why" off_write line "$f" "${ls[@]}"; fi
+done
 (( nhk )) || ok "no cron.d line, start-up or sleep/wake script, skeleton file, mail alias or mailer.conf entry runs a program from no package"
 
 section "Hidden programs in the system's program folders"
@@ -779,6 +820,18 @@ for m in "${KLD_REMOVE[@]}"; do
   if [[ ${KLD_FIX,,} == no ]]; then report "kernel module $m: ${why[*]} (KLD_FIX=no)"; continue; fi
   fix "kernel module $m: ${why[*]} - unload it and stop loading it at boot" kld_remove "$m"
 done
+# mac_do(4) rules (security.mac.do.rules, "uid=8>uid=0") let an account take root's rights with mdo(1): a second way to
+# root beside sudo, and set again from /etc/sysctl.kld.d/mac_do.conf whenever the module loads. Commented out with
+# mac_do in KLD_REMOVE.
+mdo_off_stream() { sed -E 's/^([[:space:]]*security\.mac\.do\.rules[[:space:]]*=.*)$/# disabled by cp scripts (mac_do rule): \1/' "$1"; }
+if in_list mac_do "${KLD_REMOVE[@]}"; then
+  for f in /etc/sysctl.kld.d/*.conf /etc/sysctl.conf /etc/sysctl.conf.local; do
+    [[ -f $f ]] || continue
+    l=$(grep -E '^[[:space:]]*security\.mac\.do\.rules[[:space:]]*=' "$f" | head -1); [[ -n $l ]] || continue
+    if [[ ${KLD_FIX,,} == no ]]; then report "$f gives root's rights through mdo (mac_do rule, KLD_FIX=no): $l"
+    else fix "$f: comment out the mac_do rule that gives root's rights through mdo: $l" edit_file_with "$f" mdo_off_stream "$f"; fi
+  done
+fi
 # linux_enable=YES makes rc.d/linux load the Linux ABI modules at every boot.
 if in_list linux64 "${KLD_REMOVE[@]}" && yes_value "$(rc_get linux_enable 2>/dev/null)"; then
   if [[ ${KLD_FIX,,} == no ]]; then report "linux_enable=YES in rc.conf loads the Linux ABI at boot (KLD_FIX=no)"
