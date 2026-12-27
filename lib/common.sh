@@ -3857,7 +3857,7 @@ redis_todo() {
   local f=$1 min=$2 v
   v=$(redis_conf_get "$f" bind)
   if [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); then
-    printf 'bind\t127.0.0.1 -::1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
+    printf 'bind\t127.0.0.1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
   fi
   [[ $(redis_conf_get "$f" protected-mode) == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
   v=$(redis_conf_get "$f" requirepass); (( ${#v} < min )) && printf 'requirepass\t\tpassword %s\n' "$([[ -z $v ]] && echo unset || echo "shorter than $min")"

@@ -25,4 +25,16 @@ eq "comment kept" "# bind 127.0.0.1 -::1" "$(sed -n 1p <<<"$out")"
 eq "appended when missing" "enable-module-command no" "$(redis_conf_set_stream "$T/r.conf" enable-module-command no | tail -1)"
 printf 'bind 127.0.0.1 -::1\nprotected-mode yes\nrequirepass Q7wq2Lm9Zr4Kp8Xt\n' >"$T/ok.conf"
 eq "hardened file needs nothing" "" "$(redis_todo "$T/ok.conf" 16)"
+# The bind value written must start every Redis: 6.0 (Ubuntu 22.04, Mint 21) does not know the "-" prefix of 6.2+.
+eq "bind value has no - prefix" "127.0.0.1" "$(redis_todo "$T/r.conf" 16 | awk -F'\t' '$1 == "bind" { print $2 }')"
+printf 'bind 127.0.0.1 ::1\nprotected-mode yes\nrequirepass Q7wq2Lm9Zr4Kp8Xt\n' >"$T/ok2.conf"
+eq "loopback with ::1 needs nothing" "" "$(redis_todo "$T/ok2.conf" 16)"
+# With a real redis-server: the written value starts it (skipped when none is installed).
+if command -v redis-server >/dev/null && command -v redis-cli >/dev/null; then
+  v=$(redis_todo "$T/r.conf" 16 | awk -F'\t' '$1 == "bind" { print $2 }')
+  printf 'bind %s\nport 6391\ndaemonize yes\npidfile %s\ndir %s\nlogfile %s\n' "$v" "$T/r.pid" "$T" "$T/r.log" >"$T/real.conf"
+  redis-server "$T/real.conf" >/dev/null 2>&1; sleep 1
+  eq "real redis starts with the written bind" "PONG" "$(redis-cli -p 6391 ping 2>/dev/null)"
+  redis-cli -p 6391 shutdown nosave >/dev/null 2>&1
+fi
 echo "$pass passed, $fail failed"; (( fail == 0 ))
