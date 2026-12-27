@@ -331,16 +331,45 @@ function Get-StartedScripts([string]$CommandLine) {
         if ($f -notmatch '(?i)^[A-Z]:\\(Windows|Program Files( \(x86\))?|Bluefire)\\') { $f }
     }
 }
-function Show-StartedScript([string]$CommandLine) {
+# The scripts a command starts, printed, and the scripts those start in turn (by full path, or by name beside the script), three deep.
+function Show-StartedScript([string]$CommandLine, [int]$Depth = 0, [hashtable]$Seen = @{}, [string]$Dir = '') {
     if ($CommandLine -match '(?i)[-/]e(?:c|n[a-z]*)?\s+"?([A-Za-z0-9+/=]{16,})') {
         try { W "      encoded command: $([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($matches[1])))" } catch { } }
-    foreach ($f in @(Get-StartedScripts $CommandLine) | Select-Object -Unique) {
+    $ext = 'ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py'
+    $files = @(Get-StartedScripts $CommandLine
+        if ($Dir) { foreach ($m in [regex]::Matches($CommandLine, "(?i)(?<![\\/:\w.-])([\w.-]+\.(?:$ext))(?![\w.])")) { $p = Join-Path $Dir $m.Groups[1].Value; if (Test-Path -LiteralPath $p -PathType Leaf) { $p } } })
+    $pad = '      ' + '    ' * $Depth
+    foreach ($f in $files | Select-Object -Unique) {
+        if ($Seen.ContainsKey($f.ToLower())) { continue }; $Seen[$f.ToLower()] = $true
         $i = Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-        if (-not $i) { W "      script $f (not found)"; continue }
-        if ($i.Length -gt 16KB) { W "      script $f ($($i.Length) bytes, too long to print)"; continue }
-        W "      script $f ($($i.Length) bytes):"
-        Show-Lines @(Read-Lines $f) 40 '        '
+        if (-not $i) { W "${pad}script $f (not found)"; continue }
+        if ($i.Length -gt 16KB) { W "${pad}script $f ($($i.Length) bytes, too long to print)"; continue }
+        W "${pad}script $f ($($i.Length) bytes$(if ($Depth) { ', started by the script above' })):"
+        $body = @(Read-Lines $f)
+        Show-Lines $body 40 "$pad  "
+        if ($Depth -ge 2) { continue }
+        foreach ($l in $body) { if ("$l" -notmatch '^\s*(@?rem\b|::|#|'')') { Show-StartedScript "$l" ($Depth + 1) $Seen (Split-Path -Parent $i.FullName) } }
     }
+}
+# An IIS application pool can start a program when a worker fails (failure orphanActionExe, autoShutdownExe): each such
+# command, the pool's rapid-fail protection, and the scripts the command starts.
+function Show-IisPoolCommands([string]$File) {
+    $x = New-Object Xml; $x.XmlResolver = $null
+    try { $x.Load($File) } catch { W "  (could not read $File : $($_.Exception.Message))"; return }
+    $n = 0
+    foreach ($fl in @($x.SelectNodes('//system.applicationHost/applicationPools/*/failure'))) {
+        $p = $fl.ParentNode; $pool = if ($p.LocalName -eq 'add') { "application pool '$($p.GetAttribute('name'))'" } else { 'application pool defaults' }
+        $rf = $fl.GetAttribute('rapidFailProtection'); $ow = $fl.GetAttribute('orphanWorkerProcess')
+        foreach ($k in 'orphanAction', 'autoShutdown') {
+            $exe = $fl.GetAttribute("${k}Exe"); if (-not $exe) { continue }; $n++
+            $cmd = "$exe $($fl.GetAttribute("${k}Params"))".Trim()
+            W "  $pool : $k command: $cmd   (orphanWorkerProcess '$ow', rapidFailProtection '$rf')"
+            $e = [Environment]::ExpandEnvironmentVariables($exe.Trim('"'))
+            if (Test-Path -LiteralPath $e -PathType Leaf) { W "      program $e ($((Get-Item -LiteralPath $e -Force).Length) bytes)" } else { W "      program $e (not found)" }
+            Show-StartedScript ([Environment]::ExpandEnvironmentVariables($cmd)) 0 @{} (Split-Path -Parent $e)
+        }
+    }
+    if (-not $n) { W '  (no application pool starts a program on failure)' }
 }
 # What starts a task, and when: "Daily start 2026-01-05T03:15:00, repeats every PT15M".
 function Get-TriggerText($t) {
@@ -417,6 +446,21 @@ function Show-StartupFile($f) {
 # Browser history databases store each page's URL with its title right after it (SQLite record), often in the -wal file.
 # Rows are read as records (Read-BrowserRows). What is left, such as deleted rows, is shown as raw text: the printable text
 # that follows a URL is kept with it, spaces included, up to a sensible length ("Uploaded: recipes.zip" is a page title).
+# The encoded parts of an address: percent-encoding and base64 in its path or query (an uploaded file's name, a search, a
+# command) are printed in plain text under it.
+function Show-UrlDecoded([string]$Url, [string]$Indent = '    ') {
+    $plain = $Url -replace '\+', ' '
+    if ($Url -match '%[0-9A-Fa-f]{2}') { $u = try { [Uri]::UnescapeDataString($plain) } catch { '' }; if ($u -and $u -ne $Url) { W "$Indent  decoded: $u" } }
+    $rest = ($Url -replace '^[a-z]+://[^/?#]*', '')
+    foreach ($part in ($rest -split '[/?&=#;]')) {
+        $t = try { [Uri]::UnescapeDataString($part) } catch { $part }
+        $t = $t -replace '-', '+' -replace '_', '/'
+        if ($t.Length -lt 8 -or $t -notmatch '^[A-Za-z0-9+/]+={0,2}$' -or $t -match '^[0-9a-fA-F]+$') { continue }
+        $t = $t.TrimEnd('='); $t += '=' * ((4 - $t.Length % 4) % 4)
+        $d = Get-DecodedText $t
+        if ($d -and $d.Kind -eq 'base64' -and $d.Text.Trim().Length -ge 4) { W "$Indent  base64 '$part' -> $($d.Text.Trim())" }
+    }
+}
 function Get-HistoryEntries([string]$Text) {
     [regex]::Matches($Text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}[ -~]{0,160}') | ForEach-Object { $_.Value.TrimEnd() }
 }
@@ -448,7 +492,9 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
             $he = $c + $hl; if ($hl -lt 4 -or $hl -gt 200 -or $he -gt $end) { continue }
             $types = @(while ($p -lt $he) { [long]$t = 0; do { $x = $b[$p++]; $t = ($t -shl 7) -bor ($x -band 127) } while ($x -band 128 -and $p -lt $he); $t })
             $n = $types.Count
-            if (-not ($n -eq 3 -and $types[2] -ge 13) -and -not ($n -ge 7 -and ($types[1] -ge 13 -or $types[3] -ge 13))) { continue }
+            # a visit row (Firefox moz_historyvisits, Chrome visits) holds numbers only where the others hold text
+            $visit = $n -ge 6 -and $types[0] -eq 0 -and -not @($types[1..3] | Where-Object { $_ -ge 12 }).Count
+            if (-not ($n -eq 3 -and $types[2] -ge 13) -and -not ($n -ge 7 -and ($types[1] -ge 13 -or $types[3] -ge 13)) -and -not $visit) { continue }
             $v = @(foreach ($t in $types) {
                 $w = if ($t -ge 12) { [Math]::Floor(($t - 12) / 2) } else { (0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0)[$t] }
                 if ($t -ge 13 -and $t % 2) { if ($p -lt $end) { [Text.Encoding]::UTF8.GetString($b, $p, [Math]::Min($w, $end - $p)) } else { '' } }
@@ -457,13 +503,16 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
                 $p += $w
             })
             $url = '^(https?|ftp|file)://'
-            if ($old -and ($Found.Visits["$row $($v[1])"] -or $Found.Downloads["$row $($v[1])"] -or $Found.Saved["$row"])) { }
-            elseif ($n -in 7, 8 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[3]; Time = $v[5] } }
+            if ($old -and ($Found.Visits["$row $($v[1])"] -or $Found.Downloads["$row $($v[1])"] -or $Found.Saved["$row"] -or ($visit -and $Found.Times["$row"]))) { }
+            elseif ($n -in 7, 8 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[3]; Time = $v[5] }; $Found.Places["$row"] = $v[1] }
             elseif ($n -ge 10 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[4]; Time = if ($v[8]) { $v[8] + 11644473600000000 } }; $Found.Places["$row"] = $v[1] }
             elseif ($n -ge 15 -and "$($v[2])|$($v[3])" -match '(^|\|)([A-Za-z]:\\|\\\\)') {
                 $Found.Downloads["$row $($v[1])"] = @{ Row = "$row"; Path = $(if ($v[3]) { $v[3] } else { $v[2] }); Time = $v[4]; Pages = @($v | Where-Object { "$_" -match $url } | Select-Object -Unique) } }
             elseif ($n -eq 3 -and "$($v[2])" -match $url) { $Found.Chains["$($v[0])"] = @(@($Found.Chains["$($v[0])"]) + $v[2] | Where-Object { $_ } | Select-Object -Unique) }
             elseif ($n -eq 9 -and "$($v[3])" -match '^file:///') { $Found.Saved["$row"] = @{ Place = "$($v[1])"; Path = $v[3]; Time = if ($v[7]) { $v[7] + 11644473600000000 } } }
+            # one visit: Firefox counts microseconds from 1970 (place, time in columns 3 and 4), Chrome from 1601 (address, time in 2 and 3)
+            elseif ($visit -and $n -le 9 -and $v[3] -gt 1e15 -and $v[3] -lt 4e15 -and $v[2] -gt 0) { $Found.Times["$row"] = @{ Place = "$($v[2])"; Time = $v[3] + 11644473600000000 } }
+            elseif ($visit -and $n -ge 10 -and $v[2] -gt 1.2e16 -and $v[2] -lt 1.5e16 -and $v[1] -gt 0) { $Found.Times["$row"] = @{ Place = "$($v[1])"; Time = $v[2] } }
             else { continue }
             [Array]::Clear($b, $start, $end - $start)
         }
@@ -471,7 +520,7 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
 }
 function Show-BrowserHistory([string]$Database) {
     W "  $Database"
-    $found = @{ Visits = @{}; Downloads = @{}; Chains = @{}; Places = @{}; Saved = @{} }
+    $found = @{ Visits = @{}; Downloads = @{}; Chains = @{}; Places = @{}; Saved = @{}; Times = @{} }
     # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.
     $raw = foreach ($f in @($Database, "$Database-wal", "$Database-journal")) {
         if (-not (Test-Path -LiteralPath $f)) { continue }
@@ -479,7 +528,10 @@ function Show-BrowserHistory([string]$Database) {
     }
     # Times count microseconds from 1601 (Firefox: from 1970, converted above).
     $when = { param($t) try { if ($t -gt 0) { [DateTime]::FromFileTime($t * 10).ToString('yyyy-MM-dd HH:mm:ss') } else { '(no time)' } } catch { '(no time)' } }
-    foreach ($x in @($found.Visits.Values | Sort-Object { $_.Time }, { $_.Url })) { W "    $(& $when $x.Time)  $($x.Url)   title '$($x.Title)'   visits $($x.Count)" }
+    foreach ($x in @($found.Visits.Values | Sort-Object { $_.Time }, { $_.Url })) { W "    $(& $when $x.Time)  $($x.Url)   title '$($x.Title)'   visits $($x.Count)"; Show-UrlDecoded $x.Url }
+    # every single visit with its time (the line above has only the last one)
+    $each = @($found.Times.Values | Where-Object { $found.Places[$_.Place] } | Sort-Object { $_.Time })
+    if ($each) { W "    each visit ($($each.Count)$(if ($each.Count -gt 400) { ', the last 400 shown' })):"; $each | Select-Object -Last 400 | ForEach-Object { W "      $(& $when $_.Time)  VISIT $($found.Places[$_.Place])" } }
     foreach ($x in @($found.Downloads.Values | Sort-Object { $_.Time })) {
         $from = @($found.Chains[$x.Row] | Where-Object { $_ }); $pages = @($x.Pages | Where-Object { $_ -notin $from })
         W "    $(& $when $x.Time)  DOWNLOAD $($x.Path)$(if ($from) { "   from $($from -join ' -> ')" })$(if ($pages) { "   on page $($pages -join ', ')" })"
@@ -488,7 +540,7 @@ function Show-BrowserHistory([string]$Database) {
     # Left over: rows that were deleted or lie elsewhere in the file. An index repeats the exact URL, with a few bytes after it.
     $known = New-Object 'Collections.Generic.HashSet[string]'; foreach ($x in $found.Visits.Values) { [void]$known.Add($x.Url) }
     $left = @($raw | Sort-Object -Unique | Where-Object { $e = $_; -not @(0..3 | Where-Object { $e.Length -gt $_ -and $known.Contains($e.Substring(0, $e.Length - $_)) }).Count })
-    if ($left) { W '    other addresses in the file (raw text: the page title or other text can follow the address without a space):'; $left | ForEach-Object { W "      $_" } }
+    if ($left) { W '    other addresses in the file (raw text: the page title or other text can follow the address without a space):'; $left | ForEach-Object { W "      $_"; Show-UrlDecoded ($_ -split ' ')[0] '      ' } }
 }
 function Get-AccountSid([string]$Name) { try { ([Security.Principal.NTAccount]$Name).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '(unknown)' } }
 # Every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
@@ -512,6 +564,60 @@ function Show-HostsFile([string]$Path) {
     $e = @(Read-Lines $Path | Where-Object { $_ -match '^\s*[^#\s]' })
     W "    HOSTS FILE $Path ($($e.Count) entries)"
     foreach ($l in $e) { W "      $($l.Trim())" }
+}
+# Files a business keeps: everything indexed outside Windows' own and programs' folders.
+function Get-BusinessFiles { @(Get-AllFiles) -notmatch '(?i)\\(Windows|Program Files( \(x86\))?|ProgramData|\$Recycle\.Bin|AppData)\\' }
+# A name for an address the question gives (IPv4 or MAC): the lines that hold it in the hosts file, in DHCP, lease, hosts and
+# address files and in every table (CSV, TSV) the business keeps, with the table's header; a MAC found beside the address is
+# looked up the same way. The DHCP server's leases and reservations and the neighbour cache are asked too.
+function Show-AddressNames([string]$Text) {
+    $want = @([regex]::Matches($Text, '(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.]*\d)|\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b') | ForEach-Object Value | Sort-Object -Unique)
+    if (-not $want) { return }
+    $d = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters' -Name DataBasePath -ErrorAction SilentlyContinue).DataBasePath
+    if (-not $d) { $d = "$env:windir\System32\drivers\etc" }
+    $files = @(@(Join-Path ([Environment]::ExpandEnvironmentVariables($d)) 'hosts') + @(Get-BusinessFiles | Where-Object {
+        $n = ($_ -split '[\\/]')[-1]; $n -match '(?i)\.(csv|tsv)$' -or $n -match '(?i)dhcp|lease|hosts|reserv|address|\bip|inventory|asset|register|network' }) |
+        Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and (Get-Item -LiteralPath $_ -Force).Length -lt 2MB } | Select-Object -Unique)
+    $done = @{}; $todo = [Collections.Generic.Queue[string]]::new(); foreach ($w in $want) { $todo.Enqueue($w) }
+    while ($todo.Count -and $done.Count -lt 12) {
+        $w = $todo.Dequeue(); if ($done.ContainsKey($w.ToLower())) { continue }; $done[$w.ToLower()] = $true
+        $isMac = $w -match '[:-]'
+        $rx = if ($isMac) { '(?i)' + (($w -split '[:-]' | ForEach-Object { [regex]::Escape($_) }) -join '[:-]?') } else { '(?<![\d.])' + [regex]::Escape($w) + '(?![\d]|\.\d)' }
+        W "    ADDRESS $w :"; $n = 0
+        foreach ($f in $files) {
+            $all = @(Read-Lines $f); $hit = @($all | Where-Object { $_ -match $rx -and $_ -notmatch '^\s*#\s*$' })
+            if (-not $hit) { continue }; $n++
+            W "      in $f$(if ($f -match '(?i)\.(csv|tsv)$' -and $all.Count) { "   (header: $($all[0]))" }):"
+            foreach ($h in $hit | Select-Object -First 20) {
+                W "        $($h.Trim())"
+                if (-not $isMac) { foreach ($m in [regex]::Matches($h, '\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b')) { $todo.Enqueue($m.Value) } }
+            }
+        }
+        if (Get-Command Get-DhcpServerv4Scope -ErrorAction SilentlyContinue) {
+            foreach ($sc in @(Get-DhcpServerv4Scope -ErrorAction SilentlyContinue)) {
+                foreach ($l in @(Get-DhcpServerv4Lease -ScopeId $sc.ScopeId -AllLeases -ErrorAction SilentlyContinue) + @(Get-DhcpServerv4Reservation -ScopeId $sc.ScopeId -ErrorAction SilentlyContinue)) {
+                    if ("$($l.IPAddress) $($l.ClientId)" -match $rx) { $n++; W "      DHCP server scope $($sc.ScopeId): $($l.IPAddress)  $($l.ClientId)  name '$($l.HostName)$($l.Name)'  $($l.Description)" } } }
+        }
+        foreach ($nb in @($(if (Get-Command Get-NetNeighbor -ErrorAction SilentlyContinue) { Get-NetNeighbor -ErrorAction SilentlyContinue }) | Where-Object { "$($_.IPAddress) $($_.LinkLayerAddress)" -match $rx })) { $n++; W "      neighbour cache: $($nb.IPAddress)  $($nb.LinkLayerAddress)" }
+        if (-not $n) { W '      (found in no hosts, DHCP, lease or table file)' }
+    }
+}
+# A register the question names by its kind ("the badge register", "the visitor log"): every table or text file the business
+# keeps whose name or first line holds that word, printed in full (up to 400 lines), wherever it lies.
+function Show-Registers([string]$Text) {
+    $kinds = @([regex]::Matches($Text, '(?i)\b([a-z]{3,})[- ](?:register|roster|ledger|log|list|sheet|spreadsheet|records?|inventory|book)s?\b') | ForEach-Object { $_.Groups[1].Value.ToLower() } |
+        Where-Object { $_ -notmatch '^(the|this|that|which|what|event|events|security|system|application|setup|audit|error|change|update|access|login|logon)$' } | Sort-Object -Unique)
+    foreach ($k in $kinds) {
+        $stem = $k -replace '(es|s)$', ''; if ($stem.Length -lt 3) { $stem = $k }
+        $hits = @(Get-BusinessFiles | Where-Object { $_ -match '(?i)\.(csv|tsv|txt|log|xlsx?)$' } | Where-Object {
+            (($_ -split '[\\/]')[-1]) -match "(?i)$([regex]::Escape($stem))" -or ($_ -match '(?i)\.(csv|tsv)$' -and "$(Get-Content -LiteralPath $_ -TotalCount 1 -ErrorAction SilentlyContinue)" -match "(?i)\b$([regex]::Escape($stem))") } | Select-Object -First 8)
+        foreach ($h in $hits) {
+            $f = Get-Item -LiteralPath $h -Force -ErrorAction SilentlyContinue; if (-not $f) { continue }
+            W "    REGISTER ($k) $($f.FullName)  size $($f.Length) bytes | modified $($f.LastWriteTime)"
+            if ($f.Extension -match '^\.xlsx?$') { W '      (a workbook: open it in the spreadsheet program)'; continue }
+            if ($f.Length -lt 5MB) { Show-Lines @(Read-Lines $f.FullName) 400 '      ' }
+        }
+    }
 }
 function Test-Elevated { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
 # The event IDs in a question: "event ID 4720", "event IDs 4720 and 4726", "events 4624, 4625", "4625 events".
@@ -699,6 +805,10 @@ foreach ($q in $questions) {
 
     # The hosts file (names given an address on this computer).
     if ($body -match '(?i)\bhosts?[- ]file|\betc\\hosts|\bhosts entr') { Show-HostsFile }
+
+    # A name for an address the question gives, and a register it names by its kind.
+    Show-AddressNames $body
+    Show-Registers $body
 
     # Registry keys the question names. A hive root (HKEY_USERS\.DEFAULT, HKLM\SOFTWARE) is too big to list: only its
     # Software subkeys that are not Windows' own are shown.
@@ -900,6 +1010,8 @@ foreach ($f in @(Get-FilesUnder 'C:\Users\*\Documents', 'C:\Users\*\Desktop', 'C
     $l = @(Read-Lines $f.FullName | Where-Object { $_ -match '^(full address|alternate full address|username|gatewayhostname|remoteapplicationprogram|alternate shell)\s*:' })
     W "  $($f.FullName)   $(($l | ForEach-Object { $_.Trim() }) -join ' | ')"
 }
+$iisCfg = "$env:windir\System32\inetsrv\config\applicationHost.config"
+if (Test-Path -LiteralPath $iisCfg) { W 'IIS application pools that start a program when a worker fails (applicationHost.config):'; Show-IisPoolCommands $iisCfg }
 W 'Browser history (Edge, Chrome, Firefox, including unused profiles):'
 Get-ChildItem 'C:\Users\*\AppData\Local\Microsoft\Edge\User Data\*\History','C:\Users\*\AppData\Local\Google\Chrome\User Data\*\History','C:\Users\*\AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' -Force -ErrorAction SilentlyContinue | ForEach-Object { Show-BrowserHistory $_.FullName }
 W 'PowerShell history of every account (also of accounts that were deleted, when their profile folder is still there):'

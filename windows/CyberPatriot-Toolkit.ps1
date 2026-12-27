@@ -172,6 +172,9 @@ function Test-Desired {
             if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) {
                 $bad++; Warn "NOT SET: service $($d.Name) should be stopped and disabled (is $($s.Status)/$($s.StartType))   fix: Stop-Service $($d.Name) -Force; Set-Service $($d.Name) -StartupType Disabled"
             }
+        } elseif ($d.Kind -eq 'svcon') {
+            $s = Get-Service $d.Name -ErrorAction SilentlyContinue
+            if ($s -and "$($s.StartType)" -eq 'Disabled') { $bad++; Warn "NOT SET: service $($d.Name) should not be disabled   fix: Set-Service $($d.Name) -StartupType Manual" }
         }
     }
     if ($bad) { Warn "$bad setting(s) not in place - run the fix commands above" } else { Ok "Checked: all $($seen.Count) settings this run made are still in place" }
@@ -553,20 +556,29 @@ function Set-UserRights {
 # 4. Security options (registry)
 # ==============================================================================
 # The SMB server settings a README asks for (config SmbServer): AutoDisconnect in minutes, EncryptData, RejectUnencryptedAccess,
-# AuditSmb1Access. Without a README value the idle disconnect is 15 minutes.
-function Get-SmbIdleMinutes { $v = "$(if ($Cfg.SmbServer -is [hashtable]) { $Cfg.SmbServer.AutoDisconnect })".Trim(); if ($v -match '^\d+$') { [int64]$v } else { 15 } }
+# AuditSmb1Access. Without a README value the idle disconnect is 15 minutes and the other three are on.
+# The README's value may come as written there ('65535 minutes', '65,535', '2 hours', '1 day'): hours and days become minutes;
+# a unit the toolkit does not know is warned about and its number taken as minutes.
+function Get-SmbReadmeIdle { $v = "$(if ($Cfg.SmbServer -is [hashtable]) { $Cfg.SmbServer.AutoDisconnect })" -replace '(?<=\d),(?=\d{3}\b)', ''
+    if ($v -notmatch '^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)') { return }
+    $n = [double]$Matches[1]; $u = $Matches[2].ToLowerInvariant()
+    $f = if ($u -in '', 'm', 'min', 'mins', 'minute', 'minutes') { 1 } elseif ($u -in 'h', 'hr', 'hrs', 'hour', 'hours') { 60 } elseif ($u -in 'd', 'day', 'days') { 1440 }
+         else { Warn "config SmbServer.AutoDisconnect '$v': unit '$u' not known - taken as minutes"; 1 }
+    [int64][Math]::Round($n * $f) }
+function Get-SmbIdleMinutes { $m = Get-SmbReadmeIdle; if ($null -ne $m) { $m } else { 15 } }
 function Set-ReadmeSmbServer {
-    $c = $Cfg.SmbServer; if ($c -isnot [hashtable] -or -not $c.Count) { return }
+    $c = $Cfg.SmbServer; if ($c -isnot [hashtable]) { $c = @{} }
     # The idle disconnect is also a security option: a value in the local security database would come back over the registry.
-    if ("$($c.AutoDisconnect)".Trim() -match '^\d+$') {
+    if ($null -ne (Get-SmbReadmeIdle)) {
         $m = Get-SmbIdleMinutes
         Set-SecPolicy @{ 'MACHINE\System\CurrentControlSet\Services\LanManServer\Parameters\AutoDisconnect' = "4,$m" } 'Registry Values'
         try { Set-SmbServerConfiguration -AutoDisconnectTimeout $m -Force -ErrorAction Stop } catch { Warn "SMB server idle disconnect: $($_.Exception.Message)" }
     }
+    # Encryption, refusing unencrypted clients and SMB1 access auditing are on unless the README says otherwise.
     foreach ($k in 'EncryptData', 'RejectUnencryptedAccess', 'AuditSmb1Access') {   # one at a time: an older Windows lacks AuditSmb1Access
-        if (-not $c.ContainsKey($k)) { continue }
-        $p = @{ $k = [bool]$c[$k] }
-        try { Set-SmbServerConfiguration @p -Force -ErrorAction Stop; Ok "SMB server $k = $([bool]$c[$k]) (README)" } catch { Warn "SMB server $k : $($_.Exception.Message)" }
+        $v = if ($c.ContainsKey($k)) { [bool]$c[$k] } else { $true }
+        $p = @{ $k = $v }
+        try { Set-SmbServerConfiguration @p -Force -ErrorAction Stop; Ok "SMB server $k = $v$(if ($c.ContainsKey($k)) { ' (README)' })" } catch { Warn "SMB server $k : $($_.Exception.Message)" }
     }
 }
 function Set-SecurityOptions {
@@ -1459,6 +1471,22 @@ function Remove-SuspectServices {
     }
 }
 
+# Shadow copies (Previous Versions, restore points, backups) need the Volume Shadow Copy and Microsoft Software Shadow Copy
+# Provider services; Windows starts both on demand. A disabled one goes back to on demand, and a cap on the number of shadow
+# copies kept below Windows' own 64 is raised to 64.
+function Repair-ShadowCopies {
+    foreach ($name in 'VSS', 'swprv') {
+        $s = Get-Service $name -ErrorAction SilentlyContinue
+        if (-not $s) { continue }
+        if ("$($s.StartType)" -eq 'Disabled') {
+            sc.exe config $name start= demand | Out-Null
+            if ($LASTEXITCODE -eq 0) { Ok "$name (shadow copies) no longer disabled: starts on demand"; $Desired.Add([pscustomobject]@{ Kind = 'svcon'; Name = $name }) } else { Warn "Could not enable $name" }
+        } else { Say "  [=] $name (shadow copies) not disabled" DarkGray }
+    }
+    $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\VSS\Settings'
+    $m = (Get-ItemProperty $k -Name MaxShadowCopies -ErrorAction SilentlyContinue).MaxShadowCopies
+    if ("$m" -match '^\d+$' -and [int64]$m -lt 64) { Set-Reg $k MaxShadowCopies 64 'Shadow copies: up to 64 kept per volume (Windows default)' }
+}
 function Set-Services {
     Info 'Keep anything the README says is a critical service!'
     $stopping = @()
@@ -1502,6 +1530,7 @@ function Set-Services {
         $s.Refresh()
         if ($s.Status -eq 'Running') { Say "  [=] $name running" DarkGreen } else { Warn "$name is $($s.Status) - check manually" }
     }
+    Repair-ShadowCopies
     Head 'Non-Windows services (look for backdoors / unknown names)'
     Get-CimInstance Win32_Service |
         Where-Object { $_.PathName -and $_.PathName -notmatch '\\Windows\\(system32|SysWOW64|Microsoft\.NET|servicing)\\|Windows Defender' } |
@@ -2870,18 +2899,19 @@ function Use-CpConfig($Path) {
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); RotateServicePasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
-        SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @()
+        SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @(); KeepTasks = @(); IisLogonMethod = @{}
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen') {
+    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
     if ($d.TimeService -isnot [hashtable]) { Warn 'config: TimeService must be a hashtable like @{ NtpServers = @(''192.0.2.1'') } - ignored'; $d.TimeService = @{} }
+    if ($d.IisLogonMethod -isnot [hashtable]) { Warn 'config: IisLogonMethod must be a hashtable like @{ ''Site/folder'' = ''Network'' } - ignored'; $d.IisLogonMethod = @{} }
     if ($d.SmbServer -isnot [hashtable]) { Warn 'config: SmbServer must be a hashtable like @{ AutoDisconnect = 30; EncryptData = $true } - ignored'; $d.SmbServer = @{} }
     if ($d.PasswordPolicy -isnot [hashtable]) { Warn 'config: PasswordPolicy must be a hashtable like @{ MinimumPasswordLength = 10 } - ignored'; $d.PasswordPolicy = @{} }
     # RemoteDesktop takes required / off / leave; also accept the obvious words (disabled, no, false, enabled, yes, true).
@@ -3679,14 +3709,36 @@ function Test-IisOpenPath([string]$Path, [string[]]$Open) {
     $false
 }
 function Get-IisSslFlags([string]$v) { @($v -split '[,\s]+' | Where-Object { $_ -and $_ -ne 'None' }) }
+# The basic-authentication logon method a README names for a site or folder (config IisLogonMethod = @{ 'Site/folder' = 'Network' }):
+# written whichever way it goes, stronger or weaker; a location is added when the path has none. Repair-IisFolderOverrides leaves
+# those paths alone.
+function Get-IisReadmeLogonMethods {
+    $m = $Cfg.IisLogonMethod; $r = @{}
+    if ($m -is [hashtable]) { foreach ($k in $m.Keys) { $v = "$($m[$k])".Trim(); $p = "$k".Trim().Replace('\', '/').Trim('/')
+        $ok = @('Interactive', 'Batch', 'Network', 'ClearText') | Where-Object { $_ -eq $v }
+        if ($p -and $ok) { $r[$p] = $ok } else { Warn "config: IisLogonMethod '$k' = '$v' - use Interactive, Batch, Network or ClearText" } } }
+    $r
+}
+function Set-IisReadmeLogonMethods([xml]$Xml) {
+    $want = Get-IisReadmeLogonMethods
+    foreach ($p in $want.Keys) {
+        $l = @($Xml.SelectNodes('/configuration/location[@path]') | Where-Object { $_.GetAttribute('path').Trim('/') -eq $p }) | Select-Object -First 1
+        if (-not $l) { $l = $Xml.CreateElement('location'); $l.SetAttribute('path', $p); [void]$Xml.DocumentElement.AppendChild($l) }
+        $n = $l; foreach ($e in 'system.webServer', 'security', 'authentication', 'basicAuthentication') { $c = $n.SelectSingleNode($e); if (-not $c) { $c = $n.AppendChild($Xml.CreateElement($e)) }; $n = $c }
+        $v = $n.GetAttribute('logonMethod')
+        if ($v -ne $want[$p]) { $n.SetAttribute('logonMethod', $want[$p]); "location '$p': basic authentication logonMethod $(if ($v) { $v } else { '(not set)' }) -> $($want[$p]) (README)" }
+    }
+}
 function Repair-IisFolderOverrides([xml]$Xml, [string[]]$Open = @($Cfg.KeepWebOpen)) {
     $locs = @($Xml.SelectNodes('/configuration/location[@path]'))
+    $readme = Get-IisReadmeLogonMethods
     $get = { param($l, $xp, $a) $n = $l.SelectSingleNode($xp); if ($n -and $n.HasAttribute($a)) { $n } }
     $checks = @(@('system.webServer/security/authentication/anonymousAuthentication', 'enabled'), @('system.webServer/security/access', 'sslFlags'), @('system.webServer/security/authentication/basicAuthentication', 'logonMethod'))
     foreach ($l in $locs) {
         $path = $l.GetAttribute('path').Trim('/'); if ($path -notmatch '/') { continue }
         foreach ($c in $checks) {
             $mine = & $get $l $c[0] $c[1]; if (-not $mine) { continue }
+            if ($c[1] -eq 'logonMethod' -and $readme.ContainsKey($path)) { continue }   # the README's own value
             $up = @($locs | Where-Object { $p = $_.GetAttribute('path').Trim('/'); $p -and $path.StartsWith("$p/", 'OrdinalIgnoreCase') -and (& $get $_ $c[0] $c[1]) } | Sort-Object { $_.GetAttribute('path').Length } -Descending | Select-Object -First 1)
             if (-not $up) { continue }
             $site = (& $get $up[0] $c[0] $c[1]).GetAttribute($c[1]); $v = $mine.GetAttribute($c[1])
@@ -3707,7 +3759,7 @@ function Repair-IisHostConfig($Path = $IisHostConfig) {
     $was = try { [IO.File]::ReadAllBytes($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
     $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null
     try { $x.Load($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
-    $done = @(foreach ($fn in 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFolderOverrides') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
+    $done = @(foreach ($fn in 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFolderOverrides', 'Set-IisReadmeLogonMethods') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
     foreach ($h in @(Get-IisForeignHandlers $x)) { Warn $h }
     if (-not $done) { return }
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null

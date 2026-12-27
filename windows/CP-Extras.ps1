@@ -814,7 +814,15 @@ $Extras = [ordered]@{
         Fix    = { $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
             foreach ($c in @(Get-ExtraComTasks)) {
                 # A fresh Windows has stock tasks whose handler file is absent: a missing file alone proves nothing, so it is reported.
-                if ($c.Why -eq 'the file is missing') { Warn "Scheduled task $($c.Path): its COM handler $($c.ClassId) points to $($c.Dll), which is missing - kept; check it in Task Scheduler (View > Show Hidden Tasks)"; continue }
+                # One that is clearly no stock task goes: at least two signs of Test-ExtraComTaskPlanted, and nothing keeps it.
+                $keep = Test-ExtraComTaskKept $c
+                if ($keep) { Warn "Kept scheduled task $($c.Path) (COM handler $($c.Dll), $($c.Why)): $keep - check it in Task Scheduler"; continue }
+                if ($c.Why -eq 'the file is missing') {
+                    $signs = @(Test-ExtraComTaskPlanted $c)
+                    if ($signs.Count -lt 2) { Warn "Scheduled task $($c.Path): its COM handler $($c.ClassId) points to $($c.Dll), which is missing - kept; check it in Task Scheduler (View > Show Hidden Tasks)"; continue }
+                    Warn "Scheduled task $($c.Path): its COM handler $($c.Dll) is missing and the task is no stock one ($($signs -join '; ')) - removing it"
+                }
+                Save-ExtraTaskXml $c
                 try { $svc.GetFolder($c.Folder).DeleteTask($c.Name, 0) } catch { Invoke-ExtraAsSystem "schtasks.exe /delete /tn `"$($c.Path)`" /f" | Out-Null }
                 if (@(Get-ExtraComTasks | Where-Object { $_.Path -eq $c.Path })) { Warn "Could not remove scheduled task $($c.Path) - delete it in Task Scheduler (View > Show Hidden Tasks)"; continue }
                 Ok "Removed scheduled task $($c.Path) (COM handler $($c.ClassId) -> $($c.Dll))"
@@ -1578,6 +1586,42 @@ function Get-ExtraComHandlerWhy([string]$Dll, [string]$Trusted) {
     if (-not (Test-Path -LiteralPath $Dll)) { return 'the file is missing' }
     if ((Get-FileTrust $Dll) -eq 'Unsigned') { return 'not signed' }
 }
+# Why a COM handler task stays whatever its handler: the config keeps it (KeepTasks by name or path, KeepPaths for the handler), or
+# its handler file is missing and lies in the folder of an installed program (that program's own task, its file removed by an update).
+function Test-ExtraComTaskKept($c) {
+    foreach ($k in @($Cfg.KeepTasks | Where-Object { $_ })) { $k = "$k".Trim(); if ($c.Path -eq $k -or $c.Name -eq $k -or $c.Path -eq "\$($k.TrimStart('\'))") { return 'KeepTasks in the config' } }
+    foreach ($k in @($Cfg.KeepPaths | Where-Object { $_ })) { if ("$($c.Dll)".StartsWith("$k".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or "$($c.Dll)" -eq "$k") { return 'KeepPaths in the config' } }
+    if ($c.Why -ne 'the file is missing') { return }   # an unsigned handler that is there: only the config keeps it
+    foreach ($l in @(Get-ExtraInstallLocations)) { if ("$($c.Dll)".StartsWith($l.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return "in the folder of an installed program ($l)" } }
+}
+function Get-ExtraInstallLocations {
+    if ($null -eq $script:ExtraInstallLocations) {
+        $script:ExtraInstallLocations = @(foreach ($u in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall') {
+            foreach ($k in @(Get-ChildItem -LiteralPath $u -ErrorAction SilentlyContinue)) {
+                $l = "$((Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue).InstallLocation)".Trim().Trim('"')
+                # a drive or a shared root (Program Files itself, Windows) is no program's own folder
+                if ($l -and $l.TrimEnd('\') -match '\\.+\\|^[A-Za-z]:\\[^\\]+$' -and $l.TrimEnd('\') -notmatch '(?i)^[A-Za-z]:\\(Windows|Program Files( \(x86\))?|ProgramData|Users)$') { [Environment]::ExpandEnvironmentVariables($l) } } }) }
+    $script:ExtraInstallLocations
+}
+# Signs that a task with a missing handler is no stock Windows task: hidden; registered after Windows was set up (its registration
+# date, else the task file's creation time, more than a day after the install date); an author or a folder not Microsoft's.
+function Get-ExtraWindowsInstallDate { if ($null -eq $script:ExtraInstallDate) { $script:ExtraInstallDate = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).InstallDate } catch { [datetime]::MinValue } }; $script:ExtraInstallDate }
+function Test-ExtraComTaskPlanted($c) {
+    if ($c.Hidden) { 'hidden' }
+    $when = $null
+    if ("$($c.Date)" -match '^\d{4}-\d\d-\d\d') { try { $when = [datetime]::Parse("$($c.Date)", [Globalization.CultureInfo]::InvariantCulture) } catch { } }
+    if (-not $when) { $tf = "$env:windir\System32\Tasks\$("$($c.Path)".TrimStart('\'))"; if (Test-Path -LiteralPath $tf) { $when = (Get-Item -LiteralPath $tf -Force).CreationTime } }
+    $inst = Get-ExtraWindowsInstallDate
+    if ($when -and $inst -and $inst -gt [datetime]::MinValue -and $when -gt $inst.AddDays(1)) { "registered $($when.ToString('yyyy-MM-dd')), after Windows was set up ($($inst.ToString('yyyy-MM-dd')))" }
+    $msAuthor = -not $c.Author -or $c.Author -match '(?i)microsoft|^\$\(@'
+    if (-not $msAuthor -or "$($c.Path)" -notmatch '(?i)^\\Microsoft\\') { "author '$($c.Author)' / folder $($c.Folder) not Microsoft's" }
+}
+# The task's definition goes to the quarantine folder before it is deleted (schtasks /create /xml puts it back).
+function Save-ExtraTaskXml($c) {
+    if (-not $c.Xml) { Warn "Task $($c.Path): no copy of its definition saved"; return }
+    try { [void][IO.Directory]::CreateDirectory($ExtraQuarantine); [IO.File]::WriteAllText((Join-Path $ExtraQuarantine ("task$($c.Path).xml" -replace '[:\\/*?"<>|]', '_')), $c.Xml, [Text.Encoding]::Unicode) }
+    catch { Warn "Task $($c.Path): no copy of its definition saved ($($_.Exception.Message))" }
+}
 function Get-ExtraComTasks {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     $roots = (@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|'
@@ -1596,7 +1640,8 @@ function Get-ExtraComTasks {
                     if ($v) { $dll = [Environment]::ExpandEnvironmentVariables("$v".Trim().Trim('"')); break }
                 }
                 $why = if ($dll -and "$($t.Path) $dll" -notmatch $ExtraScoring) { Get-ExtraComHandlerWhy $dll $trusted }
-                if ($why) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden; Why = $why } }
+                if ($why) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden; Why = $why
+                                               Author = "$($def.RegistrationInfo.Author)"; Date = "$($def.RegistrationInfo.Date)"; Xml = "$(try { $t.Xml } catch { })" } }
             }
         }
     }

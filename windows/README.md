@@ -158,9 +158,11 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
 | Hosts file entries the README keeps | `KeepHosts = @('server1.example')` |
 | SMB server idle disconnect, encryption, refusing unencrypted clients, SMB1 access auditing | `SmbServer = @{ AutoDisconnect = 60; EncryptData = $true }` |
-| Domain controller values a README sentence names (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings) | `DcSettings = @('NetlogonRequireSeal', 'DnsSec')` |
+| Domain controller values the run sets on every DC (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings): one the README keeps as it is | `DcSettings = @('-DnsSec')` |
 | Windows Time sources, polling, serving, logging, no time policy | `TimeService = @{ NtpServers = @('192.0.2.1'); Serve = $true }` |
 | Web folders open to everyone (anonymous access, CORS `*`) | `KeepWebOpen = @('Site/files')` |
+| Scheduled tasks the README keeps (the COM handler task repair leaves them) | `KeepTasks = @('\Example\Nightly sync')` |
+| IIS basic-authentication logon method a README names for a site or folder | `IisLogonMethod = @{ 'Site1/upload' = 'Network' }` |
 | Nothing is shared from this machine | `FileSharing = 'off'` (stops the Server service; `'leave'` otherwise) |
 | Remote Desktop required / not needed | `RemoteDesktop = 'required'` / `'off'` (`'leave'` when the README is silent) |
 | A README account's password is given ("maren - password: ...") | `KeepPasswords = @('maren')` - names only; everyone else gets a new password |

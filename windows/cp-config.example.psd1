@@ -47,15 +47,20 @@
     # Folders whose contents are business files: reported, never deleted or quarantined (share paths are kept automatically).
     KeepPaths = @()
 
+    # Scheduled tasks the README keeps, by name or full path ('\Folder\Name'): the COM handler task repair (Fix ComTasks) leaves them.
+    KeepTasks = @()
+
     # Host names (or addresses) whose hosts file lines the README says to keep; every other line except localhost goes.
     # Example: @('server1.example')
     KeepHosts = @()
 
-    # SMB server values the README asks for: idle disconnect in minutes (otherwise 15), encryption, refusing unencrypted
-    # clients, auditing SMB1 access. Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }
+    # SMB server values the README asks for: idle disconnect in minutes (otherwise 15; look for an idle-session sentence), encryption, refusing unencrypted
+    # clients, auditing SMB1 access (the last three are on unless set to $false here). Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }
+    # Write EncryptData = $false; RejectUnencryptedAccess = $false when the README names an old device or program that uses a share
+    # (a scanner, a copier, Windows 7, an SMB 2 client): it cannot encrypt. AutoDisconnect may be '2 hours' or '1 day' (made minutes).
     SmbServer = @{}
 
-    # Domain controller only: values a README sentence asks for, by name (a stronger value already there stays).
+    # Domain controller only: the run sets all of these (a stronger value already there stays); '-Name' leaves one as it is when the README needs that.
     #   LdapBindLogging (unsigned / clear-text LDAP binds logged)  KdcStrongCertMapping  KdcPacSignature  SchannelCertMapping
     #   NetlogonRequireSeal  StrictReplication  DnsCacheLocking  DnsSocketPool  DnsSec  DnsHideVersion  DnsEventLog
     DcSettings = @()
@@ -68,6 +73,11 @@
     # IIS folders the README leaves open to everyone ("anyone may download from Site/files", "the API is public"): an IIS
     # path 'Site/folder' or a disk folder. Anonymous access there stays, and so does a CORS Access-Control-Allow-Origin * header.
     KeepWebOpen = @()
+
+    # IIS basic-authentication sign-in method the README names for a site or folder, written whichever way it goes (otherwise a
+    # folder's method only changes when it is weaker than its site's). Methods: Interactive, Batch, Network, ClearText.
+    # Example: @{ 'Site1/upload' = 'Network' }
+    IisLogonMethod = @{}
 
     # ---- Forensics ----
     # Leave $false until every Forensics Question is answered and saved. While $false, the automatic run does not

@@ -3,7 +3,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-HttpSysRestrictedChars.ps1   (no admin rights; stand-ins, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Set-SecurityOptions', 'Get-SmbIdleMinutes', 'Set-ReadmeSmbServer') {
+foreach ($n in 'Set-SecurityOptions', 'Get-SmbReadmeIdle', 'Get-SmbIdleMinutes', 'Set-ReadmeSmbServer') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
 $script:Did = [Collections.Generic.List[string]]::new()

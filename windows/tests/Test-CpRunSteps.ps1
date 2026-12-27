@@ -14,7 +14,7 @@ try {
     function New-TestService($Name, $Display) { $s = [pscustomobject]@{ Name = $Name; DisplayName = $Display; Status = 'Running'; StartType = 'Automatic' }; $s | Add-Member ScriptMethod Refresh { }; $s }
     function Get-Service { [CmdletBinding()] param([Parameter(Position = 0)]$Name) if ($Name) { $script:All | Where-Object { $_.Name -eq $Name } } else { $script:All } }
     function sc.exe { $n = $args[1]; $s = $script:All | Where-Object { $_.Name -eq $n }; if ($args[0] -eq 'stop') { $s.Status = 'Stopped' }; if ("$args" -match 'disabled') { $s.StartType = 'Disabled' }; $script:LASTEXITCODE = 0 }
-    function Start-Sleep { }; function Stop-Service { }; function Start-Service { }; function Select-Items { }; function Remove-SuspectServices { }; function Show-UnsignedServices { }; function Get-SuspectServices { }
+    function Start-Sleep { }; function Stop-Service { }; function Start-Service { }; function Select-Items { }; function Remove-SuspectServices { }; function Show-UnsignedServices { }; function Get-SuspectServices { }; function Repair-ShadowCopies { }
     $RmmPattern = 'no-such-tool'
     foreach ($c in @(@('RDP'), $true, 'Running'), @(@('RDP', 'Active Directory Domain Services'), $true, 'Running'), @(@('DNS Server'), $false, 'Running'), @(@('RDP'), $false, 'Stopped')) {
         . ([scriptblock]::Create((Get-RealVar 'CyberPatriot-Toolkit.ps1' 'BadServices', 'GoodServices', 'KeepBindings')))

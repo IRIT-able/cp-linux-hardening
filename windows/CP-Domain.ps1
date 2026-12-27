@@ -725,7 +725,7 @@ function Set-DcAuditPolicy {
 # ------------------------------------------------------------------------------
 # Domain controller security options
 # ------------------------------------------------------------------------------
-# Domain controller values a README asks for in so many words (config DcSettings, one name per README sentence). Each name:
+# Domain controller values Microsoft enforces and answer keys score (config DcSettings: -Name leaves one as it is). Each name:
 # key, value name, the value to set, and 'min' (a higher value is stronger and stays) or 'eq'. DNS values take effect when the
 # DNS Server service restarts.
 $DcReadmeValues = [ordered]@{
@@ -741,20 +741,26 @@ $DcReadmeValues = [ordered]@{
     DnsHideVersion      = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EnableVersionQuery', 0, 'eq', 'the DNS server does not tell its version'))
     DnsEventLog         = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EventLogLevel', 2, 'min', 'the DNS server logs errors and warnings'))
 }
+# Every one of them is set on a domain controller (Microsoft's own enforcement values); a README that needs one left alone gets
+# '-Name' in DcSettings. DNS values only where the DNS Server service is installed.
 function Set-DcReadmeValues {
-    $dns = $false
-    foreach ($n in @($Cfg.DcSettings | Where-Object { $_ })) {
-        $k = @($DcReadmeValues.Keys | Where-Object { $_ -eq "$n" })
-        if (-not $k) { Warn "config: DcSettings '$n' is not known - use one of: $($DcReadmeValues.Keys -join ', ')"; continue }
-        foreach ($v in $DcReadmeValues[$k[0]]) {
+    $dns = $false; $hasDns = [bool](Get-Service DNS -ErrorAction SilentlyContinue)
+    $list = @($Cfg.DcSettings | Where-Object { $_ } | ForEach-Object { "$_".Trim() })
+    $leave = @($list | Where-Object { $_ -like '-*' } | ForEach-Object { $_.TrimStart('-').Trim() })
+    foreach ($n in $list | ForEach-Object { $_.TrimStart('-').Trim() }) {
+        if (-not @($DcReadmeValues.Keys | Where-Object { $_ -eq $n })) { Warn "config: DcSettings '$n' is not known - use one of: $($DcReadmeValues.Keys -join ', ')" } }
+    foreach ($k in @($DcReadmeValues.Keys | Where-Object { $_ })) {
+        if ($leave -contains $k) { Say "  [=] $k left as it is (README)" DarkGray; continue }
+        foreach ($v in $DcReadmeValues[$k]) {
+            if ($v[0] -match '\\DNS\\Parameters$' -and -not $hasDns) { continue }
             $have = (Get-ItemProperty $v[0] -Name $v[1] -ErrorAction SilentlyContinue).($v[1])
             $ok = "$have" -match '^\d+$' -and $(if ($v[3] -eq 'min') { [int64]$have -ge $v[2] } else { [int64]$have -eq $v[2] })
             # Set-Reg also when it is right already: the run's own value then wins over a domain policy that holds another
-            Set-Reg $v[0] $v[1] $(if ($ok -and $v[3] -eq 'min') { [int64]$have } else { $v[2] }) "README: $($v[4]) ($($v[1]) = $(if ($ok -and $v[3] -eq 'min') { $have } else { $v[2] }))"
+            Set-Reg $v[0] $v[1] $(if ($ok -and $v[3] -eq 'min') { [int64]$have } else { $v[2] }) "Domain controller: $($v[4]) ($($v[1]) = $(if ($ok -and $v[3] -eq 'min') { $have } else { $v[2] }))"
             if (-not $ok -and $v[0] -match '\\DNS\\Parameters$') { $dns = $true }
         }
     }
-    if ($dns -and (Get-Service DNS -ErrorAction SilentlyContinue)) { Restart-Service DNS -Force -ErrorAction SilentlyContinue; Ok 'DNS Server restarted for the README values' }
+    if ($dns -and $hasDns) { Restart-Service DNS -Force -ErrorAction SilentlyContinue; Ok 'DNS Server restarted for the new values' }
 }
 function Set-DcSecurity {
     Set-DcReadmeValues
