@@ -47,6 +47,28 @@
     # Folders whose contents are business files: reported, never deleted or quarantined (share paths are kept automatically).
     KeepPaths = @()
 
+    # Host names (or addresses) whose hosts file lines the README says to keep; every other line except localhost goes.
+    # Example: @('server1.example')
+    KeepHosts = @()
+
+    # SMB server values the README asks for: idle disconnect in minutes (otherwise 15), encryption, refusing unencrypted
+    # clients, auditing SMB1 access. Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }
+    SmbServer = @{}
+
+    # Domain controller only: values a README sentence asks for, by name (a stronger value already there stays).
+    #   LdapBindLogging (unsigned / clear-text LDAP binds logged)  KdcStrongCertMapping  KdcPacSignature  SchannelCertMapping
+    #   NetlogonRequireSeal  StrictReplication  DnsCacheLocking  DnsSocketPool  DnsSec  DnsHideVersion  DnsEventLog
+    DcSettings = @()
+
+    # Windows Time as the README describes it, only the keys it names: NtpServers = @('192.0.2.1'), Type = 'NT5DS',
+    # SpecialPollInterval = 900, OnlyListedSources = $true, Serve = $true, RequireSecure = $true, LogEvents = $true,
+    # MaxPhaseCorrection = 3600 (seconds), NoPolicy = $true ("no Group Policy sets the time": its entries go from every policy)
+    TimeService = @{}
+
+    # IIS folders the README leaves open to everyone ("anyone may download from Site/files", "the API is public"): an IIS
+    # path 'Site/folder' or a disk folder. Anonymous access there stays, and so does a CORS Access-Control-Allow-Origin * header.
+    KeepWebOpen = @()
+
     # ---- Forensics ----
     # Leave $false until every Forensics Question is answered and saved. While $false, the automatic run does not
     # delete users, files or programs, and does not kill or quarantine backdoors.
@@ -87,7 +109,7 @@
     #   NetshHelpers     netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined)
     #   AppCertDlls      AppCertDlls entries (loaded into every process that starts another; DLLs quarantined)
     #   UnquotedPaths    quote service program paths that contain spaces
-    #   ServicePerms     take change-config / permission / owner rights on services away from Everyone, Users, Authenticated Users
+    #   ServicePerms     take change-config / permission / owner rights on services away from Everyone, Users, Authenticated Users; their write rights on a non-Windows service's program file and folders become read and run
     #   ForcedExtensions remove Chrome / Edge / Brave policies that force-install extensions
     #   OfficeMacros     Office: macros disabled with notification, macros in internet files blocked (policy and per-user)
     #   BitsJobs         BITS jobs (any user) that run a command when they finish or fail (script quarantined)
@@ -99,13 +121,14 @@
     #   DefaultProfile   Default user profile hive (copied into every new account) and the logon screen's profile (HKEY_USERS\.DEFAULT):
     #                    Run entries and screen savers outside Windows (program quarantined), SaveZoneInformation = 1,
     #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
-    #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files (task, class and DLL removed)
+    #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files, missing, or unsigned (System32 too; task, class and DLL removed)
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
     #                    safe browsing, add-on signatures, remote content and scam detection in mail; the line gets the safe value
     #   LibreOfficeMacros  LibreOffice macro security Low / Medium for a user -> Very high
     #   ProfilerEnv      .NET profiler set through environment variables (its DLL is loaded into every .NET program): variables removed
     #   NetProviders     network providers that are not Windows' own (they get every sign-in password): Windows' DLL back, foreign ones out
-    #   GpScripts        local Group Policy startup / shutdown / logon / logoff scripts (lists and scripts quarantined)
+    #   GpScripts        local Group Policy startup / shutdown / logon / logoff scripts (lists and scripts quarantined); a domain policy's
+    #                    computer start-up / shutdown list too when nothing in it is kept (KeepPaths, KeepLogonScripts)
     #   AccessibilityAT  accessibility tools that are not Windows' own or start another program on the sign-in screen
     #   AdProfilePath    domain accounts whose profile or home folder is on a computer outside the domain: path cleared
     #   AdDescription    domain account descriptions and notes that hold a password: cleared

@@ -73,12 +73,12 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `DcAdmins`, `DcUsers` | Domain controller: Domain/Enterprise/Schema Admins not in the README's Admins or Groups; enabled domain users not in the README (disabled, never deleted; accounts of required services stay) |
 | `DnsZones` | DNS zone transfers allowed, or AD zones taking non-secure updates |
 | `ExploitProtection` | DEP / ASLR / Control Flow Guard switched off system-wide, or boot DEP not on for all programs |
-| `PolicyFile` | Group Policy `Registry.pol` files (local computer and user; on a domain controller every domain policy) that turn Defender or Windows Update off, add Defender exclusions, or weaken a setting (AlwaysInstallElevated, WinRM Basic/unencrypted, NLA, UAC, token filter, attachment zone info, SmartScreen, firewall). Entries are removed and the setting gets its safe value; a cleaned domain policy gets its version raised |
+| `PolicyFile` | Group Policy `Registry.pol` files (local computer and user; on a domain controller every domain policy) that turn Defender or Windows Update off, add Defender exclusions, or weaken a setting (AlwaysInstallElevated, WinRM Basic/unencrypted, NLA, UAC, token filter, attachment zone info, SmartScreen, firewall, Netlogon NT4 encryption, earlier versions hidden or not restorable, disk quotas off), or start programs at logon (a policy Run list: the program it starts is removed too). Entries are removed and the setting gets its safe value; a cleaned domain policy gets its version raised |
 | `LsaPackages` | LSA Notification / Security / Authentication packages that are not Microsoft files (password filters) |
 | `NetshHelpers` | netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined) |
 | `AppCertDlls` | AppCertDlls entries (DLLs quarantined) |
 | `UnquotedPaths` | Service program paths with spaces and no quotes (fix quotes them) |
-| `ServicePerms` | Services that Everyone, Authenticated Users or Users may reconfigure, re-own or change the permissions of (fix takes only those rights away and logs the old permissions) |
+| `ServicePerms` | Services that Everyone, Authenticated Users or Users may reconfigure, re-own or change the permissions of (fix takes only those rights away and logs the old permissions), and write rights of those groups set on the program file of a non-Windows service or its folders (they keep read and run) |
 | `ForcedExtensions` | Chrome / Edge / Brave policies that force-install extensions |
 | `OfficeMacros` | Office macros enabled without a prompt, or allowed in internet files (policy and per-user) |
 | `BitsJobs` | BITS jobs of any user that run a command when they finish or fail (cancelled, as SYSTEM when needed, and checked to be gone; the script is quarantined) |
@@ -86,9 +86,9 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `PowerSettings` | No password on wake, Automatic Maintenance disabled |
 | `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting; what a required service runs as keeps its names and delegation and is reported), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
 | `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
-| `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files (task, class and DLL removed) |
+| `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files, missing, or unsigned, System32 included (task, class and DLL removed) |
 | `NetProviders` | Network providers that are not Windows' own in NetworkProvider\Order (they get every sign-in password): an unsigned one is removed from the order, a swapped Windows entry gets its own DLL back, a vendor's signed one is reported |
-| `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts, per-user ones included (the lists and the scripts they name are quarantined; domain policy scripts are only reported) |
+| `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts, per-user ones included (the lists and the scripts they name are quarantined; on a domain controller a domain policy's computer start-up or shutdown list goes too when the config keeps none of its scripts, with the policy's version raised; domain user logon scripts are only reported) |
 | `AccessibilityAT` | Accessibility tools under Accessibility\ATs that are not Windows' own or run a program outside the Windows folder (registration and Configuration entry removed) |
 | `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, safe browsing, add-on signatures, remote content or scam detection |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
@@ -156,6 +156,11 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | A folder that must stay shared | `Shares = @( @{ Name = 'Handbook'; Path = 'C:\Shares\Handbook' } )` |
 | Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
+| Hosts file entries the README keeps | `KeepHosts = @('server1.example')` |
+| SMB server idle disconnect, encryption, refusing unencrypted clients, SMB1 access auditing | `SmbServer = @{ AutoDisconnect = 60; EncryptData = $true }` |
+| Domain controller values a README sentence names (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings) | `DcSettings = @('NetlogonRequireSeal', 'DnsSec')` |
+| Windows Time sources, polling, serving, logging, no time policy | `TimeService = @{ NtpServers = @('192.0.2.1'); Serve = $true }` |
+| Web folders open to everyone (anonymous access, CORS `*`) | `KeepWebOpen = @('Site/files')` |
 | Nothing is shared from this machine | `FileSharing = 'off'` (stops the Server service; `'leave'` otherwise) |
 | Remote Desktop required / not needed | `RemoteDesktop = 'required'` / `'off'` (`'leave'` when the README is silent) |
 | A README account's password is given ("maren - password: ...") | `KeepPasswords = @('maren')` - names only; everyone else gets a new password |
@@ -188,12 +193,15 @@ The run refuses to start if `Admins` is empty, if your own account is not in `Ad
 | Backdoor (netcat renamed `nvhostsvc.exe` in System32) was not listening when checked | Every `.exe` in Windows, System32 and SysWOW64 is checked for original file name and signature; unsigned files that a service, task or Run key starts are removed with their launcher. Ports are sampled three times and mapped to program, file and signature |
 | AnyDesk's port 7070 was mistaken for the backdoor | Known remote-tool ports are labelled (7070 AnyDesk, 5938 TeamViewer, 5900 VNC) |
 | AnyDesk / TeamViewer firewall rules left after uninstall | Inbound allow rules for prohibited tools, or whose program no longer exists, are removed |
+| A start-up script was removed, the second script it called stayed | What the script of a removed Run entry, task, service, start-up item or logon script calls (call, start, cmd /c, powershell -File, Start-Process; two levels) is quarantined when it is unsigned and not kept by the config, otherwise reported with its path; what a kept script calls is reported |
 | App updates needed winget, which was not on the image | Direct downloads for LibreOffice (with mirror fallback), Thunderbird, Firefox and OpenRocket, added to Chrome, Notepad++ and 7-Zip |
 | "Update by hand" warning for an already-current Thunderbird | Installed version is compared with the latest before warning |
 | Old 7-Zip left beside the new one | Older duplicate versions are uninstalled |
 | Windows Update ended at "notify", and gpupdate undid registry edits | Policy set to option 4; if Local Group Policy's `Registry.pol` holds the value, it is changed there too, then verified |
 | Feature updates must not be installed | Optional step installs security and quality updates only |
 | ASP.NET `customErrors mode="Off"` | Set to `RemoteOnly` at server level and in every site `web.config` |
+| IIS settings of one pool, site or folder in `applicationHost.config` | A pool's failure programs (orphan, shutdown) and .NET profiler variables go; every site logs with client address and user name; a folder weaker than its site (anonymous, no SSL, another logon method) gets the site's setting; handlers outside the Windows folder are reported |
+| `web.config` opened what IIS hides | A CORS `*` header, `<remove segment="App_Data"/>` and MIME types for backup or source files are removed |
 | Copy and paste into the VM did not work | The VMware Tools user agent is started if it is missing |
 | A check dropped during an install and came back | A final check re-reads firewall, Defender, required services, update policy, shares and accounts |
 | Required software could be removed (Wireshark on an image that authorizes it) | Anything matching `RequiredApps` is never uninstalled, quarantined or firewalled off |

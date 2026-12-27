@@ -4,11 +4,11 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-LogonHooks.ps1   (no admin rights, changes nothing)
 param([string]$Extras = (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Extras, [ref]$null, [ref]$null)
-foreach ($n in 'Get-ExtraNetProviders', 'Get-ExtraGpScripts', 'Get-ExtraAccessibilityATs', 'Get-ExtraUserHives') {
+foreach ($n in 'Get-ExtraNetProviders', 'Get-ExtraNetOrderNames', 'Get-ExtraGpScripts', 'Get-ExtraAccessibilityATs', 'Get-ExtraUserHives') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
 }
-foreach ($v in 'ExtraStockNetProviders', 'ExtraStockATs', 'ExtraScoring') {
+foreach ($v in 'ExtraStockNetProviders', 'ExtraNetOrderKey', 'ExtraStockATs', 'ExtraScoring') {
     $a = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq "`$$v" }, $true) | Select-Object -First 1
     if (-not $a) { throw "`$$v not found" }; . ([scriptblock]::Create($a.Extent.Text))
 }

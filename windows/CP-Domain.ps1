@@ -725,7 +725,39 @@ function Set-DcAuditPolicy {
 # ------------------------------------------------------------------------------
 # Domain controller security options
 # ------------------------------------------------------------------------------
+# Domain controller values a README asks for in so many words (config DcSettings, one name per README sentence). Each name:
+# key, value name, the value to set, and 'min' (a higher value is stronger and stays) or 'eq'. DNS values take effect when the
+# DNS Server service restarts.
+$DcReadmeValues = [ordered]@{
+    LdapBindLogging     = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Diagnostics', '16 LDAP Interface Events', 2, 'min', 'unsigned and clear-text LDAP binds are logged'))
+    KdcStrongCertMapping = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\Kdc', 'StrongCertificateBindingEnforcement', 2, 'min', 'Kerberos refuses certificates that are not strongly mapped'))
+    KdcPacSignature     = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\Kdc', 'KrbtgtFullPacSignature', 3, 'min', 'Kerberos requires the full PAC signature'))
+    SchannelCertMapping = @(, @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\Schannel', 'CertificateMappingMethods', 24, 'eq', 'TLS certificate mapping: only the two S4U2Self methods'))
+    NetlogonRequireSeal = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters', 'RequireSeal', 2, 'min', 'Netlogon connections must be sealed'))
+    StrictReplication   = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters', 'Strict Replication Consistency', 1, 'min', 'changes from an out-of-date replication partner are refused'))
+    DnsCacheLocking     = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'CacheLockingPercent', 100, 'min', 'DNS cache entries locked for their whole life'))
+    DnsSocketPool       = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'SocketPoolSize', 2500, 'min', 'DNS socket pool of 2500 ports'))
+    DnsSec              = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EnableDnsSec', 1, 'eq', 'DNSSEC on'))
+    DnsHideVersion      = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EnableVersionQuery', 0, 'eq', 'the DNS server does not tell its version'))
+    DnsEventLog         = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EventLogLevel', 2, 'min', 'the DNS server logs errors and warnings'))
+}
+function Set-DcReadmeValues {
+    $dns = $false
+    foreach ($n in @($Cfg.DcSettings | Where-Object { $_ })) {
+        $k = @($DcReadmeValues.Keys | Where-Object { $_ -eq "$n" })
+        if (-not $k) { Warn "config: DcSettings '$n' is not known - use one of: $($DcReadmeValues.Keys -join ', ')"; continue }
+        foreach ($v in $DcReadmeValues[$k[0]]) {
+            $have = (Get-ItemProperty $v[0] -Name $v[1] -ErrorAction SilentlyContinue).($v[1])
+            $ok = "$have" -match '^\d+$' -and $(if ($v[3] -eq 'min') { [int64]$have -ge $v[2] } else { [int64]$have -eq $v[2] })
+            # Set-Reg also when it is right already: the run's own value then wins over a domain policy that holds another
+            Set-Reg $v[0] $v[1] $(if ($ok -and $v[3] -eq 'min') { [int64]$have } else { $v[2] }) "README: $($v[4]) ($($v[1]) = $(if ($ok -and $v[3] -eq 'min') { $have } else { $v[2] }))"
+            if (-not $ok -and $v[0] -match '\\DNS\\Parameters$') { $dns = $true }
+        }
+    }
+    if ($dns -and (Get-Service DNS -ErrorAction SilentlyContinue)) { Restart-Service DNS -Force -ErrorAction SilentlyContinue; Ok 'DNS Server restarted for the README values' }
+}
 function Set-DcSecurity {
+    Set-DcReadmeValues
     # LDAP signing is a registry value the Default Domain Controllers Policy sets (1 = none required by default).
     if (Set-GpoSecSection $DcPolicyGuid 'Registry Values' ([ordered]@{ 'MACHINE\System\CurrentControlSet\Services\NTDS\Parameters\LDAPServerIntegrity' = '4,2' })) { [void](Step-GpoVersion $DcPolicyGuid) }
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' LDAPServerIntegrity 2 'Domain controller: LDAP server signing required'

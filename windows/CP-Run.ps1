@@ -270,6 +270,7 @@ Step 'Firewall, Defender, auditing' { Set-Protection }
 Step 'Remote Desktop' { Set-ReadmeRdp }
 Step 'File sharing' { Set-FileSharing $Cfg.FileSharing }
 Step 'Services' { Set-Services }
+if ($Cfg.TimeService.Count) { Step 'Windows Time as the README asks' { Set-TimeService } }
 Step 'Prohibited software, unknown program folders, old versions' { Remove-BadSoftware }
 Step 'Prohibited files (whole drive)' { Find-BadFiles }
 Step 'Files containing passwords or personal data' { Find-SensitiveFiles (@('C:\Users') + $sharePaths + @(Get-IisRoots)) (@('C:\Users') + $sharePaths) }

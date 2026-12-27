@@ -188,9 +188,27 @@ $ExtraStockNetDlls = @{ RDPNP = 'drprov.dll'; LanmanWorkstation = 'ntlanman.dll'
 function Test-ExtraSystemDll([string]$Value, [string]$Dll) {
     $v = [Environment]::ExpandEnvironmentVariables($Value.Trim().Trim('"')); $v -eq $Dll -or $v -eq "$env:windir\System32\$Dll"
 }
+# Windows keeps the provider order in three places: Order and HwOrder (a ProviderOrder string each) and the newer ProviderOrder
+# key (one value per provider). A name in any of them is a provider.
+$ExtraNetOrderKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider'
+function Get-ExtraNetOrderNames {
+    $n = foreach ($k in 'Order', 'HwOrder') { "$((Get-ItemProperty "$ExtraNetOrderKey\$k" -Name ProviderOrder -ErrorAction SilentlyContinue).ProviderOrder)" -split ',' }
+    $p = Get-ItemProperty "$ExtraNetOrderKey\ProviderOrder" -ErrorAction SilentlyContinue
+    $n += @(if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } | ForEach-Object Name })
+    @($n | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Unique)
+}
+# Takes only these names out of all three places; every other provider (Windows' own P9NP among them) keeps its place.
+function Remove-ExtraNetOrderNames([string[]]$Names) {
+    foreach ($k in 'Order', 'HwOrder') {
+        $v = (Get-ItemProperty "$ExtraNetOrderKey\$k" -Name ProviderOrder -ErrorAction SilentlyContinue).ProviderOrder; if ($null -eq $v) { continue }
+        $all = @("$v" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }); $keep = @($all | Where-Object { $_ -notin $Names })
+        if ($keep.Count -ne $all.Count) { Set-ItemProperty "$ExtraNetOrderKey\$k" -Name ProviderOrder -Value ($keep -join ',') -Type String }
+    }
+    $p = Get-ItemProperty "$ExtraNetOrderKey\ProviderOrder" -ErrorAction SilentlyContinue
+    if ($p) { foreach ($x in @($p.PSObject.Properties | Where-Object { $_.Name -in $Names } | ForEach-Object Name)) { Remove-ItemProperty "$ExtraNetOrderKey\ProviderOrder" -Name $x -Force } }
+}
 function Get-ExtraNetProviders {
-    $o = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order' -Name ProviderOrder -ErrorAction SilentlyContinue).ProviderOrder)"
-    foreach ($n in @($o -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    foreach ($n in @(Get-ExtraNetOrderNames)) {
         $dll = "$((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider" -Name ProviderPath -ErrorAction SilentlyContinue).ProviderPath)"
         $default = $null; $ask = $false; $trust = if ($dll) { Get-FileTrust ([Environment]::ExpandEnvironmentVariables($dll)) }
         if ($n -in $ExtraStockNetProviders) {
@@ -452,9 +470,17 @@ $Extras = [ordered]@{
                 Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$($s.Name)" ImagePath ('"' + $s.Exe + '"' + $s.Args); Ok "Quoted the path of service $($s.Name)" } }
     }
     ServicePerms = @{
-        Label  = 'Services that Everyone / Authenticated Users / Users may reconfigure (change config, permissions or owner)'
-        Detect = { Get-ExtraWeakServices | ForEach-Object { "$($_.Name): $($_.Bad -join ', ')" } }
-        Fix    = { foreach ($s in Get-ExtraWeakServices) {
+        Label  = 'Services that Everyone / Authenticated Users / Users may reconfigure (change config, permissions or owner), or whose program file or folder they may write'
+        Detect = { Get-ExtraWeakServices | ForEach-Object { "$($_.Name): $($_.Bad -join ', ')" }
+            Get-ExtraServiceFileAces | ForEach-Object { "$($_.Service): $($_.Who) may write $($_.Path) ($($_.Rights))" } }
+        Fix    = { $kept = @(Get-ExtraKeptFolders)
+            foreach ($g in @(Get-ExtraServiceFileAces | Group-Object Path)) {
+                if (Test-ExtraHoldsKeptFolder $g.Name $kept) { foreach ($x in $g.Group) { Warn "$($g.Name): $($x.Who) may write it ($($x.Rights); service $($x.Service)) - kept, the README keeps or shares this folder: move the service's program to its own folder" }; continue }
+                $acl = Get-Acl -LiteralPath $g.Name
+                foreach ($x in $g.Group) { [void]$acl.RemoveAccessRuleSpecific($x.Ace); $acl.AddAccessRule((New-ExtraReadRule $x.Ace)) }
+                try { Set-Acl -LiteralPath $g.Name $acl -ErrorAction Stop; foreach ($x in $g.Group) { Ok "$($g.Name): $($x.Who) may only read and run it now (was $($x.Rights); service $($x.Service))" } }
+                catch { Warn "$($g.Name): $($_.Exception.Message)" } }
+            foreach ($s in Get-ExtraWeakServices) {
                 $r = sc.exe sdset $s.Name $s.Fixed 2>&1
                 if ($LASTEXITCODE) { Warn "sc.exe sdset $($s.Name) failed: $r"; continue }
                 if (Get-ExtraFixedServiceSd "$(sc.exe sdshow $s.Name 2>$null)".Trim()) { Warn "Service $($s.Name) can still be changed by broad groups - check it with: sc.exe sdshow $($s.Name)" }
@@ -672,7 +698,10 @@ $Extras = [ordered]@{
             Get-ADUser -Filter 'DoesNotRequirePreAuth -eq $true' | ForEach-Object { Set-ADAccountControl $_ -DoesNotRequirePreAuth $false; Ok "Kerberos pre-authentication required for $($_.SamAccountName)" }
             foreach ($u in Get-ExtraCertMappedUsers) { Set-ADUser $u -Clear altSecurityIdentities; Ok "Certificate mapping removed from $($u.SamAccountName) ($($u.altSecurityIdentities -join ' | '))" }
             foreach ($x in Get-ExtraOwnLogonScripts) { if (-not $x.Remove) { Warn "Logon script $($x.Script) of $($x.User.SamAccountName) left in place ($($x.Why)): check it against the README"; continue }
-                Set-ADUser $x.User -Clear scriptPath; Ok ("Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why))" + $(if ($x.Gone) { '' } else { '; the file in NETLOGON is left for you to check' })) }
+                Set-ADUser $x.User -Clear scriptPath; Ok ("Logon script $($x.Script) removed from $($x.User.SamAccountName) ($($x.Why))" + $(if ($x.Gone) { '' } else { '; the file in NETLOGON is left for you to check' }))
+                # what the script starts from a local folder goes (unsigned, not kept) or is reported, as for any start-up removed
+                $f = Join-Path "$env:SystemRoot\SYSVOL\domain\scripts" $x.Script
+                if (-not $x.Gone -and (Get-Command Get-ScriptCallees -ErrorAction SilentlyContinue)) { Remove-ScriptCallees @(Get-ScriptCallees $f) } }
             foreach ($u in Get-ExtraRoastableUsers) {
                 if ($u.SamAccountName -in $need) { Warn "Service principal names of $($u.SamAccountName) kept ($($u.ServicePrincipalName -join ', ')): a required service runs as this account. Give it a long password, there and on the service"; continue }
                 Set-ADUser $u -ServicePrincipalNames @{ Remove = @($u.ServicePrincipalName) }; Ok "Removed service principal names from user $($u.SamAccountName) ($($u.ServicePrincipalName -join ', '))" }
@@ -712,8 +741,7 @@ $Extras = [ordered]@{
     NetProviders = @{
         Label  = 'Network providers that are not Windows'' own (NetworkProvider\Order: every password typed at sign-in is handed to them)'
         Detect = { Get-ExtraNetProviders | ForEach-Object { "$($_.Name)$(if ($_.Dll) { " -> $($_.Dll)" })$(if ($_.Default) { " (Windows' own is $($_.Default))" } elseif ($_.Ask) { " ($($_.Why))" })" } }
-        Fix    = { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order'
-            $all = @(Get-ExtraNetProviders)
+        Fix    = { $all = @(Get-ExtraNetProviders)
             foreach ($x in $all) {
                 if ($x.Default) {
                     Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($x.Name)\NetworkProvider" -Name ProviderPath -Value $x.Default -Type ExpandString
@@ -723,8 +751,7 @@ $Extras = [ordered]@{
                 elseif ($x.Ask) { Warn "Network provider $($x.Name) kept ($($x.Why)) - check it against the README: $($x.Dll)" }
             }
             $bad = @($all | Where-Object { -not $_.Default -and -not $_.Ask } | ForEach-Object Name); if (-not $bad) { return }
-            $o = @("$((Get-ItemProperty $k -Name ProviderOrder).ProviderOrder)" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notin $bad })
-            Set-ItemProperty $k -Name ProviderOrder -Value ($o -join ',') -Type String
+            Remove-ExtraNetOrderNames $bad
             foreach ($n in $bad) { Ok "Removed network provider $n from the provider order (it was handed every sign-in password)"
                 $rk = "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider"
                 $dll = [Environment]::ExpandEnvironmentVariables("$((Get-ItemProperty $rk -Name ProviderPath -ErrorAction SilentlyContinue).ProviderPath)")
@@ -735,11 +762,27 @@ $Extras = [ordered]@{
         Label  = 'Local Group Policy startup, shutdown, logon and logoff scripts (scripts.ini / psscripts.ini; Windows sets none)'
         Detect = { Get-ExtraGpScripts | ForEach-Object { "$($_.Scope) $($_.Kind): $($_.Command)   ($($_.File))$(if ($_.Domain) { '   [domain policy: reported only]' })" } }
         Fix    = { $all = @(Get-ExtraGpScripts); $own = @($all | Where-Object { -not $_.Domain })
-            foreach ($x in @($all | Where-Object Domain)) { Warn "Script from a domain policy left in place - check it in the Group Policy Management console: $($x.Kind) $($x.Command) ($($x.File))" }
+            # A domain policy's computer start-up / shutdown script list goes when nothing in it is kept (KeepPaths, KeepLogonScripts):
+            # the list file is quarantined with its scripts and the policy's version raised. User logon scripts of a domain
+            # policy, and lists with a kept script in them, are reported.
+            $dom = @($all | Where-Object Domain)
+            foreach ($g in @($dom | Group-Object File)) {
+                $guid = if ($g.Name -match '(?i)\\Policies\\(\{[0-9A-F-]+\})\\Machine\\Scripts\\') { $Matches[1] }
+                $kept = @($g.Group | Where-Object { ((Get-Command Test-KeptFile -ErrorAction SilentlyContinue) -and (Test-KeptFile $_.Script)) -or (Split-Path $_.Script -Leaf) -in @($Cfg.KeepLogonScripts) })
+                if (-not $guid -or $kept) { foreach ($x in $g.Group) { Warn "Script from a domain policy left in place - check it in the Group Policy Management console: $($x.Kind) $($x.Command) ($($x.File))" }; continue }
+                $calls = @(foreach ($x in $g.Group) { if (Get-Command Get-ScriptCallees -ErrorAction SilentlyContinue) { Get-ScriptCallees $x.Script } })
+                Move-ExtraFile $g.Name
+                if (Test-Path -LiteralPath $g.Name) { Warn "Could not remove the domain policy script list $($g.Name) - remove the scripts in gpmc.msc"; continue }
+                foreach ($x in $g.Group) { Ok "Removed the $($x.Kind) script $($x.Command) from domain policy $guid"; Move-ExtraFile $x.Script }
+                if ($calls) { Remove-ScriptCallees $calls }
+                if (Get-Command Step-GpoVersion -ErrorAction SilentlyContinue) { [void](Step-GpoVersion $guid) } else { Warn "Domain policy $guid changed: raise its version in gpmc.msc (open and close it), then gpupdate /force" }
+            }
             foreach ($f in @($own | Where-Object { -not $_.Key } | ForEach-Object File | Select-Object -Unique)) { Move-ExtraFile $f; Ok "Removed local Group Policy script list $f" }
             foreach ($x in @($own | Where-Object Key)) { Remove-Item -LiteralPath $x.Key -Recurse -Force -ErrorAction SilentlyContinue; Ok "Removed the applied $($x.Kind) script $($x.Command) ($($x.File))" }
             # the scripts themselves: what the lists name, also behind powershell.exe -File. Not Windows' or an installed program's files.
-            foreach ($f in @($own | ForEach-Object { $_.Script; Get-LaunchPaths $_.Command } | Select-Object -Unique)) { if ($f -notmatch '(?i)^[a-z]:\\(Windows|Program Files[^\\]*)\\' -or $f -match '(?i)\\System32\\GroupPolicy(Users)?\\') { Move-ExtraFile $f } }
+            foreach ($f in @($own | ForEach-Object { $_.Script; Get-LaunchPaths $_.Command } | Select-Object -Unique)) { if ($f -notmatch '(?i)^[a-z]:\\(Windows|Program Files[^\\]*)\\' -or $f -match '(?i)\\System32\\GroupPolicy(Users)?\\') {
+                $calls = if (Get-Command Get-ScriptCallees -ErrorAction SilentlyContinue) { @(Get-ScriptCallees $f) }   # what the script starts goes too
+                Move-ExtraFile $f; if ($calls) { Remove-ScriptCallees $calls } } }
             if ($own) { gpupdate /target:computer /force | Out-Null }   # the user lists were cleared above: a forced user refresh can ask to sign out
             foreach ($x in @(Get-ExtraGpScripts | Where-Object { -not $_.Domain })) { Warn "Still there: $($x.Kind) script $($x.Command) ($($x.File))" } }
     }
@@ -766,10 +809,12 @@ $Extras = [ordered]@{
                     if (Test-ExtraKeepAtProgram $f (Get-FileTrust $f)) { Ok "Kept $f (signed program under Program Files, such as a real screen reader): only its registration was removed" } else { Move-ExtraFile $f } } } }
     }
     ComTasks = @{
-        Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files'
-        Detect = { Get-ExtraComTasks | ForEach-Object { "$($_.Path)$(if ($_.Hidden) { ' [hidden]' }) -> COM class $($_.ClassId) -> $($_.Dll)" } }
+        Label  = 'Scheduled tasks (hidden ones too) whose action runs a COM handler DLL from outside Windows / Program Files or an unsigned one (removed), or a missing one (reported)'
+        Detect = { Get-ExtraComTasks | ForEach-Object { "$($_.Path)$(if ($_.Hidden) { ' [hidden]' }) -> COM class $($_.ClassId) -> $($_.Dll) ($($_.Why))" } }
         Fix    = { $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
             foreach ($c in @(Get-ExtraComTasks)) {
+                # A fresh Windows has stock tasks whose handler file is absent: a missing file alone proves nothing, so it is reported.
+                if ($c.Why -eq 'the file is missing') { Warn "Scheduled task $($c.Path): its COM handler $($c.ClassId) points to $($c.Dll), which is missing - kept; check it in Task Scheduler (View > Show Hidden Tasks)"; continue }
                 try { $svc.GetFolder($c.Folder).DeleteTask($c.Name, 0) } catch { Invoke-ExtraAsSystem "schtasks.exe /delete /tn `"$($c.Path)`" /f" | Out-Null }
                 if (@(Get-ExtraComTasks | Where-Object { $_.Path -eq $c.Path })) { Warn "Could not remove scheduled task $($c.Path) - delete it in Task Scheduler (View > Show Hidden Tasks)"; continue }
                 Ok "Removed scheduled task $($c.Path) (COM handler $($c.ClassId) -> $($c.Dll))"
@@ -1108,6 +1153,47 @@ function Get-ExtraFixedServiceSd([string]$Sd) {
     if (-not $admins) { $keep += '(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' }
     [pscustomobject]@{ Bad = $bad; Fixed = ($dacl -replace '\(.*$', '') + ($keep -join '') + $sacl }
 }
+# The program file of a service that is not Windows' own, and its folders up to the drive (not the Windows or Program Files folder
+# itself): Everyone, Authenticated Users or Users with a right to write, delete or change permissions there can replace what the
+# service runs, usually as SYSTEM. Only entries set on the item itself; inherited ones come from a folder that is checked too.
+$ExtraFileBroadSids = @{ 'S-1-1-0' = 'Everyone'; 'S-1-5-11' = 'Authenticated Users'; 'S-1-5-32-545' = 'Users' }
+$ExtraWriteMask = 0x500D0046L   # write/append data, delete child, delete, change permissions, take ownership, generic write/all
+function Get-ExtraAceSid($Ace) { try { "$($Ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value)" } catch { "$($Ace.IdentityReference)" } }
+function Get-ExtraServiceFilePaths([string]$Exe) {
+    if ($Exe -notmatch '^[A-Za-z]:\\[^\\]' -or $Exe -match "(?i)^$([regex]::Escape("$env:windir"))\\" -or $Exe -match $ExtraScoring) { return }
+    $stop = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:windir) | Where-Object { $_ } | ForEach-Object { "$_".TrimEnd('\') }
+    $p = $Exe
+    while ($p -match '^[A-Za-z]:\\[^\\]' -and $p -notin $stop) { $p; $p = $p -replace '\\[^\\]+$' }
+}
+function Get-ExtraServiceFileAces {
+    $seen = @{}
+    foreach ($svc in @(try { Get-CimInstance Win32_Service -ErrorAction Stop } catch { })) {   # WMI may not answer: the service rights below still get fixed
+        if ("$($svc.Name) $($svc.PathName)" -match $ExtraScoring) { continue }
+        $exe = Get-ExtraCommandFile "$($svc.PathName)"; if (-not $exe) { continue }
+        foreach ($p in @(Get-ExtraServiceFilePaths $exe)) {
+            if ($seen.ContainsKey($p) -or -not (Test-Path -LiteralPath $p)) { continue }; $seen[$p] = $true
+            $acl = try { Get-Acl -LiteralPath $p -ErrorAction Stop } catch { $null }; if (-not $acl) { continue }
+            foreach ($a in @($acl.Access | Where-Object { -not $_.IsInherited -and "$($_.AccessControlType)" -eq 'Allow' -and ([int64]$_.FileSystemRights -band $ExtraWriteMask) })) {
+                $sid = Get-ExtraAceSid $a
+                if ($ExtraFileBroadSids.ContainsKey($sid)) { [pscustomobject]@{ Service = $svc.Name; Path = $p; Who = $ExtraFileBroadSids[$sid]; Rights = "$($a.FileSystemRights)"; Ace = $a } }
+            }
+        }
+    }
+}
+# Folders the README keeps or shares (KeepPaths, Shares) and the folders this machine shares: their users save files there, so
+# a service's program below one does not make the folder, or a folder above it, read-only.
+function Get-ExtraKeptFolders {
+    @(@($Cfg.KeepPaths) + @($Cfg.Shares | ForEach-Object { if ($_) { $_.Path } }) +
+      @(if (Get-Command Get-SmbShare -ErrorAction SilentlyContinue) { Get-SmbShare -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } }) |
+        Where-Object { "$_" -match '^[A-Za-z]:\\[^\\]' } | ForEach-Object { "$_".TrimEnd('\') })
+}
+function Test-ExtraHoldsKeptFolder([string]$Path, [string[]]$Kept) {
+    $p = $Path.TrimEnd('\')
+    foreach ($k in @($Kept | Where-Object { $_ })) { if ($k -eq $p -or $k.StartsWith("$p\", [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    $false
+}
+# The entry a broad group keeps after its write rights go: read and run, with the same inheritance.
+function New-ExtraReadRule($Ace) { New-Object Security.AccessControl.FileSystemAccessRule($Ace.IdentityReference, 'ReadAndExecute, Synchronize', $Ace.InheritanceFlags, $Ace.PropagationFlags, 'Allow') }
 function Get-ExtraWeakServices {
     foreach ($svc in Get-Service -ErrorAction SilentlyContinue) {
         if ("$($svc.Name) $($svc.DisplayName)" -match $ExtraScoring) { continue }
@@ -1484,8 +1570,14 @@ function Get-ExtraDllPaths([string]$Value) {
 }
 
 # ---- Scheduled tasks with a COM handler action ----
-# The task host loads the class's DLL. Windows' own handlers live in the Windows folder or Program Files; a handler
-# DLL anywhere else is a persistence trick, often in a hidden task under \Microsoft\ where nobody looks.
+# The task host loads the class's DLL. Windows' own handlers live in the Windows folder or Program Files and are signed; a handler
+# DLL anywhere else, one that is missing, or an unsigned one in System32 is a persistence trick, often in a hidden task under
+# \Microsoft\ where nobody looks.
+function Get-ExtraComHandlerWhy([string]$Dll, [string]$Trusted) {
+    if ($Dll -notmatch $Trusted) { return 'outside Windows and Program Files' }
+    if (-not (Test-Path -LiteralPath $Dll)) { return 'the file is missing' }
+    if ((Get-FileTrust $Dll) -eq 'Unsigned') { return 'not signed' }
+}
 function Get-ExtraComTasks {
     $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
     $roots = (@($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) }) -join '|'
@@ -1503,7 +1595,8 @@ function Get-ExtraComTasks {
                     $v = (Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)'
                     if ($v) { $dll = [Environment]::ExpandEnvironmentVariables("$v".Trim().Trim('"')); break }
                 }
-                if ($dll -and $dll -notmatch $trusted -and "$($t.Path) $dll" -notmatch $ExtraScoring) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden } }
+                $why = if ($dll -and "$($t.Path) $dll" -notmatch $ExtraScoring) { Get-ExtraComHandlerWhy $dll $trusted }
+                if ($why) { [pscustomobject]@{ Folder = $f.Path; Name = $t.Name; Path = $t.Path; ClassId = $id; Dll = $dll; Hidden = [bool]$def.Settings.Hidden; Why = $why } }
             }
         }
     }

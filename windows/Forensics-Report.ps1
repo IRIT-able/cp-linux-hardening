@@ -772,6 +772,8 @@ foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HK
     $d = (Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger; if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { W "  AeDebug Debugger (runs when a program crashes) = $d" } }
 $a = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot' -Name AlternateShell -ErrorAction SilentlyContinue).AlternateShell
 if ($a -and "$a".Trim() -notmatch '(?i)^cmd\.exe$') { W "  SafeBoot AlternateShell (Safe Mode with Command Prompt starts it; Windows: cmd.exe) = $a" }
+$a = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters' -Name AutodialDLL -ErrorAction SilentlyContinue).AutodialDLL
+if ($a -and [Environment]::ExpandEnvironmentVariables("$a".Trim().Trim('"')) -notin 'rasadhlp.dll', "$env:windir\System32\rasadhlp.dll") { W "  Winsock AutodialDLL (loaded by every program that resolves a name; Windows: rasadhlp.dll in System32) = $a" }
 foreach ($t in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch', 'AtBroker') {
     $f = Get-Item "$env:windir\System32\$t.exe" -ErrorAction SilentlyContinue
     # Windows' own originals differ (utilman2, ScreenMagnifier, SR): flag a shell posing as the tool, or a non-Microsoft file.

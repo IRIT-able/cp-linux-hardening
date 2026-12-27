@@ -623,6 +623,8 @@ foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HK
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' | ForEach-Object { Get-ChildItem (Join-Path $_.PSPath 'Print Processors') | ForEach-Object { $d = Reg $_.PSPath Driver; if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { F "Print processor $($_.PSChildName) -> $d" } } }
 foreach ($n in 'Debugger', 'ReflectDebugger') { $d = Reg 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Hangs' $n; if ($d -and "$d" -notmatch '(?i)^none$') { F "Windows Error Reporting Hangs $n -> $d (runs when a program stops responding)" } }
 $a = Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot' AlternateShell; if ($a -and "$a".Trim() -notmatch '(?i)^cmd\.exe$') { F "SafeBoot AlternateShell -> $a (Windows: cmd.exe)" }
+$adl = Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters' AutodialDLL; $adlv = [Environment]::ExpandEnvironmentVariables("$adl".Trim().Trim('"'))
+if ($adl -and $adlv -ne 'rasadhlp.dll' -and $adlv -ne "$env:windir\System32\rasadhlp.dll") { F "Winsock AutodialDLL -> $adl (loaded by every program that resolves a name; Windows: $env:windir\System32\rasadhlp.dll)" }
 $np = "$(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\NetworkProvider\Order' ProviderOrder)"
 foreach ($n in @($np -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(RDPNP|LanmanWorkstation|webclient|P9NP|vmhgfs|hgfs|VBoxSF|PrlSF|Csc|CSCNP)$' })) { F "Network provider $n -> $(Reg "HKLM:\SYSTEM\CurrentControlSet\Services\$n\NetworkProvider" ProviderPath) (gets every sign-in password)" }
 foreach ($sc in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.ini') { $f = Join-Path $env:windir "System32\GroupPolicy\$sc\Scripts\$ini"
