@@ -168,6 +168,16 @@ eq "a setting whose value is not known is only reported" "1 1" "$(grep -c '^zfs_
 eq "listeners in both rc.conf.d folders" 0 "$(cat /usr/local/etc/rc.conf.d/cron /etc/rc.conf.d/sshd/x | grep -c '^[^#]*nc')"
 eq "every kld_list line" 'kld_list="coretemp"|kld_list="${kld_list} fusefs"|' "$(grep '^kld_list' /etc/rc.conf | tr '\n' '|')"
 twice g; rm -f /etc/rc.d/cron
+# rc.subr's hooks in an rc.conf.d file: one that runs a program of no package after the start goes, a hook to a base
+# program and a plain setting of the same file stay
+fresh; printf '# qahub settings\nqahub_flags="-q"\nstart_postcmd="%s/upd"\n' $B >/etc/rc.conf.d/qahub
+printf 'start_precmd="/usr/bin/true"\n' >/usr/local/etc/rc.conf.d/qaother
+run --apply h
+eq "start_postcmd to a program of no package is commented out" 1 "$(off start_postcmd /etc/rc.conf.d/qahub)"
+eq "... the setting beside it stays" 1 "$(grep -c '^qahub_flags=' /etc/rc.conf.d/qahub)"
+eq "... and the service is named" 1 "$(grep -c 'REPORT.*start_postcmd makes qahub run' "$W/h")"
+eq "a hook to a base program stays" 1 "$(grep -c '^start_precmd=' /usr/local/etc/rc.conf.d/qaother)"
+twice h; rm -f /etc/rc.conf.d/qahub /usr/local/etc/rc.conf.d/qaother
 # An rc.d script of no package that starts a program of no package at boot goes; the program stays. A required service's
 # script of the same kind stays, and so does a script of no package that only starts base programs (reported).
 fresh; mkdir -p $B/keeper; printf '#!/bin/sh\nsleep 1\n' >$B/keeper/run; chmod 755 $B/keeper/run

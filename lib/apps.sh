@@ -586,7 +586,8 @@ app_commit() {
   case $_APP_HOW in none) : ;; *) [[ -n $APP_UNIT ]] && desc+=" ($_APP_HOW; put back if it does not come up again)" ;; esac
   _app_stale
   if ! is_apply; then would "$desc"; _app_reset; return 0; fi
-  if _app_apply >>"$CP_LOG" 2>&1; then changed "$desc"; _app_pw_save; _app_reset; return 0; fi
+  _APP_WENT=""
+  if _app_apply >>"$CP_LOG" 2>&1; then changed "$desc"; _app_went; _app_pw_save; _app_reset; return 0; fi
   local why=$_APP_WHY; if [[ -n $_APP_DEAD ]]; then _app_dead; _app_reset; return 1; fi
   info "$APP_TITLE: not accepted: $why - everything is back as it was"
   # One setting this version does not know must not cost the others.
@@ -600,7 +601,8 @@ app_commit() {
     _APP_REPLAY=0; (( ${#_APP_OP[@]} )) || continue
     if (( SECONDS - t0 > 300 )); then report "$APP_TITLE: not tried any more (this took 5 minutes): ${_APP_NOTE[*]}"; continue; fi
     _APP_HOW=$how; _APP_CHECK=$chk; _APP_PROBE=$prb; _APP_WAIT=$wt; _APP_CLOSES=$cl; o="${_APP_NOTE[*]}"
-    if _app_apply >>"$CP_LOG" 2>&1; then changed "$APP_TITLE: $o"; done_=$((done_+1)); _app_pw_save
+    _APP_WENT=""
+    if _app_apply >>"$CP_LOG" 2>&1; then changed "$APP_TITLE: $o"; _app_went; done_=$((done_+1)); _app_pw_save
     elif (( _APP_PRE )); then left=$((left+${#_APP_OP[@]}))   # said once, below
     else report "$APP_TITLE: refused and put back: $o - $_APP_WHY"; [[ -n $_APP_DEAD ]] && { _app_dead; break; }; fi
   done
@@ -608,6 +610,7 @@ app_commit() {
   if (( left )); then _app_broken "$left" "$chk"; (( done_ )); return; fi
   (( done_ )) || { err "FAILED: $desc: $why"; return 1; }
 }
+_app_went() { [[ -n ${_APP_WENT// } ]] && info "$APP_TITLE: no longer listening, as the change allows:$_APP_WENT"; _APP_WENT=""; return 0; }
 _app_broken() { # number-of-settings check: the program's settings were broken before this run, so nothing could be tried
   report "$APP_TITLE: its config test ($2) already fails with the settings as they are, so $1 setting(s) above were not made - repair that by hand (the test says where), then run this again"
 }
@@ -750,7 +753,7 @@ _app_bounce() { # [back]: restart what was running; it must run and listen as be
     if [[ -z $bad ]]; then
       for p in $(comm -23 <(printf '%s\n' "$_APP_BEFORE") <(_app_ports "${_APP_UP[@]}")); do
         [[ " $_APP_CLOSES " == *" ${p#*/} "* ]] && continue
-        [[ " $_APP_CLOSES " == *" * "* ]] && ! _app_port_kept "$p" && continue
+        [[ " $_APP_CLOSES " == *" * "* ]] && ! _app_port_kept "$p" && { [[ " $_APP_WENT " == *" $p "* ]] || _APP_WENT+=" $p"; continue; }
         _app_port_unknown "$p" || miss+=" $p"; done
       if [[ -n $miss && ${1:-} == back ]]; then
         keep=""; for p in $miss; do _app_port_kept "$p" && keep+=" $p"; done

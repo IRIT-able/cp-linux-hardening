@@ -811,6 +811,47 @@ def _nam(n):
     raise KeyError(n)
 fa.pwd.getpwnam, fa.pwd.getpwall = _nam, lambda: list(ACCTS.values())
 
+# --- a port that a settings file in a named account's home writes down beats an unrelated live listener
+os.makedirs(d + "/home/linnet", exist_ok=True)
+open(d + "/home/linnet/.curlrc", "w").write("# defaults\nsilent\nproxy = \"http://relayuser:Pw-1@192.0.2.40:3129\"\n")
+real_listeners2 = fa.listeners
+fa.listeners = lambda: [("6061", "nc", "nc -lk 6061", "91")]
+eq("port written in the named dot file, not the listener", ["3129"], fa.s_port(
+    "In linnet's home a download tool keeps its defaults (.curlrc), and they route traffic through a relay. What port number does that relay listen on?")[0])
+open(d + "/home/linnet/.qa.ini", "w").write("[net]\nhost = 192.0.2.9\nport = 2525\n")
+eq("... a port = line in another named file", ["2525"], fa.s_port("linnet's relay settings (.qa.ini) name a mail host. On what port?")[0])
+eq("... a backdoor question still goes to the listeners", ["6061"], fa.s_port("A backdoor listener waits for a shell. Which port does it use?")[0])
+os.makedirs(d + "/home/porter/.ssh", exist_ok=True)
+open(d + "/home/porter/.ssh/known_hosts", "w").write("qa.example ssh-ed25519 AAAAqa1\n[203.0.113.61]:2299 ssh-ed25519 AAAAqa2\n")
+eq("... a known_hosts entry on another port", ["2299"], fa.s_port(
+    "porter's trusted host keys (.ssh/known_hosts) list one machine that answers away from the usual port. What port is that?")[0])
+os.makedirs(d + "/home/kestrel/Documents", exist_ok=True)
+open(d + "/home/kestrel/Documents/qa-link.ovpn", "w").write("client\ndev tun\nremote 203.0.113.62 1197\nremote-cert-tls server\n")
+eq("... an OpenVPN remote line", ["1197"], fa.s_port(
+    "The tunnel profile ~kestrel/Documents/qa-link.ovpn points at a server. On what port does it reach it?")[0])
+
+# --- an added settings file in a named folder: the port it opens, not an unrelated listener; the README's port drops out
+fd = d + "/etc/qatunnel"; os.makedirs(fd, exist_ok=True)
+open(fd + "/main.conf", "w").write("[shop]\naccept = 7443\nconnect = 127.0.0.1:8080\n")
+open(fd + "/main.conf.bak", "w").write("[shop]\naccept = 7443\n")
+open(fd + "/zz-side.conf", "w").write("; side door\n[side]\naccept = 0.0.0.0:4719\nconnect = 198.51.100.7:22\n")
+open(fd + "/README", "w").write("accept = 1111\n")
+real_allowed = getattr(fa, "allowed_ports", None); fa.allowed_ports = lambda: {"22", "7443"}
+qf = "An extra settings file under " + fd + " lets the relay take connections nobody set up. On what port? ( EXAMPLE: 1000 )"
+eq("second file in a named folder: its port, not the listener", ["4719"], fa.s_port(qf)[0])
+fa.allowed_ports = lambda: {"22"}
+got = fa.s_port(qf)
+eq("... two ports fit when the README's port is not known: left blank", [], got[0])
+eq("... and both are named with their files", True, "4719 in" in got[1] and "7443 in" in got[1])
+fa.allowed_ports = real_allowed
+
+# --- several listeners fit a general question: each is named with its program, none is given as sure
+fa.listeners = lambda: [("6061", "nc", "nc -lk 6061", "91"), ("7202", "socat", "socat tcp-l:7202 exec:sh", "92")]
+got = fa.s_port("A backdoor listener waits for a shell. Which port does it use?")
+eq("several fitting listeners: left blank", [], got[0])
+eq("... and each is named with its program", True, "6061: nc" in got[1] and "7202: socat" in got[1])
+fa.listeners = real_listeners2
+
 # --- the local account an outside address looked up most, in a daemon's lines ("finger" -> fingerd)
 real_all = fa.all_logs
 fa.all_logs = lambda names, rotated_only=False: (
@@ -1338,6 +1379,11 @@ fake["/etc/login.conf"] = ("default:\\\n\t:path=/sbin /bin /usr/sbin /usr/bin /u
 fake["/etc/login.defs"] = ""
 eq("login class path folder", ("s_login_class_path", ["/tmp/.cache/sbin"]), solve(
     "Which directory does root's login class put ahead of the standard command path?"))
+fake["/etc/login.conf"] = ("default:\\\n\t:path=/sbin /bin /usr/sbin /usr/bin:\\\n\t:umask=022:\n"
+    "root:\\\n\t:path=/tmp/.cache/sbin /var/db/.x/bin /sbin /bin /usr/sbin /usr/bin:\\\n\t:tc=default:\n")
+got = fa.s_login_class_path("Which directory does root's login class put ahead of the standard command path?")
+eq("... two odd folders fit: left blank", [], got[0])
+eq("... and both are named", True, "/tmp/.cache/sbin" in got[1] and "/var/db/.x/bin" in got[1])
 fake["/etc/periodic.conf"] = 'weekly_local="/etc/weekly.local"\n'
 fake["/etc/periodic.conf.local"] = 'weekly_local="/etc/weekly.local /var/db/.k/w-sync"\n'
 eq("periodic weekly extra script", ("s_periodic_local", ["/var/db/.k/w-sync"]), solve(
@@ -1407,6 +1453,11 @@ open(d + "/ops/clients-snapshot.txt", "w").write("$ chronyc -n clients\nHostname
     "192.0.2.201                     0      0   -   -     -     120      0   1     6\n")
 eq("chronyc clients command-only address", ("s_chronyc_clients", ["192.0.2.201"]), solve(
     f"A chronyc report of the machines that talked to this server was saved in {d}/ops. Which address sent command packets and no time requests?"))
+open(d + "/ops/clients-snapshot.txt", "w").write("$ chronyc -n clients\nHostname                      NTP   Drop Int IntL Last     Cmd   Drop Int  Last\n"
+    "=======\n198.18.4.31                   900      0   4   -     3       0      0   -     -\n198.18.4.32                   900      0   4   -     3       0      0   -     -\n")
+got = fa.s_chronyc_clients(f"A chronyc report of the machines that talked to this server was saved in {d}/ops. Which address sent the most time requests?")
+eq("chronyc clients: a tie for the most time requests is left blank", [], got[0])
+eq("... and both are named", True, "198.18.4.31" in got[1] and "198.18.4.32" in got[1])
 fa.home_dirs = lambda: [H]; real_nh3 = fa.named_homes; fa.named_homes = lambda q: [H]
 open(H + "/.bash_history", "w").write("uptime\nsudo date -s '2027-03-01 07:12:45'\nsudo systemctl start chrony\n")
 eq("clock set by hand, time of day", ("s_clock_set", ["07:12:45"]), solve(

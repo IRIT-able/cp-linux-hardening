@@ -38,7 +38,7 @@ line with the value now, the wanted value and `ok` or `WOULD CHANGE`. When a lin
 | `+ KEY` | one more line of a key that may stand several times (`Listen`, `server`, `bind`), or one more entry of a list in braces |
 | `mode 640`, `mode <=750` | mode of the file or folder; no VALUE. `<=`: only takes rights away |
 | `owner root:proxy` | owner and group; no VALUE |
-| `closes 110 143` | FILE is `-`: these ports may close because of the other lines (`'dovecot \| - \| closes 110 143'`); `closes *` when any of its ports may (a stealth or raw-socket mode, a dropped include). Even then a port UFW_ALLOW / FW_ALLOW lets in, or the usual port of a required program, must still listen afterwards, or the batch goes back; after such a put-back that port staying away means the program does not come up again. A port or address the lines change themselves needs no such line |
+| `closes 110 143` | FILE is `-`: these ports may close because of the other lines (`'dovecot \| - \| closes 110 143'`); `closes *` when any of its ports may (a stealth or raw-socket mode); a dropped include, key, command-line switch or rc.conf variable counts as `closes *` by itself, and so does a key named `*enable` or `*enabled` set to no, false, off or 0. Even then a port UFW_ALLOW / FW_ALLOW lets in, or the usual port of a required program, must still listen afterwards, or the batch goes back; after such a put-back that port staying away means the program does not come up again. A port or address the lines change themselves needs no such line; the ports that went are named afterwards |
 
 Options on the command line of a service, and FreeBSD's rc.conf:
 
@@ -72,7 +72,7 @@ The shape is recognised from the name and the text of the file.
 | `sp` | `key value` | `maxclients \| 100`; the key may be two words: `set daemon \| 60` |
 | `colon` | `key: value`, no blocks | `loglevel \| info` |
 | `sh` | `VAR="value"` | `ENABLED \| 1`; a `$` in the value stays one the shell reads |
-| `ini` | `[section]`, `key = value` (TOML too) | `[global]max connections \| 25` |
+| `ini` | `[section]`, `key = value` (TOML too) | `[global]max connections \| 25`; Kerberos `krb5.conf` and `kdc.conf`: `[realms]EXAMPLE.ORG/max_life \| 10h` |
 | `unit` | the same, systemd | `[Service]User \| www-data` |
 | `yaml` | `a:` and indented `b: 1` | `a/b \| 1`; first entry of a list: `users/0/name` |
 | `json` | `{ "a": { "b": 1 } }` | `a/b \| 1`; a new text: `a/c \| text` |
@@ -86,6 +86,8 @@ The shape is recognised from the name and the text of the file.
 
 (In the tables `\|` stands for the plain bar between KEY and VALUE.)
 
+* In a Kerberos profile a `name = {` block inside a section is named after the `/`: `[realms]EXAMPLE.ORG/max_renewable_life`. A new key goes
+  inside its block. Without the name the key is found only when one block has it (a new one: when the section holds a single block).
 * A block is named by the first words of its line: `frontend www`, `zone "example.org"`. When two fit, add `[2]` for the second one:
   `http/server[2]/client_max_body_size`. A block name with a `/` goes into quotes or `<...>`: `server/location </admin>/deny`.
 * Quotes, comments and order stay. A present value in quotes stays in quotes; for a new key write the quotes the format needs:

@@ -116,6 +116,14 @@ _app_awk_kv() {
     function closed(r, q,   i, c) { for (i = 2; i <= length(r); i++) { c = substr(r, i, 1); if (c == "\\" && q == "\"") { i++; continue } if (c == q) return 1 } return 0 }
     END {
       insec = (FORM != "ini" || SEC == ""); seen = insec; end = 0; ex = 0; open = 0; m = 0; ind = ""; sep = ""; firsthdr = 0
+      # Kerberos profiles: "name = {" ... "}" blocks in a section; "[realms]EXAMPLE.ORG/max_life" names the block
+      BLK = ""; dep = 0; curb = 0; nblk = 0; end0 = 0; anyb = 0
+      if (FORM == "ini" && SEC != "" && (p0 = index(KEY, "/"))) { b0 = substr(KEY, 1, p0 - 1); s0 = 0; d0 = 0
+        for (i = 1; i <= n; i++) { t = ltrim(L[i])
+          if (t ~ /^\[/ && !d0) { c0 = t; sub(/^\[/, "", c0); sub(/\].*$/, "", c0); s0 = (tolower(trim(c0)) == tolower(SEC)); continue }
+          if (t ~ /=[ \t]*[{][ \t\r]*$/) { d0++; if (d0 == 1 && s0) { anyb = 1; c0 = t; sub(/[ \t]*=.*$/, "", c0); if (tolower(bare(trim(c0))) == tolower(b0)) BLK = b0 } continue }
+          if (t ~ /^[}]/ && d0) d0-- }
+        if (BLK != "") KEY = substr(KEY, p0 + 1); else if (anyb) exit 5 }
       for (i = 1; i <= n; i++) {
         line = L[i]; t = ltrim(line)
         if (open) {   # a line that belongs to the value above it
@@ -123,7 +131,7 @@ _app_awk_kv() {
           if (how == "a") { RAW[open] = RAW[open] " " trim(t); OWN[i] = open; if (insec) end = i; if (t ~ /\]/) open = 0; continue }
           if (how == "q") { RAW[open] = RAW[open] " " trim(t); OWN[i] = open; if (insec) end = i; if (index(t, qq)) open = 0; continue }
           if (how == "w") { if (inside(i)) continue; if (t != "" && t !~ /^#/ && line ~ /^[ \t]/) { RAW[open] = trim(RAW[open] " " trim(t)); OWN[i] = open; end = i; continue } }
-          if (how == "p" && line ~ /^[ \t]+[^ \t\r#;\[]/ && !index(t, "=")) { RAW[open] = trim(RAW[open] " " trim(t)); OWN[i] = open; if (insec) end = i; continue }
+          if (how == "p" && line ~ /^[ \t]+[^ \t\r#;\[}]/ && !index(t, "=")) { RAW[open] = trim(RAW[open] " " trim(t)); OWN[i] = open; if (insec) end = i; continue }
           open = 0 }
         if (t == "") continue
         if (t ~ /^(#|;|\/\/)/) {
@@ -134,7 +142,12 @@ _app_awk_kv() {
           name = trim(t); sub(/^\[/, "", name); sub(/\][ \t]*([#;].*)?$/, "", name); name = trim(name)
           if (!firsthdr) firsthdr = i
           insec = (tolower(name) == tolower(SEC)); if (insec) { seen = 1; end = i; hdr = i }
+          dep = 0; curb = 0; continue }
+        if (FORM == "ini" && t ~ /=[ \t]*[{][ \t\r]*$/) { dep++
+          if (dep == 1) { curb = 0; if (insec) { curb = ++nblk; c0 = t; sub(/[ \t]*=.*$/, "", c0); BN[nblk] = bare(trim(c0)); BL[nblk] = i
+            BI[nblk] = line; sub(/[^ \t].*$/, "", BI[nblk]); BI[nblk] = BI[nblk] (line ~ /^\t/ ? "\t" : "    ") } }
           continue }
+        if (FORM == "ini" && dep && t ~ /^[}]/) { dep--; continue }
         if (ENVIRON["_AN"] == 3 && t ~ /^begin[ \t]/) insec = 0
         part(t)
         if (ENVIRON["_AN"] == 2) { how = "w"; open = i }
@@ -144,8 +157,17 @@ _app_awk_kv() {
         else if (FORM == "ini") { how = "p"; open = i }
         RAW[i] = KR; if (sep == "" && t ~ /^[^=]*[^ \t=]([ \t]*)=/) sep = (t ~ /^[^=]*[ \t]=/) ? " = " : "="
         if (!insec) continue
+        if (FORM == "ini" && dep) { if (dep == 1 && curb) { BL[curb] = i; BI[curb] = line; sub(/[^ \t].*$/, "", BI[curb]) } MB[i] = curb }
+        if (FORM == "ini" && BLK != "" && !(dep == 1 && curb && tolower(BN[curb]) == tolower(BLK))) continue
+        if (FORM == "ini" && !dep) { end0 = i; ind0 = line; sub(/[^ \t].*$/, "", ind0) }
         end = i; ind = line; sub(/[^ \t].*$/, "", ind)
         if (same(KK)) { A[++m] = i; PFX[i] = substr(line, 1, length(line) - length(t) + KP); if (NOSEP) BARE[i] = 1 } }
+      tb = 0
+      if (FORM == "ini" && nblk) {   # a key in two blocks, or a new one with several blocks and nothing beside them: which is meant is not guessed
+        if (BLK != "") { for (j = 1; j <= nblk; j++) if (tolower(BN[j]) == tolower(BLK)) tb = j }
+        else { nb = 0; for (j = 1; j <= m; j++) { b0 = MB[A[j]] + 0; if (!(b0 in SB)) { SB[b0] = 1; nb++ } }
+               if (nb > 1 && OP != "all") exit 4
+               if (!m) { if (end0) { end = end0; ind = ind0 } else if (nblk > 1) exit 4; else tb = 1 } } }
       eff = FIRST ? A[1] : A[m]
       if (OP == "get") { if (!m) exit 1; cut(RAW[eff]); print shown(VV); exit 0 }
       if (OP == "all") { if (!m) exit 1; for (j = 1; j <= m; j++) { cut(RAW[A[j]]); print VV } exit 0 }
@@ -167,8 +189,10 @@ _app_awk_kv() {
         if (FORM == "sp") sep = " "; else if (FORM == "colon") sep = ": "; else if (FORM == "sh") sep = "="
         v = VAL; if (FORM == "sh" && bare(VAL) == VAL) v = "\"" VAL "\""
         cr = (L[1] ~ /\r$/) ? "\r" : ""
+        if (tb) ind = BI[tb]
         add = (FORM == "sh" ? "" : ind) KEY (ENVIRON["APP_FLAG"] ? "" : sep v) cr
-        if (!seen) { atend = "[" SEC "]" cr "\n" add; if (n && trim(L[n]) != "") atend = cr "\n" atend }
+        if (tb) AFTER[BL[tb]] = add
+        else if (!seen) { atend = "[" SEC "]" cr "\n" add; if (n && trim(L[n]) != "") atend = cr "\n" atend }
         else if (ex) AFTER[ex] = add
         else if (end) { AFTER[end] = add }
         else if (FORM == "ini" && firsthdr) BEFORE1 = add

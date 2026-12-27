@@ -753,12 +753,13 @@ my_in_server() {
 }
 my_set() { # key value : in every file that sets it, and in the cp file when no server section has it. An empty value takes the lines out.
   local k=$1 v=$2 f hit=0 rx
-  rx="^[[:space:]]*${k//-/[-_]}[[:space:]]*(=|$)"
+  rx="^([[:space:]]*)(${k//-/[-_]})[[:space:]]*(=|$)"
   while read -r f; do
     grep -Eq "$rx" "$f" || continue
     my_in_server "$f" "$k" && hit=1
     backup_file "$f"
-    if [[ -n $v ]]; then sed -Ei "s/${rx}.*/${k} = ${v}/" "$f"; else sed -Ei "s/${rx}/# disabled by cp scripts: &/" "$f"; fi
+    # the key keeps the spelling the file gives it (local_infile stays local_infile): a check or a person reads that one
+    if [[ -n $v ]]; then sed -Ei "s/${rx}.*/\\1\\2 = ${v}/" "$f"; else sed -Ei "s/${rx}/# disabled by cp scripts: &/" "$f"; fi
   done < <(my_cnf_files)
   (( hit )) || [[ -z $v ]] && return 0
   f=$(my_last_file); mkdir -p "$(dirname "$f")"

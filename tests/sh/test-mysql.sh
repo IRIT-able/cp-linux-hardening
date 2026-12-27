@@ -23,12 +23,17 @@ eq "effective bind before" "0.0.0.0" "$(my_eff bind-address)"
 eq "effective local-infile (underscore spelling)" "1" "$(my_eff local-infile)"
 my_set bind-address 127.0.0.1; my_set local-infile 0
 eq "bind edited in place" "bind-address = 127.0.0.1" "$(grep -E '^bind' "$MY_ETC/mariadb.conf.d/50-server.cnf")"
-eq "local_infile edited in place" "local-infile = 0" "$(grep -E '^local' "$MY_ETC/mariadb.conf.d/50-server.cnf")"
+eq "local_infile edited in place, its spelling kept" "local_infile = 0" "$(grep -E '^local' "$MY_ETC/mariadb.conf.d/50-server.cnf")"
 eq "comment left alone" "#local-infile = 0" "$(grep -E '^#local' "$MY_ETC/mariadb.conf.d/50-server.cnf")"
 eq "client section also set to 0" "local-infile = 0" "$(grep -E '^local' "$MY_ETC/conf.d/client.cnf")"
 eq "no cp file when the key exists" "no" "$([[ -e $MY_ETC/mariadb.conf.d/99-cp-hardening.cnf ]] && echo yes || echo no)"
 eq "effective bind after" "127.0.0.1" "$(my_eff bind-address)"
 eq "effective local-infile after" "0" "$(my_eff local-infile)"
+# an indented key keeps its indent and its spelling
+printf '[mysqld]\n  max_allowed_packet = 1G\n' > "$MY_ETC/conf.d/indent.cnf"
+my_set max-allowed-packet 16M
+eq "indented key: indent and underscores kept" "  max_allowed_packet = 16M" "$(grep -E 'max' "$MY_ETC/conf.d/indent.cnf")"
+rm "$MY_ETC/conf.d/indent.cnf"
 # a key set nowhere goes into the cp file, read last
 printf '[mysqld]\nuser = mysql\n' > "$MY_ETC/mariadb.conf.d/50-server.cnf"; rm "$MY_ETC/conf.d/client.cnf"
 eq "unset bind is empty" "" "$(my_eff bind-address)"

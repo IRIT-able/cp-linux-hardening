@@ -683,7 +683,7 @@ rset_check() { # "names and units" -> the command that tests the settings of tha
       proftpd) rset_cmd proftpd >/dev/null && echo "proftpd -t" ;;
       prosody) rset_cmd prosodyctl >/dev/null && echo rset_ck_prosody ;;
       chrony|chronyd) c=$(app_file $m/chrony/chrony.conf $m/chrony.conf) && rset_cmd chronyd >/dev/null && echo "chronyd -p -f $c" ;;
-      opendkim|milter-opendkim) c=$(app_file $m/opendkim.conf $m/mail/opendkim.conf) && rset_cmd opendkim >/dev/null && echo "opendkim -n -x $c" ;;
+      opendkim|milter-opendkim) c=$(app_file $m/opendkim.conf $m/mail/opendkim.conf) && rset_cmd opendkim >/dev/null && echo "rset_ck_opendkim $c" ;;
       dnsmasq) rset_cmd dnsmasq >/dev/null && echo "dnsmasq --test" ;;
       isc-dhcp-server|isc-dhcpd|dhcpd) c=$(app_file $m/dhcp/dhcpd.conf $m/dhcpd.conf) && rset_cmd dhcpd >/dev/null && echo "dhcpd -t -cf $c" ;;
       kea-dhcp4-server|kea-dhcp4) c=$(app_file $m/kea/kea-dhcp4.conf) && rset_cmd kea-dhcp4 >/dev/null && echo "kea-dhcp4 -t $c" ;;
@@ -736,6 +736,13 @@ rset_ck_postfix() {
 rset_ck_samba() {
   local o k; o=$(testparm -s 2>&1 >/dev/null) || { echo "$o"; return 1; }
   while IFS= read -r k; do grep -iE "(unknown parameter encountered: \"$k\"|WARNING:.*\"$k\"|value for .*$k)" <<<"$o" | grep -vi 'deprecated' && return 1; done < <(rset_ours); return 0
+}
+rset_ck_opendkim() { # FILE: tested as the account the filter runs as; run by root it refuses a key that this account owns (RequireSafeKeys)
+  local u=""
+  u=$(awk 'tolower($1) == "userid" { print $2; exit }' "$1" 2>/dev/null); u=${u%%:*}
+  [[ -z $u && $APP_OS == freebsd ]] && { u=$(_app_rc_get milteropendkim_uid 2>/dev/null); u=${u:-mailnull}; }
+  [[ -n $u ]] && id "$u" >/dev/null 2>&1 || u=""
+  opendkim -n ${u:+-u "$u"} -x "$1"
 }
 rset_ck_sshd() {
   local p=sshd; [[ $APP_OS == freebsd ]] && p=$(ssh_prog)
@@ -927,6 +934,10 @@ rset_do() { # entry: collect its change, and say how things are
   o=${k##*/}; o=${o##*]}; o=${o,,}
   # A dropped include takes away whatever the file it names served: its ports may go too.
   if [[ $act == drop ]] && rset_inc_key "$k" && [[ " $RSET_CLOSES " != *" * "* ]]; then RSET_CLOSES+=" *"; info "$APP_TITLE: what $k ${v:-*} served may stop listening with this change"; fi
+  # A dropped key or command-line switch (TFTP, a second listener) takes its ports with it; allowed and usual ports must stay.
+  if [[ $act == drop || $act == argdrop || $act == rcdrop ]] && [[ " $RSET_CLOSES " != *" * "* ]]; then RSET_CLOSES+=" *"; info "$APP_TITLE: a port that only $k opened may stop listening with this change"; fi
+  # A switch that turns a feature off (control-enable: no, ENABLED=false) is a drop by another name: its port may go too.
+  if [[ $act == set && $o =~ (^|[-_.])enabled?$ && ${v,,} =~ ^[\"\']?(no|false|off|0)[\"\']?$ ]] && [[ " $RSET_CLOSES " != *" * "* ]]; then RSET_CLOSES+=" *"; info "$APP_TITLE: a port that only $k opened may stop listening with this change"; fi
   if [[ $o =~ (port|ports|listen|bind|sockets?|address|addr|interfaces?)[0-9]*$ || $o == -p || $o =~ ^(listen|bind)|listen[-_]?(on|address|addr) ]]; then
     # The entry itself moves the program to another port: the old one is expected to go, and the new one to come.
     for p in $(rset_ports "$now"); do [[ $act != add ]] && ! rset_ports "$v" | grep -qx "$p" && RSET_CLOSES+=" $p"; done

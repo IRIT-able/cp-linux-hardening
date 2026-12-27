@@ -41,6 +41,15 @@ for sys in linux freebsd; do
   a=$(md5sum <$C); bad opendkim "opendkim | $C | NoSuchThing | 1" NoSuchThing; eq "opendkim: as before" "$a" "$(md5sum <$C)"
   apps_conf "README_SETTINGS=('opendkim | $C | SignatureAlgorithm | rot13' 'opendkim | $C | SyslogSuccess | yes' 'opendkim | $C | mode 640' 'opendkim | $C | owner root:opendkim')"; app_run --apply
   eq "opendkim: one refused, the others made" "0 yes 640 root:opendkim" "$(grep -c rot13 $C) $(app_v SyslogSuccess $C) $(mode $C)"
+  # Safe keys and a key that the filter's own account owns: the config test runs as that account, or it refuses the key run by root.
+  K=/var/db/dkim-qa/s1.private; mkdir -p ${K%/*}; openssl genrsa -out $K 2048 2>/dev/null; chown opendkim:opendkim $K; chmod 640 $K
+  # with a UserID line the test drops to that account by itself; FreeBSD names the account in rc.conf instead
+  if [[ $sys == freebsd ]]; then sed -i '/^UserID/d' $C; printf 'Domain\tqa.test\nSelector\ts1\nKeyFile\t%s\n' $K >>$C; printf 'milteropendkim_uid="opendkim"\n' >>/etc/rc.conf
+  else printf 'Domain\tqa.test\nSelector\ts1\nKeyFile\t%s\nUserID\topendkim\n' $K >>$C; fi
+  [[ $sys == freebsd ]] && begin $sys opendkim "opendkim -f -u opendkim -x $C"  # as FreeBSD's rc.d script starts it, with milteropendkim_uid
+  apps_conf "README_SETTINGS=('opendkim | $C | RequireSafeKeys | yes' 'opendkim | $K | mode <=600')"; app_run --apply
+  eq "$sys: opendkim: safe keys on a key the filter's account owns (tested as that account), and it runs" "yes 600 opendkim:opendkim yes" "$(app_v RequireSafeKeys $C) $(mode $K) $(runs opendkim)"
+  sed -i '/^Domain\|^Selector\|^KeyFile\|^UserID\|^RequireSafeKeys/d' $C; rm -rf ${K%/*}; sed -i '/^milteropendkim_uid=/d' /etc/rc.conf 2>/dev/null
 done
 # ---------- Dovecot ----------
 C=/etc/dovecot/conf.d/10-master.conf; L=/etc/dovecot/conf.d/10-logging.conf; mkdir -p /run/dovecot

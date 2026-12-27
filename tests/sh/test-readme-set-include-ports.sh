@@ -85,5 +85,52 @@ for sys in linux freebsd; do
   app_run --apply
   eq "$sys: allowed port gone after the put-back: dead" 1 "$(has 'does not come up again, although')"
   eq "$sys: ... and no 'it runs' note for it" 0 "$(has 'it runs, but nothing listens on')"
+
+  # a dropped key that switches a second listener on: its port goes with it, and the information line names it
+  apps_env $sys ""; rm -f "${APPS_DIR:?}"/*.sh
+  printf 'max_items=100\nside-listener\n' >$F/flags.conf
+  svc qa-flag 1300
+  svc_hook qa-flag "p=1300; grep -q '^side-listener' $F/flags.conf && p=\"1300 4617\"; echo \"\$p\" >$SD/listen/qa-flag; exit 0"
+  bash "$SD/hook/qa-flag"; eq "$sys: before: two listeners" "1300 4617" "$(cat $SD/listen/qa-flag)"
+  apps_conf 'REQUIRED_SERVICES=(qa-flag)' "README_SETTINGS=('qa-flag | $F/flags.conf | - side-listener | | sp')"
+  app_run --apply
+  eq "$sys: the key is gone" "max_items=100" "$(grep -v '^#' $F/flags.conf)"
+  eq "$sys: ... said beforehand" 1 "$(has 'a port that only side-listener opened may stop listening')"
+  eq "$sys: ... not put back" 0 "$(has 'everything is back as it was')"
+  eq "$sys: ... and the port that went is named" 1 "$(grep -cE 'no longer listening, as the change allows:.*4617' "$OUT")"
+  eq "$sys: one listener left" "1300" "$(cat $SD/listen/qa-flag)"
+
+  # the same drop when the firewall list lets that port in: it must keep listening, so the drop goes back
+  apps_env $sys ""; rm -f "${APPS_DIR:?}"/*.sh
+  printf 'max_items=100\nside-listener\n' >$F/flags.conf
+  svc qa-flag 1300
+  svc_hook qa-flag "p=1300; grep -q '^side-listener' $F/flags.conf && p=\"1300 4617\"; echo \"\$p\" >$SD/listen/qa-flag; exit 0"
+  bash "$SD/hook/qa-flag"
+  apps_conf 'REQUIRED_SERVICES=(qa-flag)' 'UFW_ALLOW=("4617/tcp")' 'FW_ALLOW=("4617/tcp")' "README_SETTINGS=('qa-flag | $F/flags.conf | - side-listener | | sp')"
+  app_run --apply
+  eq "$sys: an allowed port: the key stays" $'max_items=100\nside-listener' "$(cat $F/flags.conf)"
+  eq "$sys: ... both listen again" "1300 4617" "$(cat $SD/listen/qa-flag)"
+  eq "$sys: ... and no 'as the change allows' line" 0 "$(has 'no longer listening, as the change allows')"
+
+  # a switch that turns a feature off (control-enable: no) takes the feature's port with it, as a drop does
+  apps_env $sys ""; rm -f "${APPS_DIR:?}"/*.sh
+  printf 'server:\n  verbosity: 1\nremote-control:\n  control-enable: yes\n' >$F/ctl.conf
+  svc qa-ctl 1300
+  svc_hook qa-ctl "p=1300; grep -q 'control-enable: yes' $F/ctl.conf && p=\"1300 4618\"; echo \"\$p\" >$SD/listen/qa-ctl; exit 0"
+  bash "$SD/hook/qa-ctl"; eq "$sys: before: the control port listens" "1300 4618" "$(cat $SD/listen/qa-ctl)"
+  apps_conf 'REQUIRED_SERVICES=(qa-ctl)' "README_SETTINGS=('qa-ctl | $F/ctl.conf | remote-control/control-enable | no | sect')"
+  app_run --apply
+  eq "$sys: the feature is off" 1 "$(grep -c 'control-enable: no' $F/ctl.conf)"
+  eq "$sys: ... not put back" 0 "$(has 'everything is back as it was')"
+  eq "$sys: ... and its port is named" 1 "$(grep -cE 'no longer listening, as the change allows:.*4618' "$OUT")"
+  # switching a feature on is no reason to let ports go
+  apps_env $sys ""; rm -f "${APPS_DIR:?}"/*.sh
+  printf 'server:\n  verbosity: 1\nremote-control:\n  control-enable: yes\n  control-use-cert: no\n' >$F/ctl.conf
+  svc qa-ctl 1300
+  svc_hook qa-ctl "p=1300; grep -q 'control-use-cert: no' $F/ctl.conf && p=\"1300 4618\"; echo \"\$p\" >$SD/listen/qa-ctl; exit 0"
+  bash "$SD/hook/qa-ctl"
+  apps_conf 'REQUIRED_SERVICES=(qa-ctl)' "README_SETTINGS=('qa-ctl | $F/ctl.conf | remote-control/control-use-cert | yes | sect')"
+  app_run --apply
+  eq "$sys: another key whose port goes: still put back" 1 "$(grep -c 'control-use-cert: no' $F/ctl.conf)"
 done
 rm -rf $F; apps_end

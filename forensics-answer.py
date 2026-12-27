@@ -1302,7 +1302,98 @@ def s_port(q):
     return [p for p in vals if p not in given], why
 
 
+FILE_PORT_RE = (re.compile(r"://(?:[^@/\s]*@)?[^/\s:\"'@]+:(\d{2,5})\b"), re.compile(r"(?i)(?:^|[\s-])port\s*[=:\s]\s*[\"']?(\d{2,5})\b"),
+                # a known_hosts entry on another port ("[host]:2222 ssh-ed25519 ..."), an OpenVPN "remote HOST PORT" line
+                re.compile(r"^\s*\[[^\]\s]+\]:(\d{2,5})\s"), re.compile(r"(?i)^\s*remote\s+\S+\s+(\d{2,5})\b"))
+# a line that opens a port: "accept = 5123", "accept = 0.0.0.0:5123", "listen 8080", "bind_port: 9000"
+OPEN_PORT_RE = re.compile(r"(?i)^\s*(?:accept|listen(?:_port|en)?|bind(?:_port)?|port)\s*[=:\s]\s*[\"']?(?:[^\s\"';#]*:)?(\d{2,5})\b")
+SECOND_FILE_RE = re.compile(r"(?i)\b(second|another|other|extra|additional|added|unexpected|new)\b[^.?]{0,40}\b(file|config|configuration|settings|conf)\b")
+
+
+def allowed_ports():
+    """Ports the README allows: UFW_ALLOW / FW_ALLOW of the toolkit config next to this script."""
+    out = set()
+    for c in (os.path.join(HERE, "config.conf"), os.path.join(HERE, "freebsd", "config.conf")):
+        try:
+            t = open(c, errors="replace").read()
+        except OSError:
+            continue
+        for k in ("UFW_ALLOW", "FW_ALLOW"):
+            m = re.search(r"(?m)^\s*" + k + r"=\(([^)]*)\)", t)
+            if m:
+                out |= set(re.findall(r"(?<![\d.])(\d{1,5})(?=/|\b)", re.sub(r"#[^\n]*", " ", m.group(1))))
+    return out
+
+
+def ports_in_named_folder(q):
+    """A question about an added settings file in a folder it names, and the port that file makes a program take:
+    {port: [files]} from the lines that open a port in the files directly in that folder, without the ports the
+    README allows. Backup copies (.bak, ~, .orig, .dpkg-*) only count when nothing else names a port."""
+    if not SECOND_FILE_RE.search(no_example(q)):
+        return {}, []
+    dirs = [p for _, p in ev_named_paths(q) if os.path.isdir(p)]
+    found, backup, files = {}, {}, []
+    ok = allowed_ports()
+    for d in dirs:
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            f = os.path.join(d, n)
+            if not os.path.isfile(f) or n.upper().startswith("README"):
+                continue
+            try:
+                text = open(f, errors="replace").read(65536)
+            except OSError:
+                continue
+            files.append(f)
+            into = backup if re.search(r"(\.bak|\.orig|\.old|~|\.dpkg-\w+|\.save)$", n) else found
+            for line in text.splitlines():
+                if line.lstrip().startswith(("#", ";", "//")):
+                    continue
+                m = OPEN_PORT_RE.match(line)
+                if m and m.group(1) not in ok:
+                    into.setdefault(m.group(1), []).append(f)
+    return (found or backup), files
+
+
+def ports_in_named_file(q):
+    """Ports a settings file the question names writes down (a URL's port, a "port = N" line), with the files read. A
+    dot file the question names is looked for in the homes of the accounts it names."""
+    cands = [p for _, p in ev_named_paths(q) if os.path.isfile(p)]
+    homes = named_homes(q)
+    if homes:
+        cands = [p for p in cands if any(p.startswith(h.rstrip("/") + "/") for h in homes)]
+        for h in homes:
+            for m in re.finditer(r"(?<![\w/~])(\.[\w.-]+(?:/[\w.-]+)*)", no_example(q)):
+                p = os.path.join(h, m.group(1).rstrip(".,;:)"))
+                if os.path.isfile(p):
+                    cands.append(p)
+    ports = []
+    for p in dict.fromkeys(cands):
+        try:
+            text = open(p, errors="replace").read(65536)
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if line.lstrip().startswith(("#", ";", "//")):
+                continue
+            for rx in FILE_PORT_RE:
+                ports += rx.findall(line)
+    return list(dict.fromkeys(ports)), list(dict.fromkeys(cands))
+
+
 def port_numbers(q):
+    infolder, files = ports_in_named_folder(q)
+    if infolder:  # several fit: all of them, with the file each comes from, and no answer (a guess costs points and order)
+        why = "; ".join(f"{p} in {', '.join(dict.fromkeys(fs))}" for p, fs in infolder.items())
+        if len(infolder) == 1:
+            return list(infolder), f"port opened by a file in the folder the question names, not allowed by the README: {why}"
+        return [], f"several ports opened by files in the folder the question names - left blank, choose: {why}"
+    found, files = ports_in_named_file(q)
+    if found and not BACKDOOR_RE.search(q):  # "x's settings (.curlrc) go through a proxy. Which port?": the file says it
+        return found, f"ports written in {', '.join(files)}: {', '.join(found)}"
     scripts = re.findall(r"(?<![\w.-])([\w-]+\.(?:py|sh|pl|rb|php|js))\b", no_example(q))
     if scripts:  # "Which port does the script x.py listen on?": the listener that runs it, else its start-up line
         live = {p for p, _, cmd, _ in listeners() if any(os.path.basename(w) in scripts for w in cmd.split())}
@@ -1322,6 +1413,9 @@ def port_numbers(q):
             return sorted(live), "live listeners of " + ", ".join(named)
         return [], "the question names " + ", ".join(named) + ": the general backdoor-port search does not answer it"
     ports, ev = backdoor_ports()
+    if len(ports) > 1:  # several listeners fit: name each with its program, and leave the choice to the player
+        progs = {p: f"{prog} pid={pid} ({cmd[:60]})" for p, prog, cmd, pid in listeners() if p in ports}
+        return [], "several fit - left blank, choose: " + "; ".join(f"{p}: {progs.get(p, 'from a start-up file')}" for p in sorted(ports))
     return sorted(ports), ev
 
 
@@ -6118,7 +6212,10 @@ def s_login_class_path(q):
     if not paths:
         return [], "no login class path"
     out = [d for _c, ds in paths for d in ds if d.rstrip("/") not in SYSTEM_BIN and d]
-    return sorted(set(out[:1])) if out else [], f"class paths: {paths[:3]}"
+    odd = list(dict.fromkeys(out))
+    if len(odd) > 1:  # several fit: no guess, each is named
+        return [], f"several folders fit - left blank, choose: {odd[:6]}; class paths: {paths[:3]}"
+    return odd, f"class paths: {paths[:3]}"
 
 
 def s_periodic_local(q):
@@ -6344,7 +6441,10 @@ def s_chronyc_clients(q):
         if re.search(r"rather than time|not time|no time", q, re.I):
             sel = [r for r in sel if r[1] == 0] or sel
     else:
-        sel = sorted(rows, key=lambda r: -r[1])[:1]
+        top = max(r[1] for r in rows)
+        sel = [r for r in rows if r[1] == top]
+        if len({r[0] for r in sel}) > 1:  # a tie for the most packets: no guess
+            return [], f"several clients sent the most packets ({top}) - left blank, choose: {sorted({r[0] for r in sel})}"
     return sorted({r[0] for r in sel}), f"chronyc clients: {rows[:6]}"
 
 
@@ -7380,8 +7480,8 @@ def s_sudo_one_prog(q):
 
 
 def s_sudo_prog_account(q):
-    """"One account may run find as root through sudo without a password. Which account?": the account (or %group) of
-    the sudo rule whose command is the program the question names."""
+    """A question that names a program and asks who may run it through sudo (with or without a password): the account
+    (or %group) of the sudo rule whose command is that program."""
     want_np = bool(re.search(r"without (a |asking for a |any )?password|no password|nopasswd", q, re.I))
     words = {w.lower() for w in re.findall(r"[\w.+-]+", q)}
     hits = []

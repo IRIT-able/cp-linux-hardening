@@ -3,6 +3,14 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- forensics-answer: a port question about a known_hosts file or an OpenVPN profile reads the port that file writes ("[host]:PORT", "remote HOST PORT").
+- MariaDB/MySQL: a setting that is changed in place keeps the spelling and indent the file gives its key (local_infile stays local_infile).
+- FreeBSD persistence: rc.subr's hooks (start_postcmd, stop_precmd ...) in rc.conf, rc.conf.local or an rc.conf.d file that run a program from no package are commented out; the service the file belongs to is named.
+- README_SETTINGS: a setting that switches a feature off (`control-enable: no`, `ENABLED=false`) may take that feature's port with it, as a dropped key does, under the same protection.
+- README_SETTINGS: a dropped key, command-line switch or rc.conf variable may take its ports with it (like a dropped include), under the closes * protection: a port UFW_ALLOW / FW_ALLOW lets in, or the usual port of a required program, must still listen or the batch goes back; the ports that went are named afterwards.
+- forensics-answer: a port question that names a settings file of an account (a proxy URL, a `port =` line) is answered from that file before the live listeners.
+- README_SETTINGS on OpenDKIM: the config test runs as the filter's own account (UserID, or milteropendkim_uid on FreeBSD); run as root it refuses a key that account owns, which put back a whole batch with RequireSafeKeys.
+- README_SETTINGS in Kerberos profiles (krb5.conf, kdc.conf): `[realms]REALM/key` names the realm's block; a new key goes inside the block instead of after its `}` (which broke the file), and a key that two realms have is not guessed.
 - Windows: a Firefox preference file that lets secure pages load insecure active content is reported and set back (MozillaPrefs).
 - Windows: the server no longer offers the Triple DES cipher and refuses Diffie-Hellman keys shorter than 2048 bits (a stronger minimum is kept).
 - Windows: the security-options baseline also blocks anonymous account-name and SID translation in the registry (TurnOffAnonymousBlock = 0).

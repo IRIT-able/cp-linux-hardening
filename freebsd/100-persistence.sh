@@ -316,6 +316,16 @@ while IFS= read -r f; do
     report "$f: $k makes $svc start $p (from no package): $l"
     [[ $k == *_flags ]] || ! rc_owner "$svc" >/dev/null || is_protected_service "$svc" || is_protected_service "${svc//_/-}" || rc_bad+=("$l")
   done < <(grep -E '^[[:space:]]*[A-Za-z0-9_]+_(program|command|prepend|flags)=' "$f" | grep -Ev "$BACKDOOR_RE")
+  # rc.subr's hooks (start_postcmd, stop_precmd, start_cmd ...) run a command around the service's own: set in
+  # rc.conf.d/NAME they belong to that service, in rc.conf to every script that reads it. One that runs a program
+  # from no package is commented out like the lines above.
+  while IFS= read -r l; do
+    p=$(unowned_prog "$l") || continue
+    k=$(sed -E 's/^[[:space:]]*([A-Za-z0-9_]+)=.*/\1/' <<<"$l")
+    case $f in */rc.conf.d/*/*) svc=$(basename "$(dirname "$f")") ;; */rc.conf.d/*) svc=$(basename "$f") ;; *) svc="every service" ;; esac
+    report "$f: $k makes $svc run $p (from no package) around its start or stop: $l"
+    rc_bad+=("$l")
+  done < <(grep -E '^[[:space:]]*(start|stop|restart|reload|status|poll|rcvar|extra)_(pre|post)?cmd=' "$f" | grep -Ev "$BACKDOOR_RE")
   if (( ${#rc_bad[@]} )) && [[ ${RCLOCAL_FIX,,} != no ]]; then
     if ! is_apply; then would "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package"
     elif forensics_gate "edit $f"; then fix "comment out ${#rc_bad[@]} line(s) in $f that start a program from no package" off_write sh "$f" "${rc_bad[@]}"; left_report "$f"; fi
