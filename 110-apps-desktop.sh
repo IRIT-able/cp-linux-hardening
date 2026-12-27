@@ -1072,20 +1072,31 @@ web_inc_odd_place() { # TARGET (a path, maybe with a glob) -> why its place is s
   done
   return 1
 }
+web_inc_open_parent() { # TARGET: 0 when the nearest folder of it that exists may be written by someone besides root
+  local p u m; p=${1%%[*?]*}; p=${p%/*}; [[ -n $p ]] || p=/
+  while [[ ! -d $p && $p != / ]]; do p=${p%/*}; [[ -n $p ]] || p=/; done
+  read -r u m < <(stat -c '%u %a' "$p" 2>/dev/null) || return 1
+  [[ $u != 0 ]] || (( 8#$m & 8#022 ))
+}
 web_odd_includes() { # BASE FILE... -> "file<TAB>line<TAB>target<TAB>why" for each such line; why is empty when only reported
-  local base=$1 f n t g x hit; shift
+  local base=$1 f n t g x hit why; shift
   for f in "$@"; do
     f=$(readlink -f "$f"); [[ -f $f ]] || continue
     while IFS=$'\t' read -r n t; do
       [[ $t == /* ]] || t=$base/$t
       case $t in "$base"/*|/usr/share/*|/usr/lib/*|/etc/letsencrypt/*) continue ;; esac
       [[ -d $t ]] && t=${t%/}/*
-      x="" hit=0; for g in $t; do [[ -f $g ]] || continue; hit=1; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
-      # Nothing there yet: a line from no package that names a suspicious place still counts (a file dropped there later is read).
-      (( hit )) || is_pkg_file "$f" || [[ -z $(web_inc_odd_place "$t") ]] || x=1
-      [[ -n $x ]] || continue
+      x="" hit=0 why=""; for g in $t; do [[ -f $g ]] || continue; hit=1; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
+      if (( hit )); then [[ -n $x ]] || continue; why=$(web_inc_odd_place "$t")
+      else
+        # Nothing there yet: a line from no package that names a suspicious place still counts (a file dropped there
+        # later is read). A folder under /run is filled by programs after they start, so there an empty place is only
+        # named, unless the path has a hidden part or others may write where it would be.
+        is_pkg_file "$f" && continue; why=$(web_inc_odd_place "$t"); [[ -n $why ]] || continue
+        if [[ ${t%%[*?]*} == /run/* && $why != "a hidden folder or file" ]] && ! web_inc_open_parent "$t"; then why=""; fi
+      fi
       is_protected_path "${t%%[*?]*}" && { report "$f line $n reads settings from $t (a protected path: left)"; continue; }
-      printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$t" "$(web_inc_odd_place "$t")"
+      printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$t" "$why"
     done < <(awk '{ l = $0; sub(/^[ \t]+/, "", l) }
       tolower(l) ~ /^include(optional)?[ \t]+[^ \t;#]+[ \t]*;?[ \t]*(#.*)?$/ { split(l, a, /[ \t;]+/); gsub(/["\047]/, "", a[2]); print NR "\t" a[2] }' "$f")
   done | awk -F'\t' '!S[$1 FS $2]++'

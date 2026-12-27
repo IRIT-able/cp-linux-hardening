@@ -55,7 +55,8 @@ printf 'server_names_hash_bucket_size 64;\n' >/var/lib/shop/.nginx-extra/odd.con
 printf 'client_body_timeout 30s;\n' >/srv/site/nginx-extra.conf
 printf 'include /var/lib/shop/.nginx-extra/*.conf;\ninclude /srv/site/nginx-extra.conf;\ninclude /etc/nginx/mime.types;\nserver { listen 127.0.0.1:8099; location / { return 204; } }\n' >/etc/nginx/conf.d/shop.conf
 # Places with nothing in them yet: a hidden one still counts, a plain one under /srv is left alone.
-printf 'include /var/lib/shop/.nginx-later/*.conf;\ninclude /srv/site/later/*.conf;\n' >/etc/nginx/conf.d/later.conf
+# Under /run programs make their own files after they start: an empty folder there is only named, a hidden one counts.
+printf 'include /var/lib/shop/.nginx-later/*.conf;\ninclude /srv/site/later/*.conf;\ninclude /run/shop-up/*.conf;\ninclude /run/.shop-hid/*.conf;\n' >/etc/nginx/conf.d/later.conf
 nginx; T=nginx
 eq "nginx answers before" 200 "$(site)"
 conf nginx; run --apply n
@@ -64,6 +65,8 @@ eq "nginx: the packaged mime.types include and the server block stay" "1 1" "$(g
 eq "nginx: /srv/site/nginx-extra.conf stays and is named" "1 1" "$(grep -c '^include /srv/site/nginx-extra.conf;' /etc/nginx/conf.d/shop.conf) $(grep -c 'REPORT.*shop.conf line 2 reads settings from /srv/site/nginx-extra.conf (from no package; left' "$W/n")"
 eq "nginx: an empty hidden folder's include is off too" 1 "$(off 'include /var/lib/shop/.nginx-later' /etc/nginx/conf.d/later.conf)"
 eq "nginx: an empty folder under /srv stays" 1 "$(grep -c '^include /srv/site/later/\*.conf;' /etc/nginx/conf.d/later.conf)"
+eq "nginx: an empty folder under /run stays and is named" "1 1" "$(grep -c '^include /run/shop-up/\*.conf;' /etc/nginx/conf.d/later.conf) $(grep -c 'REPORT.*later.conf line 3 reads settings from /run/shop-up/\*.conf (from no package; left' "$W/n")"
+eq "nginx: an empty hidden folder under /run is off" 1 "$(off 'include /run/.shop-hid' /etc/nginx/conf.d/later.conf)"
 eq "nginx still runs and answers" "yes 200" "$(pgrep -x nginx >/dev/null && echo yes) $(site)"
 twice /etc/nginx/conf.d/shop.conf /etc/nginx/nginx.conf
 nginx -s stop 2>/dev/null; sleep 1; rm -rf /etc/nginx/conf.d/shop.conf /etc/nginx/conf.d/later.conf /var/lib/shop /srv/site
