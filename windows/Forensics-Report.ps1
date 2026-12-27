@@ -149,6 +149,7 @@ function Show-File($f, [switch]$Hashes) {
     if ($f.Extension -match '^\.(gz|gzip)$') { Show-Gzip $f.FullName }
     if ($f.Extension -eq '.zip') { Show-Zip $f.FullName }
     if ($f.Extension -match '^\.(cer|crt|der|pem)$') { Show-Cert $f.FullName }
+    if ($f.Extension -match '^\.(ics|vcs)$') { Show-Calendar $f.FullName }
 }
 # Compressed logs: the text inside, and the public IP addresses in it (questions ask "from which IP address").
 function Show-Gzip($p) {
@@ -190,6 +191,42 @@ function Show-Cert($p) {
         W "          certificate subject: $($c.Subject)"
         W "          issuer: $($c.Issuer) | valid $($c.NotBefore) - $($c.NotAfter) | thumbprint $($c.Thumbprint)"
     } catch { W "          (not a certificate Windows can read: $($_.Exception.Message))" }
+}
+# Calendar files (.ics, .vcs): every event with its start, summary, location and description. Folded lines are joined, text escapes
+# undone, quoted-printable (vCalendar 1.0) and base64 values read, and a description that is all hex or base64 is decoded.
+function Show-Calendar($p) {
+    # a line that starts with a space or tab goes on the line before; so does the line after a quoted-printable value that ends in =
+    $rows = New-Object Collections.Generic.List[string]; $ev = $null; $n = 0
+    foreach ($x in @((Read-Text $p) -split '\r?\n')) {
+        $k = $rows.Count - 1; $qp = $k -ge 0 -and $rows[$k].EndsWith('=') -and $rows[$k] -match '^[^:]*;(?i)ENCODING=QUOTED-PRINTABLE'
+        if ($qp) { $rows[$k] = $rows[$k].Substring(0, $rows[$k].Length - 1) + ($x -replace '^[ \t]') }
+        elseif ($k -ge 0 -and $x -match '^[ \t]') { $rows[$k] += $x.Substring(1) }
+        else { $rows.Add($x) }
+    }
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $l = $rows[$i]
+        if ($l -match '^BEGIN:VEVENT\s*$') { $ev = @{}; continue }
+        if ($l -match '^END:VEVENT\s*$' -and $null -ne $ev) {
+            $n++; if ($n -eq 1) { W '          calendar events:' }
+            W "            event $n | start $($ev.DTSTART) | summary $($ev.SUMMARY) | location $($ev.LOCATION)"
+            $d = "$($ev.DESCRIPTION)".Trim()
+            if ($d) {
+                W "              description: $($d -replace '\r?\n', ' / ')"
+                $c = $d -replace '\s'; if (Get-DecodedText $d) { Show-Decoded $d } elseif ($c -ne $d -and (Get-DecodedText $c)) { Show-Decoded $c }
+            }
+            $ev = $null; continue
+        }
+        if ($null -eq $ev -or $l -notmatch '^([A-Za-z0-9-]+)((?:;[^:]*)?):(.*)$') { continue }
+        $name = $Matches[1].ToUpper(); $par = $Matches[2]; $v = $Matches[3]
+        if ($name -notin 'DTSTART', 'SUMMARY', 'DESCRIPTION', 'LOCATION') { continue }
+        $cs = if ($par -match '(?i)CHARSET=([\w-]+)') { $Matches[1] } else { '' }
+        if ($par -match '(?i)ENCODING=QUOTED-PRINTABLE') { $v = ConvertFrom-MailBytes (ConvertFrom-QuotedPrintable $v) $cs }
+        elseif ($par -match '(?i)ENCODING=(B|BASE64)\b') { try { $v = ConvertFrom-MailBytes ([Convert]::FromBase64String($v)) $cs } catch { } }
+        else { $v = [regex]::Replace($v, '\\([nN,;\\])', { param($m) if ($m.Groups[1].Value -eq 'n' -or $m.Groups[1].Value -eq 'N') { "`n" } else { $m.Groups[1].Value } }) }
+        if ($name -eq 'DTSTART' -and $par) { $v = "$v ($($par.TrimStart(';')))" }
+        $ev[$name] = $v
+    }
+    if (-not $n) { W '          (no calendar events in it)' }
 }
 # Registry values under a key, and under its subkeys. Subkeys are opened one at a time, nearest first: listing them all beforehand
 # stalls the report on a key like HKLM\SOFTWARE\Microsoft\Windows.
@@ -432,6 +469,72 @@ function Show-ListeningPorts {
     foreach ($c in Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Sort-Object LocalPort, LocalAddress, OwningProcess -Unique) {
         $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; $cmd = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue).CommandLine)"
         W ("  {0,-6} {1,-16} {2,-20} {3}" -f $c.LocalPort, $c.LocalAddress, $p.ProcessName, $(if ($cmd) { $cmd } else { $p.Path }))
+    }
+}
+# Listening sockets (TCP, and UDP) with the command line of the program and of up to three programs above it: a listener a task
+# starts through cmd or a script is found by any of them.
+$script:ListenRows = $null
+function Get-ListenRows {
+    if ($null -ne $script:ListenRows) { return $script:ListenRows }
+    $procs = @{}; foreach ($w in @(try { Get-CimInstance Win32_Process -ErrorAction Stop } catch { })) { if ($w) { $procs[[int]$w.ProcessId] = $w } }
+    $row = { param($proto, $c)
+        $id = [int]$c.OwningProcess; $w = $procs[$id]; $cmds = @(); $x = $w; $seen = @{}
+        for ($i = 0; $x -and $i -lt 4 -and -not $seen.ContainsKey([int]$x.ProcessId); $i++) {
+            $seen[[int]$x.ProcessId] = 1; if ($x.CommandLine) { $cmds += "$($x.CommandLine)" }
+            $up = $procs[[int]$x.ParentProcessId]   # a parent made after the child is another program that got the same number
+            if ($up -and $up.CreationDate -and $x.CreationDate -and $up.CreationDate -gt $x.CreationDate) { $up = $null }; $x = $up
+        }
+        [pscustomobject]@{ Proto = $proto; Port = $c.LocalPort; Address = $c.LocalAddress; Pid = $id; Name = "$($w.Name)" -replace '(?i)\.exe$'; Cmd = "$($w.CommandLine)"; Cmds = $cmds } }
+    $script:ListenRows = @(
+        foreach ($c in @(try { Get-NetTCPConnection -State Listen -ErrorAction Stop } catch { }) | Where-Object { $_ } | Sort-Object LocalPort, LocalAddress, OwningProcess -Unique) { & $row 'TCP' $c }
+        foreach ($c in @(try { Get-NetUDPEndpoint -ErrorAction Stop } catch { }) | Where-Object { $_ } | Sort-Object LocalPort, LocalAddress, OwningProcess -Unique) { & $row 'UDP' $c })
+    $script:ListenRows
+}
+function Get-CommandKey([string]$c) { ([Environment]::ExpandEnvironmentVariables($c) -replace '"', '' -replace '\s+', ' ').Trim().ToLower() }
+function Get-CommandProgram([string]$c) {
+    $c = [Environment]::ExpandEnvironmentVariables($c).Trim(); $e = if ($c -match '^"([^"]+)"') { $Matches[1] } else { ($c -split '\s+', 2)[0] }
+    $e = $e.ToLower(); if ($e -notmatch '\.\w+$') { $e += '.exe' }; $e
+}
+# The scripts a task action names, and the ones those scripts name (by full path or beside them).
+function Get-ActionScripts([string]$Execute, [string]$Arguments) {
+    $files = @(Get-StartedScripts ([Environment]::ExpandEnvironmentVariables("$Execute $Arguments")))
+    $files + @(foreach ($f in $files) { $dir = Split-Path -Parent $f
+        foreach ($l in @(Read-Lines $f)) { Get-StartedScripts "$l"
+            foreach ($m in [regex]::Matches("$l", '(?i)(?<![\\/:\w.-])([\w.-]+\.(?:ps1|psm1|bat|cmd|vbs|vbe|js|jse|wsf|hta|py))(?![\w.])')) { $p = Join-Path $dir $m.Groups[1].Value; if (Test-Path -LiteralPath $p -PathType Leaf) { $p } } } })
+}
+# Is the listener started by this task action? A script of the action (Get-ActionScripts) is in the listener's command line or a
+# parent's; without a script the program and its arguments are the same.
+function Test-ListenerOfAction([string]$Execute, [string]$Arguments, [string[]]$Files, $Row) {
+    $a = Get-CommandKey $Arguments; $prog = Get-CommandProgram $Execute
+    foreach ($c in @($Row.Cmds)) {
+        $k = Get-CommandKey $c; if (-not $k) { continue }
+        if ($Files) { if (@($Files | Where-Object { $k.Contains((Get-CommandKey $_)) }).Count) { return $true }; continue }
+        $cp = Get-CommandProgram $c
+        $same = if ($prog -match '\\') { $cp -eq $prog } else { ($cp -split '\\')[-1] -eq $prog }
+        if ($same -and ($a -and $k.EndsWith(" $a") -or (-not $a -and $prog -match '\\'))) { return $true }
+    }
+    $false
+}
+# A question about a task that starts at boot or a script that listens: the tasks that start something at boot from outside Windows,
+# and every task whose program listens, each with the script it runs and the listener beside it (port, address, command line).
+# -Listen: also the listeners of script hosts no task explains, with their scripts.
+function Show-TaskListeners([switch]$Boot, [switch]$Listen) {
+    $rows = @(Get-ListenRows); $used = @{}; $n = 0
+    foreach ($t in Get-Tasks) {
+        $acts = @($t.Actions | Where-Object { $_.Execute })
+        if ($t.TaskPath -like '\Microsoft\*' -and -not (Test-OutsideWindows (($acts | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' "" '))) { continue }   # Windows' own
+        $atBoot = @($t.Triggers | Where-Object { "$($_.CimClass.CimClassName)" -match 'Boot' }).Count -gt 0
+        $acts = @($acts | ForEach-Object { [pscustomobject]@{ Execute = "$($_.Execute)"; Arguments = "$($_.Arguments)"; Files = @(Get-ActionScripts $_.Execute $_.Arguments) } })
+        $match = @($rows | Where-Object { $r = $_; @($acts | Where-Object { Test-ListenerOfAction $_.Execute $_.Arguments $_.Files $r }).Count })
+        if (-not $match -and -not ($Boot -and $atBoot)) { continue }
+        $n++; if ($n -eq 1) { W '    TASKS that start at boot from outside Windows, or whose program listens (the listener found by command line):' }
+        Show-Task $t
+        foreach ($r in $match) { $used["$($r.Proto) $($r.Port) $($r.Pid)"] = 1; W "      LISTENER $($r.Proto) port $($r.Port) on $($r.Address) - $($r.Name) pid $($r.Pid): $($r.Cmd)" }
+        if (-not $match) { W '      (nothing it started listens now)' }
+    }
+    if (-not $Listen) { return }
+    foreach ($r in $rows | Where-Object { -not $used.ContainsKey("$($_.Proto) $($_.Port) $($_.Pid)") -and $_.Cmd -and ($_.Name -match '(?i)^(powershell|pwsh|wscript|cscript|cmd|mshta|python\w*|perl|ruby|node|java|javaw)$' -or @(Get-StartedScripts $_.Cmd).Count) }) {
+        W "    LISTENER $($r.Proto) port $($r.Port) on $($r.Address) - $($r.Name) pid $($r.Pid) (no task starts it): $($r.Cmd)"; Show-StartedScript $r.Cmd
     }
 }
 # A file in a Startup folder: a shortcut's target, the first lines of a script or text, the size of anything else.
@@ -864,6 +967,11 @@ foreach ($q in $questions) {
     if ($body -match '(?i)\btasks?\b|schedul') {
         foreach ($t in Get-Tasks | Where-Object { $_.TaskName.Length -gt 3 -and $body -match "(?i)(?<![\w-])$([regex]::Escape($_.TaskName))(?![\w-])" }) { Show-Task $t }
     }
+
+    # A task that starts at boot, or a script that listens for connections: the script it runs and the port it listens on.
+    $bootQ = $body -match '(?i)\b(boot|boots|booted|booting|start-?up|system start|computer starts|starts with Windows)\b' -and $body -match '(?i)\btasks?\b|schedul|\bscripts?\b'
+    $listenQ = $body -match '(?i)\blisten(s|ed|ing|er|ers)?\b|\b(incoming|inbound) connections?\b|\bbind shell|\breverse shell|\bbackdoor'
+    if ($bootQ -or $listenQ) { Show-TaskListeners -Boot:$bootQ -Listen:$listenQ }
 
     # What every NEW account gets: the Default profile hive (C:\Users\Default\NTUSER.DAT, copied at first sign-in).
     if ($body -match '(?i)new (user )?accounts?|accounts? created|created on this (PC|computer|machine|server)|from now on|default (user )?profile|new users?\b|first sign.?in') {

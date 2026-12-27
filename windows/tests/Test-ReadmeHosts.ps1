@@ -1,7 +1,8 @@
 # Check of Repair-HostsFile in CyberPatriot-Toolkit.ps1 with the README's text (config ReadmePath, or a .url shortcut to a file): a
 # hosts line whose address the README names, or whose name it names while the address is on this network, is kept with a warning;
 # a name the README names that is sent to an address outside the network is still removed with a warning; a name inside a longer
-# word or only a part of a name keeps nothing; a second run rewrites nothing.
+# word or only a part of a name keeps nothing; a name without a dot, digit or hyphen counts only beside an address or the word server
+# or host (or when its address is named), else its line goes with a warning; a second run rewrites nothing.
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-ReadmeHosts.ps1   (no admin rights; works on files in the temp folder)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
@@ -29,6 +30,17 @@ try {
     if (-not ($Out -match '^\[!\] hosts: the README names www\.bank\.example, but .*outside this network - removed')) { throw "a README name sent outside the network is not warned about: $($Out -join ' | ')" }
     $before = [IO.File]::ReadAllText($h); $Out.Clear(); Repair-HostsFile $h
     if ([IO.File]::ReadAllText($h) -cne $before -or ($Out -match '^\[\+\]')) { throw "a second run rewrote the file: $($Out -join ' | ')" }
+    # a name without a dot, digit or hyphen is an ordinary word unless the README writes it beside an address or the word server or
+    # host, or names its address; names with a dot, digit or hyphen work as before
+    $readme2 = [IO.Path]::Combine($Tmp, 'README2.html'); [IO.File]::WriteAllText($readme2, "<p>Staff print on the printer by the door. Mail goes through the mail server; the wiki host keeps notes. Shared files (10.0.0.40) and the ledger are backed up. Host: intranet. Keep 10.0.0.16 open.</p><p>Colour jobs go to printer2, scans to scan-box.</p><p>The archive is at 10.0.0.30, the vault on 203.0.113.9.</p>")
+    $hosts2 = "10.0.0.11 printer`r`n10.0.0.12 mail`r`n10.0.0.13 wiki`r`n10.0.0.14 files`r`n10.0.0.15 ledger`r`n10.0.0.16 ledger`r`n10.0.0.17 intranet`r`n10.0.0.18 printer2`r`n10.0.0.19 scan-box`r`n10.0.0.20 archive`r`n10.0.0.21 door`r`n198.51.100.7 vault`r`n"
+    $script:ReadmeText = $null; $script:Cfg = @{ KeepHosts = @(); ReadmePath = $readme2 }; [IO.File]::WriteAllText($h, $hosts2); $Out.Clear()
+    Repair-HostsFile $h; $t = [IO.File]::ReadAllText($h)
+    foreach ($w in 'mail', 'wiki', 'files', 'intranet', 'printer2', 'scan-box', 'archive') { if ($t -notmatch "(?m)^\S+ $w\r?$") { throw "the line of $w is gone: $t" } }
+    if ($t -notmatch '(?m)^10\.0\.0\.16 ledger\r?$') { throw "a word whose address the README names is gone: $t" }
+    foreach ($w in '10\.0\.0\.11 printer', '10\.0\.0\.15 ledger', 'door', 'vault') { if ($t -match "(?m)^\S*\s*$w\r?$") { throw "an ordinary word kept its line ($w): $t" } }
+    foreach ($w in 'printer', 'ledger', 'door') { if (-not ($Out -match "^\[!\] hosts: the README writes $w only as an ordinary word")) { throw "the removed word $w is not warned about: $($Out -join ' | ')" } }
+    if (-not ($Out -match '^\[!\] hosts: the README names vault, but .*outside this network')) { throw "a word beside an address outside the network is not warned about: $($Out -join ' | ')" }
     # the README as a desktop shortcut to a file on this computer, found without ReadmePath
     $url = [IO.Path]::Combine($Tmp, 'README.url'); [IO.File]::WriteAllText($url, "[InternetShortcut]`r`nURL=file:///$(($readme -replace "\\", "/").TrimStart("/"))`r`n")
     $script:ReadmeText = $null; $script:Cfg = @{ ReadmePath = $url }

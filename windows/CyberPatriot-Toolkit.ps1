@@ -2133,7 +2133,18 @@ function Get-ReadmeHostsReason([string]$Line, [string]$Text) {
     $tok = { param($w) "(?i)(?<![\w.:-])$([regex]::Escape($w.TrimEnd('.')))(?![\w:-]|\.\w)" }
     if ($Text -match (& $tok $f[0])) { return "the README names its address $($f[0])" }
     $near = $f[0] -match '^(10\.|127\.|0\.0\.0\.0$|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1?$|fe80:|f[cd][0-9a-f]{2}:)'
-    foreach ($n in $f[1..($f.Count - 1)]) { if ($Text -match (& $tok $n)) { if ($near) { return "the README names $n" }; Warn "hosts: the README names $n, but this line sends it to $($f[0]), outside this network - removed; put it in KeepHosts if the README gives that address: $Line"; return } }
+    # A name without a dot, digit or hyphen can be an ordinary word ("mail", "printer"): it counts only beside an address or the word
+    # server or host ("the mail server", "files (10.0.0.4)", "host: wiki").
+    $sep = '[\s:=,;()\[\]"''/]+'; $mark = '(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}|servers?|hosts?|host\s?names?)'
+    $gap = "$sep(?:(?:at|on|in|is|as|via|named|called)$sep){0,2}"
+    $word = $null
+    foreach ($n in $f[1..($f.Count - 1)]) {
+        if ($Text -notmatch (& $tok $n)) { continue }
+        $w = [regex]::Escape($n.TrimEnd('.'))
+        if ($n -notmatch '[.\d-]' -and $Text -notmatch "(?i)(?<![\w.:-])$mark$gap$w(?![\w:-]|\.\w)" -and $Text -notmatch "(?i)(?<![\w.:-])$w$gap$mark(?![\w-]|\.\d)") { if (-not $word) { $word = $n }; continue }
+        if ($near) { return "the README names $n" }; Warn "hosts: the README names $n, but this line sends it to $($f[0]), outside this network - removed; put it in KeepHosts if the README gives that address: $Line"; return
+    }
+    if ($word) { Warn "hosts: the README writes $word only as an ordinary word (not beside an address or the word server or host) - removed; put it in KeepHosts if the README means this host: $Line" }
 }
 # Every active line except localhost's own, the ones the README keeps (KeepHosts) and the ones whose host the README names goes; a
 # copy of the file is kept first.
@@ -4063,8 +4074,9 @@ function Enable-FileAndPrinterSharing([switch]$Printers) {
 # One line per setting: 'ProgramOrService | FILE | KEY | VALUE [| SHAPE]'. FILE may hold %VARIABLES%. The shape comes from the file's
 # name and text: json, xml (.config too), yaml, ini ([section]key) or kv (key=value). KEY: a/b for json, xml and yaml, a/b@attr for
 # an attribute, add[@key=Name]@value for one entry of a .NET appSettings list. VALUE: exactly this, <=N (at most), >=N (at least)
-# or a list [a, b]. The file is copied first, written in its own encoding and line endings, read back, and the service named restarts;
-# when it does not run again within $AppSettingsWait seconds the copy goes back and the service is started again.
+# or a list [a, b]. The file is copied first; a running service named is stopped, the file written in its own encoding and line endings,
+# the service started and the file read back (a program that rewrites its file when it stops or starts is caught); when it does not
+# run again within $AppSettingsWait seconds the copy goes back and the service is started again.
 $AppSettingsBackup = 'C:\cp-quarantine\app-settings'
 $AppSettingsWait = 30
 $AppCfgShapes = 'kv', 'ini', 'json', 'xml', 'yaml'
@@ -4352,7 +4364,7 @@ function Show-AppCfgValue($v) { if ($null -eq $v) { '(not set)' } elseif ($v -is
 function Set-AppSettings([switch]$Check) {
     $rows = @(foreach ($l in @($Cfg.AppSettings)) { Read-AppCfgLine "$l" })
     foreach ($r in @($rows | Where-Object { $_.Error })) { Warn "AppSettings '$($r.Line)': $($r.Error) - nothing done for it" }
-    $restart = [ordered]@{}
+    $pending = @()
     foreach ($g in @($rows | Where-Object { -not $_.Error } | Group-Object File)) {
         $file = $g.Name
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Warn "AppSettings: $file is not there - $(@($g.Group).Count) setting(s) of it not checked (is the path right, or does the program keep its settings elsewhere?)"; continue }
@@ -4376,28 +4388,64 @@ function Set-AppSettings([switch]$Check) {
             $copy = Join-Path $AppSettingsBackup (($file -replace '[:\\/]+', '_') + '.before'); $n = 1
             while (Test-Path -LiteralPath $copy) { $n++; $copy = $copy -replace '\.before\d*$', ".before$n" }
             Copy-Item -LiteralPath $file $copy -Force -ErrorAction Stop
-            Write-AppCfgFile $file $info $text
         } catch { Warn "AppSettings: $file not changed: $($_.Exception.Message)"; continue }
-        $back = Read-AppCfgFile $file
-        foreach ($c in $changed) {
-            $v = Get-AppCfgValue $c.Shape $back.Text $c.Row.Key
-            if ($null -eq (Get-AppCfgChange $v $c.Row.Value)) { Ok "$file $($c.Row.Key) = $(Show-AppCfgValue $v) (was $(Show-AppCfgValue $c.Now); the README asks for it; copy: $copy)" }
-            else { Warn "AppSettings: $file $($c.Row.Key) reads $(Show-AppCfgValue $v) after writing $($c.Want) - check it by hand" }
-        }
-        foreach ($s in @($changed | ForEach-Object { $_.Row.Service } | Where-Object { $_ } | Select-Object -Unique)) {
-            if (-not $restart.Contains($s)) { $restart[$s] = @() }; $restart[$s] += [pscustomobject]@{ File = $file; Copy = $copy } }
+        $pending += [pscustomobject]@{ File = $file; Info = $info; Text = $text; Changed = $changed; Copy = $copy; Written = $false
+            Services = @($changed | ForEach-Object { $_.Row.Service } | Where-Object { $_ } | Select-Object -Unique) }
     }
-    foreach ($name in @($restart.Keys)) {
+    # Some programs write their own file again when they stop, so a running service is stopped first, the file written, the service
+    # started, and the file read once more: a value the program put back is warned about.
+    $running = [ordered]@{}
+    foreach ($name in @($pending | ForEach-Object { $_.Services } | Select-Object -Unique)) {
         $svc = Get-Service -Name $name -ErrorAction SilentlyContinue; if (-not $svc) { $svc = Get-Service -DisplayName $name -ErrorAction SilentlyContinue }
         $svc = @($svc)[0]
-        if (-not $svc) { Warn "AppSettings: no service named $name - restart the program by hand so it reads its new settings"; continue }
-        if ("$($svc.Status)" -ne 'Running') { Info "AppSettings: service $($svc.Name) is not running ($($svc.Status)) - it reads the new settings when it starts"; continue }
-        try { Restart-Service -Name $svc.Name -Force -ErrorAction Stop } catch { Warn "AppSettings: restart of $($svc.Name): $($_.Exception.Message)" }
-        if (Wait-AppCfgService $svc.Name $AppSettingsWait) { Ok "Service $($svc.Name) restarted with the README's settings and running"; continue }
-        foreach ($b in $restart[$name]) { try { Copy-Item -LiteralPath $b.Copy $b.File -Force -ErrorAction Stop; Warn "AppSettings: $($b.File) put back from $($b.Copy): service $($svc.Name) did not run with the new settings" } catch { Warn "AppSettings: $($b.File) could not be put back from $($b.Copy): $($_.Exception.Message)" } }
+        if (-not $svc) { Warn "AppSettings: no service named $name - restart the program by hand so it reads its new settings" }
+        elseif ("$($svc.Status)" -ne 'Running') { Info "AppSettings: service $($svc.Name) is not running ($($svc.Status)) - it reads the new settings when it starts" }
+        else { $running[$name] = $svc }
+    }
+    foreach ($p in $pending) { if (-not @($p.Services | Where-Object { $running.Contains($_) }).Count -and (Write-AppCfgPending $p)) { Test-AppCfgPending $p } }
+    foreach ($name in @($running.Keys)) {
+        $svc = $running[$name]; $mine = @($pending | Where-Object { $_.Services -contains $name })
+        $deps = @($svc.DependentServices | Where-Object { $_ -and "$($_.Status)" -eq 'Running' } | ForEach-Object { "$($_.Name)" })
+        $stopped = $true
+        try { Stop-Service -Name $svc.Name -Force -ErrorAction Stop } catch { $stopped = $false; Warn "AppSettings: stop of $($svc.Name): $($_.Exception.Message) - its file is written while it runs and it is restarted" }
+        $mine = @($mine | Where-Object { $_.Written -or (Write-AppCfgPending $_) })
+        foreach ($p in $mine) { Test-AppCfgPending $p -Quiet }
+        try { if ($stopped) { Start-Service -Name $svc.Name -ErrorAction Stop } else { Restart-Service -Name $svc.Name -Force -ErrorAction Stop } } catch { Warn "AppSettings: start of $($svc.Name): $($_.Exception.Message)" }
+        if (Wait-AppCfgService $svc.Name $AppSettingsWait) {
+            Ok "Service $($svc.Name) stopped, given the README's settings and running again"
+            Start-AppCfgDependents $deps
+            foreach ($p in $mine) { Test-AppCfgPending $p $svc.Name }
+            continue
+        }
+        foreach ($b in $mine) { try { Copy-Item -LiteralPath $b.Copy $b.File -Force -ErrorAction Stop; Warn "AppSettings: $($b.File) put back from $($b.Copy): service $($svc.Name) did not run with the new settings" } catch { Warn "AppSettings: $($b.File) could not be put back from $($b.Copy): $($_.Exception.Message)" } }
         try { Start-Service -Name $svc.Name -ErrorAction Stop } catch { }
-        if (Wait-AppCfgService $svc.Name $AppSettingsWait) { Warn "Service $($svc.Name) runs again with its old settings - set the README's values by hand and check its log" }
+        if (Wait-AppCfgService $svc.Name $AppSettingsWait) { Warn "Service $($svc.Name) runs again with its old settings - set the README's values by hand and check its log"; Start-AppCfgDependents $deps }
         else { Warn "Service $($svc.Name) does not run, even with its old settings put back - start it by hand (services.msc) and check its log" }
+    }
+}
+function Write-AppCfgPending($p) {
+    if ($p.Written) { return $true }
+    try { Write-AppCfgFile $p.File $p.Info $p.Text; $p.Written = $true } catch { Warn "AppSettings: $($p.File) not changed: $($_.Exception.Message)" }
+    $p.Written
+}
+# Reads the file back. -Quiet: only a value that did not stick is said (the service still has to start). $After: the service that
+# started after the write; a value gone then was put back by the program itself.
+function Test-AppCfgPending($p, [string]$After, [switch]$Quiet) {
+    $back = try { Read-AppCfgFile $p.File } catch { Warn "AppSettings: $($p.File) cannot be read back: $($_.Exception.Message)"; return }
+    foreach ($c in $p.Changed) {
+        $v = try { Get-AppCfgValue $c.Shape $back.Text $c.Row.Key } catch { $null }
+        if ($null -eq (Get-AppCfgChange $v $c.Row.Value)) { if (-not $Quiet) { Ok "$($p.File) $($c.Row.Key) = $(Show-AppCfgValue $v) (was $(Show-AppCfgValue $c.Now); the README asks for it; copy: $($p.Copy))" } }
+        elseif ($After) { Warn "AppSettings: $($p.File) $($c.Row.Key) reads $(Show-AppCfgValue $v) again after service $After started, not $($c.Want): the program writes its own file - set it in the program's own settings, or stop the service, set it by hand and start it" }
+        else { Warn "AppSettings: $($p.File) $($c.Row.Key) reads $(Show-AppCfgValue $v) after writing $($c.Want) - check it by hand" }
+    }
+}
+# The services that depended on one and ran before it stopped start again (the list Windows gives is in stop order: started backwards).
+function Start-AppCfgDependents([string[]]$Names) {
+    $l = @($Names | Where-Object { $_ }); [array]::Reverse($l)
+    foreach ($d in $l) {
+        $s = @(Get-Service -Name $d -ErrorAction SilentlyContinue)[0]; if ($s -and "$($s.Status)" -eq 'Running') { continue }
+        try { Start-Service -Name $d -ErrorAction Stop } catch { }
+        if (Wait-AppCfgService $d $AppSettingsWait) { Ok "Service $d (it depends on the one restarted) runs again" } else { Warn "Service $d (it depends on the one restarted) ran before and does not run now - start it by hand" }
     }
 }
 

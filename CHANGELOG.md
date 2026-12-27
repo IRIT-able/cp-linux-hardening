@@ -3,6 +3,11 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Windows Forensics-Report: a question about a task that starts at boot or a script that listens prints each boot task from outside Windows and each task whose program listens, with the script it runs and, beside it, the listener matched by command line (its own or a parent's) with its port; a listening script no task starts is printed with its script.
+- Windows Forensics-Report: a calendar file (.ics, .vcs) a question names is printed event by event with its start, summary, location and description; folded lines are joined, escapes and quoted-printable values read, and a description that is all hex or base64 is decoded.
+- Windows hosts file (CyberPatriot-Toolkit): a README name without a dot, digit or hyphen (an ordinary word such as "mail") keeps its hosts line only when the README names the line's address or writes the word beside an address or the word server or host; otherwise the line goes with a warning.
+- Windows AppSettings (CyberPatriot-Toolkit): when a service's file is put back because it did not run with the new settings, the services that depend on it and ran before start again too.
+- Windows AppSettings (CyberPatriot-Toolkit): a running service is stopped before its file is written and started after it, so a program that writes its own file when it stops no longer undoes the change; the file is read again after the start and a value the program put back is warned about.
 - forensics-answer: a port question about a known_hosts file or an OpenVPN profile reads the port that file writes ("[host]:PORT", "remote HOST PORT").
 - MariaDB/MySQL: a setting that is changed in place keeps the spelling and indent the file gives its key (local_infile stays local_infile).
 - FreeBSD persistence: rc.subr's hooks (start_postcmd, stop_precmd ...) in rc.conf, rc.conf.local or an rc.conf.d file that run a program from no package are commented out; the service the file belongs to is named.
