@@ -52,6 +52,19 @@ function SigStatus($p) { try { "$((Get-AuthenticodeSignature -LiteralPath $p -Er
 function SigText($status) { if ($status -eq 'unreadable') { 'cannot be read (in use, or access denied)' } else { 'not validly signed' } }
 # One item of a list that fails costs its own line, not the rest of the list.
 function Failed($what, $err) { F "could not check ${what}: $("$($err.Exception.Message)".Trim())" }
+# A persistence item the README names is kept by the run (the toolkit's Get-ReadmeItemWord, loaded from it): the audit lists it as
+# "(README names it)", not as a finding. The README is the config's ReadmePath (cp-config.psd1 next to this script) or the desktop one.
+$tkPs = Join-Path $PSScriptRoot 'CyberPatriot-Toolkit.ps1'; $Cfg = @{}
+if (Test-Path -LiteralPath $tkPs) { $tkAst = [System.Management.Automation.Language.Parser]::ParseFile($tkPs, [ref]$null, [ref]$null)
+    foreach ($n in 'Get-ReadmeText', 'Get-ReadmeItemWord', 'Test-ReadmeNamesItem') { $fd = $tkAst.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $n }, $true); if ($fd) { . ([scriptblock]::Create($fd.Extent.Text)) } } }
+$cfgPs = Join-Path $PSScriptRoot 'cp-config.psd1'
+if (Test-Path -LiteralPath $cfgPs) { try { $Cfg = @{ ReadmePath = "$((Import-PowerShellDataFile -LiteralPath $cfgPs).ReadmePath)" } } catch { } }
+$ReadmeText = $null
+function Warn($m) { W "  -- $m" }
+function FR($t, [string[]]$Name, [string]$Cmd) {
+    $w = if (Get-Command Get-ReadmeItemWord -ErrorAction SilentlyContinue) { Get-ReadmeItemWord $Name $Cmd "$(Get-ReadmeText)" }
+    if ($w) { W "  (README names it: $w) $t" } else { F $t }
+}
 # Members of a local group, read through ADSI: Get-LocalGroupMember returns nothing at all for a group that holds one SID it
 # cannot resolve (a deleted account, a domain that does not answer). An error means the group could not be read.
 function Get-GroupPaths([string]$Group) {
@@ -88,12 +101,82 @@ function Get-OutsidePaths([string]$Cmd) {
         if ($p -notmatch '^[A-Za-z]:[\\/]?$' -and (Test-OutsidePath $p)) { $p }
     }
 }
+# What is wrong with a TelemetryController Command (compatibility telemetry starts it as SYSTEM): Windows' own run a Microsoft-signed
+# program directly in System32 or SysWOW64 with bare DLL names. Windows\Temp, Windows\Tasks and other Windows folders do not count.
+function Get-TelemetryOdd([string]$Cmd) {
+    $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim(); $win = "$env:windir".TrimEnd('\')
+    $paths = @(@(ExePath $e) + @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value }) | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($p in $paths) { $q = "$p".Trim('"'); if ($q -notmatch '[\\/]') { $q = "$win\System32\$q" }
+        if ($q -notmatch "(?i)^$([regex]::Escape($win))\\(System32|SysWOW64)\\[^\\]+$") { "$p is not in System32"; continue }
+        $sg = Sig $q; if ($sg -notmatch '^Valid\|Microsoft') { "$p is not signed by Microsoft [$sg]" } }
+    if ($e -match '(?i)https?://|javascript:|\s-e(nc|ncodedcommand)?\s|frombase64') { 'it downloads or runs inline code' }
+}
+# Start-up places Windows reads that the run does not change (report only): Explorer and sign-in COM hooks, KnownDLLs, Winsock
+# catalog DLLs, codecs, security support providers, LSA extensions, Office start-up folders, the machine PATH and the open command
+# of common file types. Stock Windows names its own DLLs bare or in the Windows folder, and a vendor's under Program Files.
+function Get-RegValues([string]$Key) {
+    $p = Get-ItemProperty -LiteralPath $Key; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } }
+}
+function Get-ClsidDll([string]$Id, [string]$Classes = 'HKLM:\SOFTWARE\Classes') { "$(Reg "$Classes\CLSID\$("$Id".Trim())\InprocServer32" '(default)')".Trim() }
+function Show-MoreAutostarts {
+    $cv = 'SOFTWARE\Microsoft\Windows\CurrentVersion'
+    foreach ($w in '', 'WOW6432Node\') { try {
+        $cls = if ($w) { 'HKLM:\SOFTWARE\WOW6432Node\Classes' } else { 'HKLM:\SOFTWARE\Classes' }; $r = "HKLM:\SOFTWARE\$w$($cv -replace '^SOFTWARE\\')"
+        $hooks = @(foreach ($v in @(Get-RegValues "$r\ShellServiceObjectDelayLoad")) { , @('ShellServiceObjectDelayLoad', $v.Name, "$($v.Value)") }
+            foreach ($v in @(Get-RegValues "$r\Explorer\SharedTaskScheduler")) { , @('SharedTaskScheduler', "$($v.Value)", $v.Name) }
+            foreach ($v in @(Get-RegValues "$r\Explorer\ShellExecuteHooks")) { , @('ShellExecuteHooks', "$($v.Value)", $v.Name) }
+            foreach ($k in @(Get-ChildItem -LiteralPath "$r\Explorer\ShellIconOverlayIdentifiers")) { , @('ShellIconOverlayIdentifiers', $k.PSChildName, "$(Reg $k.PSPath '(default)')") }
+            foreach ($k in @(Get-ChildItem -LiteralPath "$r\Explorer\Browser Helper Objects")) { , @('Browser Helper Object', "$(Reg "$cls\CLSID\$($k.PSChildName)" '(default)')", $k.PSChildName) }
+            foreach ($n in 'Credential Providers', 'PLAP Providers', 'Credential Provider Filters') { foreach ($k in @(Get-ChildItem -LiteralPath "$r\Authentication\$n")) { , @($n, "$(Reg $k.PSPath '(default)')", $k.PSChildName) } })
+        foreach ($h in $hooks) { $dll = Get-ClsidDll $h[2] $cls; if (-not $dll -or -not (Test-OutsidePath $dll)) { continue }
+            $sg = Sig ([Environment]::ExpandEnvironmentVariables($dll).Trim('"')); $l = "$($h[0]) $($h[1]) $($h[2]) loads $dll [$sg]"
+            if ($sg -match '^Valid\|') { W "  $l" } else { FR $l $h[1] $dll } }
+    } catch { Failed "the Explorer and sign-in hooks ($w)" $_ } }
+    try {
+        $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+        foreach ($v in @(Get-RegValues "$sm\KnownDLLs")) { $d = "$($v.Value)".Trim()
+            if ($v.Name -match '^DllDirectory(32)?$') { if ($d -notmatch '(?i)^(%SystemRoot%|[a-z]:\\Windows)\\(system32|syswow64)$') { F "KnownDLLs $($v.Name) = $d (Windows: %SystemRoot%\system32 or syswow64)" } }
+            elseif ($d -match '[\\/]') { F "KnownDLLs $($v.Name) = $d (Windows names each DLL bare; a path loads that file into every program)" } }
+        $ex = @(Reg $sm 'ExcludeFromKnownDlls') | Where-Object { "$_".Trim() }; if ($ex) { F "Session Manager ExcludeFromKnownDlls = $($ex -join ', ') (lets a program load its own copy of these DLLs)" }
+    } catch { Failed 'KnownDLLs' $_ }
+    try {
+        $ws = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters'
+        foreach ($c in 'Catalog_Entries', 'Catalog_Entries64') {
+            foreach ($k in @(Get-ChildItem -LiteralPath "$ws\NameSpace_Catalog5\$c")) { $d = "$(Reg $k.PSPath LibraryPath)"; if ($d -and (Test-OutsidePath $d)) { F "Winsock name space provider $($k.PSChildName) ($c) loads $d (every program that looks up a name)" } }
+            foreach ($k in @(Get-ChildItem -LiteralPath "$ws\Protocol_Catalog9\$c")) { $b = @(Reg $k.PSPath PackedCatalogItem)   # a function's output: the bytes come back one by one
+                if ($b.Count -gt 4) { $d = ([Text.Encoding]::Default.GetString([byte[]]$b) -split [char]0)[0]; if ($d -and (Test-OutsidePath $d)) { F "Winsock protocol provider (LSP) $($k.PSChildName) ($c) loads $d (every program that opens a socket)" } } } }
+    } catch { Failed 'the Winsock catalogs' $_ }
+    try {
+        foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Drivers32', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Drivers32') {
+            foreach ($v in @(Get-RegValues $k)) { if (@(Get-OutsidePaths "$($v.Value)").Count) { F "Codec $($v.Name) = $($v.Value) ($(Split-Path $k -Leaf): loaded by every program that plays sound or video)" } } }
+    } catch { Failed 'the codecs (Drivers32)' $_ }
+    try {
+        $sp = "$(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders' SecurityProviders)"
+        foreach ($n in @($sp -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '(?i)^(credssp|msapsspc|schannel|digest|msnsspc|pwdssp|tspkg|kerberos|msv1_0|wdigest|negoexts|pku2u|livessp|cloudap)\.dll$' })) { FR "Security support provider $n (SecurityProviders\SecurityProviders: loaded by LSA, sees sign-ins)" $n $n }
+        $lx = 'HKLM:\SYSTEM\CurrentControlSet\Control\LsaExtensionConfig'
+        foreach ($k in @(Get-ChildItem -LiteralPath $lx -Recurse)) { foreach ($v in @(Get-RegValues $k.PSPath)) { foreach ($p in @(Get-OutsidePaths (@($v.Value) -join ' '))) { F "LSA extension $($k.PSChildName)\$($v.Name) loads $p (into lsass)" } } }
+    } catch { Failed 'the LSA providers' $_ }
+    try {
+        $os = @(Get-Item -Path 'C:\Users\*\AppData\Roaming\Microsoft\Word\STARTUP', 'C:\Users\*\AppData\Roaming\Microsoft\Excel\XLSTART', 'C:\Users\*\AppData\Roaming\Microsoft\AddIns', 'C:\Program Files*\Microsoft Office*\root\Office*\STARTUP', 'C:\Program Files*\Microsoft Office*\root\Office*\XLSTART', 'C:\Program Files*\Microsoft Office*\Office*\STARTUP', 'C:\Program Files*\Microsoft Office*\Office*\XLSTART' -Force | Where-Object PSIsContainer)
+        foreach ($d in $os) { foreach ($f in @(Get-ChildItem -LiteralPath $d.FullName -Force -File | Where-Object Name -ne 'desktop.ini')) { FR "Office start-up file $($f.FullName) (opened by every Word or Excel start; macros in it run)" $f.Name $f.FullName } }
+    } catch { Failed 'the Office start-up folders' $_ }
+    try {
+        $path = @("$(Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' Path)" -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        foreach ($d in $path) { if ([Environment]::ExpandEnvironmentVariables($d).TrimEnd('\') -match '(?i)^[a-z]:\\Windows\\System32$') { break }
+            if (Test-OutsidePath $d) { F "Machine PATH puts $d before System32 (a program there named like a Windows one runs instead of it)" } }
+    } catch { Failed 'the machine PATH' $_ }
+    try {
+        foreach ($c in 'txtfile', 'htmlfile', 'http', 'https', 'regfile', 'VBSFile', 'VBEFile', 'JSFile', 'JSEFile', 'WSFFile', 'inffile', 'chm.file', 'Microsoft.PowerShellScript.1', 'Applications\notepad.exe') {
+            foreach ($verb in 'open', 'edit', 'print') { $k = "HKLM:\SOFTWARE\Classes\$c\shell\$verb\command"; $v = "$(Reg $k '(default)')".Trim()
+                if ($v -and @(Get-OutsidePaths $v).Count) { FR "File type $c $verb command = $v (runs when such a file is opened)" $c $v } } }
+    } catch { Failed 'the file type commands' $_ }
+}
 # What starts when one account signs in or opens a program, apart from the Run keys of loaded profiles (listed by themselves).
 # $Root is the account's hive; -RunKeys adds its Run keys.
 function Show-UserHooks([string]$Root, [string]$Who, [switch]$RunKeys) {
     if ($RunKeys) { foreach ($k in 'Run', 'RunOnce', 'Policies\Explorer\Run') {
         $p = Get-ItemProperty -LiteralPath "$Root\Software\Microsoft\Windows\CurrentVersion\$k"
-        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } | ForEach-Object { if ($_.Name -match '^(OneDrive|OneDriveSetup|MicrosoftEdgeAutoLaunch.*)$' -and -not ($_.Value -match 'cmd|powershell|\.(bat|cmd|ps1|vbs|js)\b')) { W "  $Who $k\$($_.Name) = $($_.Value)" } else { F "Autorun of $Who (not signed in) $k\$($_.Name) = $($_.Value)" } } } } }
+        if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } | ForEach-Object { if ($_.Name -match '^(OneDrive|OneDriveSetup|MicrosoftEdgeAutoLaunch.*)$' -and -not ($_.Value -match 'cmd|powershell|\.(bat|cmd|ps1|vbs|js)\b')) { W "  $Who $k\$($_.Name) = $($_.Value)" } else { FR "Autorun of $Who (not signed in) $k\$($_.Name) = $($_.Value)" $_.Name "$($_.Value)" } } } } }
     foreach ($x in @(@('Environment', 'UserInitMprLogonScript', 'runs at every sign-in'), @('Environment', 'COR_PROFILER', 'a DLL loaded into every .NET program'), @('Environment', 'COR_PROFILER_PATH', 'a DLL loaded into every .NET program'), @('Environment', 'CORECLR_PROFILER_PATH', 'a DLL loaded into every .NET program'),
             @('Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Load', 'starts at every sign-in'), @('Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Run', 'starts at every sign-in'),
             @('Software\Microsoft\Windows NT\CurrentVersion\Winlogon', 'Shell', 'replaces the desktop'), @('Software\Microsoft\Windows\CurrentVersion\Policies\System', 'Shell', 'replaces the desktop'), @('Software\Microsoft\Command Processor', 'AutoRun', 'runs in every Command Prompt'))) {
@@ -382,6 +465,7 @@ Chk "$lsa\MSV1_0" NTLMMinServerSec 537395200 'NTLM SSP server min security (NTLM
 Chk "$lsa\MSV1_0" NTLMMinClientSec 537395200 'NTLM SSP client min security'
 Chk "$lsa\MSV1_0" allownullsessionfallback { param($v) "$v" -in '', '0' } 'No NULL session fallback'
 Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest' UseLogonCredential { param($v) "$v" -in '', '0' } 'WDigest does not cache plaintext'
+foreach ($wt in 'HKLM:\SOFTWARE\Microsoft\Cryptography\Wintrust\Config', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Wintrust\Config') { Chk $wt EnableCertPaddingCheck { param($v) "$v" -eq '1' } "Signatures with extra data after them are refused ($wt)" }
 # Windows Server 2022 still accepts TLS 1.0 / 1.1 when the key is absent; SSL 2.0 / 3.0 are off unless switched on.
 foreach ($pr in 'TLS 1.0', 'TLS 1.1') { Chk "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$pr\Server" Enabled { param($v) "$v" -eq '0' } "SCHANNEL: server does not accept $pr" }
 foreach ($pr in 'SSL 2.0', 'SSL 3.0') { Chk "HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\$pr\Server" Enabled { param($v) "$v" -in '', '0' } "SCHANNEL: server does not accept $pr" }
@@ -572,10 +656,10 @@ Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' | ForEach-Object { $dll 
 Sec 'PERSISTENCE (Run keys, tasks, startup, WMI, IFEO, accessibility, COM, time/print providers, netsh)'
 $runKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunServices', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunServicesOnce'
 $runKeys += Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -notmatch '_Classes$' } | ForEach-Object { "Registry::$($_.Name)\Software\Microsoft\Windows\CurrentVersion\Run"; "Registry::$($_.Name)\Software\Microsoft\Windows\CurrentVersion\RunOnce"; "Registry::$($_.Name)\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run" }
-foreach ($k in $runKeys) { $p = Get-ItemProperty -LiteralPath $k; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } | ForEach-Object { $e = ExePath $_.Value; $sg = try { Sig ([Environment]::ExpandEnvironmentVariables($e)) } catch { 'unreadable' }; W "  $($k -replace 'Registry::HKEY_USERS','HKU' -replace 'HKEY_LOCAL_MACHINE','HKLM') : $($_.Name) = $($_.Value) [$sg]"; if ($_.Name -notmatch '^(SecurityHealth|VMware User Process|vmware-tray|OneDrive|MicrosoftEdgeAutoLaunch.*)$') { F "Autorun $($_.Name) = $($_.Value)" } } } }
+foreach ($k in $runKeys) { $p = Get-ItemProperty -LiteralPath $k; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' } | ForEach-Object { $e = ExePath $_.Value; $sg = try { Sig ([Environment]::ExpandEnvironmentVariables($e)) } catch { 'unreadable' }; W "  $($k -replace 'Registry::HKEY_USERS','HKU' -replace 'HKEY_LOCAL_MACHINE','HKLM') : $($_.Name) = $($_.Value) [$sg]"; if ($_.Name -notmatch '^(SecurityHealth|VMware User Process|vmware-tray|OneDrive|MicrosoftEdgeAutoLaunch.*)$') { FR "Autorun $($_.Name) = $($_.Value)" $_.Name "$($_.Value)" } } } }
 # RunOnceEx: each string value of a numbered subkey runs at the next sign-in; (default) is the subkey's title. Empty on Windows.
 foreach ($sk in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnceEx' | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -ErrorAction SilentlyContinue })) {
-    $p = Get-ItemProperty -LiteralPath $sk.PSPath; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } | ForEach-Object { W "  RunOnceEx\$($sk.PSChildName) : $($_.Name) = $($_.Value)"; F "RunOnceEx entry $($sk.PSChildName)\$($_.Name) = $($_.Value) (runs at the next sign-in)" } }
+    $p = Get-ItemProperty -LiteralPath $sk.PSPath; if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and $_.Name -ne '(default)' -and $_.Value -is [string] -and $_.Value.Trim('| ') } | ForEach-Object { W "  RunOnceEx\$($sk.PSChildName) : $($_.Name) = $($_.Value)"; FR "RunOnceEx entry $($sk.PSChildName)\$($_.Name) = $($_.Value) (runs at the next sign-in)" $_.Name "$($_.Value)" } }
 }
 W '  --- Other things that start with an account: logon script, Load/Run, shell, AutoRun, COM classes (accounts not signed in: from a temporary copy of their hive)'
 $profs = @{}; Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object { $profs[$_.PSChildName] = [Environment]::ExpandEnvironmentVariables("$(Reg $_.PSPath ProfileImagePath)") }
@@ -592,7 +676,7 @@ foreach ($s in $profs.Keys | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$'
         if (Test-Path -LiteralPath $cls) { Use-HiveCopy $cls "Class$hn" { param($r) Show-UserCom $r $who } }
     } catch { Failed "the profile of $who ($($profs[$s]))" $_ }
 }
-foreach ($d in "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp", (Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' -Directory -Force | ForEach-Object FullName)) { Get-ChildItem $d -Force -File | Where-Object Name -ne 'desktop.ini' | ForEach-Object { F "Startup item $($_.FullName)" } }
+foreach ($d in "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp", (Get-ChildItem 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup' -Directory -Force | ForEach-Object FullName)) { Get-ChildItem $d -Force -File | Where-Object Name -ne 'desktop.ini' | ForEach-Object { FR "Startup item $($_.FullName)" $_.Name $_.FullName } }
 W '  --- Scheduled tasks (all non-Microsoft, plus Microsoft-folder tasks running something odd)'
 foreach ($t in Get-ScheduledTask) { try {
     $acts = @($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)".Trim() + $(if ($_.ClassId) { " COM:$($_.ClassId)" }) }) -join ' | '
@@ -611,14 +695,14 @@ foreach ($t in Get-ScheduledTask) { try {
     }
     if ($nonMs -or $odd) {
         W "  $($t.TaskPath)$($t.TaskName) [$($t.State)] as $($t.Principal.UserId) $($t.Principal.RunLevel) trig $trig -> $acts"
-        if ($nonMs -and $t.TaskName -notmatch '^(GoogleUpdateTaskMachine|MicrosoftEdgeUpdateTaskMachine|OneDrive|Firefox Default Browser Agent|npcapwatchdog|Adobe|CreateExplorerShellUnelevatedTask|User_Feed_Synchronization)') { F "Task $($t.TaskPath)$($t.TaskName) -> $acts" }
-        elseif ($odd -and -not $nonMs) { F "Odd Microsoft-folder task $($t.TaskPath)$($t.TaskName) -> $acts" }
+        if ($nonMs -and $t.TaskName -notmatch '^(GoogleUpdateTaskMachine|MicrosoftEdgeUpdateTaskMachine|OneDrive|Firefox Default Browser Agent|npcapwatchdog|Adobe|CreateExplorerShellUnelevatedTask|User_Feed_Synchronization)') { FR "Task $($t.TaskPath)$($t.TaskName) -> $acts" $t.TaskName $acts }
+        elseif ($odd -and -not $nonMs) { FR "Odd Microsoft-folder task $($t.TaskPath)$($t.TaskName) -> $acts" $t.TaskName $acts }
     }
 } catch { Failed "task $($t.TaskPath)$($t.TaskName)" $_ } }
 W '  --- WMI subscriptions'
-foreach ($c in '__EventFilter', '__EventConsumer', '__FilterToConsumerBinding') { Get-CimInstance -Namespace root\subscription -ClassName $c | ForEach-Object { $n = "$($_.Name)$($_.Filter)"; W "  $c $n $($_.Query)$($_.CommandLineTemplate)$($_.ScriptText)"; if ("$($_.Name)" -notmatch '^SCM Event Log' -and $c -ne '__FilterToConsumerBinding' -and "$($_.Filter)" -notmatch 'SCM Event Log') { F "WMI $c $($_.Name) $($_.CommandLineTemplate)$($_.ScriptText)$($_.Query)" } } }
+foreach ($c in '__EventFilter', '__EventConsumer', '__FilterToConsumerBinding') { Get-CimInstance -Namespace root\subscription -ClassName $c | ForEach-Object { $n = "$($_.Name)$($_.Filter)"; W "  $c $n $($_.Query)$($_.CommandLineTemplate)$($_.ScriptText)"; if ("$($_.Name)" -notmatch '^SCM Event Log' -and $c -ne '__FilterToConsumerBinding' -and "$($_.Filter)" -notmatch 'SCM Event Log') { FR "WMI $c $($_.Name) $($_.CommandLineTemplate)$($_.ScriptText)$($_.Query)" "$($_.Name)" "$($_.CommandLineTemplate) $($_.ExecutablePath) $($_.ScriptFileName)" } } }
 W '  --- IFEO / SilentProcessExit / accessibility binaries'
-Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' | ForEach-Object { $dbg = Reg $_.PSPath Debugger; $gf = Reg $_.PSPath GlobalFlag; $vd = Reg $_.PSPath VerifierDlls; if ($dbg) { F "IFEO debugger $($_.PSChildName) -> $dbg" }; if ($gf -and ([int]$gf -band 0x200)) { F "IFEO GlobalFlag silent exit monitoring on $($_.PSChildName)" }; if ($gf -and ([int]$gf -band 0x100)) { F "IFEO GlobalFlag Application Verifier on for $($_.PSChildName) (0x100; it loads VerifierDlls)" }; if ($vd) { F "IFEO VerifierDlls $($_.PSChildName) -> $vd" } }
+Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' | ForEach-Object { $dbg = Reg $_.PSPath Debugger; $gf = Reg $_.PSPath GlobalFlag; $vd = Reg $_.PSPath VerifierDlls; if ($dbg) { FR "IFEO debugger $($_.PSChildName) -> $dbg" $null "$dbg" }; if ($gf -and ([int]$gf -band 0x200)) { F "IFEO GlobalFlag silent exit monitoring on $($_.PSChildName)" }; if ($gf -and ([int]$gf -band 0x100)) { F "IFEO GlobalFlag Application Verifier on for $($_.PSChildName) (0x100; it loads VerifierDlls)" }; if ($vd) { FR "IFEO VerifierDlls $($_.PSChildName) -> $vd" $null "$vd" } }
 foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') { $d = Reg $k Debugger; if ($d -and "$d" -notmatch '(?i)(vsjitdebugger|drwtsn32|WerFault)\.exe') { F "AeDebug Debugger -> $d" } }
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Environments' | ForEach-Object { Get-ChildItem (Join-Path $_.PSPath 'Print Processors') | ForEach-Object { $d = Reg $_.PSPath Driver; if ($d -and "$d" -notmatch '(?i)^winprint\.dll$') { F "Print processor $($_.PSChildName) -> $d" } } }
 foreach ($n in 'Debugger', 'ReflectDebugger') { $d = Reg 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Hangs' $n; if ($d -and "$d" -notmatch '(?i)^none$') { F "Windows Error Reporting Hangs $n -> $d (runs when a program stops responding)" } }
@@ -638,6 +722,13 @@ Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessE
 foreach ($b in 'sethc.exe', 'utilman.exe', 'osk.exe', 'Magnify.exe', 'Narrator.exe', 'DisplaySwitch.exe', 'AtBroker.exe', 'EaseOfAccessDialog.exe') {
     $p = "$env:windir\System32\$b"; if (Test-Path $p) { $vi = (Get-Item $p).VersionInfo; $st = SigStatus $p; if ($st -ne 'Valid' -or $vi.OriginalFilename -notmatch "^($([regex]::Escape(($b -replace '\.exe$', '')))|$(@{ 'Magnify.exe' = 'ScreenMagnifier'; 'Narrator.exe' = 'SR' }[$b]))\.exe") { F "Accessibility binary $b replaced (orig '$($vi.OriginalFilename)', sig $st)" } }
 }
+W '  --- Compatibility telemetry commands (AppCompatFlags\TelemetryController: CompatTelRunner starts each Command as SYSTEM)'
+foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController')) { try {
+    $c = "$(Reg $k.PSPath Command)".Trim(); if (-not $c) { continue }
+    $odd = @(Get-TelemetryOdd $c); if ($odd) { FR "Telemetry controller $($k.PSChildName) runs $c ($($odd -join '; '))" $k.PSChildName $c }
+} catch { Failed "telemetry controller $($k.PSChildName)" $_ } }
+W '  --- More start-up places (report only): Explorer and sign-in COM hooks, KnownDLLs, Winsock catalogs, codecs, security providers, LSA extensions, Office start-up folders, machine PATH, file type commands'
+Show-MoreAutostarts
 W '  --- Providers and helpers'
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders' | ForEach-Object { $d = Reg $_.PSPath DllName; W "  TimeProvider $($_.PSChildName) -> $d"; if ($d -and $d -notmatch '^(%systemroot%|C:\\Windows)\\system32\\(w32time|vmictimeprovider)\.dll$') { F "Time provider $($_.PSChildName) -> $d" } }
 Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Print\Monitors' | ForEach-Object { $d = Reg $_.PSPath Driver; W "  PrintMonitor $($_.PSChildName) -> $d"; if ($d -and $d -notmatch '^(localspl|tcpmon|usbmon|WSDMon|APMon|FXSMON|AppMon|VirtualMon|lprmon|msonpmon|pjlmon|winprint|fxsmon)\.dll$') { F "Print monitor $($_.PSChildName) -> $d" } }
@@ -970,13 +1061,13 @@ Sec 'EXTRA CHECKS (CP-Extras.ps1: DSRM logon, BITS jobs, Active Setup, open comm
 function Get-ExtraChecks([string]$File) {
     . $File
     foreach ($n in 'DefaultProfile', 'DcAdmins', 'DcUsers', 'DcDirectory', 'AdProfilePath', 'AdDescription', 'PasswordRequired', 'PolicyFile', 'Winlogon', 'SignInHooks', 'ProfilerEnv', 'SilentExit', 'AppCertDlls', 'PortProxy', 'PsProfile', 'NetshHelpers',
-        'UnquotedPaths', 'ServicePerms', 'ServiceFailure', 'LsaPackages', 'NetProviders', 'GpScripts', 'AccessibilityAT', 'TimeProvider', 'PrintMonitor', 'PrintProcessors', 'AeDebug', 'VerifierDlls', 'RogueWsus', 'LegalNotice') { $Extras.Remove($n) }
+        'UnquotedPaths', 'ServicePerms', 'ServiceFailure', 'LsaPackages', 'NetProviders', 'GpScripts', 'AccessibilityAT', 'TimeProvider', 'PrintMonitor', 'PrintProcessors', 'AeDebug', 'VerifierDlls', 'RogueWsus', 'LegalNotice', 'TelemetryCommand') { $Extras.Remove($n) }
     Get-ExtraFindings
 }
 $exPs = Join-Path $PSScriptRoot 'CP-Extras.ps1'
 if (Test-Path -LiteralPath $exPs) {
     $ex = @(try { Get-ExtraChecks $exPs } catch { Failed 'the extra checks' $_ })
-    foreach ($e in $ex) { if ($e.Error) { F "could not check $($e.Name) ($($e.Label)): $($e.Error)" }; if ($e.Found) { W "  --- $($e.Label)"; foreach ($l in $e.Found) { F "Extra check $($e.Name): $l" } } }
+    foreach ($e in $ex) { if ($e.Error) { F "could not check $($e.Name) ($($e.Label)): $($e.Error)" }; if ($e.Found) { W "  --- $($e.Label)"; foreach ($l in $e.Found) { if ("$l" -match '\[the README names it: kept\]') { W "  (README names it) Extra check $($e.Name): $l" } else { F "Extra check $($e.Name): $l" } } } }
     W "  $($ex.Count) checks, $(@($ex | Where-Object { $_.Found }).Count) with findings"
     if (-not $ex.Count) { $script:cur.Errors++; $script:cur.Note = 'CP-Extras.ps1 gave no checks' }
 } else { W "  SKIPPED: $exPs is not next to this script"; $script:cur.Note = 'skipped: CP-Extras.ps1 missing' }

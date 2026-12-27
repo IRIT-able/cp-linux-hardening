@@ -7,7 +7,7 @@ $fns = 'Test-Suspect', 'Get-RunEntries', 'Test-SuspectRun', 'Test-SuspectTask', 
        'Get-LaunchPaths', 'Test-ScriptLauncher', 'Get-FileTrust', 'Get-ServiceExe', 'Test-ServiceNeeded', 'Test-KeptFile', 'Test-RequiredPath', 'Test-StartsFile', 'Get-Launchers', 'Test-HostLaunch', 'Test-KeptCommand', 'Get-OtherUserRunEntries', 'Use-UserHive', 'Test-SuspectService', 'Get-SuspectServices', 'Get-ProgramVerdict',
        'Test-Required', 'Test-RemoveListed', 'Get-IfeoDebuggers', 'Get-AccessibilityFakes', 'Get-Listeners', 'Get-Installed',
        'Get-QuestionText', 'Get-AutoAnswer', 'Resolve-QuestionPath', 'Set-ForensicsAnswers', 'Get-RenamedToolHits', 'CanDestroy', 'Get-NonDefaultShares', 'Get-ScanRoots', 'Test-SharingNeeded',
-       'Get-ScoredStart', 'Read-PolFile', 'Get-BadPolEntries', 'Remove-BadPolEntries', 'Get-ExploitProtectionOff', 'Get-BootNx', 'Set-ExploitProtection', 'Test-CredentialLines'
+       'Get-ReadmeItemWord', 'Test-ReadmeNamesItem', 'Get-ScoredStart', 'Read-PolFile', 'Get-BadPolEntries', 'Remove-BadPolEntries', 'Get-ExploitProtectionOff', 'Get-BootNx', 'Set-ExploitProtection', 'Test-CredentialLines'
 $vars = 'SuspectCmd', 'TrustedExe', 'RunKeys', 'WmiDefault', 'MediaExt', 'ImageExt', 'SuspectName', 'SuspectExt', 'NotScanned',
         'ToolFilePattern', 'TextExt', 'SensitivePattern', 'SecretLine', 'SensitiveName', 'BadSoftware', 'GamePattern', 'RemoteToolPattern', 'Desired',
         'RmmPattern', 'LaunchTrusted', 'ScriptExtRx', 'ServiceKeep', 'GoodServices', 'BadServices', 'CodeExt', 'script:SigCache', 'CredLineRe'

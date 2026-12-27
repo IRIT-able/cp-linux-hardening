@@ -10,7 +10,7 @@ $script:Did = [Collections.Generic.List[string]]::new()
 function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') { $script:Did.Add("reg $Name=$Value") }
 function Set-SecPolicy([hashtable]$Settings, $Section) { foreach ($k in $Settings.Keys) { $script:Did.Add("secpol [$Section] $k=$($Settings[$k])") } }
 function Set-SmbServerConfiguration { $a = @(); for ($i = 0; $i -lt $args.Count; $i++) { if ("$($args[$i])" -match '^-(\w+):?$' -and $Matches[1] -notin 'Force', 'ErrorAction') { $a += "$($Matches[1])=$($args[$i + 1])" } }; $script:Did.Add("smb $($a -join ' ')") }
-foreach ($n in 'Say', 'Ok', 'Warn', 'Info', 'Head', 'Disable-WeakSchannelCiphers', 'Set-BaselineOptions', 'Sync-PolFiles', 'Remove-BadPolEntries', 'New-Item', 'New-ItemProperty', 'Remove-ItemProperty') { Set-Item "function:$n" { } }
+foreach ($n in 'Say', 'Ok', 'Warn', 'Info', 'Head', 'Disable-WeakSchannelCiphers', 'Set-SchannelProtocols', 'Set-HttpSysLimits', 'Set-BaselineOptions', 'Sync-PolFiles', 'Sync-PolFile', 'Remove-BadPolEntries', 'New-Item', 'New-ItemProperty', 'Remove-ItemProperty') { Set-Item "function:$n" { } }
 function Get-ItemProperty { }; function Get-ChildItem { }; function Get-PolFiles { @{} }; function Ask { $false }; function CanDestroy { $false }
 $IsDC = $false
 function Invoke-Options($Smb) { $script:Did.Clear(); $script:Cfg = @{ CriticalServices = @(); SmbServer = $Smb; DisableOneDrive = $false }; Set-SecurityOptions; $script:Did -join ' | ' }

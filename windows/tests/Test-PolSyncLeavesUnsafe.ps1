@@ -5,7 +5,7 @@
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $fails = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Read-PolFile', 'Get-BadPolEntries', 'Sync-PolFiles') {
+foreach ($n in 'Read-PolFile', 'Get-BadPolEntries', 'Sync-PolFiles', 'Sync-PolFile') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if (-not $f) { $fails += "no $n" } else { . ([scriptblock]::Create($f.Extent.Text)) }
 }

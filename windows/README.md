@@ -110,6 +110,15 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
 | `PrintProcessors` | A print processor whose driver is not winprint.dll (Windows' own entry is put back, a signed one is reported, any other is removed). The main review does this too |
 | `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
+| `DomainScripts` | Domain controller: a script in a domain policy's scripts.ini or psscripts.ini that the README (or KeepLogonScripts) does not name: entry removed, script quarantined, the policy's version raised |
+| `GppRunItems` | Domain controller: a Group Policy preference item (Registry.xml) that adds a Run / RunOnce value for a program outside Windows and Program Files: item removed, program quarantined |
+| `TaskCopyOut` | A line in a scheduled task's script (.cmd, .bat, .ps1) or decoded -EncodedCommand that copies or uploads files to a share or web address the README does not name (line removed, script copied to the quarantine folder first) |
+| `FtpUsers` | FileZilla Server (1.x users.xml, 0.9 FileZilla Server.xml): logins not in Users, Admins or FtpUsers and the anonymous login removed, mount points to folders FtpFolders does not give the login removed (a whole drive or system folder is reported); file copied first, service restarted, old file back if it does not run |
+| `IisAnonymous` | web.config rules that let everyone in (`<allow users="?"/>`, `"*"`, URL authorization Allow): reported; in a folder IisStaffOnly names or the README says only staff may open, replaced by a rule that keeps anonymous visitors out (copy first) |
+| `TaskCallOut` | A line in a scheduled task's script (.cmd, .bat, .ps1) that calls a script or program in ProgramData, a user's folder or a Temp folder the README does not name (line removed after a copy of the script, the callee quarantined; without a README only reported) |
+| `Robocopy` | A backup job (robocopy in a task's script or action, or an .rcj job file) that deletes files with /MIR, /PURGE, /MOV or /MOVE: the switch is taken out (/MIR becomes /E) unless RobocopyKeep keeps it; /COPY without S, /XF, /XD, /CREATE, /R:0 and /LOG: are reported |
+| `GpExtensions` | A Group Policy client extension whose DLL lies outside Windows and Program Files (key saved to the quarantine folder, DLL quarantined, key removed) |
+| `TelemetryCommand` | A compatibility telemetry controller entry whose Command is not a Microsoft-signed program in System32 or SysWOW64, or names another program or script (Windows\Temp, Windows\Tasks, ProgramData ...); key saved, file quarantined, key removed; one the README names stays with a warning |
 | `TermServiceDll` | The Remote Desktop service loads another DLL than termsrv.dll, as RDP Wrapper does (set back) |
 | `BootExecute` | A program started before Windows loads: BootExecute, SetupExecute, Execute, S0InitialCommand (set back) |
 | `Shims` | Application compatibility databases installed by hand (removed, .sdb file quarantined) |
@@ -157,16 +166,22 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
 | Hosts file entries the README keeps, and every host or device it names | `KeepHosts = @('server1.example')` |
-| The README as a file when the desktop has no readable copy (for the hosts check) | `ReadmePath = 'C:\Users\Public\README.html'` |
+| The README as a file when the desktop has no readable copy (for the hosts check, and the start-up items the README names, which stay) | `ReadmePath = 'C:\Users\Public\README.html'` |
 | Chrome may not get round a web filter, or a supervised group uses it | `ChromeSupervised = $true` with `Fix = @('ChromeSettings')` |
 | Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
-| A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')` |
+| A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')`; VALUE `<delete>` takes a key out |
 | Only administrators may change a program | `AdminOnlyFolders = @('C:\Program Files\ExampleApp')` |
 | SMB server idle disconnect, encryption, refusing unencrypted clients, SMB1 access auditing | `SmbServer = @{ AutoDisconnect = 60; EncryptData = $true }` |
 | Domain controller values the run sets on every DC (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings): one the README keeps as it is | `DcSettings = @('-DnsSec')` |
 | Windows Time sources, polling, serving, logging, no time policy | `TimeService = @{ NtpServers = @('192.0.2.1'); Serve = $true }` |
 | Web folders open to everyone (anonymous access, CORS `*`) | `KeepWebOpen = @('Site/files')` |
+| Web folders only staff may open (`IisAnonymous` fix) | `IisStaffOnly = @('Intranet/hr')` |
+| The largest upload the README allows (bytes; else IIS's 30000000) | `IisMaxContentLength = 104857600` |
+| Longer HTTP.sys request headers the README needs (else at most 16384 bytes) | `HttpSysLimits = @{ MaxRequestBytes = 65534 }` |
+| FTP-only logins and each login's folders (FileZilla Server, `FtpUsers` fix) | `FtpUsers = @('scanner')`, `FtpFolders = @{ scanner = @('/incoming') }` |
+| Robocopy switches the README keeps in a backup job | `RobocopyKeep = @('/MIR')` |
 | Scheduled tasks the README keeps (the COM handler task repair leaves them) | `KeepTasks = @('\Example\Nightly sync')` |
+| Old protocols or ciphers the README keeps (they win over the baseline; the run prints `Kept TLS 1.1 (config)`) | `KeepProtocols = @('TLS 1.1')` |
 | IIS basic-authentication logon method a README names for a site or folder | `IisLogonMethod = @{ 'Site1/upload' = 'Network' }` |
 | Nothing is shared from this machine | `FileSharing = 'off'` (stops the Server service; `'leave'` otherwise) |
 | Remote Desktop required / not needed | `RemoteDesktop = 'required'` / `'off'` (`'leave'` when the README is silent) |
@@ -181,6 +196,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | A step the README forbids | `SkipSteps = @('Network adapters')` (wildcards on the step names the run prints) |
 | A CIS baseline value the README does not want | `BaselineSkip = @('registry name')`, all of them `Baseline = $false`; Defender's attack surface rules `DefenderExtras = $false` |
 | A domain account's own logon script the README authorizes | `KeepLogonScripts = @('name.bat')` |
+| Accounts have logon scripts the README mentions without naming them (else a README that names none clears every account's script path) | `KeepLogonScriptPaths = $true` |
 | "Do not install feature updates" | leave `InstallWindowsUpdates = $false`, or `$true` for security updates only |
 
 More of the mapping, and what to leave out of `ForensicsAnswers`, is in `CONFIG-FROM-README.md`.
@@ -207,7 +223,7 @@ The run refuses to start if `Admins` is empty, if your own account is not in `Ad
 | Windows Update ended at "notify", and gpupdate undid registry edits | Policy set to option 4; if Local Group Policy's `Registry.pol` holds the value, it is changed there too, then verified |
 | Feature updates must not be installed | Optional step installs security and quality updates only |
 | ASP.NET `customErrors mode="Off"` | Set to `RemoteOnly` at server level and in every site `web.config` |
-| IIS settings of one pool, site or folder in `applicationHost.config` | A pool's failure programs (orphan, shutdown) and .NET profiler variables go; every site logs with client address and user name; a folder weaker than its site (anonymous, no SSL, another logon method) gets the site's setting; handlers outside the Windows folder are reported |
+| IIS settings of one pool, site or folder in `applicationHost.config` | A pool's failure programs (orphan, shutdown) and .NET profiler variables go; every site logs with client address and user name; a folder weaker than its site (anonymous, no SSL, another logon method) gets the site's setting; handlers outside the Windows folder are reported; a handler that runs audio, video, pictures, documents or archives through a script engine goes (here and in every web.config) |
 | `web.config` opened what IIS hides | A CORS `*` header, `<remove segment="App_Data"/>` and MIME types for backup or source files are removed |
 | Copy and paste into the VM did not work | The VMware Tools user agent is started if it is missing |
 | A check dropped during an install and came back | A final check re-reads firewall, Defender, required services, update policy, shares and accounts |

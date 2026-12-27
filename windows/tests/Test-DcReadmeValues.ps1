@@ -22,7 +22,7 @@ foreach ($w in 'RequireSeal=2', 'StrongCertificateBindingEnforcement=2', 'Krbtgt
 $script:Reg = @{ $dns = @{ SocketPoolSize = 3000 } }
 $got = Invoke-Values @('DnsSocketPool'); if ($got -notlike '*SocketPoolSize=3000*') { throw "a DNS value already right: $got" }
 $all = 'RequireSeal=2', 'StrongCertificateBindingEnforcement=2', 'KrbtgtFullPacSignature=3', 'CertificateMappingMethods=24', 'Strict Replication Consistency=1',
-    '16 LDAP Interface Events=2', 'CacheLockingPercent=100', 'SocketPoolSize=2500', 'EnableDnsSec=1', 'EnableVersionQuery=0', 'EventLogLevel=2'
+    '16 LDAP Interface Events=2', 'CacheLockingPercent=100', 'SocketPoolSize=2500', 'EnableDnsSec=1', 'EnableVersionQuery=0', 'EventLogLevel=4', 'MaxCacheTtl=86400', 'DefaultDomainSupportedEncTypes=24'
 $script:Reg = @{}
 $got = Invoke-Values @(); foreach ($w in $all) { if (-not $got.Contains($w)) { throw "without DcSettings: missing '$w' in: $got" } }
 $got = Invoke-Values @('-DnsSec', '-KdcStrongCertMapping'); if ($got -match 'EnableDnsSec|StrongCertificateBindingEnforcement|warn') { throw "a value the README keeps: $got" }

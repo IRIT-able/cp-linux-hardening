@@ -50,10 +50,12 @@ function Invoke-AsSystem([string]$Code, [int]$TimeoutSec = 120) {
 }
 
 # A changed GPO is only re-read when its version number goes up, in GPT.INI and on the GPO object in the directory.
-function Step-GpoVersion($Guid) {
+# -User: the user part changed (its count is the upper 16 bits).
+function Step-GpoVersion($Guid, [switch]$User) {
     $gp = Get-GpoFolder $Guid; if (-not $gp) { Warn "GPO $Guid not found in SYSVOL"; return }
     $ini = Join-Path $gp 'GPT.INI'; $txt = "$(Get-Content -LiteralPath $ini -Raw -ErrorAction SilentlyContinue)"
-    $v = 1; if ($txt -match '(?im)^Version=(\d+)') { $v = [int]$matches[1] + 1 }
+    $step = if ($User) { 65536 } else { 1 }
+    $v = $step; if ($txt -match '(?im)^Version=(\d+)') { $v = [int]$matches[1] + $step }
     if ($txt -match '(?im)^Version=\d+') { $txt = $txt -replace '(?im)^Version=\d+', "Version=$v" } else { $txt = "[General]`r`nVersion=$v`r`n" }
     Set-Content -LiteralPath $ini -Value $txt.TrimEnd() -Encoding ASCII
     $dn = "CN=$Guid,CN=Policies,CN=System,$((Get-ADDomain).DistinguishedName)"
@@ -739,7 +741,10 @@ $DcReadmeValues = [ordered]@{
     DnsSocketPool       = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'SocketPoolSize', 2500, 'min', 'DNS socket pool of 2500 ports'))
     DnsSec              = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EnableDnsSec', 1, 'eq', 'DNSSEC on'))
     DnsHideVersion      = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EnableVersionQuery', 0, 'eq', 'the DNS server does not tell its version'))
-    DnsEventLog         = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EventLogLevel', 2, 'min', 'the DNS server logs errors and warnings'))
+    DnsEventLog         = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'EventLogLevel', 4, 'min', 'the DNS server logs all events'))
+    DnsMaxCacheTtl      = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters', 'MaxCacheTtl', 86400, 'max', 'the DNS server keeps an answer at most one day'))
+    # Kerberos tickets for accounts without their own list: AES only (0x18). Config KeepProtocols = @('RC4') leaves it.
+    KdcEncTypes         = @(, @('HKLM:\SYSTEM\CurrentControlSet\Services\Kdc', 'DefaultDomainSupportedEncTypes', 24, 'eq', 'Kerberos uses AES only for accounts without their own list'))
 }
 # Every one of them is set on a domain controller (Microsoft's own enforcement values); a README that needs one left alone gets
 # '-Name' in DcSettings. DNS values only where the DNS Server service is installed.
@@ -751,19 +756,32 @@ function Set-DcReadmeValues {
         if (-not @($DcReadmeValues.Keys | Where-Object { $_ -eq $n })) { Warn "config: DcSettings '$n' is not known - use one of: $($DcReadmeValues.Keys -join ', ')" } }
     foreach ($k in @($DcReadmeValues.Keys | Where-Object { $_ })) {
         if ($leave -contains $k) { Say "  [=] $k left as it is (README)" DarkGray; continue }
+        if ($k -eq 'KdcEncTypes' -and @($Cfg.KeepProtocols | Where-Object { "$_" -match '(?i)^\s*RC4' }).Count) { Ok 'Kept RC4 for Kerberos (config)'; continue }
         foreach ($v in $DcReadmeValues[$k]) {
             if ($v[0] -match '\\DNS\\Parameters$' -and -not $hasDns) { continue }
             $have = (Get-ItemProperty $v[0] -Name $v[1] -ErrorAction SilentlyContinue).($v[1])
-            $ok = "$have" -match '^\d+$' -and $(if ($v[3] -eq 'min') { [int64]$have -ge $v[2] } else { [int64]$have -eq $v[2] })
+            $ok = "$have" -match '^\d+$' -and $(if ($v[3] -eq 'min') { [int64]$have -ge $v[2] } elseif ($v[3] -eq 'max') { [int64]$have -le $v[2] -and [int64]$have -gt 0 } else { [int64]$have -eq $v[2] })
+            $keep = $ok -and $v[3] -in 'min', 'max'   # a stronger value already there stays
             # Set-Reg also when it is right already: the run's own value then wins over a domain policy that holds another
-            Set-Reg $v[0] $v[1] $(if ($ok -and $v[3] -eq 'min') { [int64]$have } else { $v[2] }) "Domain controller: $($v[4]) ($($v[1]) = $(if ($ok -and $v[3] -eq 'min') { $have } else { $v[2] }))"
+            Set-Reg $v[0] $v[1] $(if ($keep) { [int64]$have } else { $v[2] }) "Domain controller: $($v[4]) ($($v[1]) = $(if ($keep) { $have } else { $v[2] }))"
             if (-not $ok -and $v[0] -match '\\DNS\\Parameters$') { $dns = $true }
         }
     }
     if ($dns -and $hasDns) { Restart-Service DNS -Force -ErrorAction SilentlyContinue; Ok 'DNS Server restarted for the new values' }
 }
+# lastLogonTimestamp is copied between domain controllers every msDS-LogonTimeSyncInterval days (Windows: 14 when unset); a longer
+# interval hides accounts that sign in. Unset or longer: 14.
+function Set-DcLogonTimeSync {
+    try { $dn = (Get-ADDomain -ErrorAction Stop).DistinguishedName; $have = (Get-ADObject $dn -Properties 'msDS-LogonTimeSyncInterval' -ErrorAction Stop).'msDS-LogonTimeSyncInterval' }
+    catch { Warn "msDS-LogonTimeSyncInterval could not be read: $($_.Exception.Message)"; return }
+    if ("$have" -match '^\d+$' -and [int]$have -ge 1 -and [int]$have -le 14) { Ok "Domain: last sign-in times copied every $have days (msDS-LogonTimeSyncInterval)"; return }
+    try { Set-ADObject $dn -Replace @{ 'msDS-LogonTimeSyncInterval' = 14 } -ErrorAction Stop; Ok "Domain: last sign-in times copied every 14 days (msDS-LogonTimeSyncInterval was $(if ("$have") { $have } else { 'not set' }))" }
+    catch { $r = @(Invoke-AsSystem "Set-ADObject '$dn' -Replace @{ 'msDS-LogonTimeSyncInterval' = 14 }; 'ok'")
+        if ($r -contains 'ok') { Ok 'Domain: last sign-in times copied every 14 days (msDS-LogonTimeSyncInterval)' } else { Warn "msDS-LogonTimeSyncInterval not set to 14: $($r -join ' ')" } }
+}
 function Set-DcSecurity {
     Set-DcReadmeValues
+    Set-DcLogonTimeSync
     # LDAP signing is a registry value the Default Domain Controllers Policy sets (1 = none required by default).
     if (Set-GpoSecSection $DcPolicyGuid 'Registry Values' ([ordered]@{ 'MACHINE\System\CurrentControlSet\Services\NTDS\Parameters\LDAPServerIntegrity' = '4,2' })) { [void](Step-GpoVersion $DcPolicyGuid) }
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' LDAPServerIntegrity 2 'Domain controller: LDAP server signing required'
@@ -785,12 +803,58 @@ function Set-DcSecurity {
         if ('RemoteRegistry' -in $deps) { sc.exe config Dfs depend= (@($deps | Where-Object { $_ -ne 'RemoteRegistry' }) -join '/') | Out-Null; Ok 'DFS Namespace no longer depends on Remote Registry' }
         if ($dfs.Status -ne 'Running') { Start-Service Dfs -ErrorAction SilentlyContinue }
     }
+    Repair-SysvolRights
     if (Repair-GpoRegistry) { gpupdate /target:computer /force | Out-Null }
+}
+# SYSVOL's scripts and Policies folders (and the folders above and in them): Everyone, Users and Authenticated Users may only read
+# and run. A write right there lets anyone change a logon script or a policy every computer applies. Only rights set on a folder
+# itself are changed (inherited ones are fixed where they are set); Administrators, SYSTEM and the creator keep theirs.
+$SysvolOpenSids = 'S-1-1-0', 'S-1-5-32-545', 'S-1-5-11'
+$SysvolWriteRights = [int64][Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+function Select-SysvolWriteAces($Rules) {
+    foreach ($r in @($Rules)) { if ($r -and "$($r.AccessControlType)" -eq 'Allow' -and -not $r.IsInherited -and "$($r.IdentityReference)" -in $SysvolOpenSids -and ([int64]$r.FileSystemRights -band $SysvolWriteRights)) { $r } }
+}
+function Get-SysvolFolders {
+    $pol = Get-GpoFolder $DcPolicyGuid; if (-not $pol) { $pol = Get-GpoFolder $DomainPolicyGuid }
+    $dom = if ($pol) { Split-Path (Split-Path $pol) } else { "$env:windir\SYSVOL\domain" }
+    $tops = @("$env:windir\SYSVOL", "$env:windir\SYSVOL\sysvol", "$env:windir\SYSVOL\domain", $dom, (Join-Path $dom 'scripts'), (Join-Path $dom 'Policies'))
+    $seen = @{}
+    foreach ($d in @($tops) + @(foreach ($t in (Join-Path $dom 'scripts'), (Join-Path $dom 'Policies')) { Get-ChildItem -LiteralPath $t -Directory -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object FullName })) {
+        if ($d -and -not $seen.ContainsKey("$d".ToLower()) -and (Test-Path -LiteralPath $d -PathType Container)) { $seen["$d".ToLower()] = $true; $d } }
+}
+function New-SysvolReadRule($Ace) { New-Object Security.AccessControl.FileSystemAccessRule($Ace.IdentityReference, 'ReadAndExecute, Synchronize', $Ace.InheritanceFlags, $Ace.PropagationFlags, 'Allow') }
+function Repair-SysvolRights {
+    $n = 0
+    foreach ($d in @(Get-SysvolFolders)) {
+        $acl = try { Get-Acl -LiteralPath $d -ErrorAction Stop } catch { Warn "SYSVOL rights of $d could not be read: $($_.Exception.Message)"; continue }
+        $bad = @(Select-SysvolWriteAces $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])); if (-not $bad) { continue }
+        foreach ($a in $bad) { [void]$acl.RemoveAccessRuleSpecific($a)
+            $acl.AddAccessRule((New-SysvolReadRule $a)) }
+        try { Set-Acl -LiteralPath $d $acl -ErrorAction Stop; $n++
+            foreach ($a in $bad) { Ok "SYSVOL: $(try { $a.IdentityReference.Translate([Security.Principal.NTAccount]).Value } catch { $a.IdentityReference }) may only read and run $d now (was $($a.FileSystemRights))" } }
+        catch { Warn "SYSVOL rights of ${d}: $($_.Exception.Message)" } }
+    if (-not $n) { Ok 'Checked: SYSVOL scripts and policies cannot be changed by Everyone, Users or Authenticated Users' }
+}
+# Every domain policy's Registry.pol (computer and user part), found through the policy folders themselves, gets the same checks as
+# the local file: a value the run set is written into it, and an entry that switches Defender, updates or a security setting off
+# goes, or gets its safe value.
+function Repair-GpoPolFiles {
+    $changed = $false
+    foreach ($guid in @(Get-GpoGuids)) {
+        $gp = Get-GpoFolder $guid; if (-not $gp) { continue }
+        foreach ($s in 'Machine', 'User') {
+            $pol = Join-Path (Join-Path $gp $s) 'Registry.pol'; if (-not (Test-Path -LiteralPath $pol)) { continue }
+            # a value this run set that the policy file holds otherwise (Strict Replication Consistency = 0, ...) would come back at the
+            # next refresh: the file gets the run's value
+            if ((Get-Command Sync-PolFile -ErrorAction SilentlyContinue) -and (Sync-PolFile $pol $s "Domain policy '$(Get-GpoName $guid)' ($(if ($s -eq 'Machine') { 'computer' } else { 'user' }))")) {
+                [void](Step-GpoVersion $guid -User:($s -eq 'User')); $changed = $true }
+            if (Remove-BadPolEntries 'Defender', 'Update', 'Security' $pol) { $changed = $true } } }
+    $changed
 }
 # At the end of the run: the values the later steps set, and whatever was written into the policies again meanwhile.
 function Repair-DomainPolicies {
-    $a = Repair-GpoRegistry; $b = Repair-GpoAccountPolicy
-    if ($a -or $b) { gpupdate /target:computer /force | Out-Null } else { Say '  [=] No domain policy puts a weak value back' DarkGreen }
+    $a = Repair-GpoRegistry; $b = Repair-GpoAccountPolicy; $c = Repair-GpoPolFiles
+    if ($a -or $b -or $c) { gpupdate /target:computer /force | Out-Null } else { Say '  [=] No domain policy puts a weak value back' DarkGreen }
 }
 
 # File sharing must work on a domain controller: clients read Group Policy and logon scripts from SYSVOL / NETLOGON.

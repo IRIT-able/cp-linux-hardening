@@ -145,8 +145,30 @@ function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
 # read as a separator, so the keys are opened through the .NET registry API (Open-LmSubKey) and the name stays one key.
 $WeakSchannelCiphers = @('RC4 128/128', 'RC4 64/128', 'RC4 56/128', 'RC4 40/128', 'DES 56/56', 'Triple DES 168', 'NULL')
 function Open-LmSubKey([string]$SubKey) { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($SubKey) }
+# A protocol or cipher the README keeps (config KeepProtocols = @('TLS 1.1', 'Triple DES 168')) wins over the baseline: it is
+# left on, on the server and the client side, and the run says so. 'TLSv1.1', 'tls1.1' and 'SSLv3' are read as 'TLS 1.1'
+# and 'SSL 3.0'; a cipher entry keeps every cipher whose name starts with it ('RC4' keeps all four, '3DES' is Triple DES).
+function Get-KeptSchannel {
+    @(foreach ($k in @($Cfg.KeepProtocols)) { $t = "$k".Trim(); if (-not $t) { continue }
+        if ($t -match '(?i)^(TLS|SSL)\s*v?\s*(\d)(?:\.(\d))?$') { '{0} {1}.{2}' -f $Matches[1].ToUpperInvariant(), $Matches[2], $(if ($Matches[3]) { $Matches[3] } else { '0' }) }
+        elseif ($t -match '(?i)^3\s*DES') { 'Triple DES' } else { $t } }) }
+function Test-KeptCipher([string]$Cipher) { foreach ($k in Get-KeptSchannel) { if ($Cipher -like "$k*") { return $true } }; $false }
+function Set-SchannelProtocols {
+    $base = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'; $kept = Get-KeptSchannel
+    foreach ($p in 'SSL 2.0', 'SSL 3.0', 'TLS 1.0', 'TLS 1.1') {
+        if ($kept -contains $p) {
+            foreach ($side in 'Server', 'Client') {
+                Set-Reg "$base\$p\$side" Enabled 1 "SCHANNEL: $p stays on ($($side.ToLowerInvariant()))"
+                Set-Reg "$base\$p\$side" DisabledByDefault 0 "SCHANNEL: $p offered by default ($($side.ToLowerInvariant()))" }
+            Ok "Kept $p (config)"; continue }
+        Set-Reg "$base\$p\Server" Enabled 0 "SCHANNEL: server accepts no $p"
+        if ($p -like 'TLS*') { Set-Reg "$base\$p\Server" DisabledByDefault 1 "SCHANNEL: $p not offered by default (server)" } }
+}
 function Disable-WeakSchannelCiphers {
     foreach ($c in $WeakSchannelCiphers) {
+        if (Test-KeptCipher $c) { try { $k = Open-LmSubKey "SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$c"
+                if ("$($k.GetValue('Enabled'))" -eq '0') { $k.SetValue('Enabled', -1, [Microsoft.Win32.RegistryValueKind]::DWord) }; $k.Close() } catch { Warn "SCHANNEL cipher ${c}: $($_.Exception.Message)" }
+            Ok "Kept $c (config)"; continue }
         try {
             $k = Open-LmSubKey "SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\$c"
             $k.SetValue('Enabled', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
@@ -589,6 +611,17 @@ function Set-ReadmeSmbServer {
         try { Set-SmbServerConfiguration @p -Force -ErrorAction Stop; Ok "SMB server $k = $v$(if ($c.ContainsKey($k)) { ' (README)' })" } catch { Warn "SMB server $k : $($_.Exception.Message)" }
     }
 }
+# HTTP.sys: no %u-encoded URLs (an old way past filters), and request headers and lines no longer than 16384 bytes (Windows' default;
+# a planted larger limit lets huge requests through). A README value in HttpSysLimits (MaxFieldLength, MaxRequestBytes) may raise them.
+function Set-HttpSysLimits {
+    $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'; $c = if ($Cfg.HttpSysLimits -is [hashtable]) { $Cfg.HttpSysLimits } else { @{} }
+    Set-Reg $p PercentUAllowed 0 'HTTP.sys refuses %u-encoded URLs'
+    foreach ($n in 'MaxFieldLength', 'MaxRequestBytes') {
+        $max = if ("$($c[$n])" -match '^\d+$' -and [int64]$c[$n] -gt 0) { [int64]$c[$n] } else { 16384 }
+        $have = (Get-ItemProperty $p -Name $n -ErrorAction SilentlyContinue).$n
+        $v = if ("$have" -match '^\d+$' -and [int64]$have -gt 0 -and [int64]$have -le $max) { [int64]$have } else { $max }
+        Set-Reg $p $n $v "HTTP.sys $n = $v (at most $max$(if ($c.ContainsKey($n)) { ', README' }))" }
+}
 function Set-SecurityOptions {
     $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
     $sys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
@@ -622,13 +655,6 @@ function Set-SecurityOptions {
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowDefaultCredentials', 0, 'CredSSP: do not hand default credentials to remote servers'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowSavedCredentialsWhenNTLMOnly', 0, 'CredSSP: do not hand saved credentials to servers that only offer NTLM'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation', 'AllowFreshCredentialsWhenNTLMOnly', 0, 'CredSSP: do not hand typed credentials to servers that only offer NTLM'),
-        # The server side of SSL 2.0 / 3.0 and TLS 1.0 / 1.1 off (SCHANNEL; IIS, RDP and WinRM use TLS 1.2 and 1.3)
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 2.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no SSL 2.0'),
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\SSL 3.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no SSL 3.0'),
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server', 'Enabled', 0, 'SCHANNEL: server accepts no TLS 1.0'),
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server', 'Enabled', 0, 'SCHANNEL: server accepts no TLS 1.1'),
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.0\Server', 'DisabledByDefault', 1, 'SCHANNEL: TLS 1.0 not offered by default (server)'),
-        @('HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.1\Server', 'DisabledByDefault', 1, 'SCHANNEL: TLS 1.1 not offered by default (server)'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer', 'NoHeapTerminationOnCorruption', 0, 'File Explorer ends on heap corruption (policy)'),
         @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Attachments', 'ScanWithAntiVirus', 3, 'Attachments are scanned by the antivirus before they open'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows\CredUI', 'EnumerateAdministrators', 0, 'Elevation prompt does not list administrator accounts (policy)'),
@@ -756,11 +782,13 @@ function Set-SecurityOptions {
     # Only administrators may list local accounts and groups over the network. A set value can be planted wide open
     # (O:BAG:BAD:(A;;RC;;;WD) lets Everyone in), so it is written whatever it holds. A DC does not use it.
     if (-not $IsDC) { Set-Reg $lsa RestrictRemoteSAM 'O:BAG:BAD:(A;;RC;;;BA)' 'Remote SAM calls: administrators only' String }
+    Set-SchannelProtocols         # SSL 2.0 / 3.0 and TLS 1.0 / 1.1 off on the server side, unless the README keeps one (KeepProtocols)
     Disable-WeakSchannelCiphers   # RC4, DES and NULL ciphers off (SCHANNEL; TLS 1.2 and 1.3 use AES)
     # HTTP.sys (IIS, WinRM, WebDAV) does not name the web server software in its Server header.
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' DisableServerHeader 2 'HTTP.sys sends no Server header'
     # HTTP.sys passes control and other restricted characters in URLs on to the sites only when this is set (0 is Windows' default).
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' AllowRestrictedChars 0 'HTTP.sys refuses URLs with restricted characters'
+    Set-HttpSysLimits
 
     # Screen saver: 10 min + password on resume, for every loaded user profile.
     Get-ChildItem Registry::HKEY_USERS | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object {
@@ -816,6 +844,9 @@ function Get-BaselineOptions([bool]$Dc, [bool]$WinRmNeeded, [bool]$PrintNeeded, 
     , @("$sys\CredSSP\Parameters", 'AllowEncryptionOracle', 0, 'CredSSP: only patched clients and servers (Encryption Oracle Remediation)')
     , @("$pw\CredentialsDelegation", 'AllowProtectedCreds', 1, 'Remote host can take non-exportable credentials (Restricted Admin / Remote Credential Guard)')
     , @("$pw\System", 'AllowCustomSSPsAPs', 0, 'LSASS loads no custom security packages')
+    # --- signed files: Authenticode checks the padding of the signature too, in 64-bit and 32-bit programs (WinVerifyTrust, CVE-2013-3900)
+    , @('HKLM:\SOFTWARE\Microsoft\Cryptography\Wintrust\Config', 'EnableCertPaddingCheck', 1, 'Signatures with extra data after them are refused (Wintrust, 64-bit)')
+    , @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Wintrust\Config', 'EnableCertPaddingCheck', 1, 'Signatures with extra data after them are refused (Wintrust, 32-bit)')
     , @("$ccs\Control\Lsa", 'CrashOnAuditFail', 0, 'Audit: do not shut down when the log is full')
     , @("$ccs\Control\SAM", 'RelaxMinimumPasswordLengthLimits', 1, 'Minimum password lengths above 14 allowed')
     , @("$ccs\Control\Lsa\MSV1_0", 'AuditReceivingNTLMTraffic', 2, 'NTLM: incoming sign-ins are audited')
@@ -1158,8 +1189,19 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^SecurityLayer$', 'eq', 0, 2),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^MinEncryptionLevel$', 'eq', 1, 3),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fPromptForPassword$', 'eq', 0, 1),
+        # RemoteApp runs any program, not only the listed ones; the RDP client connects to a server it cannot verify without a warning
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fAllowUnlistedRemotePrograms$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^AuthenticationLevel$', 'eq', 0, 2),
         # Netlogon accepts the old, weak NT4 encryption from clients
         @('\\Netlogon\\Parameters$', '^AllowNT4Crypto$', 'ne', 0, 0),
+        # CredSSP talks to unpatched hosts (Encryption Oracle Remediation "Vulnerable"); policy not applied while a user works
+        @('\\Windows\\CurrentVersion\\Policies\\System\\CredSSP\\Parameters$', '^AllowEncryptionOracle$', 'eq', 2, 0),
+        @('\\Windows\\CurrentVersion\\Policies\\System$', '^DisableBkGndGroupPolicy$', 'ne', 0, 0),
+        # a domain controller no longer covers sites that have none of their own
+        @('\\Policies\\Microsoft\\Netlogon\\Parameters$', '^AutoSiteCoverage$', 'eq', 0, 1),
+        # event logs capped below the baseline (KB): Security 196608, the others 32768; lt = unsafe when smaller
+        @('\\Policies\\Microsoft\\Windows\\EventLog\\Security$', '^MaxSize$', 'lt', 196608, 196608),
+        @('\\Policies\\Microsoft\\Windows\\EventLog\\(Application|System|Setup)$', '^MaxSize$', 'lt', 32768, 32768),
         # earlier versions of files hidden, or their restore switched off (a deleted or encrypted file cannot be got back)
         @('\\Policies\\Microsoft\\PreviousVersions$', '^(DisableLocalPage|DisableRemotePage|DisableLocalRestore|DisableRemoteRestore|DisableBackupRestore)$', 'ne', 0, 0),
         # disk quotas switched off by policy: one account can fill the disk; the entry goes, the policy is then not configured
@@ -1177,8 +1219,13 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
             $e   # programs and scripts treated as low-risk downloads: no warning before they run (no safe value: absent is the default)
         }
         elseif ('Security' -in $Area -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Explorer\\Run$' -and $e.Name -notmatch '^\*\*' -and "$([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0))" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and
-                -not ((Get-Command Test-KeptCommand -ErrorAction SilentlyContinue) -and (Test-KeptCommand $e.Name ([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0))))) {
+                -not ((Get-Command Test-KeptCommand -ErrorAction SilentlyContinue) -and (Test-KeptCommand $e.Name ([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0)))) -and
+                -not ((Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'policy Run entry' $e.Name ([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0))))) {
             $e   # "Run these programs at user logon": a start-up list in the policy itself (no safe value: an empty list is the default; one the config keeps stays)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2, 7 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Cryptography\\Configuration\\SSL\\00010002$' -and $e.Name -match '(?i)^(Functions|EccCurves)$' -and
+                [Text.Encoding]::Unicode.GetString($e.Data) -match '(?i)_NULL_|_WITH_NULL|NULL_(SHA|MD5)|_anon_|_EXPORT') {
+            $e   # a cipher suite order that offers suites without encryption or authentication (removed: Windows' own order then applies)
         }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\PowerShell$' -and $e.Name -match '(?i)^ExecutionPolicy$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)^(Unrestricted|Bypass)$') {
@@ -1186,7 +1233,7 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         }
         elseif ('Security' -in $Area -and $null -ne $dw) {
             foreach ($r in $security) {
-                if ($e.Key -match "(?i)$($r[0])" -and $e.Name -match "(?i)$($r[1])" -and (($r[2] -eq 'ne' -and $dw -ne $r[3]) -or ($r[2] -eq 'eq' -and $dw -eq $r[3]))) {
+                if ($e.Key -match "(?i)$($r[0])" -and $e.Name -match "(?i)$($r[1])" -and (($r[2] -eq 'ne' -and $dw -ne $r[3]) -or ($r[2] -eq 'eq' -and $dw -eq $r[3]) -or ($r[2] -eq 'lt' -and $dw -lt $r[3]))) {
                     $e | Add-Member -NotePropertyName Safe -NotePropertyValue $r[4] -Force; $e; break
                 }
             }
@@ -1196,39 +1243,43 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
 # Every other entry of the local policy files that contradicts what this run set is corrected in place, or the next policy
 # refresh brings the old value back. Only values the run wrote itself ($Desired); entries it knows nothing about stay.
 function Sync-PolFiles {
-    $u = [Text.Encoding]::Unicode
     foreach ($scope in 'Machine', 'User') {
         $pol = "$env:windir\System32\GroupPolicy\$scope\Registry.pol"; if (-not (Test-Path -LiteralPath $pol)) { continue }
-        $want = @{}; $root = if ($scope -eq 'Machine') { '^HKLM:\\' } else { '^Registry::HKEY_USERS\\S-1-5-21-[^\\]+\\' }
-        foreach ($d in $Desired) { if ($d.Kind -eq 'reg' -and $d.Type -in 'DWord', 'String' -and $d.Path -match $root) { $want["$($d.Path -replace $root)|$($d.Name)"] = $d } }
-        if (-not $want.Count) { continue }
-        # An entry the unsafe-entry list knows is left as it is: Remove-BadPolEntries takes it out of the file. Rewritten here
-        # to the safe value it would stay in the file and no longer be seen as planted.
-        $leave = @{}; foreach ($b in @(try { Get-BadPolEntries 'Security' $pol } catch { })) { $leave["$($b.Key)|$($b.Name)"] = $true }
-        try {
-            $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8); $fixed = @()
-            foreach ($e in (Read-PolFile $pol)) {
-                $name = $e.Name -replace '^\*\*del\.'; $d = if ($leave["$($e.Key)|$($e.Name)"]) { $null } else { $want["$($e.Key)|$name"] }; $raw = $e.Raw   # **del.X: the policy removes the value
-                if ($d) {
-                    $type = if ($d.Type -eq 'DWord') { 4 } else { 1 }
-                    [byte[]]$data = if ($type -eq 4) { [BitConverter]::GetBytes([int]$d.Value) } else { $u.GetBytes("$($d.Value)`0") }
-                    if ($e.Name -ne $name -or $e.Type -ne $type -or [BitConverter]::ToString($e.Data) -ne [BitConverter]::ToString($data)) {
-                        [byte[]]$raw = $u.GetBytes("[$($e.Key)`0;$name`0;") + [BitConverter]::GetBytes([int]$type) + $u.GetBytes(';') + [BitConverter]::GetBytes([int]$data.Length) + $u.GetBytes(';') + $data + $u.GetBytes(']')
-                        $fixed += "$name = $($d.Value)"
-                    }
-                }
-                $ms.Write($raw, 0, $raw.Length)
-            }
-            if (-not $fixed) { continue }
-            if (-not (Test-Path -LiteralPath "$pol.cp-backup")) { Copy-Item -LiteralPath $pol "$pol.cp-backup" -Force }
-            [IO.File]::WriteAllBytes($pol, $ms.ToArray())
-            $script:PolChanged = $true
-            Ok "Local Group Policy file ($scope): $($fixed -join ', ') (it held another value and would have put it back)"
-        } catch { Warn "Local Group Policy file ($scope): $($_.Exception.Message) - check it in gpedit.msc" }
+        [void](Sync-PolFile $pol $scope)
     }
 }
+# One policy file (the local one, or a domain policy's: CP-Domain raises that one's version): $true when it was changed.
+function Sync-PolFile([string]$pol, [string]$scope, [string]$What = "Local Group Policy file ($scope)") {
+    $u = [Text.Encoding]::Unicode
+    $want = @{}; $root = if ($scope -eq 'Machine') { '^HKLM:\\' } else { '^Registry::HKEY_USERS\\S-1-5-21-[^\\]+\\' }
+    foreach ($d in $Desired) { if ($d.Kind -eq 'reg' -and $d.Type -in 'DWord', 'String' -and $d.Path -match $root) { $want["$($d.Path -replace $root)|$($d.Name)"] = $d } }
+    if (-not $want.Count) { return $false }
+    # An entry the unsafe-entry list knows is left as it is: Remove-BadPolEntries takes it out of the file. Rewritten here
+    # to the safe value it would stay in the file and no longer be seen as planted.
+    $leave = @{}; foreach ($b in @(try { Get-BadPolEntries 'Security' $pol } catch { })) { $leave["$($b.Key)|$($b.Name)"] = $true }
+    try {
+        $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8); $fixed = @()
+        foreach ($e in (Read-PolFile $pol)) {
+            $name = $e.Name -replace '^\*\*del\.'; $d = if ($leave["$($e.Key)|$($e.Name)"]) { $null } else { $want["$($e.Key)|$name"] }; $raw = $e.Raw   # **del.X: the policy removes the value
+            if ($d) {
+                $type = if ($d.Type -eq 'DWord') { 4 } else { 1 }
+                [byte[]]$data = if ($type -eq 4) { [BitConverter]::GetBytes([int]$d.Value) } else { $u.GetBytes("$($d.Value)`0") }
+                if ($e.Name -ne $name -or $e.Type -ne $type -or [BitConverter]::ToString($e.Data) -ne [BitConverter]::ToString($data)) {
+                    [byte[]]$raw = $u.GetBytes("[$($e.Key)`0;$name`0;") + [BitConverter]::GetBytes([int]$type) + $u.GetBytes(';') + [BitConverter]::GetBytes([int]$data.Length) + $u.GetBytes(';') + $data + $u.GetBytes(']')
+                    $fixed += "$name = $($d.Value)"
+                }
+            }
+            $ms.Write($raw, 0, $raw.Length)
+        }
+        if (-not $fixed) { return $false }
+        if (-not (Test-Path -LiteralPath "$pol.cp-backup")) { Copy-Item -LiteralPath $pol "$pol.cp-backup" -Force }
+        [IO.File]::WriteAllBytes($pol, $ms.ToArray())
+        $script:PolChanged = $true
+        Ok "${What}: $($fixed -join ', ') (it held another value and would have put it back)"; return $true
+    } catch { Warn "${What}: $($_.Exception.Message) - check it in gpedit.msc"; return $false }
+}
 function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$env:windir\System32\GroupPolicy\Machine\Registry.pol") {
-    $gpo = if ($Path -match '(?i)\\Policies\\(\{[0-9A-F-]+\})\\(Machine|User)\\Registry\.pol$') { $matches[1] }
+    $gpo = if ($Path -match '(?i)[\\/]Policies[\\/](\{[0-9A-F-]+\})[\\/](Machine|User)[\\/]Registry\.pol$') { $matches[1] }
     $what = if ($gpo) { "Domain Group Policy $gpo" } else { 'Local Group Policy file' }
     $bad = @(try { Get-BadPolEntries $Area $Path } catch { Warn "${what}: $($_.Exception.Message) - check it in the Group Policy editor by hand"; @() })
     if ('Security' -in $Area) {   # a policy Run entry the config keeps stays: say so
@@ -1238,7 +1289,7 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
         }
     }
     if (-not $bad) { return $false }
-    $user = $Path -match '(?i)\\User\\Registry\.pol$'
+    $user = $Path -match '(?i)[\\/]User[\\/]Registry\.pol$'
     $keep = @(Read-PolFile $Path | Where-Object { $x = $_; -not ($bad | Where-Object { $_.Key -eq $x.Key -and $_.Name -eq $x.Name }) })
     if (-not (Test-Path "$Path.cp-backup")) { Copy-Item -LiteralPath $Path "$Path.cp-backup" -Force }   # the original shows what was planted
     $ms = New-Object IO.MemoryStream; $ms.Write([byte[]](0x50, 0x52, 0x65, 0x67, 1, 0, 0, 0), 0, 8)
@@ -1266,7 +1317,7 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
         foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type DWord -ErrorAction SilentlyContinue } }
     }
     # ...and an entry with no safe value (absent is the Windows default): remove what the policy had applied.
-    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$' })) {
+    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$' })) {
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
         foreach ($r in $roots) { Remove-ItemProperty "$r\$($e.Key)" -Name $e.Name -ErrorAction SilentlyContinue }
     }
@@ -1391,6 +1442,8 @@ function Set-RdpLimits($tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Term
     if ($null -ne $disc) { Set-Reg $tsp MaxDisconnectionTime ([int64]$disc * 60000) "RDP policy: disconnected sessions end after $disc minutes" }
     $nd = if ($c.ContainsKey('NoDriveRedirection')) { [bool]$c.NoDriveRedirection } else { $true }
     Set-Reg $tsp fDisableCdm ([int]$nd) $(if ($nd) { 'RDP policy: no drive redirection' } else { 'RDP policy: drive redirection allowed (README)' })
+    # a session that reaches its idle or connection limit ends instead of staying disconnected (README: "end the session")
+    if ($c.ContainsKey('EndAtLimit')) { $ea = [bool]$c.EndAtLimit; Set-Reg $tsp fResetBroken ([int]$ea) $(if ($ea) { 'RDP policy: a session that reaches its time limit ends' } else { 'RDP policy: a session that reaches its time limit is disconnected (README)' }) }
     if ($c.ContainsKey('NoClipboard')) { $nc = [bool]$c.NoClipboard; Set-Reg $tsp fDisableClip ([int]$nc) $(if ($nc) { 'RDP policy: no clipboard redirection' } else { 'RDP policy: clipboard redirection allowed (README)' }) }
     $ra = [bool]$c.RestrictedAdmin
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableRestrictedAdmin ([int](-not $ra)) $(if ($ra) { 'Restricted Admin sign-ins over RDP accepted (README)' } else { 'Restricted Admin sign-ins over RDP refused' })
@@ -1467,7 +1520,7 @@ function Test-SuspectService($s) {   # $s: a Win32_Service object
     $p = "$($s.PathName)"
     if (-not $p -or "$($s.ServiceType)" -match 'Driver' -or "$($s.Name) $($s.DisplayName) $p" -match $ServiceKeep) { return $false }
     if ((Test-ServiceNeeded $s) -or $s.Name -in $BadServices.Keys) { return $false }   # critical, or already handled as a known-bad service
-    if (Test-KeptCommand $s.Name $p) { return $false }
+    if ((Test-KeptCommand $s.Name $p) -or (Test-ReadmeNamesItem 'service' @("$($s.Name)", "$($s.DisplayName)") $p)) { return $false }
     if ((Test-ScriptLauncher $p) -or (Test-HostLaunch $p)) { return $true }
     $exe = Get-ServiceExe $p
     if (-not $exe) { return $false }
@@ -1555,7 +1608,7 @@ function Set-Services {
     Head 'Remote management / polling agents (README: company uses none)'
     $rmm = @(Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern })
     $rmm | Where-Object { Test-ServiceNeeded $_ } | ForEach-Object { Say "  [=] Keeping service $($_.Name) ($($_.DisplayName)) (required by the README)" DarkGreen }
-    Select-Items ($rmm | Where-Object { -not (Test-ServiceNeeded $_) }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
+    Select-Items ($rmm | Where-Object { -not (Test-ServiceNeeded $_) -and -not (Test-ReadmeNamesItem 'service' @("$($_.Name)", "$($_.DisplayName)") "$($_.PathName)") }) { "$($_.Name)  ($($_.DisplayName))  $($_.State)" } { $true } |
         ForEach-Object {
             Stop-Service $_.Name -Force -ErrorAction SilentlyContinue; sc.exe config $_.Name start= disabled | Out-Null
             Ok "$($_.DisplayName) service has been stopped and disabled - uninstall it in menu 8"
@@ -1602,7 +1655,8 @@ $BadSoftware = '(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))(?:' + $BadSoft
 # KEEP = the README requires it, REMOVE = the run would uninstall it, UNKNOWN = neither: decide by hand (Remove-BadSoftware and -Audit both ask this).
 function Get-ProgramVerdict($Name) {
     if (Test-Required $Name) { return 'KEEP' }
-    if ("$Name" -match $BadSoftware -or (Test-RemoveListed $Name)) { return 'REMOVE' }
+    if (Test-RemoveListed $Name) { return 'REMOVE' }
+    if ("$Name" -match $BadSoftware) { if (Test-ReadmeNamesItem 'program' $Name '') { return 'KEEP' }; return 'REMOVE' }
     'UNKNOWN'
 }
 function Test-RemoveListed($Name) {
@@ -1777,6 +1831,7 @@ function Get-BadFileHits([string[]]$Roots, [bool]$Images) {
 function Test-AutoDeleteFile($h) {
     $path = $h.File.FullName; $ext = "$($h.File.Name)" -replace '^.*\.'
     if ($path -match '\\AppData\\' -or $path -match $LaunchTrusted -or (Test-KeptPath $path)) { return $false }
+    if (Test-ReadmeNamesItem 'file' $h.File.Name $path) { return $false }
     if ($h.Why -eq 'media') {   # not the sounds of a program: a required app's folder, wav / ogg / midi in ProgramData
         return -not (($path -notmatch '\\Users\\' -and (Test-RequiredPath (Split-Path $path))) -or ($path -match '\\ProgramData\\' -and $ext -match '^(wav|ogg|midi?|aiff?)$'))
     }
@@ -1929,7 +1984,7 @@ function Remove-RunEntry($r) {
         Ok "Removed autorun $($r.Name)$who"
     } catch { Warn "Could not remove autorun $($r.Name)${who}: $($_.Exception.Message.Trim())" }
 }
-function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') -and -not (Test-KeptCommand $r.Name $r.Cmd) }
+function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') -and -not (Test-KeptCommand $r.Name $r.Cmd) -and -not (Test-ReadmeNamesItem 'autorun' $r.Name "$($r.Cmd)") }
 # Each action is judged on its own: a second one behind a harmless Windows program counts too. Windows' own tasks lie under
 # \Microsoft\ and use script hosts themselves, so there only a file outside Windows / Program Files or an attack-style
 # PowerShell or netcat command line counts (saved PowerShell scheduled jobs run hidden: they are listed, not judged).
@@ -1942,7 +1997,7 @@ function Test-SuspectTask($t) {
                 ($cmd -match '(?i)powershell.*\s-w\w*\s+h' -and $cmd -notmatch '(?i)(%windir%|%SystemRoot%|C:\\Windows)\\\S+\.ps1\b') -or   # Windows' SMB1 removal tasks run hidden
                 $cmd -match 'powershell.*(\s-e(nc|ncodedcommand)?\s|downloadstring|downloadfile|invoke-expression|\biex\b)|(?<![A-Za-z0-9])(nc(64)?|ncat|netcat)\.exe|\s-e\s+\S*(cmd|powershell)(\.exe)?\b'
         } else { Test-Suspect "$($a.Execute)" "$($a.Arguments)" }
-        if ($odd -and -not (Test-KeptCommand $t.TaskName $cmd)) { return $true }
+        if ($odd -and -not (Test-KeptCommand $t.TaskName $cmd) -and -not (Test-ReadmeNamesItem 'task' "$($t.TaskName)" $cmd)) { return $true }
     }
     $false
 }
@@ -1957,7 +2012,8 @@ function Test-KeptStartup($Path) {
 function Get-StartupItems {
     Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -ne 'desktop.ini' -and $_.FullName -notmatch 'CyberPatriot|CCSClient|Bluefire' } |
-        Where-Object { if (Test-KeptStartup $_.FullName) { Warn "Kept, check it: startup item $($_.FullName) (a kept path or a required program in the config)"; $false } else { $true } }
+        Where-Object { if (Test-KeptStartup $_.FullName) { Warn "Kept, check it: startup item $($_.FullName) (a kept path or a required program in the config)"; $false }
+            else { -not (Test-ReadmeNamesItem 'startup item' $_.Name "$($_.FullName) $(if ($_.Extension -eq '.lnk') { Get-ShortcutCommand $_.FullName })") } }
 }
 # A start-up script often only starts the real one: what a script's lines call (call, start, cmd /c, powershell -File, cscript,
 # & 'x', or a line that is a path), and what those call, two levels deep. Comments and lines that only name a file do not count.
@@ -1968,8 +2024,11 @@ function Get-ScriptCallees([string]$File, [int]$Depth = 2) {
         $cur, $todo = $todo[0], @($todo | Select-Object -Skip 1)
         if ($cur.Level -ge $Depth -or "$($cur.Path)" -notmatch "\.($ScriptExtRx)$" -or -not (Test-Path -LiteralPath $cur.Path)) { continue }
         $lines = @(Get-Content -LiteralPath $cur.Path -TotalCount 2000 -ErrorAction SilentlyContinue)
+        $dir = "$($cur.Path)" -replace '\\[^\\]*$', ''
         foreach ($l in $lines) {
-            if ("$l" -match '^\s*(@?rem\b|::|#|'')' -or "$l" -notmatch $ScriptCallRx) { continue }
+            if ("$l" -match '^\s*(@?rem\b|::|#|'')') { continue }
+            $l = Expand-ScriptPathVars "$l" $dir
+            if ($l -notmatch $ScriptCallRx -and -not (Test-SecondStageLine $l)) { continue }
             foreach ($c in @(Get-LaunchPaths "$l")) {
                 if ($seen.ContainsKey($c.ToLower())) { continue }; $seen[$c.ToLower()] = $true
                 [pscustomobject]@{ Path = $c; From = $cur.Path; Level = $cur.Level + 1 }
@@ -1978,6 +2037,16 @@ function Get-ScriptCallees([string]$File, [int]$Depth = 2) {
         }
     }
 }
+# A script's own way of naming a folder: $env:ProgramData, ${env:TEMP}, $PSScriptRoot, %~dp0 (the script's folder) become paths.
+function Expand-ScriptPathVars([string]$Line, [string]$Dir) {
+    $l = [regex]::Replace($Line, '(?i)\$\{?env:(\w+(?:\(x86\))?)\}?', { param($m) $v = [Environment]::GetEnvironmentVariable($m.Groups[1].Value); if ($v) { $v } else { $m.Value } })
+    if ($Dir) { $l = $l -replace '(?i)%~dp0\\?', ($Dir.TrimEnd('\').Replace('$', '$$') + '\') -replace '(?i)\$PSScriptRoot\\', ($Dir.TrimEnd('\').Replace('$', '$$') + '\') }
+    $l }
+# A second stage: a line that names a program or script in ProgramData, a user's folder or a Temp folder counts as a call even when
+# it only sets a variable or copies it (set P=..., $exe = '...'); a line that only prints it (echo, Write-Host) does not.
+function Test-SecondStageLine([string]$Line) {
+    if ($Line -match '(?i)^\s*@?(echo|Write-(Host|Output|Verbose)|Add-Content|Out-File)\b') { return $false }
+    [bool](@(Get-LaunchPaths $Line | Where-Object { $_ -match '(?i)^[a-z]:\\(ProgramData|Users)\\|\\Temp\\' }).Count) }
 # What a removed script called goes too when it is from no publisher and the README does not keep it; anything else is reported.
 # The files that what stays on this machine still starts: installed services, scheduled tasks and Run entries (what this run
 # removed is gone by now). A callee among them is reported, not quarantined: a kept service, task or Run entry would break.
@@ -2034,6 +2103,15 @@ function Get-WmiPersistence {
         Where-Object { (& $name $_.Filter) -notmatch $WmiDefault -or (& $name $_.Consumer) -notmatch $WmiDefault -or "$($_.Consumer) $($_.Consumer.CimClass.CimClassName)" -match '(CommandLine|ActiveScript)EventConsumer' })
     $filters = @(Get-CimInstance -Namespace $ns -ClassName __EventFilter -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $WmiDefault })
     $consumers = @(Get-CimInstance -Namespace $ns -ClassName __EventConsumer -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $WmiDefault -or "$($_.CimClass.CimClassName)" -match '^(CommandLine|ActiveScript)' })
+    # a consumer the README names stays, and so do its bindings and the filters only it uses
+    $kept = @($consumers | Where-Object { Test-ReadmeNamesItem 'WMI consumer' "$($_.Name)" "$($_.CommandLineTemplate) $($_.ExecutablePath) $($_.ScriptFileName)" } | ForEach-Object { "$($_.Name)" })
+    $kept += @($filters | Where-Object { Test-ReadmeNamesItem 'WMI filter' "$($_.Name)" '' } | ForEach-Object { "$($_.Name)" })
+    if ($kept) {
+        $keptBind = @($bind | Where-Object { (& $name $_.Consumer) -in $kept -or (& $name $_.Filter) -in $kept })
+        $consumers = @($consumers | Where-Object { "$($_.Name)" -notin $kept })
+        $filters = @($filters | Where-Object { $f = "$($_.Name)"; $f -notin $kept -and -not @($keptBind | Where-Object { (& $name $_.Filter) -eq $f }).Count })
+        $bind = @($bind | Where-Object { $_ -notin $keptBind })
+    }
     $items = @($bind | ForEach-Object { [pscustomobject]@{ Kind = 'binding'; Name = "$(& $name $_.Filter) -> $(& $name $_.Consumer)"; Obj = $_ } }) +
              @($filters | ForEach-Object { [pscustomobject]@{ Kind = 'filter'; Name = "$($_.Name)  [$($_.Query)]"; Obj = $_ } }) +
              @($consumers | ForEach-Object { [pscustomobject]@{ Kind = $_.CimClass.CimClassName; Name = "$($_.Name)  [$($_.CommandLineTemplate)$($_.ScriptText)]"; Obj = $_ } })
@@ -2041,7 +2119,7 @@ function Get-WmiPersistence {
 }
 function Get-IfeoDebuggers {
     Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue |
-        ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d -and "$d" -notmatch 'CyberPatriot|CCSClient|Bluefire') { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = "$d" } } }
+        ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d -and "$d" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and -not (Test-ReadmeNamesItem "IFEO debugger on $($_.PSChildName) ->" $null "$d")) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = "$d" } } }
 }
 # AeDebug Debugger is the post-mortem debugger. Windows uses vsjitdebugger, drwtsn32 or WerFault.
 # Anything else is a program registered to run when a process crashes.
@@ -2092,6 +2170,7 @@ function Get-VerifierDlls {
             $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
             $g = (Get-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue).GlobalFlag
             $gv = if ("$g" -match '^\d+$') { [int64]"$g" } elseif ("$g" -match '^0x([0-9a-fA-F]+)$') { [Convert]::ToInt64($matches[1], 16) } else { 0 }
+            if ($v -and (Test-ReadmeNamesItem "VerifierDlls on $($_.PSChildName) ->" $null "$v")) { return }
             if ($v -or ($gv -band 0x100)) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Dlls = $(if ($v) { "$v" } else { '(GlobalFlag 0x100: Application Verifier on)' }); Flag = $gv } }
         }
     }
@@ -2125,6 +2204,62 @@ function Get-ReadmeText {
         [IO.File]::ReadAllText($f) }
     $t = (@($parts) -join "`n") -replace '(?s)<(script|style)\b.*?</\1>', ' ' -replace '<[^>]+>', ' '
     $script:ReadmeText = [Net.WebUtility]::HtmlDecode($t); $script:ReadmeText
+}
+# The README's words that name a persistence or start-up item (a Run value, task, service, debugger, WMI subscription, start-up
+# file, swept file or program): the item's name, each path in its command and each program's file name with and without its
+# extension, as whole words. A capital after a small letter starts a word too, and the words of a name may be written apart
+# ("ExampleMagnifier" is also "Example Magnifier"); a single plain word only where the README writes it with a capital inside a
+# sentence, as a name.
+# Nothing is named by a word too short or too common to mean one program
+# (windows, update, service, helper ...) or by Windows' own launchers (cmd, powershell, rundll32 ...), nor in a sentence that
+# bans or removes it (prohibited, unauthorized, remove ...) unless it says not to remove it. An attack-style command (netcat, an
+# encoded or downloaded PowerShell command) is never kept. Returns the README's word, or nothing.
+function Get-ReadmeItemWord([string[]]$Name, [string]$Cmd, [string]$Text) {
+    if (-not "$Text".Trim() -or "$Name $Cmd" -match '(?i)(?<![A-Za-z0-9])(nc|nc64|ncat|netcat|socat)(\.exe)?(?![A-Za-z0-9])|\s-e\s+\S*(cmd|powershell|sh)(\.exe)?\b|\s-e(nc|ncodedcommand|c)?\s+[A-Za-z0-9+/=]{16,}|downloadstring|downloadfile|invoke-expression|\biex\b|frombase64string|mimikatz') { return }
+    $launch = '^(notepad|explorer|magnify|magnifier|narrator|sethc|utilman|osk|displayswitch|atbroker|taskmgr|regedit|calc|calculator|mmc|cmd|command|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|conhost|svchost|msiexec|forfiles|schtasks|dllhost|taskhostw|certutil|bitsadmin|wmic|net|reg|sc|python|pythonw|java|javaw|node|perl|defender|firewall|userinit|winlogon|wininit|lsass|csrss|smss|spoolsv|sihost|ctfmon|taskhost|compattelrunner|appraiser)$'   # Windows' own programs: what they start is among the other paths
+    $stop = '^(windows|microsoft|system|system32|syswow64|update|updates|updater|service|services|svc|program|programs|programdata|debugger|helper|agent|client|server|host|task|tasks|startup|start|launcher|loader|setup|install|installer|backup|sync|monitor|manager|tool|tools|script|scripts|logon|login|user|users|admin|default|runner|check|checker|scan|scanner|security|network|driver|daemon|application|app|office|file|files|data|test|main|core|local|remote|shell|cleanup|maintenance|report|config|settings|support|public|temp|appdata|roaming|desktop|documents|common|shared|run|exe|dll|bin|new|old|x64|x86|bit|the|and|for)$|' + $launch.TrimStart('^')
+    $neg = '(?i)\b(prohibit\w*|unauthori[sz]ed|not\s+(be\s+)?(allowed|permitted|authori[sz]ed|approved)|forbidden|banned|illegal|malicious|malware|backdoors?|hack(ing|ers?)|remov\w*|delet\w*|uninstall\w*|disabl\w*|get\s+rid)\b'
+    $keep = '(?i)\b(do\s+not|don''t|must\s+not|mustn''t|should\s+not|shouldn''t|never|not\s+be|cannot\s+be|can''t\s+be)\s+(\w+\s+){0,3}?(remov|delet|uninstall|disabl|stop|break|touch)'
+    $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim()
+    $paths = @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n,;])+?\.(exe|dll|com|scr|sys|cpl|ocx|cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|jar|py|lnk|msi)\b(?!\\)') | ForEach-Object { $_.Value })
+    if (-not $paths.Count -and $e) { $paths = @(if ($e -match '^[A-Za-z]:\\[^"<>|*?\r\n]+$') { $e } elseif ($e -match '^"([^"]+)"') { $matches[1] } else { ($e -split '\s+')[0] }) }
+    $cand = @(foreach ($p in $paths) { $leaf = ($p -split '[\\/]')[-1]; $base = $leaf -replace '\.[^.]+$', ''
+            if (-not $base -or $base -match $launch) { continue }
+            if ($p -match '[\\/]') { $p }; $leaf; $base })
+    foreach ($n in @($Name | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() })) { $cand += $n; $cand += ($n -replace '\.[A-Za-z0-9]{1,4}$', '')
+        $cand += ($n -replace '(\s*[\(\[]?(v?\d+([.\-_]\d+)*|x64|x86|(32|64)-?bit)[\)\]]?)+\s*$', '') }   # a program's name without its version
+    # the longest first: a path or a whole name before one word of it
+    foreach ($c in @($cand | Where-Object { "$_".Trim() } | Select-Object -Unique | Sort-Object { "$_".Length } -Descending)) {
+        $plain = $c -cmatch '^[A-Za-z]+$' -and $c -cnotmatch '[a-z][A-Z]'
+        if ($c -match '[\\/]') { $rx = '(?<![\w\\/.-])' + [regex]::Escape($c) + '(?![\w-])' }
+        else {
+            $words = @($c -csplit '(?<=[a-z])(?=[A-Z])|[^A-Za-z0-9]+' | Where-Object { $_ })
+            if (-not @($words | Where-Object { $_ -match '[A-Za-z]' -and $_.Length -ge 3 -and $_ -notmatch $stop }).Count) { continue }   # only common words
+            $core = (@($words | Where-Object { $_ -notmatch '^(exe|dll|com|scr|sys|cmd|bat|ps1|vbs|js|lnk|msi)$' }) -join '')
+            if ($core.Length -lt 4 -or ($core.Length -lt 5 -and $c -cnotmatch '[a-z][A-Z]|\d')) { continue }   # too short to mean one program
+            $rx = '(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z])(?=[A-Z])))' + (($words | ForEach-Object { [regex]::Escape($_) }) -join '[\s_.-]?') + '(?![A-Za-z0-9])'
+        }
+        foreach ($m in [regex]::Matches($Text, $rx, 'IgnoreCase')) {
+            $from = [Math]::Max(0, $m.Index - 300)
+            $pre = ($Text.Substring($from, $m.Index - $from) -split '[.!?](?=\s)|\n')[-1]
+            $s = $pre + (($Text.Substring($m.Index, [Math]::Min(300, $Text.Length - $m.Index)) -split '[.!?](?=\s)|\n')[0])
+            if ($s -match $neg -and $s -notmatch $keep) { continue }   # "unauthorized tools such as ...", "remove ..."
+            # one plain word counts as a name (Firefox), not as an ordinary word (notes, or Welcome at the start of a sentence)
+            if ($plain -and ($m.Value -cnotmatch '^[A-Z]' -or $pre -notmatch '[A-Za-z0-9]')) { continue }
+            return $m.Value
+        }
+    }
+}
+# A persistence or start-up item the README names stays, with a warning (once per item): the same rule wherever the run removes
+# or switches off such an item (Get-ReadmeItemWord). Without README text nothing is kept by it.
+function Test-ReadmeNamesItem([string]$What, [string[]]$Name, [string]$Cmd) {
+    $t = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    if (-not $t.Trim()) { return $false }
+    $w = Get-ReadmeItemWord $Name $Cmd $t; if (-not $w) { return $false }
+    if ($null -eq $script:ReadmeKept) { $script:ReadmeKept = @{} }
+    $id = @(@($Name | Where-Object { "$_".Trim() }) + "$Cmd".Trim())[0]
+    if (-not $script:ReadmeKept.ContainsKey("$What|$id")) { $script:ReadmeKept["$What|$id"] = $w; Warn "Kept $What ${id}: the README names $w" }
+    $true
 }
 # A hosts line whose address the README text names, or whose name it names while the address is on this network (or blocks the
 # name): why it stays. A name the README names that points to an address outside the network is the usual planted redirect: $null.
@@ -2981,18 +3116,22 @@ function Use-CpConfig($Path) {
         SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; RdpSettings = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @(); KeepTasks = @(); IisLogonMethod = @{}
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
         AppSettings = @(); AdminOnlyFolders = @(); ChromeSupervised = $false; ReadmePath = ''
+        KeepProtocols = @(); KeepLogonScriptPaths = $false; IisMaxContentLength = 0; HttpSysLimits = @{}; RobocopyKeep = @()
+        FtpUsers = @(); FtpFolders = @{}; IisStaffOnly = @()
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks', 'AppSettings', 'AdminOnlyFolders') {
+    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks', 'AppSettings', 'AdminOnlyFolders', 'KeepProtocols', 'RobocopyKeep', 'FtpUsers', 'IisStaffOnly') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
     if ($d.TimeService -isnot [hashtable]) { Warn 'config: TimeService must be a hashtable like @{ NtpServers = @(''192.0.2.1'') } - ignored'; $d.TimeService = @{} }
+    if ($d.FtpFolders -isnot [hashtable]) { Warn 'config: FtpFolders must be a hashtable like @{ alice = @(''/incoming'') } - ignored'; $d.FtpFolders = @{} }
     if ($d.IisLogonMethod -isnot [hashtable]) { Warn 'config: IisLogonMethod must be a hashtable like @{ ''Site/folder'' = ''Network'' } - ignored'; $d.IisLogonMethod = @{} }
     if ($d.SmbServer -isnot [hashtable]) { Warn 'config: SmbServer must be a hashtable like @{ AutoDisconnect = 30; EncryptData = $true } - ignored'; $d.SmbServer = @{} }
+    if ($d.HttpSysLimits -isnot [hashtable]) { Warn 'config: HttpSysLimits must be a hashtable like @{ MaxRequestBytes = 65534 } - ignored'; $d.HttpSysLimits = @{} }
     if ($d.RdpSettings -isnot [hashtable]) { Warn 'config: RdpSettings must be a hashtable like @{ IdleMinutes = 15; NoClipboard = $true } - ignored'; $d.RdpSettings = @{} }
     if ($d.PasswordPolicy -isnot [hashtable]) { Warn 'config: PasswordPolicy must be a hashtable like @{ MinimumPasswordLength = 10 } - ignored'; $d.PasswordPolicy = @{} }
     # RemoteDesktop takes required / off / leave; also accept the obvious words (disabled, no, false, enabled, yes, true).
@@ -3667,13 +3806,41 @@ function Test-WebShell([string]$Text, $Ext) {
         ((& $has 'ProcessStartInfo|Process\.Start|WScript\.Shell|Shell\.Application|getRuntime\s*\(\s*\)\s*\.\s*exec|ProcessBuilder') -and (& $has '\b(?:cmd|powershell)(?:\.exe)?["''\s]|/bin/(?:ba)?sh|getRuntime') -and (& $has '\bRequest\b|\.Text\b|getParameter')) -or
         ((& $has 'Assembly\.Load\s*\(') -and (& $has '\bRequest\b') -and (& $has 'FromBase64String|BinaryRead|InputStream')) -or ((& $has '<cfexecute\b') -and (& $has '\b(?:form|url)\.'))
 }
+# A handler mapping that hands a file of a kind that holds no code (audio, video, picture, document, archive) to a script engine (ASP.NET's
+# page or handler factory, ISAPI asp.dll / aspnet_isapi.dll, CGI, FastCGI, PHP): an uploaded "picture" then runs as a page. Script
+# extensions are never in the list.
+function Test-IisMediaExt([string]$Path) { "$Path".Trim().TrimEnd('*') -match '(?i)\.(wav|mp3|m4a|aac|ogg|oga|flac|wma|mid|midi|mp4|m4v|avi|mov|wmv|mkv|webm|mpg|mpeg|flv|3gp|jpg|jpeg|jpe|png|gif|bmp|ico|svg|tif|tiff|webp|heic|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|txt|csv|log|md|xps|zip|rar|7z|gz|tgz|tar|bz2|cab|iso)$' }
+function Test-IisMediaHandler([string]$Path, [string]$Type, [string]$Modules, [string]$Script) {
+    if (-not (Test-IisMediaExt $Path)) { return $false }
+    "$Type" -match '(?i)PageHandlerFactory|SimpleHandlerFactory|WebServiceHandlerFactory|System\.Web\.UI\.Page\b|HttpRemotingHandlerFactory' -or
+        "$Modules" -match '(?i)\b(IsapiModule|CgiModule|FastCgiModule)\b' -or "$Script" -match '(?i)(\\|^)(asp|aspnet_isapi|php\d*isapi|php\d*ts)\.dll|php[\w-]*\.exe|perl\w*\.exe|python\w*\.exe|\.cgi\b'
+}
+function Get-IisTextAttr([string]$Tag, [string]$Name) { if ($Tag -match "(?i)\b$Name\s*=\s*([`"'])([^`"']*)\1") { $Matches[2] } else { '' } }
 # Settings in a site's own web.config win over the server level. Either kind of quotes; only the values change.
-function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors) {
+# $KeepBrowse: a folder below its site's root whose own web.config turns directory browsing on keeps it (a download folder the image
+# was built with). Uploads larger than $MaxContent bytes (IIS: 30000000) are refused again. A handler whose program lies outside
+# Windows and Program Files goes, and so does a Refresh or Location header that sends visitors to a host $Readme does not name.
+function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors, [bool]$KeepBrowse = $false, [int64]$MaxContent = 30000000, [string]$Readme = $null) {
     $drop = if ($KeepExecute) { @('Write') } else { 'Write', 'Execute' }
-    foreach ($r in @('directoryBrowse', 'enabled', 'true', 'false'), @('compilation', 'debug', 'true', 'false'), @('customErrors', 'mode', 'Off', 'RemoteOnly'), @('trace', 'enabled', 'true', 'false'),
-                   @('httpErrors', 'errorMode', 'Detailed', 'DetailedLocalOnly'), @('requestFiltering', 'allowDoubleEscaping', 'true', 'false')) {
+    foreach ($r in @(if (-not $KeepBrowse) { , @('directoryBrowse', 'enabled', 'true', 'false') }) + @(, @('compilation', 'debug', 'true', 'false')) + @( @('customErrors', 'mode', 'Off', 'RemoteOnly'), @('trace', 'enabled', 'true', 'false'),
+                   @('httpErrors', 'errorMode', 'Detailed', 'DetailedLocalOnly'), @('requestFiltering', 'allowDoubleEscaping', 'true', 'false'))) {
         $t = $t -replace "(<$($r[0])\b[^>]*?\b$($r[1])\s*=\s*)([`"'])$($r[2])\2", "`$1`$2$($r[3])`$2"
     }
+    $t = [regex]::Replace($t, '(<requestLimits\b[^>]*?\bmaxAllowedContentLength\s*=\s*)(["''])(\d+)\2', { param($m) if ([decimal]$m.Groups[3].Value -gt $MaxContent) { "$($m.Groups[1].Value)$($m.Groups[2].Value)$MaxContent$($m.Groups[2].Value)" } else { $m.Value } }, 'IgnoreCase')
+    $win = if ($env:windir) { $env:windir } else { 'C:\Windows' }
+    $trusted = "(?i)^($([regex]::Escape($win))|[A-Za-z]:\\Windows|[A-Za-z]:\\Program Files( \(x86\))?|%windir%|%SystemRoot%|%ProgramFiles%|%ProgramFiles\(x86\)%)\\"
+    $line = { param($rx) "(?m)^[ \t]*$rx[ \t]*\r?\n?|$rx" }
+    $t = [regex]::Replace($t, (& $line '<add\s[^>]*\bscriptProcessor\s*=\s*(["''])([^"'']+)\1[^>]*/>'), { param($m)
+        $sp = ($m.Value -replace '(?s)^.*?\bscriptProcessor\s*=\s*["'']([^"'']+)["''].*$', '$1').Trim().Trim('"')
+        if ($sp -match $trusted -or [Environment]::ExpandEnvironmentVariables($sp) -match $trusted -or $sp -match 'CyberPatriot|CCSClient|Bluefire') { $m.Value } else { '' } }, 'IgnoreCase')
+    $t = [regex]::Replace($t, (& $line '<add\s[^>]*\bpath\s*=\s*["''][^"'']+["''][^>]*/>'), { param($m)
+        if (Test-IisMediaHandler (Get-IisTextAttr $m.Value 'path') (Get-IisTextAttr $m.Value 'type') (Get-IisTextAttr $m.Value 'modules') (Get-IisTextAttr $m.Value 'scriptProcessor')) { '' } else { $m.Value } }, 'IgnoreCase')
+    $t = [regex]::Replace($t, (& $line '<add\s[^>]*\bextension\s*=\s*["'']\.[A-Za-z0-9]+["''][^>]*\btype\s*=\s*["''][^"'']*(?:Page|WebHandler|WebService)BuildProvider[^"'']*["''][^>]*/>'), { param($m)
+        if (Test-IisMediaExt (Get-IisTextAttr $m.Value 'extension')) { '' } else { $m.Value } }, 'IgnoreCase')
+    $t = [regex]::Replace($t, (& $line '<add\s[^>]*\bname\s*=\s*["''](?:Refresh|Location)["''][^>]*/>'), { param($m)
+        if ($m.Value -notmatch '(?i)\bvalue\s*=\s*["''][^"'']*?(?:https?:)?//([A-Za-z0-9.-]+)') { return $m.Value }
+        $h = $Matches[1]
+        if ($h -match '(?i)^(localhost|127\.\d+\.\d+\.\d+)$' -or $h -eq "$env:COMPUTERNAME" -or ($Readme -and $Readme -match "(?i)(?<![\w.-])$([regex]::Escape($h))(?![\w-])")) { $m.Value } else { '' } }, 'IgnoreCase')
     # Lines that open what IIS hides: any site may read the pages (Access-Control-Allow-Origin *), a folder IIS never serves made
     # servable (<remove segment="App_Data"/>), backup and source files given a MIME type so they download.
     # A folder the README leaves open to everyone (config KeepWebOpen, a public API) keeps its CORS header.
@@ -3699,7 +3866,17 @@ function Get-IisOpenDirs([string[]]$VdirLines, [string[]]$Open) {
         if ($m) { ($m[0].Dir + ($p.Substring($m[0].Name.Length) -replace '/', '\')).TrimEnd('\') }
     }
 }
-function Repair-WebConfig($Path, [string[]]$OpenDirs = @()) {
+# Does the README want visitors to see the list of files in this folder? A sentence that names the folder and speaks of its list of
+# files (browse, list, index of files), and does not say that it must not be shown.
+function Test-IisBrowseNamed([string]$Leaf, [string]$Readme) {
+    if ("$Leaf".Length -lt 3 -or -not "$Readme".Trim()) { return $false }
+    foreach ($s in [regex]::Split($Readme, '[.!?;](?=\s)|\r?\n\s*\r?\n')) {   # "the folder x lists its files; no other folder may" is two statements
+        if ($s -notmatch "(?i)(?<![\w-])$([regex]::Escape($Leaf))(?![\w-])" -or $s -notmatch '(?i)\bbrows(e|es|ed|able|ing)\b|\b(list|listing|lists|index)\b|\bsee (the|all|its|which)\b.{0,20}\bfiles\b') { continue }
+        if ($s -match '(?i)\b(no|not|never|nobody|without|off|disabled?|cannot|can''t|mustn''t)\b') { continue }
+        return $true }
+    $false
+}
+function Repair-WebConfig($Path, [string[]]$OpenDirs = @(), [string[]]$Roots = @()) {
     $b = [IO.File]::ReadAllBytes($Path)
     # Every byte that is not a value above stays as it is, whatever the encoding: UTF-16 by its mark, anything else byte by byte.
     $enc = if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { [Text.Encoding]::Unicode } elseif ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { [Text.Encoding]::BigEndianUnicode } else { [Text.Encoding]::GetEncoding(28591) }
@@ -3709,7 +3886,16 @@ function Repair-WebConfig($Path, [string[]]$OpenDirs = @()) {
     if ($cgi) { Warn "${Path}: handlers may Execute programs and the folder holds some - kept; take Execute out of accessPolicy if the site has no CGI / ISAPI program" }
     $dir = (Split-Path $Path).TrimEnd('\')
     $open = [bool]@($OpenDirs | Where-Object { $_ -and ($dir -eq $_ -or $dir.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase)) }).Count
-    $n = Repair-WebConfigText $t $cgi $open
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    # a sub-folder's own web.config that turns directory browsing on keeps it when the README wants that folder's list of files seen
+    # (or config KeepWebOpen names the folder); any other folder, and a site or virtual directory root, does not
+    $sub = @($Roots | Where-Object { $_ -and $dir.StartsWith("$($_.TrimEnd('\'))\", [StringComparison]::OrdinalIgnoreCase) }).Count -and -not @($Roots | Where-Object { $_ -and $dir -eq $_.TrimEnd('\') }).Count
+    $browse = $sub -and $t -match '(?i)<directoryBrowse\b[^>]*\benabled\s*=\s*["'']true["'']'
+    $keepBrowse = $browse -and ($open -or (Test-IisBrowseNamed ($dir -split '[\\/]')[-1] $readme))
+    if ($keepBrowse) { Warn "${Path}: directory browsing kept, the README or KeepWebOpen names this folder" }
+    elseif ($browse) { Warn "${Path}: directory browsing of this folder is turned off - add the folder to KeepWebOpen if the README wants its list of files seen" }
+    $max = if ("$($Cfg.IisMaxContentLength)" -match '^\d+$' -and [int64]$Cfg.IisMaxContentLength -gt 0) { [int64]$Cfg.IisMaxContentLength } else { 30000000 }
+    $n = Repair-WebConfigText $t $cgi $open $keepBrowse $max $readme
     if ($n -ceq $t) { return }
     $loads = { try { $x = New-Object Xml.XmlDocument; $x.XmlResolver = $null; $x.Load($Path); $true } catch { $false } }; $was = & $loads
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null
@@ -3718,7 +3904,7 @@ function Repair-WebConfig($Path, [string[]]$OpenDirs = @()) {
     try {
         [IO.File]::SetAttributes($Path, 'Normal'); [IO.File]::WriteAllBytes($Path, $enc.GetBytes($n))
         if ($was -and -not (& $loads)) { [IO.File]::WriteAllBytes($Path, $b); Warn "${Path}: left as it was (the changed file did not load) - fix it by hand" }
-        else { Ok "Fixed browsing / debug / error / trace / request filtering / handler / CORS / hidden folder / MIME settings in $Path (the old file: $copy)" }
+        else { Ok "Fixed browsing / debug / error / trace / request filtering / upload size / handler / CORS / redirect header / hidden folder / MIME settings in $Path (the old file: $copy)" }
     } catch { Warn "${Path}: $($_.Exception.Message)" }
     finally { [IO.File]::SetAttributes($Path, $attr) }
 }
@@ -3840,7 +4026,7 @@ function Repair-IisHostConfig($Path = $IisHostConfig) {
     $was = try { [IO.File]::ReadAllBytes($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
     $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null
     try { $x.Load($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
-    $done = @(foreach ($fn in 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFolderOverrides', 'Set-IisReadmeLogonMethods') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
+    $done = @(foreach ($fn in 'Repair-IisForeignHandlers', 'Repair-IisMediaHandlers', 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFolderOverrides', 'Set-IisReadmeLogonMethods') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
     foreach ($h in @(Get-IisForeignHandlers $x)) { Warn $h }
     if (-not $done) { return }
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null
@@ -3863,6 +4049,28 @@ function Get-IisForeignHandlers([xml]$Xml) {
         if (-not $sp -or $sp -match "(?i)^($([regex]::Escape("$env:windir"))|%windir%|%SystemRoot%)\\") { continue }
         $loc = $h.SelectSingleNode('ancestor::location'); $where = if ($loc) { "location '$($loc.GetAttribute('path'))'" } else { 'server level' }
         "IIS handler $($h.GetAttribute('name')) ($where, $($h.GetAttribute('modules')) for $($h.GetAttribute('path'))) runs $sp outside Windows - remove it in IIS Manager unless the README needs it"
+    }
+}
+# ...and one outside Windows and Program Files too (a program in ProgramData, a user's folder or a share) is removed from
+# applicationHost.config. Returns what it did.
+function Repair-IisForeignHandlers([xml]$Xml) {
+    $win = if ($env:windir) { $env:windir } else { 'C:\Windows' }
+    $trusted = "(?i)^($([regex]::Escape($win))|[A-Za-z]:\\Windows|[A-Za-z]:\\Program Files( \(x86\))?)\\"
+    foreach ($h in @($Xml.SelectNodes('//handlers/add[@scriptProcessor]'))) {
+        $sp = [Environment]::ExpandEnvironmentVariables($h.GetAttribute('scriptProcessor')).Trim('"')
+        if (-not $sp -or $sp -match $trusted -or $sp -match 'CyberPatriot|CCSClient|Bluefire') { continue }
+        $loc = $h.SelectSingleNode('ancestor::location'); $where = if ($loc) { "location '$($loc.GetAttribute('path'))'" } else { 'server level' }
+        [void]$h.ParentNode.RemoveChild($h)
+        "IIS handler $($h.GetAttribute('name')) ($where) removed: it ran $sp, outside Windows and Program Files"
+    }
+}
+# A handler mapping (server level or in a <location>) that hands audio, video, pictures, documents or archives to a script engine goes.
+function Repair-IisMediaHandlers([xml]$Xml) {
+    foreach ($h in @($Xml.SelectNodes('//handlers/add[@path]'))) {
+        if (-not (Test-IisMediaHandler $h.GetAttribute('path') $h.GetAttribute('type') $h.GetAttribute('modules') $h.GetAttribute('scriptProcessor'))) { continue }
+        $loc = $h.SelectSingleNode('ancestor::location'); $where = if ($loc) { "location '$($loc.GetAttribute('path'))'" } else { 'server level' }
+        [void]$h.ParentNode.RemoveChild($h)
+        "IIS handler $($h.GetAttribute('name')) ($where) removed: it ran $($h.GetAttribute('path')) files as scripts ($(@($h.GetAttribute('type'), $h.GetAttribute('modules'), $h.GetAttribute('scriptProcessor')) | Where-Object { $_ } | Select-Object -First 1))"
     }
 }
 # A virtual directory on a whole drive, C:\Users or Windows is a finding, not a site folder to search and change files in.
@@ -3911,7 +4119,7 @@ function Set-IIS {
     }
     # Site and sub-folder web.config files override the server level, so fix them too (a copy of each goes to C:\cp-quarantine).
     $openDirs = @(Get-IisOpenDirs @(& $AppCmd list vdir) @($Cfg.KeepWebOpen))
-    foreach ($wc in $webConfigs) { Repair-WebConfig $wc.FullName $openDirs }
+    foreach ($wc in $webConfigs) { Repair-WebConfig $wc.FullName $openDirs $dirs }
     Repair-IisHostConfig   # each pool, site and folder setting kept in applicationHost.config
     foreach ($v in $vdirs) { Say "  [=] $v : $((& $AppCmd list config "$v" /section:system.webServer/directoryBrowse) -join ' ')" DarkGreen }
     Info "Anonymous auth: $((& $AppCmd list config /section:system.webServer/security/authentication/anonymousAuthentication) -join ' ')"
@@ -4074,7 +4282,8 @@ function Enable-FileAndPrinterSharing([switch]$Printers) {
 # One line per setting: 'ProgramOrService | FILE | KEY | VALUE [| SHAPE]'. FILE may hold %VARIABLES%. The shape comes from the file's
 # name and text: json, xml (.config too), yaml, ini ([section]key) or kv (key=value). KEY: a/b for json, xml and yaml, a/b@attr for
 # an attribute, add[@key=Name]@value for one entry of a .NET appSettings list. VALUE: exactly this, <=N (at most), >=N (at least)
-# or a list [a, b]. The file is copied first; a running service named is stopped, the file written in its own encoding and line endings,
+# or a list [a, b], or <delete>: the key (an xml element or attribute, a json key, a key=value or ini line) is taken out of the file
+# (yaml: by hand). The file is copied first; a running service named is stopped, the file written in its own encoding and line endings,
 # the service started and the file read back (a program that rewrites its file when it stops or starts is caught); when it does not
 # run again within $AppSettingsWait seconds the copy goes back and the service is started again.
 $AppSettingsBackup = 'C:\cp-quarantine\app-settings'
@@ -4117,6 +4326,7 @@ function Get-AppCfgUnquoted([string]$v) { $v = $v.Trim(); if ($v.Length -ge 2 -a
 function Get-AppCfgList([string]$v) { $v = $v.Trim(); if ($v -match '^\[(.*)\]$') { , @($Matches[1] -split ',' | ForEach-Object { Get-AppCfgUnquoted $_ } | Where-Object { $_ -ne '' }) } }
 # Is the value now what the README wants? Returns $null when it is, else the value to write.
 function Get-AppCfgChange($Now, [string]$Want) {
+    if ($Want -eq '<delete>') { if ($null -eq $Now) { return $null }; return $Want }
     $num = '^\s*(-?\d+(?:\.\d+)?)\s*([A-Za-z%]*)\s*$'
     if ($Want -match '^(<=|>=)\s*(.+)$') {
         $op = $Matches[1]; $w = $Matches[2].Trim()
@@ -4349,7 +4559,37 @@ function Set-AppCfgYaml([string]$t, [string]$Key, [string]$Value) {
 function Get-AppCfgValue([string]$Shape, [string]$Text, [string]$Key) {
     switch ($Shape) { 'json' { Get-AppCfgJson $Text $Key } 'xml' { Get-AppCfgXml $Text $Key } 'yaml' { Get-AppCfgYaml $Text $Key } 'ini' { Get-AppCfgKv $Text $Key -Ini } default { Get-AppCfgKv $Text $Key } }
 }
+# <delete>: every line of the key (in its section), the json member with its comma, the xml element(s) or attribute.
+function Remove-AppCfgKv([string]$Text, [string]$Key, [switch]$Ini) {
+    $L = @($Text -split "`n"); $s, $n = if ($Ini) { Split-AppCfgIniKey $Key } else { '', $Key.Trim() }
+    $r = if ($Ini) { Get-AppCfgLineRange $L $s } else { @(0, $L.Count, -1) }; if ($r[0] -lt 0) { return $Text }
+    $rx = Get-AppCfgKvRx $n
+    @(for ($i = 0; $i -lt $L.Count; $i++) { if ($i -ge $r[0] -and $i -lt $r[1] -and $L[$i] -notmatch '^\s*[#;]' -and $L[$i] -match $rx) { continue }; $L[$i] }) -join "`n"
+}
+function Remove-AppCfgJson([string]$t, [string]$Key) {
+    $parts = @($Key.Trim('/') -split '/'); $at = Skip-AppCfgJsonWs $t 0
+    if ($parts.Count -gt 1) { $f = Find-AppCfgJson $t (($parts[0..($parts.Count - 2)]) -join '/'); if (-not $f.Found) { return $t }; $at = $f.Start }
+    if ($t[$at] -ne '{' -and $t[$at] -ne '[') { return $t }
+    $ms = @(Get-AppCfgJsonMembers $t $at); $i = -1; for ($k = 0; $k -lt $ms.Count; $k++) { if ($ms[$k].Name -ceq $parts[-1]) { $i = $k; break } }
+    if ($i -lt 0) { return $t }
+    if ($i -lt $ms.Count - 1) { return $t.Substring(0, $ms[$i].Start) + $t.Substring($ms[$i + 1].Start) }
+    if ($i -gt 0) { return $t.Substring(0, $ms[$i - 1].ValEnd) + $t.Substring($ms[$i].ValEnd) }
+    $close = Get-AppCfgJsonEnd $t $at; $t.Substring(0, $at + 1) + $t.Substring($close - 1)
+}
+function Remove-AppCfgXml([string]$t, [string]$Key) {
+    $x = Read-AppCfgXml $t; $k = Get-AppCfgXmlSteps $Key; $steps = $k.Steps; $n = $x.DocumentElement
+    if ($n.LocalName -ne $steps[0].Name) { return $t }
+    if ($steps.Count -eq 1 -and -not $k.Attr) { throw "$Key is the document's root: it cannot be deleted" }
+    $last = if ($k.Attr) { $steps.Count } else { $steps.Count - 1 }
+    foreach ($s in @($steps | Select-Object -Skip 1 -First ($last - 1))) { $n = Find-AppCfgXmlNode $n $s; if (-not $n) { return $t } }
+    if ($k.Attr) { if (-not $n.HasAttribute($k.Attr)) { return $t }; $n.RemoveAttribute($k.Attr); return $x.OuterXml }
+    $hit = @($n.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq $steps[-1].Name -and (-not $steps[-1].PAttr -or $_.GetAttribute($steps[-1].PAttr) -eq $steps[-1].PValue) })
+    if (-not $hit) { return $t }
+    foreach ($c in $hit) { $w = $c.PreviousSibling; if ($w -and $w.NodeType -eq 'Whitespace') { [void]$n.RemoveChild($w) }; [void]$n.RemoveChild($c) }
+    $x.OuterXml
+}
 function Set-AppCfgValue([string]$Shape, [string]$Text, [string]$Key, [string]$Value) {
+    if ($Value -eq '<delete>') { switch ($Shape) { 'json' { return Remove-AppCfgJson $Text $Key } 'xml' { return Remove-AppCfgXml $Text $Key } 'yaml' { throw 'a yaml key cannot be deleted by the run' } 'ini' { return Remove-AppCfgKv $Text $Key -Ini } default { return Remove-AppCfgKv $Text $Key } } }
     switch ($Shape) { 'json' { Set-AppCfgJson $Text $Key $Value } 'xml' { Set-AppCfgXml $Text $Key $Value } 'yaml' { Set-AppCfgYaml $Text $Key $Value } 'ini' { Set-AppCfgKv $Text $Key $Value -Ini } default { Set-AppCfgKv $Text $Key $Value } }
 }
 function Test-AppCfgReadable([string]$Shape, [string]$Text) {

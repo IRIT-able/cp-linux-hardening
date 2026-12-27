@@ -7,7 +7,7 @@ foreach ($v in 'MediaExt', 'ImageExt', 'SuspectExt', 'SuspectName', 'ToolFilePat
     $a = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq "`$$v" }, $false) | Select-Object -First 1
     if (-not $a) { throw "`$$v not found" }; . ([scriptblock]::Create($a.Extent.Text))
 }
-foreach ($n in 'Get-RootFiles', 'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-RequiredPath') {
+foreach ($n in 'Get-RootFiles', 'Get-BadFileHits', 'Test-AutoDeleteFile', 'Test-RequiredPath', 'Test-ReadmeNamesItem') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
 }

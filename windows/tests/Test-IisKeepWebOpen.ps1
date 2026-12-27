@@ -4,7 +4,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-IisKeepWebOpen.ps1   (no admin rights, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Repair-IisFolderOverrides', 'Test-IisOpenPath', 'Get-IisSslFlags', 'Get-IisOpenDirs', 'Repair-WebConfigText') {
+foreach ($n in 'Repair-IisFolderOverrides', 'Test-IisOpenPath', 'Get-IisSslFlags', 'Get-IisOpenDirs', 'Repair-WebConfigText', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text)) }
 $x = [xml]@'

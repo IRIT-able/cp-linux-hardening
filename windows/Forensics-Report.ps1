@@ -438,6 +438,25 @@ function Test-OutsideWindows([string]$CommandLine) {
     }
     $c -match '(?i)\b(https?|ftp)://|\b(powershell|pwsh|mshta|certutil|bitsadmin|curl|ncat|nc)(\.exe)?\b' -or $c -match '(?<![\w\\:])\\\\[\w.-]+\\' -or $c -match '(?i)[-/]e(?:c|n[a-z]*)?\s+"?[A-Za-z0-9+/=]{16,}'
 }
+# What is wrong with a TelemetryController Command (CompatTelRunner starts it as SYSTEM): Windows' own run a Microsoft-signed
+# program directly in System32 or SysWOW64 with bare DLL names. Windows\Temp, Windows\Tasks and other Windows folders do not count.
+function Get-TelemetryOdd([string]$Cmd) {
+    $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim(); $win = "$env:windir".TrimEnd('\')
+    $first = if ($e -match '^"([^"]+)"') { $Matches[1] } elseif ($e -match '(?i)^(\S+?\.(exe|com|cmd|bat|ps1|vbs|js|dll))(\s|$)') { $Matches[1] } else { ($e -split '\s+')[0] }
+    $paths = @(@($first) + @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value }) | Where-Object { $_ } | Select-Object -Unique)
+    foreach ($p in $paths) { $q = "$p".Trim('"'); if ($q -notmatch '[\\/]') { $q = "$win\System32\$q" }
+        if ($q -notmatch "(?i)^$([regex]::Escape($win))\\(System32|SysWOW64)\\[^\\]+$") { "$p is not in System32"; continue }
+        $sg = try { Get-AuthenticodeSignature -LiteralPath $q -ErrorAction Stop } catch { $null }
+        if (-not $sg -or "$($sg.Status)" -ne 'Valid' -or "$($sg.SignerCertificate.Subject)" -notmatch 'O=Microsoft') { "$p is not signed by Microsoft" } }
+    if ($e -match '(?i)https?://|javascript:|\s-e(nc|ncodedcommand)?\s|frombase64') { 'it downloads or runs inline code' }
+}
+# Every TelemetryController entry; one that is not Windows' own is marked, and the scripts it starts are printed.
+function Show-TelemetryCommands {
+    foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController' -ErrorAction SilentlyContinue)) {
+        $c = "$((Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue).Command)".Trim(); if (-not $c) { continue }
+        $odd = @(Get-TelemetryOdd $c)
+        if ($odd) { W "  $($k.PSChildName): Command = $c   <- NOT Windows' own: $($odd -join '; ')"; Show-StartedScript $c } else { W "  $($k.PSChildName): Command = $c" } }
+}
 # Run, RunOnce and Policies\Explorer\Run of the computer and of every user. Value names come from the key itself: the properties
 # of Get-ItemProperty mix in PowerShell's own (PSPath, ...), and leaving out PS* hid values named that way.
 function Show-RunKeys {
@@ -743,6 +762,31 @@ function Get-EventLogsFor([string]$Text, [int[]]$Ids) {
     $others = @($main) + @($ops.Keys | Where-Object { $w, $i = $ops[$_]; $Text -match "(?i)$w" -or @($Ids | Where-Object { $_ -in $i }).Count }) | Where-Object { $_ -notin $named }
     , $named; , @($others)
 }
+# The event sources a question names: in quotes, or the capitalised words just before or after the word "source" ("the ExampleApp
+# source", "source named Example Agent", "event source: ExampleApp"). Each is only a guess until the Application log has events of it.
+function Get-EventSourceNames([string]$Text) {
+    $w = "[A-Z0-9][\w.-]*(?:[ ][A-Z0-9][\w.-]*){0,3}"
+    @(@([regex]::Matches($Text, '"([^"]{2,80})"') | ForEach-Object { $_.Groups[1].Value.Trim() }) +
+      @([regex]::Matches($Text, "(?i:\bsource)\s*(?:(?i:named|called|is|of)\s+)?[:=]?\s*['`"]?($w)") | ForEach-Object { $_.Groups[1].Value }) +
+      @([regex]::Matches($Text, "['`"]?($w)['`"]?\s+(?i:(?:event\s+)?source)\b") | ForEach-Object { $_.Groups[1].Value }) |
+        ForEach-Object { "$_".Trim(" .,;:'`"") } | Where-Object { $_ -and $_ -notmatch '^(?i)(the|an?|this|that|which|what|event|events|log)$' } | Select-Object -Unique)
+}
+# Every event of a source the question names, from the Application log, oldest first: time, ID and message. A name that has no
+# events is tried again without its last word ("ExampleApp Agent" -> "ExampleApp"). Returns the sources that had events.
+function Show-SourceEvents([string]$Text) {
+    foreach ($s in @(Get-EventSourceNames $Text)) {
+        $name = $s
+        while ($name) {
+            $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $name } -MaxEvents 2000 -ErrorAction SilentlyContinue | Sort-Object TimeCreated)
+            if ($ev) { break }
+            $name = if ($name -match '^(.+)\s+\S+$') { $Matches[1] } else { '' }
+        }
+        if (-not $ev) { continue }
+        W "    All $($ev.Count)$(if ($ev.Count -ge 2000) { ' (or more)' }) events of the source '$name' in the Application log, oldest first:"
+        foreach ($e in $ev) { $msg = "$($e.Message)"; if (-not $msg) { $msg = ($e.Properties | ForEach-Object { "$($_.Value)" }) -join ' | ' }
+            W "    EVENT Application $($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) id $($e.Id) source '$name': $(($msg -replace '\s+', ' ').Trim())" }
+        $name }
+}
 # Mail folders of Thunderbird (mbox files: Inbox, Sent, Drafts...) and other mbox/.eml files in profiles: each message's
 # headers and body; base64 and quoted-printable are decoded, part by part when a message has attachments.
 function ConvertFrom-MailBytes([byte[]]$Bytes, [string]$Charset) {
@@ -905,6 +949,8 @@ foreach ($q in $questions) {
     if ($body -match '(?i)\bevents?\b|event log|event viewer') {
         $ids = @(Get-EventIds $body)
         $quoted = @([regex]::Matches($body, '"([^"]{2,80})"') | ForEach-Object { $_.Groups[1].Value.Trim() })
+        $srcShown = @(if ($body -match '(?i)\bsource\b|"') { Show-SourceEvents $body })   # a named source: all its events, not only 8
+        $quoted = @($quoted | Where-Object { $_ -notin $srcShown })
         $named, $others = Get-EventLogsFor $body $ids
         foreach ($set in $named, $others) {
             if (-not $ids -and -not $quoted) { break }   # nothing to look for
@@ -1093,6 +1139,8 @@ foreach ($t in 'sethc', 'utilman', 'osk', 'Magnify', 'Narrator', 'DisplaySwitch'
         W "  $($f.FullName) is really '$($f.VersionInfo.OriginalFilename)' ($($f.VersionInfo.FileDescription), $($f.VersionInfo.CompanyName))"
     }
 }
+W 'Compatibility telemetry commands (AppCompatFlags\TelemetryController; CompatTelRunner starts each as SYSTEM, Windows'' own are Microsoft programs in System32):'
+Show-TelemetryCommands
 # Domain controller: the State-round questions asked about AD accounts (AS-REP roasting), the DC policy and LSA packages.
 if ((Get-CimInstance Win32_ComputerSystem).DomainRole -ge 4 -and (Get-Module -ListAvailable ActiveDirectory)) {
     Say 'domain controller details'

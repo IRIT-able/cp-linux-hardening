@@ -3,7 +3,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-AuditTasks.ps1   (no admin rights, changes nothing)
 param([string]$Audit = (Join-Path (Split-Path $PSScriptRoot) 'Full-Audit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Audit, [ref]$null, [ref]$null)
-foreach ($n in 'Test-OutsidePath', 'Get-OutsidePaths', 'Failed') {
+foreach ($n in 'Test-OutsidePath', 'Get-OutsidePaths', 'Failed', 'FR') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
 $loop = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.ForEachStatementAst] -and "$($args[0].Condition)" -eq 'Get-ScheduledTask' }, $true) | Select-Object -First 1

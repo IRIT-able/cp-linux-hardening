@@ -50,11 +50,17 @@
     # Scheduled tasks the README keeps, by name or full path ('\Folder\Name'): the COM handler task repair (Fix ComTasks) leaves them.
     KeepTasks = @()
 
+    # Protocols and ciphers the README keeps ("the old scanner still needs TLS 1.1"): the run leaves them on (server and client side)
+    # and prints "Kept TLS 1.1 (config)". Protocols: 'SSL 2.0', 'SSL 3.0', 'TLS 1.0', 'TLS 1.1'; ciphers: 'Triple DES 168', 'RC4', ...
+    KeepProtocols = @()
+
     # Host names (or addresses) whose hosts file lines the README says to keep, and every device or host the README names (printer,
     # file server, intranet site) that the hosts file has a line for; every other line except localhost goes. Example: @('server1.example')
     KeepHosts = @()
     # The README as a file, when it is not on the desktop as .html, .txt or a shortcut to a local file. A hosts line whose address the
-    # README names, or whose name it names with an address on this network, is kept with a warning. Example: 'C:\Users\Public\README.html'
+    # README names, or whose name it names with an address on this network, is kept with a warning; so is a start-up item (debugger,
+    # Run value, task, service, WMI subscription, start-up or swept file, flagged program) whose name or program the README names.
+    # Example: 'C:\Users\Public\README.html'
     ReadmePath = ''
 
     # $true when the README says Chrome may not get round the web filter or is used by a supervised group (pupils, a kiosk):
@@ -64,15 +70,16 @@
     # Remote Desktop values the README asks for. Without them: idle sessions end after 30 minutes, drives are not redirected, Restricted
     # Admin sign-ins are refused and the RDP client of this account and of new accounts warns on a server it cannot verify.
     # IdleMinutes, DisconnectedMinutes ('2 hours' works), NoClipboard / NoDriveRedirection ($true or $false), RestrictedAdmin = $true
-    # when the README needs Restricted Admin sign-ins, ClientServerAuth = 'warn', 'refuse' or 'connect'.
+    # when the README needs Restricted Admin sign-ins, ClientServerAuth = 'warn', 'refuse' or 'connect', EndAtLimit = $true when a session
+    # that reaches its time limit must end, not only be disconnected (fResetBroken).
     # Example: @{ IdleMinutes = 15; DisconnectedMinutes = 1; NoClipboard = $true }
     RdpSettings = @{}
 
     # A required program's own settings the README gives line by line ("the app must allow at most 40 connections", "guest access in
     # ExampleApp must be off"): 'ProgramOrService | FILE | KEY | VALUE'. FILE may hold %ProgramData% and other variables. The shape
     # comes from the file: key=value, ini ('[section]key'), json ('a/b'), xml ('a/b', 'a/b@attr', 'appSettings/add[@key=Name]@value')
-    # or yaml ('a/b'); a fifth field (kv, ini, json, xml, yaml) forces one. VALUE: the value, '<=N' (at most), '>=N' (at least) or a
-    # list '[a, b]'. The file is copied to C:\cp-quarantine\app-settings first and keeps its encoding and line endings; the service named
+    # or yaml ('a/b'); a fifth field (kv, ini, json, xml, yaml) forces one. VALUE: the value, '<=N' (at most), '>=N' (at least), a
+    # list '[a, b]' or '<delete>' (the xml element or attribute, json key or key=value / ini line is taken out). The file is copied to C:\cp-quarantine\app-settings first and keeps its encoding and line endings; the service named
     # ('-' for none) is restarted and, when it does not run again, the copy goes back. Runs after every other step: the README wins.
     # Example: @('ExampleApp | %ProgramData%\ExampleApp\settings.json | server/max_connections | <=40')
     AppSettings = @()
@@ -89,7 +96,7 @@
 
     # Domain controller only: the run sets all of these (a stronger value already there stays); '-Name' leaves one as it is when the README needs that.
     #   LdapBindLogging (unsigned / clear-text LDAP binds logged)  KdcStrongCertMapping  KdcPacSignature  SchannelCertMapping
-    #   NetlogonRequireSeal  StrictReplication  DnsCacheLocking  DnsSocketPool  DnsSec  DnsHideVersion  DnsEventLog
+    #   NetlogonRequireSeal  StrictReplication  DnsCacheLocking  DnsSocketPool  DnsSec  DnsHideVersion  DnsEventLog  DnsMaxCacheTtl  KdcEncTypes (AES only; KeepProtocols @('RC4') keeps RC4)
     DcSettings = @()
 
     # Windows Time as the README describes it, only the keys it names: NtpServers = @('192.0.2.1'), Type = 'NT5DS',
@@ -100,6 +107,25 @@
     # IIS folders the README leaves open to everyone ("anyone may download from Site/files", "the API is public"): an IIS
     # path 'Site/folder' or a disk folder. Anonymous access there stays, and so does a CORS Access-Control-Allow-Origin * header.
     KeepWebOpen = @()
+    # Web folders the README says only staff, administrators or signed-in people may open: with the IisAnonymous fix an
+    # <allow users="?"/> or "*" rule in their web.config becomes one that keeps anonymous visitors out. An IIS path or a folder.
+    # A sub-folder the README names that way is found without it; a site root only through this key. Example: @('Intranet/hr')
+    IisStaffOnly = @()
+    # The largest upload the README allows a web site, in bytes ("uploads up to 100 MB" = 104857600). A web.config upload limit above it
+    # (or above IIS's 30000000 when this is 0) goes back to it.
+    IisMaxContentLength = 0
+    # HTTP.sys request limits the README needs higher than Windows' 16384 bytes (a program that sends long headers or Kerberos tickets):
+    # @{ MaxFieldLength = 65534; MaxRequestBytes = 65534 }. Without it a larger value goes back to 16384.
+    HttpSysLimits = @{}
+    # Robocopy switches the README wants kept in a backup job ("the mirror job must delete what was removed at the source"): @('/MIR').
+    RobocopyKeep = @()
+
+    # FTP logins the README lists apart from its user lists ("the FTP server's logins are alice and scanner"): the FtpUsers fix keeps
+    # these, Users and Admins in FileZilla Server and removes every other login and the anonymous one. Example: @('scanner')
+    FtpUsers = @()
+    # The folders the README gives each FTP login, as FTP paths or folders: with the FtpUsers fix a mount point to any other folder goes
+    # (never a login's last one). Example: @{ alice = @('/incoming'); scanner = @('C:\ExampleCo\Scans') }
+    FtpFolders = @{}
 
     # IIS basic-authentication sign-in method the README names for a site or folder, written whichever way it goes (otherwise a
     # folder's method only changes when it is weaker than its site's). Methods: Interactive, Batch, Network, ClearText.
@@ -191,6 +217,20 @@
     #   OfficeTest       the "Office test" key loads a DLL into every Office program
     #   AmsiOff          script scanning (AMSI) switched off for a user, or Defender's part of it replaced
     #   VerifierDlls     a DLL loaded into one program through Image File Execution Options (the main review does this too)
+    #   DomainScripts    domain controller: start-up / shutdown / logon / logoff scripts in every domain policy's scripts.ini the README does not
+    #                    name (KeepLogonScripts keeps one): entry removed, script quarantined, version raised
+    #   GppRunItems      domain controller: Group Policy preference Run / RunOnce items (Registry.xml) for programs outside Windows / Program Files
+    #   TaskCopyOut      a line in a task's script or -EncodedCommand that copies or sends files to a share or web address the README does not name: line removed
+    #   FtpUsers         FileZilla Server (users.xml, FileZilla Server.xml): logins the README does not list and the anonymous login removed,
+    #                    mount points FtpFolders does not give a login removed; file copied, service restarted, old file back if it fails
+    #   IisAnonymous     web.config <allow users="?"/> or "*" (also URL authorization Allow): reported; in an IisStaffOnly folder or one the
+    #                    README says only staff may open, replaced by a rule that keeps anonymous visitors out
+    #   TaskCallOut      a line in a task's script that calls a script or program in ProgramData, a user's folder or Temp the README
+    #                    does not name: line removed (script copied first), the callee quarantined
+    #   Robocopy         backup jobs (robocopy in task scripts, task actions, .rcj files): /MIR (made /E), /PURGE, /MOV, /MOVE taken out
+    #                    (RobocopyKeep keeps one); /COPY without S, /XF, /XD, /CREATE, /R:0 and /LOG: are reported
+    #   GpExtensions     a Group Policy client extension (Winlogon\GPExtensions) whose DLL is outside Windows / Program Files (key saved, DLL quarantined)
+    #   TelemetryCommand an AppCompatFlags\TelemetryController Command that is not a Microsoft-signed program in System32 (key saved, file quarantined)
     Fix = @()                # e.g. @('Winlogon', 'PortProxy')
     RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix
     LegalNoticeText = ''     # text for 'LegalNotice' (empty = a standard notice)
@@ -235,4 +275,7 @@
     # Domain controller: logon scripts (scriptPath) the README authorizes for single accounts. Any other script that is
     # not the one most accounts share, or that downloads or runs encoded code, is removed from the account by DcDirectory.
     KeepLogonScripts = @()
+    # Domain controller: $true when the README says accounts have logon scripts without naming them. Otherwise, when the README names
+    # no logon script at all and KeepLogonScripts is empty, DcDirectory clears every account's script path (scriptPath).
+    KeepLogonScriptPaths = $false
 }

@@ -119,7 +119,7 @@ if ($Audit) {
     }
     Head 'Services that would be stopped'
     foreach ($n in $BadServices.Keys) { $s = Get-Service $n -ErrorAction SilentlyContinue; if ($s -and -not ($s.Status -eq 'Stopped' -and $s.StartType -eq 'Disabled')) { Warn "Would be disabled: $n ($($BadServices[$n])) - now $($s.Status)/$($s.StartType)" } }
-    Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern -and -not (Test-ServiceNeeded $_) -and -not ($_.State -eq 'Stopped' -and $_.StartMode -eq 'Disabled') } | ForEach-Object { Warn "Would be disabled: $($_.Name) ($($_.DisplayName)), a remote management agent - now $($_.State)/$($_.StartMode)" }
+    Get-CimInstance Win32_Service | Where-Object { "$($_.Name) $($_.DisplayName) $($_.PathName)" -match $RmmPattern -and -not (Test-ServiceNeeded $_) -and -not (Test-ReadmeNamesItem 'service' @("$($_.Name)", "$($_.DisplayName)") "$($_.PathName)") -and -not ($_.State -eq 'Stopped' -and $_.StartMode -eq 'Disabled') } | ForEach-Object { Warn "Would be disabled: $($_.Name) ($($_.DisplayName)), a remote management agent - now $($_.State)/$($_.StartMode)" }
     Get-SuspectServices | ForEach-Object { Warn "Would be removed: service $($_.Name) ($($_.DisplayName)) -> $($_.PathName)" }
     Show-UnsignedServices
     Head 'Shares'

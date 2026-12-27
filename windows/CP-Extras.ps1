@@ -79,9 +79,15 @@ function Get-ExtraOwnLogonScripts {
     $common = $all | Group-Object { "$($_.scriptPath)".ToLower() } | Sort-Object Count -Descending | Select-Object -First 1
     $commonName = if ($common.Count -ge 3) { $common.Name } else { '' }
     $net = "$env:SystemRoot\SYSVOL\domain\scripts"
+    # A README that names no logon script at all (and a config that keeps none): every account's script path goes. Without a README
+    # to read, only the rules below.
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $none = $readme -and -not $Cfg.KeepLogonScriptPaths -and -not @($Cfg.KeepLogonScripts | Where-Object { $_ }).Count -and $readme -notmatch '(?i)\blog(on|in|-on|-in)[ -]?scripts?\b|\bscript ?path\b'
     foreach ($u in $all) {
         $sp = "$($u.scriptPath)"
         if ($sp -in @($Cfg.KeepLogonScripts)) { continue }
+        $leaf = ($sp -split '[\\/]')[-1]
+        if ($readme -and $leaf -and $readme -match "(?i)(?<![\w.-])$([regex]::Escape($leaf))(?![\w-])") { continue }   # the README names this script
         $f = Join-Path $net $sp; $here = Test-Path -LiteralPath $f
         $body = if ($here) { Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue } else { '' }
         # A NETLOGON script that is no longer there (another fix quarantined it, or it was deleted) runs nothing useful, and a
@@ -92,6 +98,7 @@ function Get-ExtraOwnLogonScripts {
         # Removed only when it is clear: the script downloads or runs encoded code, or most accounts share one script and
         # this one belongs to a single account. Anything else (no common script, or one shared by two people) is reported.
         if ($bad) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'downloads or runs encoded code' } }
+        elseif ($none) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Gone = $gone; Why = 'the README names no logon scripts' } }
         elseif ($gone -and $sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Gone = $true; Why = 'its script is no longer in NETLOGON (removed or quarantined)' } }
         elseif ($commonName -and $sp.ToLower() -ne $commonName -and $users -eq 1) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $true; Why = 'not the logon script the other accounts share' } }
         elseif ($sp.ToLower() -ne $commonName) { [pscustomobject]@{ User = $u; Script = $sp; Remove = $false; Why = $(if ($commonName) { "not the common logon script ($users accounts use it)" } else { 'no logon script is shared by 3 or more accounts' }) } }
@@ -155,13 +162,20 @@ if (-not (Get-Command Get-BadPolEntries -ErrorAction SilentlyContinue)) {
 }
 $PolFiles = if (Get-Command Get-PolFiles -ErrorAction SilentlyContinue) { Get-PolFiles } else { [ordered]@{ computer = "$env:windir\System32\GroupPolicy\Machine\Registry.pol"; user = "$env:windir\System32\GroupPolicy\User\Registry.pol" } }
 
-function Get-ExtraWinlogon {
-    $w = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -ErrorAction SilentlyContinue
-    if ("$($w.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { "Userinit = $($w.Userinit)   (should be C:\Windows\system32\userinit.exe,)" }
-    if ("$($w.Shell)".Trim() -notmatch '^explorer\.exe$') { "Shell = $($w.Shell)   (should be explorer.exe)" }
-    foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($w.$n) { "$n = $($w.$n)   (a normal Windows install does not set it)" } }
-    foreach ($s in Get-ExtraShellValues) { "$($s.What) = $($s.Value)   (should not be set)" }
+# A persistence item the README names (the toolkit's Test-ReadmeNamesItem, which warns): its fix leaves it. Without the toolkit, never.
+function Test-ExtraReadmeKeeps([string]$What, [string[]]$Name, [string]$Cmd) { [bool]((Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem $What $Name $Cmd)) }
+# Winlogon values that are not Windows' own: Key, Name, Value, What, Safe (the Windows value, or none: the value goes), Pol (a Shell
+# value, taken out of the policy file too), Note and Kept (the README names what it starts).
+function Get-ExtraWinlogonValues {
+    $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'; $w = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    $list = @()
+    if ("$($w.Userinit)".Trim().TrimEnd(',') -notmatch '^(C:\\Windows\\system32\\)?userinit\.exe$') { $list += [pscustomobject]@{ Key = $k; Name = 'Userinit'; Value = "$($w.Userinit)"; What = 'Userinit'; Safe = 'C:\Windows\system32\userinit.exe,'; Pol = $false; Note = '(should be C:\Windows\system32\userinit.exe,)' } }
+    if ("$($w.Shell)".Trim() -notmatch '^explorer\.exe$') { $list += [pscustomobject]@{ Key = $k; Name = 'Shell'; Value = "$($w.Shell)"; What = 'Shell'; Safe = 'explorer.exe'; Pol = $false; Note = '(should be explorer.exe)' } }
+    foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ($w.$n) { $list += [pscustomobject]@{ Key = $k; Name = $n; Value = "$($w.$n)"; What = $n; Safe = $null; Pol = $false; Note = '(a normal Windows install does not set it)' } } }
+    foreach ($s in Get-ExtraShellValues) { $list += [pscustomobject]@{ Key = $s.Key; Name = 'Shell'; Value = $s.Value; What = $s.What; Safe = $null; Pol = $true; Note = '(should not be set)' } }
+    foreach ($x in $list) { $x | Add-Member NoteProperty Kept ("$($x.Value)".Trim() -and (Test-ExtraReadmeKeeps "Winlogon $($x.What) =" $null $x.Value)) -PassThru }
 }
+function Get-ExtraWinlogon { Get-ExtraWinlogonValues | ForEach-Object { "$($_.What) = $($_.Value)   $($_.Note)$(if ($_.Kept) { '   [the README names it: kept]' })" } }
 # A Shell value of a user, or of the "Custom User Interface" policy (machine or user): it starts instead of the desktop.
 function Get-ExtraShellValues {
     $list = @(, @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', 'policy Shell for every user'))
@@ -395,11 +409,10 @@ $Extras = [ordered]@{
     Winlogon = @{
         Label  = 'Winlogon Userinit / Shell / Taskman / AppSetup / GinaDLL hijack'
         Detect = { Get-ExtraWinlogon }
-        Fix    = {
-            $k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-            Set-ItemProperty $k Userinit 'C:\Windows\system32\userinit.exe,'; Set-ItemProperty $k Shell 'explorer.exe'; Ok 'Winlogon Userinit / Shell set to the Windows defaults'
-            foreach ($n in 'Taskman', 'AppSetup', 'GinaDLL') { if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).$n) { Remove-ItemProperty $k -Name $n -Force; Ok "Winlogon $n removed (Windows does not set it)" } }
-            foreach ($s in @(Get-ExtraShellValues)) { Remove-ItemProperty $s.Key -Name Shell -Force -ErrorAction SilentlyContinue; Set-ExtraPolFile $s.Key Shell; Ok "Removed the $($s.What) (was: $($s.Value))" } }
+        Fix    = { foreach ($x in @(Get-ExtraWinlogonValues | Where-Object { -not $_.Kept })) {
+                if ($x.Safe) { Set-ItemProperty $x.Key $x.Name $x.Safe; Ok "Winlogon $($x.Name) set to the Windows default $($x.Safe) (was: $($x.Value))" }
+                elseif ($x.Pol) { Remove-ItemProperty $x.Key -Name Shell -Force -ErrorAction SilentlyContinue; Set-ExtraPolFile $x.Key Shell; Ok "Removed the $($x.What) (was: $($x.Value))" }
+                else { Remove-ItemProperty $x.Key -Name $x.Name -Force; Ok "Winlogon $($x.Name) removed (Windows does not set it)" } } }
     }
     ProfilerEnv = @{
         Label  = 'A .NET profiler set through environment variables (COR_PROFILER / CORECLR_PROFILER): its DLL is loaded into every .NET program, PowerShell included'
@@ -410,11 +423,12 @@ $Extras = [ordered]@{
         Label  = 'AppInit_DLLs (a DLL loaded into every GUI program), or AppInit DLL loading switched on'
         Detect = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
                 $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-                if ("$($p.AppInit_DLLs)".Trim()) { "$k : AppInit_DLLs = $($p.AppInit_DLLs)  LoadAppInit_DLLs = $($p.LoadAppInit_DLLs)" }
+                if ("$($p.AppInit_DLLs)".Trim()) { "$k : AppInit_DLLs = $($p.AppInit_DLLs)  LoadAppInit_DLLs = $($p.LoadAppInit_DLLs)$(if (Test-ExtraReadmeKeeps 'AppInit_DLLs =' $null "$($p.AppInit_DLLs)") { '   [the README names it: kept]' })" }
                 elseif ("$($p.LoadAppInit_DLLs)" -eq '1') { "$k : LoadAppInit_DLLs = 1 (AppInit DLL loading switched on; Windows has it off)" } } }
         Fix    = { foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
                 $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
                 if (-not "$($p.AppInit_DLLs)".Trim()) { if ("$($p.LoadAppInit_DLLs)" -eq '1') { Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Ok "AppInit DLL loading switched off ($k)" }; continue }
+                if (Test-ExtraReadmeKeeps 'AppInit_DLLs =' $null "$($p.AppInit_DLLs)") { continue }
                 foreach ($d in Get-ExtraDllPaths "$($p.AppInit_DLLs)") { Move-ExtraFile $d }
                 Set-ItemProperty $k AppInit_DLLs ''; Set-ItemProperty $k LoadAppInit_DLLs 0 -Type DWord; Set-ItemProperty $k RequireSignedAppInit_DLLs 1 -Type DWord; Ok "AppInit_DLLs cleared, signed DLLs required ($k)" } }
     }
@@ -1048,6 +1062,108 @@ $Extras = [ordered]@{
                             if ($f) { Set-ItemProperty $_.PSPath GlobalFlag ([int]$f) -Type DWord } else { Remove-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue }
                             Ok "Cleared the Application Verifier flag (GlobalFlag 0x100) on $($_.PSChildName)" } } } } }
     }
+    TaskCopyOut = @{
+        Label  = 'A scheduled task''s script or encoded command copies or sends files to a share or a web address (the README names the host: kept)'
+        Detect = { Get-ExtraTaskCopyOut | ForEach-Object { "$($_.Task)$(if ($_.File) { " ($($_.File))" } else { ' (encoded command)' }): $($_.Line.Trim())   -> $($_.Host)$(if ($_.Kept) { ' [the README names it: kept]' })" } }
+        Fix    = { $all = @(Get-ExtraTaskCopyOut)
+            foreach ($x in @($all | Where-Object Kept)) { Ok "Kept: $($x.Task) copies to $($x.Host), which the README names" }
+            $bad = @($all | Where-Object { -not $_.Kept })
+            if ($bad -and $bad[0].NoReadme) { foreach ($x in $bad) { Warn "No README found, left in place - check it: $($x.Task) copies to $($x.Host): $($x.Line.Trim())" }; return }
+            foreach ($g in @($bad | Where-Object File | Group-Object File)) {
+                if (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique)) { foreach ($x in $g.Group) { Ok "Removed from $($g.Name): $($x.Line.Trim()) (copied to $($x.Host))" } } }
+            foreach ($g in @($bad | Where-Object { -not $_.File } | Group-Object Task, B64)) {
+                $x0 = $g.Group[0]; $dec = ConvertFrom-ExtraEncodedCommand "$($x0.Action.Execute) $($x0.Action.Arguments)"
+                $rest = @(($dec -split '\r?\n|;') | Where-Object { -not (Get-ExtraCopyOutHost $_) -or (Get-ExtraCopyOutHost $_) -notin @($g.Group | ForEach-Object Host) }) -join ';'
+                if (-not $rest.Trim()) { Warn "Task $($x0.Task) only copies to $($x0.Host) - remove the task (the task review does when it is planted)"; continue }
+                $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($rest))
+                try { $p = $x0.Task -replace '[^\\]+$', ''; $n = $x0.Task -replace '^.*\\', ''
+                    $t = Get-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop
+                    foreach ($a in @($t.Actions)) { if ("$($a.Arguments)".Contains($x0.B64)) { $a.Arguments = "$($a.Arguments)".Replace($x0.B64, $b64) } }
+                    Set-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null
+                    foreach ($x in $g.Group) { Ok "Removed from the encoded command of $($x.Task): $($x.Line.Trim()) (copied to $($x.Host))" } }
+                catch { Warn "Task $($x0.Task): $($_.Exception.Message) - take the copy to $($x0.Host) out by hand" } } }
+    }
+    TaskCallOut = @{
+        Label  = 'A line in a scheduled task''s script (.cmd, .bat, .ps1) that calls a script or program in ProgramData, a user''s folder or a Temp folder (the README names it: kept)'
+        Detect = { Get-ExtraTaskCallOut | ForEach-Object { "$($_.Task)$(if ($_.File) { " ($($_.File))" } else { ' (encoded command)' }): $($_.Line.Trim())   -> $($_.Callee)$(if ($_.Kept) { ' [the README names it: kept]' })" } }
+        Fix    = { $all = @(Get-ExtraTaskCallOut); $bad = @($all | Where-Object { -not $_.Kept })
+            if ($bad -and $bad[0].NoReadme) { foreach ($x in $bad) { Warn "No README found, left in place - check it: $($x.Task) calls $($x.Callee): $($x.Line.Trim())" }; return }
+            $keep = @($all | Where-Object Kept | ForEach-Object { $_.Callee.ToLower() })
+            foreach ($x in @($bad | Where-Object { -not $_.File })) { Warn "Task $($x.Task): its encoded command calls $($x.Callee) - take it out by hand (or remove the task)" }
+            foreach ($g in @($bad | Where-Object File | Group-Object File)) {
+                if (-not (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique))) { continue }
+                foreach ($x in $g.Group) { Ok "Removed from $($g.Name): $($x.Line.Trim()) (it called $($x.Callee))" } }
+            foreach ($c in @($bad | Where-Object File | ForEach-Object Callee | Select-Object -Unique)) { if ($c.ToLower() -notin $keep) { Move-ExtraFile $c } } }
+    }
+    DomainScripts = @{
+        Label  = 'Start-up, shutdown, logon and logoff scripts in domain policies (scripts.ini / psscripts.ini) that the README does not name'
+        Detect = { Get-ExtraDomainScripts | ForEach-Object { "Domain policy $($_.Guid) $($_.Part) $($_.Kind): $($_.Command)   ($($_.File))$(if ($_.Kept) { '   [the README names it: kept]' })" } }
+        Fix    = { foreach ($g in @(Get-ExtraDomainScripts | Group-Object File)) {
+                $drop = @($g.Group | Where-Object { -not $_.Kept }); foreach ($x in @($g.Group | Where-Object Kept)) { Ok "Kept: $($x.Kind) script $($x.Command) of domain policy $($x.Guid) (the README names it)" }
+                if (-not $drop) { continue }
+                if (-not (Remove-ExtraIniScripts $g.Name @($drop | ForEach-Object { "$($_.Kind)|$($_.Index)" }))) { continue }
+                foreach ($x in $drop) { Ok "Removed the $($x.Kind) script $($x.Command) from domain policy $($x.Guid) ($($x.Part))"; Move-ExtraFile $x.Script }
+                Step-ExtraGpo $drop[0].Guid $drop[0].Part } }
+    }
+    GppRunItems = @{
+        Label  = 'Group Policy preference items in a domain policy (Registry.xml) that add a Run / RunOnce entry for a program outside Windows and Program Files'
+        Detect = { Get-ExtraGppRunItems | ForEach-Object { "Domain policy $($_.Guid) $($_.Part): $($_.Hive)\$($_.Key)\$($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($g in @(Get-ExtraGppRunItems | Group-Object File)) {
+                if (-not (Copy-ExtraFile $g.Name)) { continue }
+                $x0 = $g.Group[0]; $enc = (Read-ExtraText $g.Name).Encoding
+                foreach ($x in $g.Group) { [void]$x.Node.ParentNode.RemoveChild($x.Node) }
+                Save-ExtraText $g.Name $x0.Xml.OuterXml $enc
+                foreach ($x in $g.Group) { Ok "Removed the preference Run item $($x.Name) = $($x.Value) from domain policy $($x.Guid) ($($x.Part))"
+                    if ($x.Hive -match '(?i)HKEY_LOCAL_MACHINE' -and "$((Get-ItemProperty -LiteralPath "HKLM:\$($x.Key)" -ErrorAction SilentlyContinue).($x.Name))" -eq $x.Value) {
+                        Remove-ItemProperty -LiteralPath "HKLM:\$($x.Key)" -Name $x.Name -ErrorAction SilentlyContinue; Ok "Removed the Run value $($x.Name) it had written here" }
+                    foreach ($f in $x.Files) { Move-ExtraFile $f } }
+                Step-ExtraGpo $x0.Guid $x0.Part } }
+    }
+    Robocopy = @{
+        Label  = 'Backup jobs (robocopy in task scripts, task actions and .rcj job files) that delete files (/MIR, /PURGE, /MOV, /MOVE), or copy without permissions, leave files out, make empty copies, never retry or overwrite their log'
+        Detect = { Get-ExtraRobocopy | ForEach-Object { $j = $_; foreach ($d in $j.Drop) { "$($j.Where): $d deletes files$(if ($j.Kind -eq 'report') { ' (change it by hand)' })" }; foreach ($n in $j.Notes) { "$($j.Where): $n" } } }
+        Fix    = { foreach ($j in @(Get-ExtraRobocopy | Where-Object { $_.Drop })) {
+                switch ($j.Kind) {
+                    'script' { $r = Read-ExtraText $j.File; $nl = if ($r.Text -match "`r`n") { "`r`n" } else { "`n" }; $lines = [regex]::Split($r.Text, '\r?\n')
+                        if ($j.Index -ge $lines.Count -or -not (Copy-ExtraFile $j.File)) { continue }
+                        $lines[$j.Index] = Remove-ExtraRobocopySwitches $lines[$j.Index] $j.Drop; Save-ExtraText $j.File ($lines -join $nl) $r.Encoding
+                        Ok "$($j.Where): robocopy no longer deletes files ($($j.Drop -join ', ') taken out)" }
+                    'job' { $r = Read-ExtraText $j.File; $nl = if ($r.Text -match "`r`n") { "`r`n" } else { "`n" }; if (-not (Copy-ExtraFile $j.File)) { continue }
+                        $out = @(foreach ($l in [regex]::Split($r.Text, '\r?\n')) { if ($l -match '^\s*::') { $l; continue }; $n = Remove-ExtraRobocopySwitches $l $j.Drop; if ($n.Trim() -or -not $l.Trim()) { $n } })
+                        Save-ExtraText $j.File ($out -join $nl) $r.Encoding; Ok "$($j.Where): robocopy no longer deletes files ($($j.Drop -join ', ') taken out)" }
+                    'action' { try { $p = $j.Task -replace '[^\\]+$', ''; $n = $j.Task -replace '^.*\\', ''
+                            $t = Get-ScheduledTask -TaskPath $p -TaskName $n -ErrorAction Stop
+                            foreach ($a in @($t.Actions)) { if ("$($a.Arguments)" -eq $j.Text) { $a.Arguments = Remove-ExtraRobocopySwitches $j.Text $j.Drop } }
+                            Set-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null; Ok "$($j.Where): robocopy no longer deletes files ($($j.Drop -join ', ') taken out)" }
+                        catch { Warn "$($j.Where): $($_.Exception.Message) - take $($j.Drop -join ', ') out by hand" } }
+                    default { Warn "$($j.Where): robocopy deletes files ($($j.Drop -join ', ')) - change it by hand" } } } }
+    }
+    GpExtensions = @{
+        Label  = 'A Group Policy client extension (Winlogon\GPExtensions) whose DLL lies outside Windows and Program Files: it is loaded at every policy refresh, as SYSTEM'
+        Detect = { Get-ExtraGpExtensions | ForEach-Object { "$($_.Guid) $($_.Name) -> $($_.Dll)$(if ($_.Kept) { '   [the README names it: kept]' })" } }
+        Fix    = { foreach ($x in @(Get-ExtraGpExtensions | Where-Object { -not $_.Kept })) {
+                if (-not (Export-ExtraRegKey $x.Key)) { continue }
+                Move-ExtraFile $x.Dll; Remove-Item -LiteralPath $x.Key -Recurse -Force
+                Ok "Removed Group Policy extension $($x.Guid) $($x.Name) (loaded $($x.Dll); key saved to $ExtraQuarantine)" } }
+    }
+    FtpUsers = @{
+        Label  = 'FileZilla Server logins the README does not list (Users, Admins, FtpUsers), the anonymous login, and mount points outside the folders the README gives a login (FtpFolders) or on a whole drive or system folder'
+        Detect = { Get-ExtraFzLines }
+        Fix    = { Repair-ExtraFz }
+    }
+    IisAnonymous = @{
+        Label  = 'IIS web.config rules that let everyone in (<allow users="?"/> or "*", URL authorization Allow ? or *); fixed in folders IisStaffOnly names or the README says only staff, administrators or signed-in people may open'
+        Detect = { Get-ExtraIisAnonymous | ForEach-Object { "$($_.File) ($($_.Folder)): $($_.Line)$(if ($_.Why) { "   [staff only: $($_.Why)]" })" } }
+        Fix    = { Repair-ExtraIisAnonymous }
+    }
+    TelemetryCommand = @{
+        Label  = 'An AppCompatFlags\TelemetryController entry whose Command is not a Microsoft-signed program in System32 (the compatibility telemetry task starts it as SYSTEM)'
+        Detect = { Get-ExtraTelemetryCommands | ForEach-Object { "$($_.Name): $($_.Command) ($($_.Why))$(if ($_.Kept) { '   [the README names it: kept]' })" } }
+        Fix    = { foreach ($x in @(Get-ExtraTelemetryCommands | Where-Object { -not $_.Kept })) {
+                if (-not (Export-ExtraRegKey $x.Key)) { continue }
+                foreach ($f in $x.Files) { Move-ExtraFile $f }; Remove-Item -LiteralPath $x.Key -Recurse -Force
+                Ok "Removed telemetry controller entry $($x.Name) (ran $($x.Command); key saved to $ExtraQuarantine)" } }
+    }
 }
 
 # Well-known public root CAs and Windows' own roots (anything else in Root is worth a look). Short names as whole words: "UCA" is also in "Education".
@@ -1582,6 +1698,378 @@ function Get-ExtraCommandFile([string]$Cmd) {
     if ($c -match '^"([^"]+)"') { return $Matches[1] }
     if ($c -match '(?i)^(.+?\.(exe|com|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|jar|lnk|msc|msi|pif|cpl|dll|scr))(\s|$)') { return $Matches[1] }
     if ($c -notmatch '\s') { $c }
+}
+# A registry key goes to the quarantine folder as a .reg file before a fix deletes it (reg.exe import puts it back). $false when no
+# copy could be made: the key then stays.
+function Export-ExtraRegKey([string]$Key) {
+    $k = $Key -replace '^Microsoft\.PowerShell\.Core\\', '' -replace '^Registry::', '' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE' -replace '^HKCU:', 'HKEY_CURRENT_USER'
+    try {
+        [void][IO.Directory]::CreateDirectory($ExtraQuarantine)
+        $f = Join-Path $ExtraQuarantine ("reg_$($k -replace '[:\\/*?"<>|{} ]', '_').$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').reg")
+        $r = & reg.exe export $k $f /y 2>&1
+        if ($LASTEXITCODE) { Warn "Left in place, no copy of $k could be saved: $r"; return $false }
+        $true
+    } catch { Warn "Left in place, no copy of $k could be saved: $($_.Exception.Message)"; $false }
+}
+# A path written in full that lies outside Windows (and Program Files, unless -WindowsOnly). A bare file name is not: Windows loads
+# it from System32.
+function Test-ExtraOutsideTrusted([string]$Path, [switch]$WindowsOnly) {
+    $p = [Environment]::ExpandEnvironmentVariables("$Path".Trim().Trim('"'))
+    if ($p -notmatch '^[A-Za-z]:\\|^\\\\') { return $false }
+    $win = if ($env:windir) { $env:windir } else { 'C:\Windows' }
+    $roots = @($win) + $(if (-not $WindowsOnly) { @($env:ProgramFiles, ${env:ProgramFiles(x86)}, 'C:\Program Files', 'C:\Program Files (x86)') })
+    foreach ($r in @($roots | Where-Object { $_ })) { if ($p.StartsWith("$r".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false } }
+    $p -notmatch $ExtraScoring
+}
+# Group Policy client extensions: Windows' own DLLs are in System32 (or named bare); one elsewhere is loaded by every policy refresh.
+function Get-ExtraGpExtensions {
+    foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\GPExtensions', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Winlogon\GPExtensions') {
+        foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue; $dll = "$($p.DllName)".Trim()
+            if ($dll -and (Test-ExtraOutsideTrusted $dll)) {
+                [pscustomobject]@{ Key = $k.PSPath; Guid = $k.PSChildName; Name = "$($p.'(default)')"; Dll = [Environment]::ExpandEnvironmentVariables($dll).Trim('"')
+                    Kept = (Test-ExtraReadmeKeeps 'Group Policy extension' "$($p.'(default)')" $dll) } } } }
+}
+# A program Windows itself would start: directly in System32 or SysWOW64 (a bare name is looked for in System32) and signed by
+# Microsoft. Windows\Temp, Windows\Tasks and every other Windows folder do not count: any user may write to some of them.
+function Test-ExtraSystemProgram([string]$File) {
+    $f = [Environment]::ExpandEnvironmentVariables("$File".Trim().Trim('"')); $win = if ($env:windir) { $env:windir } else { 'C:\Windows' }
+    if ($f -notmatch '[\\/]') { $f = "$win\System32\$f" }
+    if ($f -notmatch "(?i)^$([regex]::Escape($win.TrimEnd('\')))\\(System32|SysWOW64)\\[^\\]+$") { return $false }
+    (Get-FileTrust $f) -eq 'Microsoft'
+}
+# Compatibility telemetry starts each TelemetryController entry's Command as SYSTEM. Windows' own entries run a Microsoft program
+# in System32 (CompatTelRunner, rundll32, DeviceCensus) with bare DLL names; any other program, and any program or script with a
+# full path in the arguments that is not one of those, makes the entry a finding. Files: the ones to quarantine (Move-ExtraFile
+# leaves a Microsoft-signed Windows file); Why: what is wrong.
+function Get-ExtraTelemetryCommands {
+    $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController'
+    foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
+        $c = "$((Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue).Command)".Trim(); if (-not $c) { continue }
+        $e = [Environment]::ExpandEnvironmentVariables($c); $prog = Get-ExtraCommandFile $e; $why = @()
+        if (-not $prog) { $why += 'its program cannot be told' } elseif (-not (Test-ExtraSystemProgram $prog)) { $why += "$prog is not a Microsoft-signed program in System32" }
+        $more = @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value } |
+            Where-Object { $_ -ne $prog -and -not (Test-ExtraSystemProgram $_) } | Select-Object -Unique)
+        if ($more) { $why += "it names $($more -join ', ')" }
+        if ($e -match '(?i)https?://|javascript:|\s-e(nc|ncodedcommand)?\s|frombase64') { $why += 'it downloads or runs inline code' }
+        if (-not $why) { continue }
+        $files = @(@($prog) + $more | Where-Object { $_ -and -not (Test-ExtraSystemProgram $_) } | Select-Object -Unique)
+        [pscustomobject]@{ Key = $k.PSPath; Name = $k.PSChildName; Command = $c; Files = $files; Why = ($why -join '; '); Kept = (Test-ExtraReadmeKeeps 'telemetry controller entry' $k.PSChildName $c) } }
+}
+# ---- FileZilla Server: its own logins and their mount points (users.xml of 1.x, FileZilla Server.xml of 0.9) ----
+# The files a FileZilla Server keeps its logins in: 1.x in ProgramData\filezilla-server (or its program folder), 0.9 beside its program.
+$ExtraFzWait = 30
+function Get-ExtraFzFiles {
+    $dirs = @("$env:ProgramData\filezilla-server", "$env:ProgramFiles\FileZilla Server", "${env:ProgramFiles(x86)}\FileZilla Server")
+    foreach ($s in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { "$($_.Name) $($_.PathName)" -match '(?i)filezilla' })) {
+        if ("$($s.PathName)" -match '^\s*"?([A-Za-z]:\\[^"]+?\.exe)') { $dirs += Split-Path $Matches[1] } }
+    $seen = @{}
+    foreach ($d in $dirs) { foreach ($n in 'users.xml', 'FileZilla Server.xml') { $f = Join-Path $d $n
+        if (-not $seen.ContainsKey($f.ToLower()) -and (Test-Path -LiteralPath $f)) { $seen[$f.ToLower()] = $true; $f } } }
+}
+# The FTP logins the README gives: Users, Admins and FtpUsers, without a domain in front.
+function Get-ExtraFtpAllowed { @(@($Cfg.Users) + @($Cfg.Admins) + @($Cfg.FtpUsers) | Where-Object { "$_".Trim() } | ForEach-Object { ("$_".Trim() -split '\\')[-1].ToLower() } | Select-Object -Unique) }
+function Read-ExtraFzXml([string]$Text) { $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null; $x.LoadXml($Text); $x }
+function Test-ExtraFtpFolder([string]$Path, [string[]]$Folders) {
+    $p = "$Path".Trim().TrimEnd('\', '/'); if (-not $p) { return $false }
+    foreach ($f in @($Folders | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim().TrimEnd('\', '/') })) {
+        if (-not $f) { $f = '/' }
+        if ($p -eq $f -or ($f -eq '/' -and $p.StartsWith('/')) -or $p.StartsWith("$f/", 'OrdinalIgnoreCase') -or $p.StartsWith("$f\", 'OrdinalIgnoreCase')) { return $true } }
+    $false
+}
+# Each login: File, Name, Node, Anonymous, Builtin (1.x's own <system user>), Listed (the README gives it), NoList (no user list in
+# the config), NoPass, and Mounts: Virtual, Native, Node, Broad (a whole drive or a system folder), Allowed ($null without FtpFolders
+# for the login, else whether FtpFolders names it).
+function Get-ExtraFzLogins {
+    $allowed = @(Get-ExtraFtpAllowed); $ff = if ($Cfg.FtpFolders -is [hashtable]) { $Cfg.FtpFolders } else { @{} }
+    $broad = '(?i)^[A-Za-z]:\\?$|^[A-Za-z]:\\(Windows|Users|ProgramData|Program Files( \(x86\))?)\\?$'
+    foreach ($f in @(Get-ExtraFzFiles)) {
+        $x = try { Read-ExtraFzXml (Read-ExtraText $f).Text } catch { Warn "FileZilla Server ${f}: $($_.Exception.Message)"; continue }
+        $old = $x.DocumentElement.LocalName -eq 'FileZillaServer'
+        $users = if ($old) { @($x.SelectNodes('/FileZillaServer/Users/User')) } else { @($x.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'user' }) }
+        foreach ($u in $users) {
+            $name = if ($old) { $u.GetAttribute('Name') } else { $u.GetAttribute('name') }
+            $mounts = @(if ($old) {
+                    $homeDir = @($u.SelectNodes('Permissions/Permission') | Where-Object { "$($_.SelectSingleNode("Option[@Name='IsHome']").InnerText)" -eq '1' } | ForEach-Object { $_.GetAttribute('Dir') }) | Select-Object -First 1
+                    foreach ($p in @($u.SelectNodes('Permissions/Permission'))) { $dir = $p.GetAttribute('Dir')
+                        $alias = @($p.SelectNodes('Aliases/Alias') | ForEach-Object { $_.InnerText }) | Select-Object -First 1
+                        $v = if ("$($p.SelectSingleNode("Option[@Name='IsHome']").InnerText)" -eq '1') { '/' } elseif ($alias) { $alias } elseif ($homeDir -and $dir.StartsWith("$($homeDir.TrimEnd('\'))\", 'OrdinalIgnoreCase')) { '/' + $dir.Substring($homeDir.TrimEnd('\').Length + 1).Replace('\', '/') } else { $dir }
+                        [pscustomobject]@{ Virtual = $v; Native = $dir; Node = $p } } }
+                else { foreach ($m in @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'mount_point' })) { [pscustomobject]@{ Virtual = $m.GetAttribute('tvfs_path'); Native = $m.GetAttribute('native_path'); Node = $m } } })
+            $key = @($ff.Keys | Where-Object { "$_".ToLower() -eq "$name".ToLower() }) | Select-Object -First 1
+            foreach ($m in $mounts) { $m | Add-Member NoteProperty Broad ([bool]([Environment]::ExpandEnvironmentVariables("$($m.Native)") -match $broad))
+                $m | Add-Member NoteProperty Allowed $(if ($key) { (Test-ExtraFtpFolder $m.Virtual @($ff[$key])) -or (Test-ExtraFtpFolder $m.Native @($ff[$key])) } else { $null }) }
+            $nopass = if ($old) { -not "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)".Trim() } else { -not @($u.ChildNodes | Where-Object { $_.LocalName -eq 'password' }).Count }
+            $n = "$name".ToLower()
+            [pscustomobject]@{ File = $f; Name = $name; Node = $u; Xml = $x; Anonymous = $n -in 'anonymous', 'ftp' -and $n -notin @($Cfg.FtpUsers | ForEach-Object { "$_".ToLower() })
+                Builtin = "$name" -match '^<.*>$'; Listed = $n -in $allowed; NoList = -not $allowed.Count; NoPass = $nopass; Mounts = $mounts }
+        }
+    }
+}
+function Get-ExtraFzLines {
+    foreach ($l in @(Get-ExtraFzLogins)) {
+        $what = if ($l.Builtin) { $null } elseif ($l.Anonymous) { 'the anonymous login: remove it' } elseif ($l.NoList) { 'check it against the README (no user list in the config)' } elseif (-not $l.Listed) { 'not in the README''s user lists' }
+        if ($what) { "$($l.File): login $($l.Name) - $what" }
+        elseif (-not $l.Builtin -and $l.NoPass) { "$($l.File): login $($l.Name) has no password" }
+        foreach ($m in @($l.Mounts | Where-Object { $_.Allowed -eq $false -or $_.Broad })) {
+            "$($l.File): login $($l.Name) mount point $($m.Virtual) -> $($m.Native)$(if ($m.Allowed -eq $false) { ' (not a folder the README gives this login)' }) $(if ($m.Broad) { '(a whole drive or a system folder)' })".TrimEnd() }
+    }
+}
+function Wait-ExtraService([string]$Name, [int]$Seconds) {
+    for ($i = 0; $i -le $Seconds; $i++) { if ("$((Get-Service -Name $Name -ErrorAction SilentlyContinue).Status)" -eq 'Running') { return $true }; if ($i -lt $Seconds) { Start-Sleep 1 } }
+    $false
+}
+# Logins the README does not give and the anonymous login go, and with FtpFolders a mount point to a folder not given for that login
+# (never a login's last one: the config is checked first). The file is copied, the service stopped, the file written, the service
+# started and the file read back; when the service does not run again the old file goes back.
+function Repair-ExtraFz {
+    $all = @(Get-ExtraFzLogins)
+    foreach ($g in @($all | Group-Object File)) {
+        $file = $g.Name; $x = $g.Group[0].Xml; $done = @(); $gone = @()
+        foreach ($l in $g.Group) {
+            if ($l.Builtin) { continue }
+            if ($l.Anonymous -or (-not $l.NoList -and -not $l.Listed)) { [void]$l.Node.ParentNode.RemoveChild($l.Node); $gone += $l.Name; $done += "login $($l.Name) removed ($(if ($l.Anonymous) { 'anonymous login' } else { 'the README does not list it' }))"; continue }
+            if ($l.NoList) { Warn "FileZilla Server ${file}: no user list in the config - login $($l.Name) left; check it against the README"; continue }
+            $bad = @($l.Mounts | Where-Object { $_.Allowed -eq $false })
+            if ($bad.Count -and $bad.Count -eq @($l.Mounts).Count) { Warn "FileZilla Server ${file}: none of login $($l.Name)'s mount points is a folder FtpFolders gives it - left; check FtpFolders against the README"; continue }
+            foreach ($m in $bad) { [void]$m.Node.ParentNode.RemoveChild($m.Node); $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) removed (not a folder the README gives it)" }
+        }
+        if (-not $done) { continue }
+        $r = Read-ExtraText $file; if (-not (Copy-ExtraFile $file)) { continue }
+        $svc = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { "$($_.Name) $($_.DisplayName)" -match '(?i)filezilla' }) | Select-Object -First 1
+        $ran = $svc -and "$($svc.Status)" -eq 'Running'
+        if ($ran) { try { Stop-Service -Name $svc.Name -Force -ErrorAction Stop } catch { Warn "FileZilla Server: stop of $($svc.Name): $($_.Exception.Message)" } }
+        try { Save-ExtraText $file $x.OuterXml $r.Encoding } catch { Warn "FileZilla Server ${file}: not changed: $($_.Exception.Message)"; if ($ran) { Start-Service -Name $svc.Name -ErrorAction SilentlyContinue }; continue }
+        if ($ran) {
+            try { Start-Service -Name $svc.Name -ErrorAction Stop } catch { }
+            if (-not (Wait-ExtraService $svc.Name $ExtraFzWait)) {
+                Save-ExtraText $file $r.Text $r.Encoding; try { Start-Service -Name $svc.Name -ErrorAction Stop } catch { }
+                Warn "FileZilla Server ${file}: put back as it was - service $($svc.Name) did not run with the change; do by hand: $($done -join '; ')"; continue }
+        }
+        $back = @(try { Read-ExtraFzXml (Read-ExtraText $file).Text } catch { })
+        $still = @(if ($back) { $gone | Where-Object { $n = $_; @($back[0].SelectNodes("//*[local-name()='User' or local-name()='user']") | Where-Object { $_.GetAttribute('Name') -eq $n -or $_.GetAttribute('name') -eq $n }).Count } })
+        foreach ($d in $done) { Ok "FileZilla Server ${file}: $d" }
+        if ($still) { Warn "FileZilla Server ${file}: login(s) $($still -join ', ') are back after the restart - remove them in FileZilla's administration window" }
+        elseif (-not $ran) { Info "FileZilla Server: its service was not running - it reads the new logins when it starts" }
+    }
+}
+# ---- IIS: folders that let everyone in (authorization rules in web.config files) ----
+# The site folders: Name (Site/app) and Dir, from "appcmd list vdir"; C:\inetpub\wwwroot when appcmd gives none.
+function Get-ExtraIisDirs {
+    $ac = "$env:windir\System32\inetsrv\appcmd.exe"; if (-not (Test-Path -LiteralPath $ac)) { return }
+    $v = @(& $ac list vdir 2>$null | ForEach-Object { if ("$_" -match '^VDIR "([^"]+)" \(physicalPath:([^)]+)\)') { [pscustomobject]@{ Name = $Matches[1].Trim('/'); Dir = [Environment]::ExpandEnvironmentVariables($Matches[2]).TrimEnd('\') } } })
+    if ($v) { $v } else { [pscustomobject]@{ Name = 'Default Web Site'; Dir = 'C:\inetpub\wwwroot' } }
+}
+# A folder the README says only staff, administrators or signed-in people may open: a sentence that names the folder (its last part,
+# at least 3 letters) as a word and says "only" within a few words of staff / employees / administrators / signed in / logged in
+# (not a sentence about who may change it). A site or virtual directory root counts only by IisStaffOnly.
+function Test-ExtraIisStaffOnly([string]$Dir, [string]$Virtual, [string]$Readme, [switch]$Root) {
+    foreach ($s in @($Cfg.IisStaffOnly | Where-Object { "$_".Trim() })) { $s = "$s".Trim()
+        if ($s -match '^[A-Za-z]:\\') { $s = $s.TrimEnd('\'); if ($Dir -eq $s -or $Dir.StartsWith("$s\", 'OrdinalIgnoreCase')) { return 'config IisStaffOnly' } }
+        else { $s = $s.Replace('\', '/').Trim('/'); if ($Virtual -eq $s -or $Virtual.StartsWith("$s/", 'OrdinalIgnoreCase')) { return 'config IisStaffOnly' } } }
+    $leaf = ($Virtual.Trim('/') -split '/')[-1]; if ($Root -or -not $Readme -or $leaf.Length -lt 3) { return }   # a site's own name is in many sentences: a site root only by IisStaffOnly
+    $who = '(staff|employees|administrators|admins|signed[- ]in|logged[- ]in|authenticated)'
+    foreach ($s in [regex]::Split($Readme, '[.!?](?=\s)|\r?\n')) {
+        if ($s -notmatch "(?i)(?<![\w-])$([regex]::Escape($leaf))(?![\w-])") { continue }
+        if ($s -match '(?i)\b(chang|edit|modif|writ|upload|delet)\w*' -and $s -notmatch '(?i)\b(open|view|see|read|access|brows|visit)\w*') { continue }   # who may change it, not who may open it
+        if ($s -match "(?i)\bonly\b(\W+\w+){0,6}?\W+$who\b|\b$who(\W+\w+){0,4}?\W+only\b") { return "the README: $($s.Trim())" } }
+}
+# Rules in a web.config that let anyone in: <allow users="?"/> or "*" (ASP.NET) and <add accessType="Allow" users="?"/> or "*" (IIS URL
+# authorization). File, Folder (Site/path), Line, Kind and Why (why the folder is staff only; empty: reported only).
+$ExtraIisAllowRx = '(?i)<allow\b(?=[^>]*\busers\s*=\s*["'']\s*[?*]\s*["''])[^>]*/>', '(?i)<add\b(?=[^>]*\baccessType\s*=\s*["'']Allow["''])(?=[^>]*\busers\s*=\s*["'']\s*[?*]\s*["''])[^>]*/>'
+function Get-ExtraIisAnonymous {
+    $dirs = @(Get-ExtraIisDirs | Sort-Object { $_.Dir.Length } -Descending)
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $seen = @{}
+    foreach ($d in $dirs) { foreach ($w in @(Get-ChildItem -LiteralPath $d.Dir -Recurse -Filter web.config -File -Force -ErrorAction SilentlyContinue)) {
+        $f = $w.FullName; if ($seen.ContainsKey($f.ToLower())) { continue }; $seen[$f.ToLower()] = $true
+        $dir = (Split-Path $f).TrimEnd('\', '/'); $v = @($dirs | Where-Object { $dir -eq $_.Dir -or $dir.StartsWith("$($_.Dir)\", 'OrdinalIgnoreCase') -or $dir.StartsWith("$($_.Dir)/", 'OrdinalIgnoreCase') }) | Select-Object -First 1
+        $virt = if ($v) { ($v.Name + ($dir.Substring($v.Dir.Length) -replace '[\\/]', '/')).Trim('/') } else { $dir }
+        $t = (Read-ExtraText $f).Text
+        for ($k = 0; $k -lt $ExtraIisAllowRx.Count; $k++) { foreach ($m in [regex]::Matches($t, $ExtraIisAllowRx[$k])) {
+            [pscustomobject]@{ File = $f; Folder = $virt; Line = $m.Value; Kind = $k; Why = "$(Test-ExtraIisStaffOnly $dir $virt $readme -Root:($v -and $dir -eq $v.Dir))" } } } } }
+}
+function Repair-ExtraIisAnonymous {
+    foreach ($g in @(Get-ExtraIisAnonymous | Where-Object Why | Group-Object File)) {
+        $r = Read-ExtraText $g.Name; $t = $r.Text
+        for ($k = 0; $k -lt $ExtraIisAllowRx.Count; $k++) { $t = [regex]::Replace($t, $ExtraIisAllowRx[$k], $(if ($k) { '<add accessType="Deny" users="?" />' } else { '<deny users="?" />' })) }
+        try { [void]([xml]$t) } catch { Warn "$($g.Name): would not load after the change - left; take out by hand: $(@($g.Group | ForEach-Object Line) -join ' ')"; continue }
+        if (-not (Copy-ExtraFile $g.Name)) { continue }
+        Save-ExtraText $g.Name $t $r.Encoding
+        foreach ($x in $g.Group) { Ok "$($x.File) ($($x.Folder)): $($x.Line) replaced by a rule that keeps anonymous visitors out ($($x.Why))" } }
+}
+# ---- What scheduled tasks run: their scripts (.cmd, .bat, .ps1) line by line, and -EncodedCommand decoded ----
+# An -EncodedCommand (also -enc, -e, -ec) is base64 of UTF-16LE text. Returns the text, or nothing.
+$ExtraEncRx = '(?i)(?:^|\s)[-/]e(?:c|n|nc|nco|ncodedcommand|ncodedc\w*)?\s+["'']?([A-Za-z0-9+/]{8,}={0,2})'
+function ConvertFrom-ExtraEncodedCommand([string]$Cmd) {
+    if ($Cmd -notmatch $ExtraEncRx) { return }
+    try { $t = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])); if ($t -match '[\x20-\x7E]{4}') { $t } } catch { }
+}
+# Each line a task runs: Task, File (the script, or '' for an encoded command), B64 (the encoded text), Index (the line's place) and
+# Line. The decoded text is split at line ends and at ';'. Scripts are read once, also when several tasks start them.
+function Get-ExtraTaskScriptLines {
+    $seen = @{}
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        $tn = "$($t.TaskPath)$($t.TaskName)"; if ($tn -match $ExtraScoring) { continue }
+        foreach ($a in @($t.Actions | Where-Object { $_ -and $_.Execute })) {
+            $cmd = [Environment]::ExpandEnvironmentVariables("$($a.Execute) $($a.Arguments)")
+            $dec = ConvertFrom-ExtraEncodedCommand $cmd; $b64 = if ($dec -and $cmd -match $ExtraEncRx) { $Matches[1] }
+            if ($dec) { $i = 0; foreach ($l in ($dec -split '\r?\n|;')) { [pscustomobject]@{ Task = $tn; File = ''; B64 = $b64; Index = $i; Line = $l; Action = $a }; $i++ } }
+            foreach ($m in [regex]::Matches($cmd, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(cmd|bat|ps1)\b')) {
+                $f = $m.Value; if ($seen.ContainsKey($f.ToLower()) -or $f -match $ExtraScoring -or -not (Test-Path -LiteralPath $f)) { continue }; $seen[$f.ToLower()] = $true
+                $lines = @(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue)
+                for ($i = 0; $i -lt $lines.Count; $i++) { [pscustomobject]@{ Task = $tn; File = $f; B64 = ''; Index = $i; Line = "$($lines[$i])"; Action = $a }
+                    $d2 = ConvertFrom-ExtraEncodedCommand "$($lines[$i])"
+                    if ($d2) { foreach ($l in ($d2 -split '\r?\n|;')) { [pscustomobject]@{ Task = $tn; File = $f; B64 = ''; Index = $i; Line = "$l"; Action = $a; Decoded = $true } } } } } } }
+}
+# A line that copies or sends files to a share (\\host\...) or a web or FTP address: the host it goes to, else nothing.
+function Get-ExtraCopyOutHost([string]$Line) {
+    if ($Line -match '^\s*(@?rem\b|::|#)') { return }
+    if ($Line -notmatch '(?i)\b(copy|xcopy|robocopy|move|Copy-Item|cpi|Move-Item|mi|Compress-Archive|Invoke-WebRequest|iwr|Invoke-RestMethod|irm|curl(\.exe)?|wget|Start-BitsTransfer|bitsadmin|Upload(File|Data|String)(Async)?|ftp|scp|pscp|sftp|net\s+use|New-PSDrive|tar)\b') { return }
+    if ($Line -match '(?i)\b(?:https?|ftps?|sftp)://([A-Za-z0-9._-]+)') { return $Matches[1].ToLower() }
+    if ($Line -match '(?<![A-Za-z0-9])\\\\([A-Za-z0-9._$-]+)\\') { return $Matches[1].ToLower() }
+}
+# Copy lines a task runs: Task, File, Line, Host and Kept (the README or KeepHosts names the host). Without a README nothing is
+# removed, only reported.
+function Get-ExtraTaskCopyOut {
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    foreach ($x in @(Get-ExtraTaskScriptLines)) {
+        $h = Get-ExtraCopyOutHost $x.Line; if (-not $h) { continue }
+        $kept = ($h -in @($Cfg.KeepHosts | ForEach-Object { "$_".ToLower() })) -or ($readme -and $readme -match "(?i)(?<![A-Za-z0-9.-])$([regex]::Escape($h))(?![A-Za-z0-9-])")
+        $x | Add-Member -NotePropertyName Host -NotePropertyValue $h -PassThru -Force | Add-Member -NotePropertyName Kept -NotePropertyValue ([bool]$kept) -PassThru -Force |
+            Add-Member -NotePropertyName NoReadme -NotePropertyValue (-not $readme) -PassThru -Force }
+}
+# A line of a task's script that calls (or names, to call it later) a script or program in ProgramData, a user's folder or a Temp folder:
+# the paths it names there. Comments and lines that only print are not calls. $env:X, ${env:X}, %X%, %~dp0 and $PSScriptRoot are followed.
+function Get-ExtraCallOutPaths([string]$Line, [string]$Dir) {
+    if ($Line -match '^\s*(@?rem\b|::|#)' -or $Line -match '(?i)^\s*@?(echo|Write-(Host|Output|Verbose)|Add-Content|Out-File)\b') { return }
+    $l = [regex]::Replace($Line, '(?i)\$\{?env:(\w+(?:\(x86\))?)\}?', { param($m) $v = [Environment]::GetEnvironmentVariable($m.Groups[1].Value); if ($v) { $v } else { $m.Value } })
+    if ($Dir) { $d = $Dir.TrimEnd('\').Replace('$', '$$') + '\'; $l = $l -replace '(?i)%~dp0\\?', $d -replace '(?i)\$PSScriptRoot\\', $d }
+    $l = [Environment]::ExpandEnvironmentVariables($l)
+    foreach ($m in [regex]::Matches($l, '(?i)[a-z]:\\(?:(?![a-z]:\\)[^"''<>|*?\r\n])+?\.(exe|com|scr|cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|dll|py|jar|msi)\b(?!\\)')) {
+        if ($m.Value -match '(?i)^[a-z]:\\(ProgramData|Users)\\|\\Temp\\' -and $m.Value -notmatch $ExtraScoring) { $m.Value } }
+}
+# Task, File, Index, Line, Callee and Kept (the README, KeepLogonScripts or KeepPaths names the callee), NoReadme.
+function Get-ExtraTaskCallOut {
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    foreach ($x in @(Get-ExtraTaskScriptLines)) {
+        $dir = if ($x.File) { $x.File -replace '\\[^\\]*$', '' } else { '' }
+        foreach ($c in @(Get-ExtraCallOutPaths $x.Line $dir | Select-Object -Unique)) {
+            if ($x.File -and $c -eq $x.File) { continue }
+            $kept = (Test-ExtraReadmeNamesFile $c) -or (Test-ExtraReadmeKeeps 'task script call' ($c -split '\\')[-1] $c)
+            $x | Select-Object Task, File, Index, Line, Decoded | Add-Member NoteProperty Callee $c -PassThru | Add-Member NoteProperty Kept ([bool]$kept) -PassThru | Add-Member NoteProperty NoReadme (-not $readme) -PassThru } }
+}
+# Takes lines out of a script and writes it back in its own encoding and line ends, after a copy in the quarantine folder.
+function Remove-ExtraScriptLines([string]$File, [int[]]$Index) {
+    if (-not (Copy-ExtraFile $File)) { return $false }
+    $r = Read-ExtraText $File; $nl = if ($r.Text -match "`r`n") { "`r`n" } else { "`n" }
+    $lines = [regex]::Split($r.Text, '\r?\n'); $keep = for ($i = 0; $i -lt $lines.Count; $i++) { if ($i -notin $Index) { $lines[$i] } }
+    Save-ExtraText $File (@($keep) -join $nl) $r.Encoding; $true
+}
+function Save-ExtraText([string]$File, [string]$Text, $Encoding) { Write-ExtraFile $File { [IO.File]::WriteAllText($File, $Text, $Encoding) } }
+# ---- Domain policies: script lists and Group Policy preference Run items ----
+# The policy folders in SYSVOL (each once: SYSVOL\domain and SYSVOL\sysvol\<domain> are the same folder).
+function Get-ExtraGpoFolders {
+    $sv = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' -ErrorAction SilentlyContinue).SysVol
+    $seen = @{}
+    foreach ($d in @(@(if ($sv) { Get-ChildItem "$sv\*\Policies\{*}" -Directory -ErrorAction SilentlyContinue }) + @(Get-ChildItem "$env:windir\SYSVOL\domain\Policies\{*}" -Directory -ErrorAction SilentlyContinue))) {
+        if (-not $d -or $seen.ContainsKey($d.Name.ToUpper())) { continue }; $seen[$d.Name.ToUpper()] = $true; $d }
+}
+# A script or program the README keeps: its file name is in KeepLogonScripts, or written in the README, or it lies under KeepPaths.
+function Test-ExtraReadmeNamesFile([string]$File) {
+    $leaf = ($File -split '[\\/]')[-1]; if (-not $leaf) { return $false }
+    if ($leaf -in @($Cfg.KeepLogonScripts)) { return $true }
+    if ((Get-Command Test-KeptFile -ErrorAction SilentlyContinue) -and $File -match '^[A-Za-z]:\\' -and (Test-KeptFile $File)) { return $true }
+    $t = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    [bool]($t -and $t -match "(?i)(?<![\w.-])$([regex]::Escape($leaf))(?![\w-])")
+}
+# Each entry of a domain policy's scripts.ini / psscripts.ini: Guid, Part (Machine / User), File, Kind (Logon, Startup...), Index,
+# Command, Script (the file it runs) and Kept (the README or the config names it).
+function Get-ExtraDomainScripts {
+    foreach ($d in @(Get-ExtraGpoFolders)) { foreach ($part in 'Machine', 'User') { foreach ($ini in 'scripts.ini', 'psscripts.ini') {
+        $dir = Join-Path (Join-Path $d.FullName $part) 'Scripts'; $f = Join-Path $dir $ini
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $sec = ''; $cmd = [ordered]@{}; $par = @{}
+        foreach ($l in ((Read-ExtraText $f).Text -split '\r?\n')) { $t = "$l".Trim([char]0xFEFF, ' ', "`t")
+            if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; continue }
+            if ($t -match '^(\d+)CmdLine=(.*)$') { $cmd["$sec|$($matches[1])"] = $matches[2].Trim() } elseif ($t -match '^(\d+)Parameters=(.*)$') { $par["$sec|$($matches[1])"] = $matches[2].Trim() } }
+        foreach ($k in @($cmd.Keys)) { $c = $cmd[$k]; if (-not $c -or "$c $($par[$k])" -match $ExtraScoring) { continue }
+            $kind, $n = $k -split '\|'
+            $script = if ($c -match '^([A-Za-z]:|\\\\)') { $c } else { Join-Path (Join-Path $dir $kind) $c }
+            [pscustomobject]@{ Guid = $d.Name; Part = $part; File = $f; Kind = $kind; Index = [int]$n; Command = "$c $($par[$k])".Trim(); Script = $script; Kept = (Test-ExtraReadmeNamesFile $c) } } } } }
+}
+# Writes a scripts.ini back without the given entries (Kind|Index), the rest of each section numbered again from 0.
+function Remove-ExtraIniScripts([string]$File, [string[]]$Drop) {
+    if (-not (Copy-ExtraFile $File)) { return $false }
+    $r = Read-ExtraText $File; $nl = if ($r.Text -match "`r`n") { "`r`n" } else { "`n" }
+    $out = New-Object Collections.Generic.List[string]; $sec = ''; $map = @{}; $next = 0
+    foreach ($l in ($r.Text -split '\r?\n')) { $t = "$l".Trim([char]0xFEFF, ' ', "`t")
+        if ($t -match '^\[(.+)\]$') { $sec = $matches[1]; $map = @{}; $next = 0; $out.Add($l); continue }
+        if ($t -match '^(\d+)(CmdLine|Parameters)=(.*)$') { $n = $matches[1]
+            if ("$sec|$n" -in $Drop) { continue }
+            if (-not $map.ContainsKey($n)) { $map[$n] = $next; $next++ }
+            $out.Add("$($map[$n])$($matches[2])=$($matches[3])"); continue }
+        $out.Add($l) }
+    Save-ExtraText $File ($out -join $nl) $r.Encoding; $true
+}
+# Group Policy preference registry items (Preferences\Registry\Registry.xml) that put a Run / RunOnce value in place for a program
+# outside Windows and Program Files: Guid, Part, File, Name, Key, Value, Files (the programs outside), Node (the XML element).
+function Get-ExtraGppRunItems {
+    foreach ($d in @(Get-ExtraGpoFolders)) { foreach ($part in 'Machine', 'User') {
+        $f = Join-Path (Join-Path (Join-Path (Join-Path $d.FullName $part) 'Preferences') 'Registry') 'Registry.xml'
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        $x = try { [xml](Read-ExtraText $f).Text } catch { Warn "Group Policy preferences $f could not be read: $($_.Exception.Message)"; continue }
+        foreach ($n in @($x.SelectNodes('//Registry[Properties]'))) { $p = $n.Properties
+            if ("$($p.key)" -notmatch '(?i)\\CurrentVersion\\(Run|RunOnce|RunServices|RunServicesOnce)$|\\Policies\\Explorer\\Run$' -or "$($p.action)" -eq 'D') { continue }
+            $v = [Environment]::ExpandEnvironmentVariables("$($p.value)"); if ("$($p.name) $v" -match $ExtraScoring) { continue }
+            $files = @(@(Get-ExtraCommandFile $v) + @([regex]::Matches($v, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|js|wsf|hta)\b') | ForEach-Object { $_.Value }) | Where-Object { $_ -and (Test-ExtraOutsideTrusted $_) } | Select-Object -Unique)
+            if (-not $files -or @($files | Where-Object { -not (Test-ExtraReadmeNamesFile $_) }).Count -eq 0) { continue }
+            [pscustomobject]@{ Guid = $d.Name; Part = $part; File = $f; Name = "$($p.name)"; Hive = "$($p.hive)"; Key = "$($p.key)"; Value = "$($p.value)"; Files = $files; Xml = $x; Node = $n } } } }
+}
+function Step-ExtraGpo([string]$Guid, [string]$Part) {
+    if (Get-Command Step-GpoVersion -ErrorAction SilentlyContinue) { [void](Step-GpoVersion $Guid -User:($Part -eq 'User')) } else { Warn "Domain policy $Guid changed: raise its version in gpmc.msc (open and close it), then gpupdate /force" }
+}
+# ---- Backup jobs: robocopy in task scripts, task actions and job files (.rcj) ----
+# /MIR and /PURGE delete at the target what the source lacks, /MOV and /MOVE delete the source: one wrong folder and business files
+# are gone. Config RobocopyKeep = @('/MIR') keeps a switch the README asks for.
+$ExtraRoboDrop = '(?i)(?<![^\s"])/(MIR|PURGE|MOVE|MOV)(?![^\s"])'
+function Get-ExtraRobocopyDrop([string]$Text) {
+    $keep = @($Cfg.RobocopyKeep | ForEach-Object { "/$("$_".Trim().TrimStart('/'))".ToUpper() })
+    @([regex]::Matches($Text, $ExtraRoboDrop) | ForEach-Object { "/$($_.Groups[1].Value.ToUpper())" } | Where-Object { $_ -notin $keep } | Select-Object -Unique)
+}
+# What to look at by hand: security not copied (/COPY without S), files or folders left out (/XF, /XD), empty copies (/CREATE),
+# no retries (/R:0), a log written over at every run (/LOG: rather than /LOG+:).
+function Get-ExtraRobocopyNotes([string]$Text) {
+    if ($Text -match '(?i)(?<![^\s"])/COPY:([A-Z]+)' -and $Matches[1] -notmatch '(?i)S') { "/COPY:$($Matches[1]) does not copy permissions (no S)" }
+    foreach ($m in [regex]::Matches($Text, '(?i)(?<![^\s"])/(XF|XD)((?:\s+(?!/)(?:"[^"]*"|\S+))+)')) { "/$($m.Groups[1].Value.ToUpper()) leaves out$($m.Groups[2].Value) - check it holds no business files" }
+    if ($Text -match '(?i)(?<![^\s"])/CREATE(?![^\s"])') { '/CREATE makes empty files instead of copies' }
+    if ($Text -match '(?i)(?<![^\s"])/R:0(?![^\s"])') { '/R:0 gives up on a file at the first error' }
+    if ($Text -match '(?i)(?<![^\s"])/(UNI)?LOG:') { '/LOG: writes the log over at every run (/LOG+: adds to it)' }
+}
+# Each robocopy job: Where (shown), Kind (script / action / job), File, Index (script line), Text (its switches), Action, Task.
+function Get-ExtraRobocopyJobs {
+    $seen = @{}
+    foreach ($x in @(Get-ExtraTaskScriptLines)) { if ($x.Line -notmatch '(?i)\brobocopy(\.exe)?\b' -or $x.Line -match '^\s*(@?rem\b|::|#)') { continue }
+        [pscustomobject]@{ Where = "$($x.Task) ($(if ($x.File) { $x.File } else { 'encoded command' }))"; Kind = $(if ($x.File -and -not $x.Decoded) { 'script' } else { 'report' }); File = $x.File; Index = $x.Index; Text = $x.Line; Action = $x.Action; Task = $x.Task } }
+    foreach ($t in @(Get-ScheduledTask -ErrorAction SilentlyContinue)) { $tn = "$($t.TaskPath)$($t.TaskName)"; if ($tn -match $ExtraScoring) { continue }
+        foreach ($a in @($t.Actions | Where-Object { $_ -and "$($_.Execute)" -match '(?i)(^|\\)robocopy(\.exe)?"?$' })) {
+            [pscustomobject]@{ Where = "task $tn"; Kind = 'action'; File = ''; Index = 0; Text = "$($a.Arguments)"; Action = $a; Task = $tn }
+            if ("$($a.Arguments)" -match '(?i)/JOB:("[^"]+"|\S+)') { $seen[$Matches[1].Trim('"').ToLower()] = $true } } }
+    $roots = @($env:ProgramData, "$env:SystemDrive\") | Where-Object { $_ }
+    $jobs = @(foreach ($r in $roots) { Get-ChildItem -LiteralPath $r -Filter *.rcj -Recurse -Depth 4 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '(?i)\\(Windows|Program Files[^\\]*|\$Recycle\.Bin|cp-quarantine)\\|\\AppData\\' } | ForEach-Object FullName })
+    foreach ($f in @($jobs | Select-Object -Unique)) {
+        $lines = @((Read-ExtraText $f).Text -split '\r?\n' | Where-Object { $_ -notmatch '^\s*::' })
+        [pscustomobject]@{ Where = "job file $f"; Kind = 'job'; File = $f; Index = 0; Text = ($lines -join ' '); Action = $null; Task = '' } }
+}
+function Get-ExtraRobocopy {
+    foreach ($j in @(Get-ExtraRobocopyJobs)) { $drop = @(Get-ExtraRobocopyDrop $j.Text); $notes = @(Get-ExtraRobocopyNotes $j.Text)
+        if ($drop -or $notes) { $j | Add-Member -NotePropertyName Drop -NotePropertyValue $drop -PassThru -Force | Add-Member -NotePropertyName Notes -NotePropertyValue $notes -PassThru -Force } }
+}
+# The switches out of a command line; /MIR becomes /E so subfolders are still copied.
+function Remove-ExtraRobocopySwitches([string]$Text, [string[]]$Drop) {
+    foreach ($d in $Drop) { $rx = "(?i)(?<![^\s`"])$([regex]::Escape($d))(?![^\s`"])"
+        $Text = if ($d -eq '/MIR' -and $Text -notmatch '(?i)(?<![^\s"])/E(?![^\s"])') { [regex]::Replace($Text, $rx, '/E') } else { [regex]::Replace($Text, "\s*$rx", '') } }
+    $Text
 }
 # The DLLs in an AppInit_DLLs value. Windows splits it at spaces and commas; a path with a space in it is taken whole here.
 function Get-ExtraDllPaths([string]$Value) {

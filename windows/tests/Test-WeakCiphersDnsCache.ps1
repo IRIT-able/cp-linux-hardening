@@ -6,7 +6,7 @@ param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Too
       [string]$Extras = (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1'))
 $fails = @()
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Disable-WeakSchannelCiphers', 'Set-DnsHardening') {
+foreach ($n in 'Disable-WeakSchannelCiphers', 'Test-KeptCipher', 'Get-KeptSchannel', 'Set-DnsHardening') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { $fails += "no $n" } else { . ([scriptblock]::Create($f.Extent.Text)) }
 }
