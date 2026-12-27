@@ -148,6 +148,8 @@ if ($Audit) {
         Warn "${what}: passwords / personal data in $($_.File.FullName)"
     }
     Get-CredentialDumps | ForEach-Object { Warn "$(if (Test-AutoQuarantineDump $_) { 'Would be quarantined' } else { 'Reported only' }): account name and password in $($_.File.FullName)" }
+    if ($Cfg.AppSettings.Count) { Head 'Settings the README gives for programs (AppSettings)'; Set-AppSettings -Check }
+    foreach ($ao in $Cfg.AdminOnlyFolders) { Head "Only administrators may change $ao"; Repair-AdminOnlyFolder $ao -Check }
     Head 'Listening ports (one snapshot)'
     $Auto = $true; $saved = $Cfg.ForensicsDone; $Cfg.ForensicsDone = $false   # CanDestroy is false: nothing below can remove anything
     $rows = @(Get-Listeners 1 0)
@@ -289,6 +291,9 @@ if ($Cfg.InstallWindowsUpdates) { Step 'Windows security updates (new window, no
 Step 'Action Center' { Set-ActionCenter }
 if ($Cfg.DefaultBrowser) { Step "Default browser -> $($Cfg.DefaultBrowser)" { Set-DefaultBrowser $Cfg.DefaultBrowser } }
 Step 'Firewall rules left behind by uninstalls' { Remove-StaleFirewallRules }
+# last, so the README's values win over what the steps above wrote into a program's files
+if ($Cfg.AppSettings.Count) { Step 'Settings the README gives for programs (AppSettings)' { Set-AppSettings } }
+foreach ($ao in $Cfg.AdminOnlyFolders) { Step "Only administrators may change $ao" { Repair-AdminOnlyFolder $ao } }
 if ($IsDC -and (Get-Command Repair-DomainPolicies -ErrorAction SilentlyContinue)) { Step 'Domain policies that would undo the settings above' { Repair-DomainPolicies } }
 Step 'Final check' { Invoke-FinalCheck }
 Save-Desired   # for CP-Run.ps1 -Verify later

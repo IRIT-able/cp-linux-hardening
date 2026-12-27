@@ -640,6 +640,94 @@ function Get-EventLogsFor([string]$Text, [int[]]$Ids) {
     $others = @($main) + @($ops.Keys | Where-Object { $w, $i = $ops[$_]; $Text -match "(?i)$w" -or @($Ids | Where-Object { $_ -in $i }).Count }) | Where-Object { $_ -notin $named }
     , $named; , @($others)
 }
+# Mail folders of Thunderbird (mbox files: Inbox, Sent, Drafts...) and other mbox/.eml files in profiles: each message's
+# headers and body; base64 and quoted-printable are decoded, part by part when a message has attachments.
+function ConvertFrom-MailBytes([byte[]]$Bytes, [string]$Charset) {
+    if ($Charset -and $Charset -notmatch '^(utf-?8|us-ascii)$') { try { return [Text.Encoding]::GetEncoding($Charset).GetString($Bytes) } catch { } }
+    ConvertTo-Text $Bytes
+}
+function ConvertFrom-QuotedPrintable([string]$Text) {
+    $latin = [Text.Encoding]::GetEncoding(28591); $t = $latin.GetString([Text.Encoding]::UTF8.GetBytes(($Text -replace '=[ \t]*\r?\n', '')))
+    , $latin.GetBytes([regex]::Replace($t, '=([0-9A-Fa-f]{2})', { param($x) [char][Convert]::ToByte($x.Groups[1].Value, 16) }))
+}
+# Header words like =?UTF-8?B?...?=
+function ConvertFrom-MailHeader([string]$Value) {
+    [regex]::Replace(($Value -replace '\?=\s+=\?', '?==?'), '=\?([\w-]+)(?:\*[\w-]+)?\?([BbQq])\?([^?]*)\?=', {
+        param($m) $v = $m.Groups[3].Value
+        try { ConvertFrom-MailBytes $(if ($m.Groups[2].Value -eq 'B') { [Convert]::FromBase64String($v) } else { ConvertFrom-QuotedPrintable ($v -replace '_', ' ') }) $m.Groups[1].Value } catch { $m.Value } })
+}
+# A message or one part of it: its headers, the readable text and the names of the files in it.
+function Read-MailPart([string]$Text, [int]$Depth = 0) {
+    $head, $body = if ($Text -match '^\r?\n') { '', $Text } else { $Text -split '\r?\n\r?\n', 2 }
+    $h = @{}; foreach ($l in ($head -replace '\r?\n[ \t]+', ' ') -split '\r?\n') { if ($l -match '^([\w-]+):\s*(.*)$') { $h[$matches[1].ToLower()] = $matches[2] } }
+    $type = "$($h['content-type'])"; $files = @(); $out = "$body"
+    if ($type -match '(?i)^multipart/' -and $type -match '(?i)boundary="?([^";]+)"?' -and $Depth -lt 6) {
+        $parts = @(@($out -split "(?m)^--$([regex]::Escape($matches[1].Trim()))(?:--)?[ \t]*\r?(?:\n|\z)" | Select-Object -Skip 1 | Where-Object { $_.Trim() }) | ForEach-Object { Read-MailPart $_ ($Depth + 1) })
+        # the same text twice, as plain text and as a web page: the plain one
+        if ($type -match '(?i)^multipart/alternative') { $plain = @($parts | Where-Object { $_.Type -notmatch '(?i)^text/html' -and $_.Text.Trim() }); if ($plain) { $parts = $plain } }
+        return [pscustomobject]@{ Headers = $h; Type = $type; Text = ($parts | ForEach-Object Text) -join "`n"; Files = @($parts | ForEach-Object Files) }
+    }
+    if ($type -match '(?i)^message/rfc822' -and $Depth -lt 6) { $in = Read-MailPart $out.TrimStart() ($Depth + 1); return [pscustomobject]@{ Headers = $h; Type = $type; Text = "[message inside: $(ConvertFrom-MailHeader $in.Headers['subject'])] $($in.Text)"; Files = $in.Files } }
+    $charset = if ($type -match '(?i)charset="?([\w-]+)') { $matches[1] }; $bytes = $null
+    switch -Regex ("$($h['content-transfer-encoding'])") {
+        '(?i)base64' { try { $bytes = [Convert]::FromBase64String(($out -replace '\s', '')) } catch { } }
+        '(?i)quoted-printable' { $bytes = ConvertFrom-QuotedPrintable $out }
+    }
+    if ($null -ne $bytes) { $out = ConvertFrom-MailBytes $bytes $charset }
+    $name = if ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name\*(?:0\*)?=[^'';]*''[^'']*''([^;]+)') { [Uri]::UnescapeDataString($matches[1].Trim()) }
+            elseif ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name="?([^";]+)"?') { ConvertFrom-MailHeader $matches[1].Trim() }
+    if ($name) { $files += "$name ($(if ($null -ne $bytes) { $bytes.Length } else { $out.Trim().Length }) bytes)" }
+    if ($type -and $type -notmatch '(?i)^text/') { if (-not $name) { $files += "($(($type -split ';')[0]))" }; $out = '' }
+    elseif ($type -match '(?i)^text/html') { $out = [Net.WebUtility]::HtmlDecode(($out -replace '(?s)<(style|script)\b.*?</\1>|<!--.*?-->|<[^>]+>', ' ')) }
+    if ($name -and $out.Trim()) { $out = "[$name] $out" }
+    [pscustomobject]@{ Headers = $h; Type = $type; Text = $out; Files = $files }
+}
+function Get-MailMessages([string]$Text) {
+    foreach ($m in ($Text -split '(?m)^From (?=\S.*\d{4}\s*$)') | Where-Object { $_.Trim() }) {
+        $p = Read-MailPart $m; $h = $p.Headers
+        [pscustomobject]@{ From = ConvertFrom-MailHeader $h['from']; To = ConvertFrom-MailHeader $h['to']; Date = $h['date']; Subject = ConvertFrom-MailHeader $h['subject']
+                           Body = ($p.Text.Trim() -replace '\s+', ' '); Files = $p.Files }
+    }
+}
+function Show-MailFile($f) {
+    if ($f.Length -ge 25MB) { W "  $($f.FullName)   (skipped: $([int]($f.Length / 1MB)) MB)"; return }
+    $t = Read-Text $f.FullName; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { return }
+    W "  $($f.FullName)"
+    $msgs = @(Get-MailMessages $t)
+    foreach ($msg in $msgs | Select-Object -First 20) {
+        W "    $($msg.Date) | from $($msg.From) | to $($msg.To) | $($msg.Subject)"
+        if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(2000, $msg.Body.Length)))$(if ($msg.Body.Length -gt 2000) { " ... (first 2000 of $($msg.Body.Length) characters)" })" }
+        if ($msg.Files) { W "      attachments: $($msg.Files -join ', ')" }
+    }
+    if ($msgs.Count -gt 20) { W "    (first 20 of $($msgs.Count) messages)" }
+}
+# A question that names an account and asks about its mail: every message of that account's Thunderbird folders (Local Folders and
+# each mail account; Inbox, Sent, Drafts, Trash, Archives and folders inside them), with the folder each one is in.
+$ProfileBase = "$env:SystemDrive\Users"
+function Show-UserMail([string]$User) {
+    $tb = [IO.Path]::Combine($ProfileBase, $User, 'AppData', 'Roaming', 'Thunderbird', 'Profiles')
+    if (-not (Test-Path -LiteralPath $tb -PathType Container)) { return }
+    $found = $false
+    foreach ($prof in @(Get-ChildItem -LiteralPath $tb -Directory -Force -ErrorAction SilentlyContinue)) {
+        foreach ($kind in 'Mail', 'ImapMail') {
+            $top = Join-Path $prof.FullName $kind; if (-not (Test-Path -LiteralPath $top -PathType Container)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $top -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '', '.eml', '.mbox' -and $_.Length -gt 0 } | Sort-Object FullName)) {
+                if ($f.Length -ge 25MB) { W "    MAIL $($f.FullName)   (skipped: $([int]($f.Length / 1MB)) MB)"; continue }
+                $t = Read-Text $f.FullName; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { continue }
+                $folder = $f.FullName.Substring($top.Length).TrimStart('\', '/') -replace '\.sbd(?=[\\/])', ''
+                $msgs = @(Get-MailMessages $t); $found = $true
+                W "    MAIL of $User, folder $folder ($($msgs.Count) message$(if ($msgs.Count -ne 1) { 's' }); $($f.FullName))"
+                foreach ($msg in $msgs | Select-Object -First 200) {
+                    W "      Date: $($msg.Date) | From: $($msg.From) | To: $($msg.To) | Subject: $($msg.Subject)"
+                    if ($msg.Body) { W "        $($msg.Body.Substring(0, [Math]::Min(4000, $msg.Body.Length)))$(if ($msg.Body.Length -gt 4000) { " ... (first 4000 of $($msg.Body.Length) characters)" })" }
+                    if ($msg.Files) { W "        attachments: $($msg.Files -join ', ')" }
+                }
+                if ($msgs.Count -gt 200) { W "      (first 200 of $($msgs.Count) messages)" }
+            }
+        }
+    }
+    if (-not $found) { W "    (no Thunderbird mail of $User)" }
+}
 $questions = @(Get-ChildItem -LiteralPath $QuestionDir -File | Where-Object { $_.Name -match '^Forensics?\s*Question' } | Sort-Object Name)
 if (-not $questions) { Write-Host "No 'Forensics Question' files in $QuestionDir" -ForegroundColor Yellow }
 $users = @(Get-LocalUser | ForEach-Object { $_.Name })
@@ -764,6 +852,12 @@ foreach ($q in $questions) {
                 if ($fs) { W "    FOLDER $d  owner $(Get-Owner $d)"; foreach ($f in $fs) { Show-File $f -Hashes:$wantHash } }
             }
         }
+    }
+
+    # Mail of an account the question names (sent, received, a message, Thunderbird)
+    if ($body -match '(?i)\b(e-?mails?|mail(s|ed|box)?|messages?|sent|inbox|received|wrote|thunderbird)\b') {
+        $profiles = @(Get-ChildItem -LiteralPath $ProfileBase -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Where-Object { $_ -notin 'Public', 'Default', 'Default User', 'All Users' })
+        foreach ($u in @(@($users) + $profiles | Where-Object { $_ } | Sort-Object -Unique | Where-Object { $body -match "(?i)(?<![\w.-])$([regex]::Escape($_))(?![\w-])" })) { Show-UserMail $u }
     }
 
     # Scheduled tasks it names, Windows' own included.
@@ -940,67 +1034,6 @@ W 'LSA packages (anything besides the Windows ones sees passwords):'
 $lsa = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
 foreach ($k in 'Notification Packages', 'Authentication Packages', 'Security Packages') { W "  $k = $(@($lsa.$k) -join ', ')" }
 W "Defender exclusions: paths=$(@((Get-MpPreference).ExclusionPath) -join ', ')  processes=$(@((Get-MpPreference).ExclusionProcess) -join ', ')  extensions=$(@((Get-MpPreference).ExclusionExtension) -join ', ')"
-# Mail folders of Thunderbird (mbox files: Inbox, Sent, Drafts...) and other mbox/.eml files in profiles: each message's
-# headers and body; base64 and quoted-printable are decoded, part by part when a message has attachments.
-function ConvertFrom-MailBytes([byte[]]$Bytes, [string]$Charset) {
-    if ($Charset -and $Charset -notmatch '^(utf-?8|us-ascii)$') { try { return [Text.Encoding]::GetEncoding($Charset).GetString($Bytes) } catch { } }
-    ConvertTo-Text $Bytes
-}
-function ConvertFrom-QuotedPrintable([string]$Text) {
-    $latin = [Text.Encoding]::GetEncoding(28591); $t = $latin.GetString([Text.Encoding]::UTF8.GetBytes(($Text -replace '=[ \t]*\r?\n', '')))
-    , $latin.GetBytes([regex]::Replace($t, '=([0-9A-Fa-f]{2})', { param($x) [char][Convert]::ToByte($x.Groups[1].Value, 16) }))
-}
-# Header words like =?UTF-8?B?...?=
-function ConvertFrom-MailHeader([string]$Value) {
-    [regex]::Replace(($Value -replace '\?=\s+=\?', '?==?'), '=\?([\w-]+)(?:\*[\w-]+)?\?([BbQq])\?([^?]*)\?=', {
-        param($m) $v = $m.Groups[3].Value
-        try { ConvertFrom-MailBytes $(if ($m.Groups[2].Value -eq 'B') { [Convert]::FromBase64String($v) } else { ConvertFrom-QuotedPrintable ($v -replace '_', ' ') }) $m.Groups[1].Value } catch { $m.Value } })
-}
-# A message or one part of it: its headers, the readable text and the names of the files in it.
-function Read-MailPart([string]$Text, [int]$Depth = 0) {
-    $head, $body = if ($Text -match '^\r?\n') { '', $Text } else { $Text -split '\r?\n\r?\n', 2 }
-    $h = @{}; foreach ($l in ($head -replace '\r?\n[ \t]+', ' ') -split '\r?\n') { if ($l -match '^([\w-]+):\s*(.*)$') { $h[$matches[1].ToLower()] = $matches[2] } }
-    $type = "$($h['content-type'])"; $files = @(); $out = "$body"
-    if ($type -match '(?i)^multipart/' -and $type -match '(?i)boundary="?([^";]+)"?' -and $Depth -lt 6) {
-        $parts = @(@($out -split "(?m)^--$([regex]::Escape($matches[1].Trim()))(?:--)?[ \t]*\r?(?:\n|\z)" | Select-Object -Skip 1 | Where-Object { $_.Trim() }) | ForEach-Object { Read-MailPart $_ ($Depth + 1) })
-        # the same text twice, as plain text and as a web page: the plain one
-        if ($type -match '(?i)^multipart/alternative') { $plain = @($parts | Where-Object { $_.Type -notmatch '(?i)^text/html' -and $_.Text.Trim() }); if ($plain) { $parts = $plain } }
-        return [pscustomobject]@{ Headers = $h; Type = $type; Text = ($parts | ForEach-Object Text) -join "`n"; Files = @($parts | ForEach-Object Files) }
-    }
-    if ($type -match '(?i)^message/rfc822' -and $Depth -lt 6) { $in = Read-MailPart $out.TrimStart() ($Depth + 1); return [pscustomobject]@{ Headers = $h; Type = $type; Text = "[message inside: $(ConvertFrom-MailHeader $in.Headers['subject'])] $($in.Text)"; Files = $in.Files } }
-    $charset = if ($type -match '(?i)charset="?([\w-]+)') { $matches[1] }; $bytes = $null
-    switch -Regex ("$($h['content-transfer-encoding'])") {
-        '(?i)base64' { try { $bytes = [Convert]::FromBase64String(($out -replace '\s', '')) } catch { } }
-        '(?i)quoted-printable' { $bytes = ConvertFrom-QuotedPrintable $out }
-    }
-    if ($null -ne $bytes) { $out = ConvertFrom-MailBytes $bytes $charset }
-    $name = if ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name\*(?:0\*)?=[^'';]*''[^'']*''([^;]+)') { [Uri]::UnescapeDataString($matches[1].Trim()) }
-            elseif ("$($h['content-disposition']); $type" -match '(?i)\b(?:file)?name="?([^";]+)"?') { ConvertFrom-MailHeader $matches[1].Trim() }
-    if ($name) { $files += "$name ($(if ($null -ne $bytes) { $bytes.Length } else { $out.Trim().Length }) bytes)" }
-    if ($type -and $type -notmatch '(?i)^text/') { if (-not $name) { $files += "($(($type -split ';')[0]))" }; $out = '' }
-    elseif ($type -match '(?i)^text/html') { $out = [Net.WebUtility]::HtmlDecode(($out -replace '(?s)<(style|script)\b.*?</\1>|<!--.*?-->|<[^>]+>', ' ')) }
-    if ($name -and $out.Trim()) { $out = "[$name] $out" }
-    [pscustomobject]@{ Headers = $h; Type = $type; Text = $out; Files = $files }
-}
-function Get-MailMessages([string]$Text) {
-    foreach ($m in ($Text -split '(?m)^From (?=\S.*\d{4}\s*$)') | Where-Object { $_.Trim() }) {
-        $p = Read-MailPart $m; $h = $p.Headers
-        [pscustomobject]@{ From = ConvertFrom-MailHeader $h['from']; To = ConvertFrom-MailHeader $h['to']; Date = $h['date']; Subject = ConvertFrom-MailHeader $h['subject']
-                           Body = ($p.Text.Trim() -replace '\s+', ' '); Files = $p.Files }
-    }
-}
-function Show-MailFile($f) {
-    if ($f.Length -ge 25MB) { W "  $($f.FullName)   (skipped: $([int]($f.Length / 1MB)) MB)"; return }
-    $t = Read-Text $f.FullName; if (-not $t -or $t -notmatch '(?im)^(From|Subject|To):') { return }
-    W "  $($f.FullName)"
-    $msgs = @(Get-MailMessages $t)
-    foreach ($msg in $msgs | Select-Object -First 20) {
-        W "    $($msg.Date) | from $($msg.From) | to $($msg.To) | $($msg.Subject)"
-        if ($msg.Body) { W "      body: $($msg.Body.Substring(0, [Math]::Min(2000, $msg.Body.Length)))$(if ($msg.Body.Length -gt 2000) { " ... (first 2000 of $($msg.Body.Length) characters)" })" }
-        if ($msg.Files) { W "      attachments: $($msg.Files -join ', ')" }
-    }
-    if ($msgs.Count -gt 20) { W "    (first 20 of $($msgs.Count) messages)" }
-}
 W 'Mail folders (Thunderbird mbox and .eml files in profiles; encoded bodies decoded):'
 foreach ($f in @(Get-FilesUnder 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\Mail', 'C:\Users\*\AppData\Roaming\Thunderbird\Profiles\*\ImapMail' |
                  Where-Object { $_.Extension -in '', '.eml' -and $_.Length -gt 0 }) +

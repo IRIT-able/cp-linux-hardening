@@ -3,10 +3,10 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-KeepHosts.ps1   (no admin rights; works on a copy in the temp folder)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Repair-HostsFile', 'Test-KeptHostsLine') {
+foreach ($n in 'Repair-HostsFile', 'Test-KeptHostsLine', 'Get-ReadmeText', 'Get-ReadmeHostsReason') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
-$Tmp = Join-Path ([IO.Path]::GetTempPath()) "cp-keephosts-$PID"; [void][IO.Directory]::CreateDirectory($Tmp)
+$script:ReadmeText = ''; $Tmp = Join-Path ([IO.Path]::GetTempPath()) "cp-keephosts-$PID"; [void][IO.Directory]::CreateDirectory($Tmp)
 $script:Out = [Collections.Generic.List[string]]::new()
 function Say($m) { $script:Out.Add("$m") }; function Warn($m) { $script:Out.Add("[!] $m") }; function Ok($m) { $script:Out.Add("[+] $m") }
 function Ask { $true }; function ipconfig { }

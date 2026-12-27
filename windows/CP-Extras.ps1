@@ -643,11 +643,13 @@ $Extras = [ordered]@{
     ChromeSettings = @{
         Label  = 'Chrome profiles with ad / privacy / safety settings left on or unsafe (fix writes them into each profile and as policy)'
         Detect = { foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
-                $bad = @(Get-ExtraChromeUnsafe $f.FullName); if ($bad) { "$($f.FullName): $($bad -join ', ')" } } }
+                $bad = @(Get-ExtraChromeUnsafe $f.FullName); if ($bad) { "$($f.FullName): $($bad -join ', ')" } }
+            Get-ExtraChromeSupervised | ForEach-Object { "policy $($_.Name) is $($_.Now), the README's filtered or supervised use needs $($_.Want)" } }
         Fix    = { Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
             foreach ($f in Get-ChildItem 'C:\Users\*\AppData\Local\Google\Chrome\User Data\*\Preferences' -Force -ErrorAction SilentlyContinue) {
                 if (Set-ChromePrefs $f.FullName) { Ok "Chrome settings written to $($f.FullName)" } else { Warn "Chrome settings NOT written to $($f.FullName) - set them in chrome://settings by hand" } }
-            foreach ($k in $ChromeSafePolicy.Keys) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $k $ChromeSafePolicy[$k] "Chrome policy: $k = $($ChromeSafePolicy[$k])" } }
+            foreach ($k in $ChromeSafePolicy.Keys) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $k $ChromeSafePolicy[$k] "Chrome policy: $k = $($ChromeSafePolicy[$k])" }
+            foreach ($x in Get-ExtraChromeSupervised) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $x.Name $x.Want "Chrome policy: $($x.Name) = $($x.Want) (README: Chrome may not get round the filter)" $x.Type } }
     }
     PowerSettings = @{
         Label  = 'No password when the computer wakes, or Automatic Maintenance (scheduled scans and updates) disabled'
@@ -1449,6 +1451,17 @@ $ChromeUnsafeByDefault = 'privacy_sandbox.m1.topics_enabled', 'privacy_sandbox.m
 $ChromeSafePolicy = [ordered]@{ PrivacySandboxAdTopicsEnabled = 0; PrivacySandboxSiteEnabledAdsEnabled = 0; PrivacySandboxAdMeasurementEnabled = 0; PrivacySandboxPromptEnabled = 0
     AdsSettingForIntrusiveAdsSites = 2; AbusiveExperienceInterventionEnforce = 1; DefaultPopupsSetting = 2; SafeBrowsingProtectionLevel = 2; PasswordManagerEnabled = 0
     PasswordLeakDetectionEnabled = 1; BlockThirdPartyCookies = 1; PromptForDownloadLocation = 1; DownloadRestrictions = 1 }
+# Config ChromeSupervised: the README says Chrome may not get round a web filter or is used by a supervised group. No private
+# window, no guest profile, DNS lookups through the computer (not DNS over HTTPS, which a filter does not see), SafeSearch forced.
+$ChromeSupervisedPolicy = [ordered]@{ IncognitoModeAvailability = 1; BrowserGuestModeEnabled = 0; DnsOverHttpsMode = 'off'; ForceGoogleSafeSearch = 1 }
+function Get-ExtraChromeSupervised {
+    if (-not $Cfg.ChromeSupervised) { return }
+    $p = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
+    foreach ($k in $ChromeSupervisedPolicy.Keys) {
+        $w = $ChromeSupervisedPolicy[$k]; $now = if ($p -and $p.PSObject.Properties[$k]) { "$($p.$k)" } else { '(not set)' }
+        if ($now -ne "$w") { [pscustomobject]@{ Name = $k; Now = $now; Want = $w; Type = $(if ($w -is [string]) { 'String' } else { 'DWord' }) } }
+    }
+}
 function Read-ChromePrefs($Path) {
     Add-Type -AssemblyName System.Web.Extensions
     $js = New-Object System.Web.Script.Serialization.JavaScriptSerializer; $js.MaxJsonLength = 268435456; $js.RecursionLimit = 500
@@ -1651,7 +1664,7 @@ function Get-ExtraComTasks {
 # Security prefs and their safe value ('>=N': at least N). A pref line in any of the files sets it; mozilla.cfg's
 # lockPref() also greys it out in the options page.
 $MozillaSafePrefs = @{
-    'security.tls.version.min' = '>=3'; 'security.OCSP.enabled' = '>=1'
+    'security.tls.version.min' = '>=3'; 'security.OCSP.enabled' = '>=1'; 'security.mixed_content.block_active_content' = 'true'
     'browser.safebrowsing.malware.enabled' = 'true'; 'browser.safebrowsing.phishing.enabled' = 'true'; 'browser.safebrowsing.downloads.enabled' = 'true'
     'xpinstall.signatures.required' = 'true'; 'dom.disable_open_during_load' = 'true'; 'app.update.auto' = 'true'
     'mailnews.message_display.disable_remote_image' = 'true'; 'mail.phishing.detection.enabled' = 'true'; 'mailnews.display.html_as' = '>=1'

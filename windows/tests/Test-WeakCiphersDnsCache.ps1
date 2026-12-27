@@ -26,11 +26,17 @@ function Open-LmSubKey([string]$SubKey) {
 }
 Disable-WeakSchannelCiphers
 $base = 'SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Ciphers\'
-foreach ($c in 'RC4 128/128', 'RC4 40/128', 'RC4 56/128') {
+foreach ($c in 'RC4 128/128', 'RC4 40/128', 'RC4 56/128', 'Triple DES 168') {
     $k = $script:Keys["$base$c"]
     if (-not $k) { $fails += "cipher $c was not written under its own key" }
     elseif ($k.Name -ne 'Enabled' -or "$($k.Value)" -ne '0' -or $k.Kind -ne 'DWord') { $fails += "cipher ${c}: got $($k.Name) = $($k.Value) ($($k.Kind)), want Enabled = 0 (DWord)" }
 }
+# Diffie-Hellman keys shorter than 2048 bits refused (server and client side); a stronger value is kept
+$dh = 'SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\KeyExchangeAlgorithms\Diffie-Hellman'
+$k = $script:Keys[$dh]
+if (-not $k -or "$($k.Value)" -ne '2048') { $fails += "Diffie-Hellman minimum key length: got $($k.Name) = $($k.Value), want 2048" }
+$script:Keys[$dh] = @{ Name = 'ServerMinKeyBitLength'; Value = 4096; Kind = 'DWord' }; Disable-WeakSchannelCiphers
+if ("$($script:Keys[$dh].Value)" -ne '4096') { $fails += 'a stronger Diffie-Hellman minimum (4096) was lowered' }
 if ($script:Warned) { $fails += "warned without cause: $($script:Warned -join ' / ')" }
 # the old run never got here: the cipher step must be called by the run, not only defined
 if ((Get-Content -LiteralPath $Toolkit -Raw) -notmatch '(?m)^\s+Disable-WeakSchannelCiphers\b') { $fails += 'the run never calls Disable-WeakSchannelCiphers' }

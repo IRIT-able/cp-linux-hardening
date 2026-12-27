@@ -156,7 +156,12 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | A folder that must stay shared | `Shares = @( @{ Name = 'Handbook'; Path = 'C:\Shares\Handbook' } )` |
 | Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
-| Hosts file entries the README keeps | `KeepHosts = @('server1.example')` |
+| Hosts file entries the README keeps, and every host or device it names | `KeepHosts = @('server1.example')` |
+| The README as a file when the desktop has no readable copy (for the hosts check) | `ReadmePath = 'C:\Users\Public\README.html'` |
+| Chrome may not get round a web filter, or a supervised group uses it | `ChromeSupervised = $true` with `Fix = @('ChromeSettings')` |
+| Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
+| A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')` |
+| Only administrators may change a program | `AdminOnlyFolders = @('C:\Program Files\ExampleApp')` |
 | SMB server idle disconnect, encryption, refusing unencrypted clients, SMB1 access auditing | `SmbServer = @{ AutoDisconnect = 60; EncryptData = $true }` |
 | Domain controller values the run sets on every DC (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings): one the README keeps as it is | `DcSettings = @('-DnsSec')` |
 | Windows Time sources, polling, serving, logging, no time policy | `TimeService = @{ NtpServers = @('192.0.2.1'); Serve = $true }` |

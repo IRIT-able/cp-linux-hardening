@@ -50,9 +50,36 @@
     # Scheduled tasks the README keeps, by name or full path ('\Folder\Name'): the COM handler task repair (Fix ComTasks) leaves them.
     KeepTasks = @()
 
-    # Host names (or addresses) whose hosts file lines the README says to keep; every other line except localhost goes.
-    # Example: @('server1.example')
+    # Host names (or addresses) whose hosts file lines the README says to keep, and every device or host the README names (printer,
+    # file server, intranet site) that the hosts file has a line for; every other line except localhost goes. Example: @('server1.example')
     KeepHosts = @()
+    # The README as a file, when it is not on the desktop as .html, .txt or a shortcut to a local file. A hosts line whose address the
+    # README names, or whose name it names with an address on this network, is kept with a warning. Example: 'C:\Users\Public\README.html'
+    ReadmePath = ''
+
+    # $true when the README says Chrome may not get round the web filter or is used by a supervised group (pupils, a kiosk):
+    # Fix 'ChromeSettings' then also turns off private windows and the guest profile, sets DNS over HTTPS off and forces SafeSearch.
+    ChromeSupervised = $false
+
+    # Remote Desktop values the README asks for. Without them: idle sessions end after 30 minutes, drives are not redirected, Restricted
+    # Admin sign-ins are refused and the RDP client of this account and of new accounts warns on a server it cannot verify.
+    # IdleMinutes, DisconnectedMinutes ('2 hours' works), NoClipboard / NoDriveRedirection ($true or $false), RestrictedAdmin = $true
+    # when the README needs Restricted Admin sign-ins, ClientServerAuth = 'warn', 'refuse' or 'connect'.
+    # Example: @{ IdleMinutes = 15; DisconnectedMinutes = 1; NoClipboard = $true }
+    RdpSettings = @{}
+
+    # A required program's own settings the README gives line by line ("the app must allow at most 40 connections", "guest access in
+    # ExampleApp must be off"): 'ProgramOrService | FILE | KEY | VALUE'. FILE may hold %ProgramData% and other variables. The shape
+    # comes from the file: key=value, ini ('[section]key'), json ('a/b'), xml ('a/b', 'a/b@attr', 'appSettings/add[@key=Name]@value')
+    # or yaml ('a/b'); a fifth field (kv, ini, json, xml, yaml) forces one. VALUE: the value, '<=N' (at most), '>=N' (at least) or a
+    # list '[a, b]'. The file is copied to C:\cp-quarantine\app-settings first and keeps its encoding and line endings; the service named
+    # ('-' for none) is restarted and, when it does not run again, the copy goes back. Runs after every other step: the README wins.
+    # Example: @('ExampleApp | %ProgramData%\ExampleApp\settings.json | server/max_connections | <=40')
+    AppSettings = @()
+
+    # Folders of a program the README says only administrators may change: write rights of Everyone, Authenticated Users and Users
+    # there (also on its files) become read and run. Example: @('C:\Program Files\ExampleApp')
+    AdminOnlyFolders = @()
 
     # SMB server values the README asks for: idle disconnect in minutes (otherwise 15; look for an idle-session sentence), encryption, refusing unencrypted
     # clients, auditing SMB1 access (the last three are on unless set to $false here). Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }

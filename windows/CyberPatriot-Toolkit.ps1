@@ -141,9 +141,9 @@ function Set-Reg($Path, $Name, $Value, $Label, $Type = 'DWord') {
         Ok $(if ($Label) { $Label } else { "$Name = $Value" })
     } catch { Warn "$Name : $($_.Exception.Message)" }
 }
-# Weak SCHANNEL ciphers (RC4, DES, NULL). Their key names hold a slash ("RC4 128/128"), which PowerShell's registry paths
+# Weak SCHANNEL ciphers (RC4, DES, Triple DES, NULL) and short Diffie-Hellman keys. Their key names hold a slash ("RC4 128/128"), which PowerShell's registry paths
 # read as a separator, so the keys are opened through the .NET registry API (Open-LmSubKey) and the name stays one key.
-$WeakSchannelCiphers = @('RC4 128/128', 'RC4 64/128', 'RC4 56/128', 'RC4 40/128', 'DES 56/56', 'NULL')
+$WeakSchannelCiphers = @('RC4 128/128', 'RC4 64/128', 'RC4 56/128', 'RC4 40/128', 'DES 56/56', 'Triple DES 168', 'NULL')
 function Open-LmSubKey([string]$SubKey) { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($SubKey) }
 function Disable-WeakSchannelCiphers {
     foreach ($c in $WeakSchannelCiphers) {
@@ -154,6 +154,13 @@ function Disable-WeakSchannelCiphers {
             $k.Close()
         } catch { Warn "SCHANNEL cipher ${c}: $($_.Exception.Message)" }
     }
+    # the server refuses Diffie-Hellman keys shorter than 2048 bits (Windows accepts 1024); a stronger minimum is kept
+    try {
+        $k = Open-LmSubKey 'SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\KeyExchangeAlgorithms\Diffie-Hellman'
+        $n = 0; $have = [int]::TryParse("$($k.GetValue('ServerMinKeyBitLength'))", [ref]$n)
+        if (-not $have -or $n -lt 2048) { $k.SetValue('ServerMinKeyBitLength', 2048, [Microsoft.Win32.RegistryValueKind]::DWord) }
+        Ok "SCHANNEL: Diffie-Hellman keys of at least $([Math]::Max($n, 2048)) bits"; $k.Close()
+    } catch { Warn "SCHANNEL Diffie-Hellman: $($_.Exception.Message)" }
 }
 # Everything the run set (registry values, disabled services), re-read by Test-Desired at the end of the run and by
 # CP-Run.ps1 -Verify later: a setting that something reverted (a policy refresh, an installer, a broken WMI) shows up.
@@ -559,12 +566,13 @@ function Set-UserRights {
 # AuditSmb1Access. Without a README value the idle disconnect is 15 minutes and the other three are on.
 # The README's value may come as written there ('65535 minutes', '65,535', '2 hours', '1 day'): hours and days become minutes;
 # a unit the toolkit does not know is warned about and its number taken as minutes.
-function Get-SmbReadmeIdle { $v = "$(if ($Cfg.SmbServer -is [hashtable]) { $Cfg.SmbServer.AutoDisconnect })" -replace '(?<=\d),(?=\d{3}\b)', ''
+function Get-ReadmeMinutes($Value, [string]$What) { $v = "$Value" -replace '(?<=\d),(?=\d{3}\b)', ''
     if ($v -notmatch '^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)') { return }
     $n = [double]$Matches[1]; $u = $Matches[2].ToLowerInvariant()
     $f = if ($u -in '', 'm', 'min', 'mins', 'minute', 'minutes') { 1 } elseif ($u -in 'h', 'hr', 'hrs', 'hour', 'hours') { 60 } elseif ($u -in 'd', 'day', 'days') { 1440 }
-         else { Warn "config SmbServer.AutoDisconnect '$v': unit '$u' not known - taken as minutes"; 1 }
+         else { Warn "config $What '$v': unit '$u' not known - taken as minutes"; 1 }
     [int64][Math]::Round($n * $f) }
+function Get-SmbReadmeIdle { Get-ReadmeMinutes $(if ($Cfg.SmbServer -is [hashtable]) { $Cfg.SmbServer.AutoDisconnect }) 'SmbServer.AutoDisconnect' }
 function Get-SmbIdleMinutes { $m = Get-SmbReadmeIdle; if ($null -ne $m) { $m } else { 15 } }
 function Set-ReadmeSmbServer {
     $c = $Cfg.SmbServer; if ($c -isnot [hashtable]) { $c = @{} }
@@ -594,6 +602,7 @@ function Set-SecurityOptions {
         @($lsa, 'RestrictAnonymousSAM', 1, 'Do not allow anonymous enumeration of SAM accounts'),
         @($lsa, 'RestrictAnonymous', 1, 'Do not allow anonymous enumeration of SAM accounts and shares'),
         @($lsa, 'EveryoneIncludesAnonymous', 0, 'Everyone permissions do not apply to anonymous'),
+        @($lsa, 'TurnOffAnonymousBlock', 0, 'Anonymous users cannot translate account names and SIDs (registry side of LSAAnonymousNameLookup)'),
         @($lsa, 'NoLMHash', 1, 'Do not store LAN Manager hash'),
         @($lsa, 'LmCompatibilityLevel', 5, 'NTLMv2 only, refuse LM & NTLM'),
         @('HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient', 'EnableMulticast', 0, 'LLMNR (multicast name resolution) off'),
@@ -1122,6 +1131,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # where a downloaded file came from is hidden on its Properties page
         @('\\Windows\\CurrentVersion\\Policies\\Attachments$', '^HideZoneInfoOnProperties$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\System$', '^EnableSmartScreen$', 'eq', 0, 1),
+        # the user policy that lets screen savers resume without a password, or switches the screen saver off
+        @('\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$', '^(ScreenSaverIsSecure|ScreenSaveActive)$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^(EnableFirewall|DefaultInboundAction)$', 'eq', 0, 1),
         # name lookups by broadcast, digest sign-ins over WinRM, Defender's cloud, unwanted-app and network protection off
         @('\\Policies\\Microsoft\\Windows NT\\DNSClient$', '^EnableMulticast$', 'ne', 0, 0),
@@ -1353,8 +1364,7 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $tsp UserAuthentication 1 'RDP policy: require NLA'
     Set-Reg $tsp MinEncryptionLevel 3 'RDP policy: high encryption'
     Set-Reg $tsp fAllowToGetHelp 0 'Policy: Remote Assistance off'
-    Set-Reg $tsp fDisableCdm 1 'RDP policy: no drive redirection'
-    Set-Reg $tsp MaxIdleTime 1800000 'RDP policy: idle sessions end after 30 minutes'
+    Set-RdpLimits $tsp
     Set-Reg $tsp fPromptForPassword 1 'RDP policy: always ask for the password'
     Set-Reg $tsp DisablePasswordSaving 1 'RDP client: passwords are not saved'
     Set-Reg $tsp DeleteTempDirsOnExit 1 'RDP policy: temporary folders deleted at sign-out'
@@ -1367,6 +1377,35 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $rdp UserAuthentication 1 'RDP network level authentication enabled'
     Set-Reg $rdp SecurityLayer 2 'RDP security layer: TLS'
     Set-Reg $rdp MinEncryptionLevel 3 'RDP encryption: high'
+}
+
+# Session limits, redirection, Restricted Admin and the client's check of the server. The README's values (config RdpSettings) win:
+# IdleMinutes (else 30), DisconnectedMinutes (else left alone), NoClipboard (else left alone), NoDriveRedirection (else $true),
+# RestrictedAdmin ($true when the README needs Restricted Admin sign-ins; else they are refused) and ClientServerAuth ('warn', else
+# 'refuse' or 'connect'), which the current user and every new account (the Default profile) get.
+function Set-RdpLimits($tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services') {
+    $c = if ($Cfg.RdpSettings -is [hashtable]) { $Cfg.RdpSettings } else { @{} }
+    $idle = Get-ReadmeMinutes $c.IdleMinutes 'RdpSettings.IdleMinutes'; if ($null -eq $idle) { $idle = 30 }
+    Set-Reg $tsp MaxIdleTime ([int64]$idle * 60000) "RDP policy: idle sessions end after $idle minutes$(if ($idle -eq 0) { ' (0: never, as the README says)' })"
+    $disc = Get-ReadmeMinutes $c.DisconnectedMinutes 'RdpSettings.DisconnectedMinutes'
+    if ($null -ne $disc) { Set-Reg $tsp MaxDisconnectionTime ([int64]$disc * 60000) "RDP policy: disconnected sessions end after $disc minutes" }
+    $nd = if ($c.ContainsKey('NoDriveRedirection')) { [bool]$c.NoDriveRedirection } else { $true }
+    Set-Reg $tsp fDisableCdm ([int]$nd) $(if ($nd) { 'RDP policy: no drive redirection' } else { 'RDP policy: drive redirection allowed (README)' })
+    if ($c.ContainsKey('NoClipboard')) { $nc = [bool]$c.NoClipboard; Set-Reg $tsp fDisableClip ([int]$nc) $(if ($nc) { 'RDP policy: no clipboard redirection' } else { 'RDP policy: clipboard redirection allowed (README)' }) }
+    $ra = [bool]$c.RestrictedAdmin
+    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableRestrictedAdmin ([int](-not $ra)) $(if ($ra) { 'Restricted Admin sign-ins over RDP accepted (README)' } else { 'Restricted Admin sign-ins over RDP refused' })
+    $a = "$($c.ClientServerAuth)".Trim()
+    $auth = switch -Regex ($a) { '^$|^warn|^2$' { 2; break } '^(refuse|block|deny|never)|^1$' { 1; break } '^(connect|allow|off)|^0$' { 0; break } default { Warn "config RdpSettings.ClientServerAuth '$a' is not warn / refuse / connect - warn is set"; 2 } }
+    $word = @('connects without a warning', 'does not connect', 'warns')[$auth]
+    Set-Reg 'HKCU:\Software\Microsoft\Terminal Server Client' AuthenticationLevelOverride $auth "RDP client of this account $word when it cannot verify the server"
+    $hive = "$env:SystemDrive\Users\Default\NTUSER.DAT"
+    if (-not (Test-Path -LiteralPath $hive)) { return }
+    try {
+        Use-UserHive $hive { param($r) $k = "$r\Software\Microsoft\Terminal Server Client"
+            if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force -ErrorAction Stop | Out-Null }
+            New-ItemProperty -LiteralPath $k -Name AuthenticationLevelOverride -Value $auth -PropertyType DWord -Force -ErrorAction Stop | Out-Null }
+        Ok "RDP client of every new account $word when it cannot verify the server (Default profile)"
+    } catch { Warn "Default profile: RDP client server check not set ($($_.Exception.Message.Trim()))" }
 }
 
 # README says nothing is shared from this machine: stop and disable the Server service (LanmanServer) and unbind
@@ -2071,13 +2110,42 @@ function Test-KeptHostsLine($Line, $Keep) {
     foreach ($k in @($Keep | Where-Object { $_ })) { if ($f -contains "$k".Trim().TrimEnd('.')) { return $true } }
     $false
 }
-# Every active line except localhost's own and the ones the README keeps (KeepHosts) goes; a copy of the file is kept first.
+# The README's text, for checks that keep what it names: the file in config ReadmePath, else README files (.html, .htm, .txt, or a
+# .url shortcut to a file on this computer) on the public and the own desktop. Tags are taken out. Read once.
+$ReadmeText = $null
+function Get-ReadmeText {
+    if ($null -ne $script:ReadmeText) { return $script:ReadmeText }
+    $files = if ($Cfg.ReadmePath) { @([Environment]::ExpandEnvironmentVariables("$($Cfg.ReadmePath)")) } else {
+        @(foreach ($d in @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Desktop')) | Where-Object { $_ } | Select-Object -Unique) {
+            if ([IO.Directory]::Exists($d)) { [IO.Directory]::GetFiles($d, '*README*') | Where-Object { $_ -match '(?i)\.(html?|txt|url)$' } } }) }
+    $parts = foreach ($f in $files) {
+        if (-not [IO.File]::Exists($f)) { if ($Cfg.ReadmePath) { Warn "config ReadmePath: $f is not there" }; continue }
+        if ($f -match '(?i)\.url$') { $u = "$([IO.File]::ReadAllText($f))" -split '\r?\n' | Where-Object { $_ -match '^URL=file:' } | Select-Object -First 1
+            $f = if ($u) { try { ([Uri]($u -replace '^URL=')).LocalPath } catch { '' } }; if (-not $f -or -not [IO.File]::Exists($f)) { continue } }
+        [IO.File]::ReadAllText($f) }
+    $t = (@($parts) -join "`n") -replace '(?s)<(script|style)\b.*?</\1>', ' ' -replace '<[^>]+>', ' '
+    $script:ReadmeText = [Net.WebUtility]::HtmlDecode($t); $script:ReadmeText
+}
+# A hosts line whose address the README text names, or whose name it names while the address is on this network (or blocks the
+# name): why it stays. A name the README names that points to an address outside the network is the usual planted redirect: $null.
+function Get-ReadmeHostsReason([string]$Line, [string]$Text) {
+    $f = @(("$Line" -replace '#.*$', '').Trim() -split '\s+' | Where-Object { $_ }); if ($f.Count -lt 2 -or -not "$Text".Trim()) { return }
+    $tok = { param($w) "(?i)(?<![\w.:-])$([regex]::Escape($w.TrimEnd('.')))(?![\w:-]|\.\w)" }
+    if ($Text -match (& $tok $f[0])) { return "the README names its address $($f[0])" }
+    $near = $f[0] -match '^(10\.|127\.|0\.0\.0\.0$|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|::1?$|fe80:|f[cd][0-9a-f]{2}:)'
+    foreach ($n in $f[1..($f.Count - 1)]) { if ($Text -match (& $tok $n)) { if ($near) { return "the README names $n" }; Warn "hosts: the README names $n, but this line sends it to $($f[0]), outside this network - removed; put it in KeepHosts if the README gives that address: $Line"; return } }
+}
+# Every active line except localhost's own, the ones the README keeps (KeepHosts) and the ones whose host the README names goes; a
+# copy of the file is kept first.
 function Repair-HostsFile($Path = "$env:windir\System32\drivers\etc\hosts") {
     if (-not (Test-Path -LiteralPath $Path)) { Say '  [=] no hosts file' DarkGreen; return }
     $lines = @(Get-Content -LiteralPath $Path -ErrorAction Stop | Where-Object { $_ -match '^\s*[^#\s]' })
     $local = @($lines | Where-Object { $_ -match '^\s*(127\.0\.0\.1|::1)\s+localhost\s*(#.*)?$' -or (Test-KeptHostsLine $_ $Cfg.KeepHosts) })
     @($local | Where-Object { $_ -notmatch '\slocalhost\s*(#.*)?$' }) | ForEach-Object { Say "  [=] hosts: kept for the README: $_" DarkGreen }
     $active = @($lines | Where-Object { $_ -notin $local })
+    $readme = if ($active) { Get-ReadmeText }
+    foreach ($l in @($active)) { $why = Get-ReadmeHostsReason $l $readme; if ($why) { Warn "hosts: kept, $why (add it to KeepHosts when it is right, or remove the line by hand): $l"; $local += $l } }
+    $active = @($active | Where-Object { $_ -notin $local })
     if (-not $active) { Say '  [=] hosts file clean' DarkGreen; return }
     $active | ForEach-Object { Warn "hosts: $_" }
     if (-not (Ask 'Reset hosts file to default?' $true)) { return }
@@ -2899,20 +2967,22 @@ function Use-CpConfig($Path) {
         WindowsUpdateMode = 4; InstallWindowsUpdates = $false; DisableOneDrive = $true
         QuarantineSensitiveInShares = $true; KeepPasswords = @(); RotateServicePasswords = @(); ChangeAtLogon = @(); ForensicsAnswers = @{}; KeepGuest = $false
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
-        SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @(); KeepTasks = @(); IisLogonMethod = @{}
+        SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; RdpSettings = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @(); KeepTasks = @(); IisLogonMethod = @{}
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
+        AppSettings = @(); AdminOnlyFolders = @(); ChromeSupervised = $false; ReadmePath = ''
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks') {
+    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks', 'AppSettings', 'AdminOnlyFolders') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
     if ($d.TimeService -isnot [hashtable]) { Warn 'config: TimeService must be a hashtable like @{ NtpServers = @(''192.0.2.1'') } - ignored'; $d.TimeService = @{} }
     if ($d.IisLogonMethod -isnot [hashtable]) { Warn 'config: IisLogonMethod must be a hashtable like @{ ''Site/folder'' = ''Network'' } - ignored'; $d.IisLogonMethod = @{} }
     if ($d.SmbServer -isnot [hashtable]) { Warn 'config: SmbServer must be a hashtable like @{ AutoDisconnect = 30; EncryptData = $true } - ignored'; $d.SmbServer = @{} }
+    if ($d.RdpSettings -isnot [hashtable]) { Warn 'config: RdpSettings must be a hashtable like @{ IdleMinutes = 15; NoClipboard = $true } - ignored'; $d.RdpSettings = @{} }
     if ($d.PasswordPolicy -isnot [hashtable]) { Warn 'config: PasswordPolicy must be a hashtable like @{ MinimumPasswordLength = 10 } - ignored'; $d.PasswordPolicy = @{} }
     # RemoteDesktop takes required / off / leave; also accept the obvious words (disabled, no, false, enabled, yes, true).
     $d.RemoteDesktop = switch -Regex ("$($d.RemoteDesktop)".Trim()) {
@@ -3984,6 +4054,382 @@ function Enable-FileAndPrinterSharing([switch]$Printers) {
         if ($p.Shared) { Say "  [=] Printer '$($p.Name)' shared as '$($p.ShareName)'" DarkGreen; continue }
         $share = if ($p.ShareName) { $p.ShareName } else { $p.Name }
         try { Set-Printer -Name $p.Name -Shared $true -ShareName $share -ErrorAction Stop; Ok "Shared printer '$($p.Name)' as '$share'" } catch { Warn "Could not share printer '$($p.Name)': $($_.Exception.Message)" }
+    }
+}
+
+# ==============================================================================
+# 33. Settings of a program's own configuration file that the README gives (AppSettings)
+# ==============================================================================
+# One line per setting: 'ProgramOrService | FILE | KEY | VALUE [| SHAPE]'. FILE may hold %VARIABLES%. The shape comes from the file's
+# name and text: json, xml (.config too), yaml, ini ([section]key) or kv (key=value). KEY: a/b for json, xml and yaml, a/b@attr for
+# an attribute, add[@key=Name]@value for one entry of a .NET appSettings list. VALUE: exactly this, <=N (at most), >=N (at least)
+# or a list [a, b]. The file is copied first, written in its own encoding and line endings, read back, and the service named restarts;
+# when it does not run again within $AppSettingsWait seconds the copy goes back and the service is started again.
+$AppSettingsBackup = 'C:\cp-quarantine\app-settings'
+$AppSettingsWait = 30
+$AppCfgShapes = 'kv', 'ini', 'json', 'xml', 'yaml'
+function Read-AppCfgLine([string]$Line) {
+    $f = @([regex]::Split($Line, '(?<!\\)\|') | ForEach-Object { $_.Replace('\|', '|').Trim() })
+    $r = [pscustomobject]@{ Line = $Line; Service = ''; File = ''; Key = ''; Value = ''; Shape = ''; Error = $null }
+    if ($f.Count -lt 4 -or $f.Count -gt 5) { $r.Error = 'needs four fields: ProgramOrService | FILE | KEY | VALUE (a bar inside a value is written \|)'; return $r }
+    $r.Service = if ($f[0] -in '', '-') { '' } else { $f[0] }
+    $r.File = [Environment]::ExpandEnvironmentVariables($f[1]); $r.Key = $f[2]; $r.Value = $f[3]
+    if ($f.Count -eq 5) { if ($f[4] -in $AppCfgShapes) { $r.Shape = $f[4].ToLower() } else { $r.Error = "the fifth field must be one of $($AppCfgShapes -join ', ')" } }
+    if (-not $r.File -or -not $r.Key) { $r.Error = 'FILE and KEY must not be empty' }
+    elseif ($r.File -match '(?i)CyberPatriot|\\CCS|Bluefire|scoring report') { $r.Error = 'files of the scoring engine are never changed' }
+    $r
+}
+function Get-AppCfgShape([string]$File, [string]$Text, [string]$Key) {
+    switch -Regex ([IO.Path]::GetExtension($File)) {
+        '(?i)^\.json$' { return 'json' } '(?i)^\.(xml|config)$' { return 'xml' } '(?i)^\.ya?ml$' { return 'yaml' } '(?i)^\.(ini|inf|cfg)$' { if ($Key -match '^\[' -or $Text -match '(?m)^\s*\[[^\]]+\]\s*$') { return 'ini' } } }
+    $t = $Text.Trim([char]0xFEFF).TrimStart()
+    if ($t.StartsWith('<')) { 'xml' } elseif ($t -match '^[\{\[]') { 'json' } elseif ($Key -match '^\[[^\]]+\]' -or $t -match '(?m)^\s*\[[^\]]+\]\s*$') { 'ini' }
+    elseif ($t -match '(?m)^\s*[\w.-]+:(\s|$)' -and $t -notmatch '(?m)^\s*[\w.-]+\s*=') { 'yaml' } else { 'kv' }
+}
+# The file's text, encoding, byte order mark and line endings, so that it is written back the way it was.
+function Read-AppCfgFile([string]$Path) {
+    $b = [IO.File]::ReadAllBytes($Path); $skip = 0
+    if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding $true; $skip = 3 }
+    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding $false, $true; $skip = 2 }
+    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding $true, $true; $skip = 2 }
+    else { $enc = New-Object Text.UTF8Encoding $false, $true; try { [void]$enc.GetString($b) ; $enc = New-Object Text.UTF8Encoding $false } catch { $enc = [Text.Encoding]::Default } }
+    $text = $enc.GetString($b, $skip, $b.Length - $skip)
+    [pscustomobject]@{ Encoding = $enc; Bom = $skip -gt 0; CrLf = $text.Contains("`r`n"); Text = $text.Replace("`r`n", "`n") }
+}
+function Write-AppCfgFile([string]$Path, $Info, [string]$Text) {
+    if ($Info.CrLf) { $Text = $Text.Replace("`n", "`r`n") }
+    $pre = if ($Info.Bom) { $Info.Encoding.GetPreamble() } else { [byte[]]@() }
+    [IO.File]::WriteAllBytes($Path, [byte[]]($pre + $Info.Encoding.GetBytes($Text)))
+}
+function Get-AppCfgUnquoted([string]$v) { $v = $v.Trim(); if ($v.Length -ge 2 -and (($v[0] -eq '"' -and $v[-1] -eq '"') -or ($v[0] -eq "'" -and $v[-1] -eq "'"))) { $v.Substring(1, $v.Length - 2) } else { $v } }
+function Get-AppCfgList([string]$v) { $v = $v.Trim(); if ($v -match '^\[(.*)\]$') { , @($Matches[1] -split ',' | ForEach-Object { Get-AppCfgUnquoted $_ } | Where-Object { $_ -ne '' }) } }
+# Is the value now what the README wants? Returns $null when it is, else the value to write.
+function Get-AppCfgChange($Now, [string]$Want) {
+    $num = '^\s*(-?\d+(?:\.\d+)?)\s*([A-Za-z%]*)\s*$'
+    if ($Want -match '^(<=|>=)\s*(.+)$') {
+        $op = $Matches[1]; $w = $Matches[2].Trim()
+        if ($w -notmatch $num) { return $w }
+        $wn = [double]$Matches[1]; $wu = $Matches[2]
+        if ($null -eq $Now -or $Now -is [array] -or "$Now" -notmatch $num -or $Matches[2] -ne $wu) { return $w }
+        $n = [double]$Matches[1]
+        if ($op -eq '<=' -and $n -gt 0 -and $n -le $wn) { return $null }
+        if ($op -eq '>=' -and $n -ge $wn) { return $null }
+        return $w
+    }
+    $wl = Get-AppCfgList $Want
+    if ($null -ne $wl) {
+        $nl = if ($Now -is [array]) { @($Now | ForEach-Object { "$_" }) } elseif ($null -ne $Now) { $x = Get-AppCfgList "$Now"; if ($null -ne $x) { $x } else { @("$Now" -split ',' | ForEach-Object { Get-AppCfgUnquoted $_ } | Where-Object { $_ }) } }
+        if ($null -ne $nl -and @(Compare-Object @($wl) @($nl)).Count -eq 0 -and @($wl).Count -eq @($nl).Count) { return $null }
+        return $Want
+    }
+    if ($null -ne $Now -and $Now -isnot [array]) {
+        $a = Get-AppCfgUnquoted "$Now"; $b = Get-AppCfgUnquoted $Want
+        if ($a -ceq $b) { return $null }
+        if ($a -match '^-?\d+(\.\d+)?$' -and $b -match '^-?\d+(\.\d+)?$' -and [double]$a -eq [double]$b) { return $null }
+        if ($a -match '^(true|false)$' -and $a -eq $b) { return $null }
+    }
+    $Want
+}
+
+# ---- key = value, and ini sections ----
+function Get-AppCfgLineRange([string[]]$L, [string]$Section) {
+    if (-not $Section) { $e = 0; while ($e -lt $L.Count -and $L[$e] -notmatch '^\s*\[[^\]]+\]\s*$') { $e++ }; return , @(0, $e, -1) }
+    for ($i = 0; $i -lt $L.Count; $i++) {
+        if ($L[$i] -match "^\s*\[\s*$([regex]::Escape($Section))\s*\]\s*$") { $e = $i + 1; while ($e -lt $L.Count -and $L[$e] -notmatch '^\s*\[[^\]]+\]\s*$') { $e++ }; return , @(($i + 1), $e, $i) } }
+    , @(-1, -1, -1)
+}
+function Split-AppCfgIniKey([string]$Key) { if ($Key -match '^\[([^\]]+)\](.+)$') { $Matches[1].Trim(); $Matches[2].Trim() } else { ''; $Key.Trim() } }
+function Get-AppCfgKvRx([string]$Name) { '^(?<pre>\s*' + [regex]::Escape($Name) + '\s*=\s*)(?<val>.*?)\s*$' }
+function Get-AppCfgKv([string]$Text, [string]$Key, [switch]$Ini) {
+    $L = $Text -split "`n"; $s, $n = if ($Ini) { Split-AppCfgIniKey $Key } else { '', $Key.Trim() }
+    $r = if ($Ini) { Get-AppCfgLineRange $L $s } else { @(0, $L.Count, -1) }
+    if ($r[0] -lt 0) { return }
+    $rx = Get-AppCfgKvRx $n; $v = $null
+    for ($i = $r[0]; $i -lt $r[1]; $i++) { if ($L[$i] -notmatch '^\s*[#;]' -and $L[$i] -match $rx) { $v = $Matches['val'] } }
+    $v
+}
+function Set-AppCfgKv([string]$Text, [string]$Key, [string]$Value, [switch]$Ini) {
+    $L = [Collections.Generic.List[string]]@($Text -split "`n"); $s, $n = if ($Ini) { Split-AppCfgIniKey $Key } else { '', $Key.Trim() }
+    $rx = Get-AppCfgKvRx $n; $r = if ($Ini) { Get-AppCfgLineRange $L.ToArray() $s } else { @(0, $L.Count, -1) }; $hit = $false
+    if ($r[0] -ge 0) {
+        for ($i = $r[0]; $i -lt $r[1]; $i++) {
+            if ($L[$i] -notmatch '^\s*[#;]' -and $L[$i] -match $rx) {
+                $old = $Matches['val']; $pre = $Matches['pre']; $q = if ($old -match '^(["''])' -and $old.EndsWith($Matches[1]) -and $Value -notmatch '^["'']') { $Matches[1] } else { '' }
+                $L[$i] = $pre + $q + $Value + $q; $hit = $true } }
+    }
+    if ($hit) { return ($L -join "`n") }
+    $eq = if ($Text -match '(?m)^\s*[^#;\s][^=\n]*\s=\s') { ' = ' } else { '=' }
+    if ($r[0] -lt 0) {   # no such section: a new one at the end
+        while ($L.Count -and $L[$L.Count - 1] -eq '') { $L.RemoveAt($L.Count - 1) }
+        if ($L.Count) { $L.Add('') }; $L.Add("[$s]"); $L.Add("$n$eq$Value"); $L.Add(''); return ($L -join "`n")
+    }
+    $at = $r[1]; while ($at -gt $r[0] -and $L[$at - 1] -match '^\s*$') { $at-- }
+    if ($at -eq $L.Count -and $L.Count -and $L[$L.Count - 1] -ne '') { $L.Add("$n$eq$Value") } else { $L.Insert($at, "$n$eq$Value") }
+    if ($L[$L.Count - 1] -ne '' -and $Text.EndsWith("`n")) { $L.Add('') }
+    $L -join "`n"
+}
+
+# ---- json: the value's place in the text is found, so everything else stays as it is ----
+function Skip-AppCfgJsonWs([string]$t, [int]$i) { while ($i -lt $t.Length -and " `t`r`n".IndexOf($t[$i]) -ge 0) { $i++ }; $i }
+function Get-AppCfgJsonEnd([string]$t, [int]$i) {
+    $c = $t[$i]
+    if ($c -eq '"') { $i++; while ($i -lt $t.Length -and $t[$i] -ne '"') { if ($t[$i] -eq '\') { $i++ }; $i++ }; return $i + 1 }
+    if ($c -eq '{' -or $c -eq '[') {
+        $d = 0
+        while ($i -lt $t.Length) {
+            $x = $t[$i]
+            if ($x -eq '"') { $i = Get-AppCfgJsonEnd $t $i; continue }
+            if ($x -eq '{' -or $x -eq '[') { $d++ } elseif ($x -eq '}' -or $x -eq ']') { $d--; if ($d -eq 0) { return $i + 1 } }
+            $i++ }
+        throw 'the JSON text ends inside a block'
+    }
+    while ($i -lt $t.Length -and ",}] `t`r`n".IndexOf($t[$i]) -lt 0) { $i++ }; $i
+}
+# Members of the object or array that starts at $i: Name (or index), value start and end, and where the member itself starts.
+function Get-AppCfgJsonMembers([string]$t, [int]$i) {
+    $arr = $t[$i] -eq '['; $i = Skip-AppCfgJsonWs $t ($i + 1); $k = 0
+    while ($i -lt $t.Length -and $t[$i] -ne '}' -and $t[$i] -ne ']') {
+        $ms = $i
+        if ($arr) { $name = "$k" } else { $ke = Get-AppCfgJsonEnd $t $i; $name = ('{"k":' + $t.Substring($i, $ke - $i) + '}' | ConvertFrom-Json).k; $i = Skip-AppCfgJsonWs $t $ke; $i = Skip-AppCfgJsonWs $t ($i + 1) }
+        $ve = Get-AppCfgJsonEnd $t $i
+        [pscustomobject]@{ Name = $name; Start = $ms; ValStart = $i; ValEnd = $ve }
+        $i = Skip-AppCfgJsonWs $t $ve; if ($i -lt $t.Length -and $t[$i] -eq ',') { $i = Skip-AppCfgJsonWs $t ($i + 1) }; $k++
+    }
+}
+function Find-AppCfgJson([string]$t, [string]$Key) {
+    $at = Skip-AppCfgJsonWs $t 0; $parts = @($Key.Trim('/') -split '/'); $n = 0
+    foreach ($p in $parts) {
+        if ($t[$at] -ne '{' -and $t[$at] -ne '[') { return [pscustomobject]@{ Found = $false; Parent = $at; Depth = $n; Blocked = $true } }
+        $m = @(Get-AppCfgJsonMembers $t $at | Where-Object { $_.Name -ceq $p }) | Select-Object -First 1
+        if (-not $m) { return [pscustomobject]@{ Found = $false; Parent = $at; Depth = $n; Blocked = $false } }
+        $at = $m.ValStart; $n++
+    }
+    [pscustomobject]@{ Found = $true; Start = $at; End = (Get-AppCfgJsonEnd $t $at) }
+}
+function Get-AppCfgJson([string]$t, [string]$Key) {
+    $f = Find-AppCfgJson $t $Key; if (-not $f.Found) { return }
+    $raw = $t.Substring($f.Start, $f.End - $f.Start)
+    if ($raw.StartsWith('[')) { $v = ('{"v":' + $raw + '}' | ConvertFrom-Json).v; return , @($v | ForEach-Object { "$_" }) }
+    if ($raw.StartsWith('"')) { return ('{"v":' + $raw + '}' | ConvertFrom-Json).v }
+    $raw
+}
+function ConvertTo-AppCfgJsonText([string]$Value, [bool]$Text) {
+    $l = Get-AppCfgList $Value
+    if ($null -ne $l) { return '[' + (@($l | ForEach-Object { ConvertTo-AppCfgJsonText $_ $false }) -join ', ') + ']' }
+    if ($Value -match '^".*"$') { $Value = $Value.Substring(1, $Value.Length - 2); $Text = $true }
+    if (-not $Text -and $Value -match '^(-?\d+(\.\d+)?([eE][+-]?\d+)?|true|false|null)$') { return $Value }
+    '"' + $Value.Replace('\', '\\').Replace('"', '\"') + '"'
+}
+function Set-AppCfgJson([string]$t, [string]$Key, [string]$Value) {
+    $f = Find-AppCfgJson $t $Key
+    if ($f.Found) { $old = $t.Substring($f.Start, 1); return $t.Substring(0, $f.Start) + (ConvertTo-AppCfgJsonText $Value ($old -eq '"')) + $t.Substring($f.End) }
+    if ($f.Blocked -or $t[$f.Parent] -ne '{') { throw "$Key cannot be placed: a part of the path is not an object" }
+    $parts = @($Key.Trim('/') -split '/'); $rest = @($parts[$f.Depth..($parts.Count - 1)])
+    $val = ConvertTo-AppCfgJsonText $Value $false
+    for ($i = $rest.Count - 1; $i -ge 1; $i--) { $val = '{ "' + $rest[$i] + '": ' + $val + ' }' }
+    $new = '"' + $rest[0] + '": ' + $val
+    $ms = @(Get-AppCfgJsonMembers $t $f.Parent)
+    if ($ms.Count) {
+        $last = $ms[-1]; $prev = if ($ms.Count -gt 1) { $ms[-2].ValEnd } else { $f.Parent + 1 }
+        $ws = [regex]::Match($t.Substring($prev, $last.Start - $prev), '\s*$').Value
+        if (-not $ws) { $ws = ' ' }
+        return $t.Substring(0, $last.ValEnd) + ',' + $ws + $new + $t.Substring($last.ValEnd)
+    }
+    $close = Get-AppCfgJsonEnd $t $f.Parent
+    $t.Substring(0, $f.Parent + 1) + ' ' + $new + ' ' + $t.Substring($close - 1)
+}
+
+# ---- xml: a/b/c, a/b@attr, add[@key=Name]@value ----
+function Get-AppCfgXmlSteps([string]$Key) {
+    $k = $Key.Trim('/'); $attr = ''
+    if ($k -match '^(.*[^\]])?@([\w:.-]+)$' -or $k -match '^(.*\])@([\w:.-]+)$') { $k = $Matches[1]; $attr = $Matches[2] }
+    $steps = foreach ($s in [regex]::Matches($k, '([^/\[]+)(\[@([\w:.-]+)\s*=\s*[''"]?([^''"\]]*)[''"]?\])?')) {
+        [pscustomobject]@{ Name = $s.Groups[1].Value.Trim(); PAttr = $s.Groups[3].Value; PValue = $s.Groups[4].Value } }
+    [pscustomobject]@{ Steps = @($steps); Attr = $attr }
+}
+function Find-AppCfgXmlNode($Parent, $Step) {
+    foreach ($c in $Parent.ChildNodes) {
+        if ($c.NodeType -ne 'Element' -or $c.LocalName -ne $Step.Name) { continue }
+        if ($Step.PAttr -and $c.GetAttribute($Step.PAttr) -ne $Step.PValue) { continue }
+        return $c
+    }
+}
+function Read-AppCfgXml([string]$t) { $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null; $x.LoadXml($t); $x }
+function Get-AppCfgXml([string]$t, [string]$Key) {
+    $x = Read-AppCfgXml $t; $k = Get-AppCfgXmlSteps $Key; $steps = $k.Steps; $attr = $k.Attr; $n = $x.DocumentElement
+    if ($n.LocalName -ne $steps[0].Name) { return }
+    foreach ($s in @($steps | Select-Object -Skip 1)) { $n = Find-AppCfgXmlNode $n $s; if (-not $n) { return } }
+    if ($attr) { if ($n.HasAttribute($attr)) { $n.GetAttribute($attr) } } else { $n.InnerText }
+}
+function Set-AppCfgXml([string]$t, [string]$Key, [string]$Value) {
+    $x = Read-AppCfgXml $t; $k = Get-AppCfgXmlSteps $Key; $steps = $k.Steps; $attr = $k.Attr; $n = $x.DocumentElement
+    if ($n.LocalName -ne $steps[0].Name) { throw "$Key cannot be placed: the document's root is <$($n.LocalName)>, not <$($steps[0].Name)>" }
+    foreach ($s in @($steps | Select-Object -Skip 1)) {
+        $c = Find-AppCfgXmlNode $n $s
+        if (-not $c) {
+            $c = $x.CreateElement($s.Name, $n.NamespaceURI); if ($s.PAttr) { $c.SetAttribute($s.PAttr, $s.PValue) }
+            $kids = @($n.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })
+            if ($kids) { $ws = $kids[-1].PreviousSibling; [void]$n.InsertAfter($c, $kids[-1]); if ($ws -and $ws.NodeType -eq 'Whitespace') { [void]$n.InsertBefore($x.CreateWhitespace($ws.Value), $c) } }
+            else { [void]$n.AppendChild($c) }
+        }
+        $n = $c
+    }
+    if ($attr) { $n.SetAttribute($attr, $Value) }
+    elseif (@($n.ChildNodes | Where-Object { $_.NodeType -eq 'Element' }).Count) { throw "$Key cannot be placed: <$($n.LocalName)> holds other elements, not a value" }
+    else { $n.InnerText = $Value }
+    $x.OuterXml
+}
+
+# ---- yaml: a/b, with the indent of the file; a list as [a, b] or as lines with "- " ----
+function Get-AppCfgIndent([string]$l) { $l.Length - $l.TrimStart(' ').Length }
+function Test-AppCfgYamlContent([string]$l) { $l -match '^\s*[^#\s]' }
+function Find-AppCfgYaml([string[]]$L, [string]$Key) {
+    $s = 0; $e = $L.Count; $parts = @($Key.Trim('/') -split '/'); $n = 0; $line = -1; $pind = -2
+    foreach ($p in $parts) {
+        $base = -1; for ($i = $s; $i -lt $e; $i++) { if (Test-AppCfgYamlContent $L[$i]) { $base = Get-AppCfgIndent $L[$i]; break } }
+        $hit = -1
+        if ($base -ge 0) { for ($i = $s; $i -lt $e; $i++) { if ((Get-AppCfgIndent $L[$i]) -eq $base -and $L[$i] -match "^\s*$([regex]::Escape($p))\s*:(\s|$)") { $hit = $i; break } } }
+        if ($hit -lt 0) { return [pscustomobject]@{ Found = $false; Depth = $n; Line = $line; Start = $s; End = $e; Base = $base; ParentIndent = $pind } }
+        $line = $hit; $pind = Get-AppCfgIndent $L[$hit]; $s = $hit + 1; $e = $s
+        while ($e -lt $L.Count -and (-not (Test-AppCfgYamlContent $L[$e]) -or (Get-AppCfgIndent $L[$e]) -gt $pind -or ($L[$e] -match '^\s*- ' -and (Get-AppCfgIndent $L[$e]) -eq $pind))) { $e++ }
+        while ($e -gt $s -and -not (Test-AppCfgYamlContent $L[$e - 1])) { $e-- }
+        $n++
+    }
+    [pscustomobject]@{ Found = $true; Line = $line; Start = $s; End = $e }
+}
+$AppCfgYamlRx = '^(?<pre>\s*[^:#]+:\s*)(?<val>.*?)(?<cmt>\s+#.*)?$'
+function Get-AppCfgYaml([string]$t, [string]$Key) {
+    $L = $t -split "`n"; $f = Find-AppCfgYaml $L $Key; if (-not $f.Found) { return }
+    if ($L[$f.Line] -notmatch $AppCfgYamlRx) { return }
+    $v = $Matches['val']
+    if ($v -eq '' -and $f.End -gt $f.Start) {
+        $items = @($L[$f.Start..($f.End - 1)] | Where-Object { Test-AppCfgYamlContent $_ })
+        if (@($items | Where-Object { $_ -notmatch '^\s*- ' }).Count) { return '(a block)' }
+        return , @($items | ForEach-Object { Get-AppCfgUnquoted ($_ -replace '^\s*-\s+' -replace '\s+#.*$') })
+    }
+    $l = Get-AppCfgList $v; if ($null -ne $l) { return , $l }
+    Get-AppCfgUnquoted $v
+}
+function Set-AppCfgYaml([string]$t, [string]$Key, [string]$Value) {
+    $L = [Collections.Generic.List[string]]@($t -split "`n"); $f = Find-AppCfgYaml $L.ToArray() $Key
+    $list = Get-AppCfgList $Value
+    if ($f.Found) {
+        [void]($L[$f.Line] -match $AppCfgYamlRx); $pre = $Matches['pre']; $old = $Matches['val']; $cmt = $Matches['cmt']
+        $kids = @(if ($f.End -gt $f.Start) { $L[$f.Start..($f.End - 1)] | Where-Object { Test-AppCfgYamlContent $_ } })
+        if ($old -eq '' -and $kids.Count) {
+            if (@($kids | Where-Object { $_ -notmatch '^\s*- ' }).Count -or $null -eq $list) { throw "$Key cannot be placed: it holds a block of other keys, not a value" }
+            $ind = ' ' * (Get-AppCfgIndent $kids[0]); $L.RemoveRange($f.Start, $f.End - $f.Start)
+            $L.InsertRange($f.Start, [string[]]@($list | ForEach-Object { "$ind- $_" })); return ($L -join "`n")
+        }
+        $q = if ($old -match '^(["''])' -and $old.EndsWith($Matches[1]) -and $Value -notmatch '^["''\[]') { $Matches[1] } else { '' }
+        $L[$f.Line] = $pre.TrimEnd() + ' ' + $q + $(if ($null -ne $list) { '[' + ($list -join ', ') + ']' } else { $Value }) + $q + $cmt
+        return ($L -join "`n")
+    }
+    $parts = @($Key.Trim('/') -split '/'); $rest = @($parts[$f.Depth..($parts.Count - 1)])
+    $ind = if ($f.Base -ge 0) { $f.Base } elseif ($f.Depth -gt 0) { $f.ParentIndent + 2 } else { 0 }
+    if ($f.Depth -gt 0 -and $L[$f.Line] -match $AppCfgYamlRx -and $Matches['val'] -ne '') { throw "$Key cannot be placed: $($parts[$f.Depth - 1]) has a value, not a block" }
+    $new = for ($i = 0; $i -lt $rest.Count; $i++) {
+        $sp = ' ' * ($ind + 2 * $i)
+        if ($i -lt $rest.Count - 1) { "$sp$($rest[$i]):" } elseif ($null -ne $list) { "$sp$($rest[$i]): [" + ($list -join ', ') + ']' } else { "$sp$($rest[$i]): $Value" } }
+    $at = if ($f.Depth -gt 0) { $f.End } else { $e = $L.Count; while ($e -gt 0 -and $L[$e - 1] -eq '') { $e-- }; $e }
+    $L.InsertRange($at, [string[]]@($new)); $L -join "`n"
+}
+function Get-AppCfgValue([string]$Shape, [string]$Text, [string]$Key) {
+    switch ($Shape) { 'json' { Get-AppCfgJson $Text $Key } 'xml' { Get-AppCfgXml $Text $Key } 'yaml' { Get-AppCfgYaml $Text $Key } 'ini' { Get-AppCfgKv $Text $Key -Ini } default { Get-AppCfgKv $Text $Key } }
+}
+function Set-AppCfgValue([string]$Shape, [string]$Text, [string]$Key, [string]$Value) {
+    switch ($Shape) { 'json' { Set-AppCfgJson $Text $Key $Value } 'xml' { Set-AppCfgXml $Text $Key $Value } 'yaml' { Set-AppCfgYaml $Text $Key $Value } 'ini' { Set-AppCfgKv $Text $Key $Value -Ini } default { Set-AppCfgKv $Text $Key $Value } }
+}
+function Test-AppCfgReadable([string]$Shape, [string]$Text) {
+    try { switch ($Shape) { 'json' { [void]($Text | ConvertFrom-Json -ErrorAction Stop) } 'xml' { [void](Read-AppCfgXml $Text) } }; $true } catch { $false }
+}
+function Wait-AppCfgService([string]$Name, [int]$Seconds) {
+    for ($i = 0; $i -le $Seconds; $i++) { $s = Get-Service -Name $Name -ErrorAction SilentlyContinue; if ("$($s.Status)" -eq 'Running') { return $true }; if ($i -lt $Seconds) { Start-Sleep 1 } }
+    $false
+}
+function Show-AppCfgValue($v) { if ($null -eq $v) { '(not set)' } elseif ($v -is [array]) { '[' + ($v -join ', ') + ']' } else { "$v" } }
+# -Check: says for every line what is there and what the README wants, changes nothing.
+function Set-AppSettings([switch]$Check) {
+    $rows = @(foreach ($l in @($Cfg.AppSettings)) { Read-AppCfgLine "$l" })
+    foreach ($r in @($rows | Where-Object { $_.Error })) { Warn "AppSettings '$($r.Line)': $($r.Error) - nothing done for it" }
+    $restart = [ordered]@{}
+    foreach ($g in @($rows | Where-Object { -not $_.Error } | Group-Object File)) {
+        $file = $g.Name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Warn "AppSettings: $file is not there - $(@($g.Group).Count) setting(s) of it not checked (is the path right, or does the program keep its settings elsewhere?)"; continue }
+        $info = try { Read-AppCfgFile $file } catch { Warn "AppSettings: $file cannot be read: $($_.Exception.Message)"; continue }
+        $text = $info.Text; $changed = @()
+        foreach ($r in $g.Group) {
+            $shape = if ($r.Shape) { $r.Shape } else { Get-AppCfgShape $file $info.Text $r.Key }
+            try { $now = Get-AppCfgValue $shape $text $r.Key } catch { Warn "AppSettings: $file $($r.Key) ($shape) cannot be read: $($_.Exception.Message)"; continue }
+            $want = Get-AppCfgChange $now $r.Value
+            if ($null -eq $want) { Say "  [=] $file $($r.Key) = $(Show-AppCfgValue $now) (README: $($r.Value))" DarkGreen; continue }
+            if ($Check) { Warn "WOULD CHANGE: $file $($r.Key) is $(Show-AppCfgValue $now), the README wants $($r.Value)"; continue }
+            try { $new = Set-AppCfgValue $shape $text $r.Key $want }
+            catch { Warn "AppSettings: $file $($r.Key): $($_.Exception.Message) - set it by hand"; continue }
+            if (-not (Test-AppCfgReadable $shape $new) -and (Test-AppCfgReadable $shape $text)) { Warn "AppSettings: $file $($r.Key) = $want would make the file unreadable - not written"; continue }
+            $text = $new; $changed += [pscustomobject]@{ Row = $r; Shape = $shape; Now = $now; Want = $want }
+        }
+        if (-not $changed) { continue }
+        if (-not (CanDestroy "change $file (AppSettings)")) { continue }
+        try {
+            New-Item -ItemType Directory -Force $AppSettingsBackup | Out-Null
+            $copy = Join-Path $AppSettingsBackup (($file -replace '[:\\/]+', '_') + '.before'); $n = 1
+            while (Test-Path -LiteralPath $copy) { $n++; $copy = $copy -replace '\.before\d*$', ".before$n" }
+            Copy-Item -LiteralPath $file $copy -Force -ErrorAction Stop
+            Write-AppCfgFile $file $info $text
+        } catch { Warn "AppSettings: $file not changed: $($_.Exception.Message)"; continue }
+        $back = Read-AppCfgFile $file
+        foreach ($c in $changed) {
+            $v = Get-AppCfgValue $c.Shape $back.Text $c.Row.Key
+            if ($null -eq (Get-AppCfgChange $v $c.Row.Value)) { Ok "$file $($c.Row.Key) = $(Show-AppCfgValue $v) (was $(Show-AppCfgValue $c.Now); the README asks for it; copy: $copy)" }
+            else { Warn "AppSettings: $file $($c.Row.Key) reads $(Show-AppCfgValue $v) after writing $($c.Want) - check it by hand" }
+        }
+        foreach ($s in @($changed | ForEach-Object { $_.Row.Service } | Where-Object { $_ } | Select-Object -Unique)) {
+            if (-not $restart.Contains($s)) { $restart[$s] = @() }; $restart[$s] += [pscustomobject]@{ File = $file; Copy = $copy } }
+    }
+    foreach ($name in @($restart.Keys)) {
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue; if (-not $svc) { $svc = Get-Service -DisplayName $name -ErrorAction SilentlyContinue }
+        $svc = @($svc)[0]
+        if (-not $svc) { Warn "AppSettings: no service named $name - restart the program by hand so it reads its new settings"; continue }
+        if ("$($svc.Status)" -ne 'Running') { Info "AppSettings: service $($svc.Name) is not running ($($svc.Status)) - it reads the new settings when it starts"; continue }
+        try { Restart-Service -Name $svc.Name -Force -ErrorAction Stop } catch { Warn "AppSettings: restart of $($svc.Name): $($_.Exception.Message)" }
+        if (Wait-AppCfgService $svc.Name $AppSettingsWait) { Ok "Service $($svc.Name) restarted with the README's settings and running"; continue }
+        foreach ($b in $restart[$name]) { try { Copy-Item -LiteralPath $b.Copy $b.File -Force -ErrorAction Stop; Warn "AppSettings: $($b.File) put back from $($b.Copy): service $($svc.Name) did not run with the new settings" } catch { Warn "AppSettings: $($b.File) could not be put back from $($b.Copy): $($_.Exception.Message)" } }
+        try { Start-Service -Name $svc.Name -ErrorAction Stop } catch { }
+        if (Wait-AppCfgService $svc.Name $AppSettingsWait) { Warn "Service $($svc.Name) runs again with its old settings - set the README's values by hand and check its log" }
+        else { Warn "Service $($svc.Name) does not run, even with its old settings put back - start it by hand (services.msc) and check its log" }
+    }
+}
+
+# A folder of a program the README says only administrators may change: entries of Everyone, Authenticated Users or Users set on
+# the folder or anything in it that allow writing, deleting or changing permissions become read and run. The old permissions are saved.
+$AdminOnlyBroad = @{ 'S-1-1-0' = 'Everyone'; 'S-1-5-11' = 'Authenticated Users'; 'S-1-5-32-545' = 'Users'; 'S-1-5-4' = 'INTERACTIVE' }
+$AdminOnlyWriteMask = 0x500D0156L   # write/append data, write attributes, delete child, delete, change permissions, take ownership, generic write/all
+function Get-AdminOnlyAces([string]$Root) {
+    $items = @($Root) + @(Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    foreach ($p in $items) {
+        $acl = try { Get-Acl -LiteralPath $p -ErrorAction Stop } catch { $null }; if (-not $acl) { continue }
+        foreach ($a in @($acl.Access | Where-Object { $_ -and -not $_.IsInherited -and "$($_.AccessControlType)" -eq 'Allow' -and ([int64]$_.FileSystemRights -band $AdminOnlyWriteMask) })) {
+            $sid = try { "$($a.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value)" } catch { "$($a.IdentityReference)" }
+            if ($AdminOnlyBroad.ContainsKey($sid)) { [pscustomobject]@{ Path = $p; Who = $AdminOnlyBroad[$sid]; Rights = "$($a.FileSystemRights)"; Ace = $a; Acl = $acl } }
+        }
+    }
+}
+function New-AdminOnlyReadRule($Ace) { New-Object Security.AccessControl.FileSystemAccessRule($Ace.IdentityReference, 'ReadAndExecute, Synchronize', $Ace.InheritanceFlags, $Ace.PropagationFlags, 'Allow') }
+function Repair-AdminOnlyFolder([string]$Root, [switch]$Check) {
+    $Root = [Environment]::ExpandEnvironmentVariables($Root).TrimEnd('\')
+    if (-not (Test-Path -LiteralPath $Root)) { Warn "AdminOnlyFolders: $Root is not there"; return }
+    $found = @(Get-AdminOnlyAces $Root)
+    if (-not $found) { Say "  [=] $Root : only administrators may change it" DarkGreen; return }
+    if ($Check) { foreach ($x in $found) { Warn "WOULD CHANGE: $($x.Path): $($x.Who) has $($x.Rights) (the README says only administrators may change the program)" }; return }
+    $q = Split-Path $AppSettingsBackup; New-Item -ItemType Directory -Force $q | Out-Null
+    $f = Join-Path $q ("permissions-$($Root -replace '[:\\/]+', '_').txt")
+    if (-not (Test-Path -LiteralPath $f)) { icacls $Root /save $f /T /C /Q | Out-Null; if (Test-Path -LiteralPath $f) { Info "Old permissions of $Root saved: icacls `"$(Split-Path $Root)`" /restore `"$f`" puts them back" } }
+    foreach ($g in @($found | Group-Object Path)) {
+        $acl = $g.Group[0].Acl
+        foreach ($x in $g.Group) { [void]$acl.RemoveAccessRuleSpecific($x.Ace); $acl.AddAccessRule((New-AdminOnlyReadRule $x.Ace)) }
+        try { Set-Acl -LiteralPath $g.Name $acl -ErrorAction Stop; foreach ($x in $g.Group) { Ok "$($g.Name): $($x.Who) may only read and run it now (was $($x.Rights)); the README lets only administrators change the program" } }
+        catch { Warn "$($g.Name): $($_.Exception.Message)" }
     }
 }
 
