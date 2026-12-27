@@ -1073,14 +1073,16 @@ web_inc_odd_place() { # TARGET (a path, maybe with a glob) -> why its place is s
   return 1
 }
 web_odd_includes() { # BASE FILE... -> "file<TAB>line<TAB>target<TAB>why" for each such line; why is empty when only reported
-  local base=$1 f n t g x; shift
+  local base=$1 f n t g x hit; shift
   for f in "$@"; do
     f=$(readlink -f "$f"); [[ -f $f ]] || continue
     while IFS=$'\t' read -r n t; do
       [[ $t == /* ]] || t=$base/$t
       case $t in "$base"/*|/usr/share/*|/usr/lib/*|/etc/letsencrypt/*) continue ;; esac
       [[ -d $t ]] && t=${t%/}/*
-      x=""; for g in $t; do [[ -f $g ]] || continue; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
+      x="" hit=0; for g in $t; do [[ -f $g ]] || continue; hit=1; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
+      # Nothing there yet: a line from no package that names a suspicious place still counts (a file dropped there later is read).
+      (( hit )) || is_pkg_file "$f" || [[ -z $(web_inc_odd_place "$t") ]] || x=1
       [[ -n $x ]] || continue
       is_protected_path "${t%%[*?]*}" && { report "$f line $n reads settings from $t (a protected path: left)"; continue; }
       printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$t" "$(web_inc_odd_place "$t")"

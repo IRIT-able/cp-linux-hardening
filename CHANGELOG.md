@@ -3,6 +3,7 @@
 This file logs every change to the hardening scripts: the Linux modules 10-120, the FreeBSD scripts, and the Windows scripts under windows/. Entries are newest first, grouped by date, one line per change. The short hash at the end of a line is the commit that made the change. Dates are the commit's author date.
 
 ## Pending
+- Apache and nginx: an include line from no package that names a suspicious place now counts even when nothing is in that place yet, since a file dropped there later would be read.
 - Redis: the hardened listen address is now `bind 127.0.0.1`. The old value `127.0.0.1 -::1` uses a prefix that Redis 6.0 (Ubuntu 22.04, Linux Mint 21) does not know, so Redis did not start and every Redis change was rolled back. Test with a real redis-server.
 - Apache and nginx: an include line that reads settings from no package is reported; it is commented out only when its place is suspicious in itself (a hidden part in the path, /tmp, /var/tmp, /dev/shm, /run, a home folder, or a file or folder someone besides root may write), then config test, reload and a site check, all put back on failure. Settings a business keeps in /srv, /opt or /var/www stay and are named; the server's own includes, packaged ones and protected paths stay.
 - FreeBSD: a line in a user's own start-up file (.shrc, .profile, ...) that starts a program from no package kept in a system folder is commented out, as on Linux; the user's own programs and packaged ones stay.
