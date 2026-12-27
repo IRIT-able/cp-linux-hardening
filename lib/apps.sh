@@ -722,13 +722,40 @@ _app_fw_again() {
   [[ -n ${_APP_CLOSES// } ]] || return 0
   mkdir -p "${APP_FW_AGAIN%/*}" && printf '%s %s\n' "$APP_TITLE" "$_APP_CLOSES" >>"$APP_FW_AGAIN"; return 0
 }
-_app_bounce() { # restart what was running; it must run and listen as before
-  local u bad miss p end; for u in "${_APP_UP[@]}"; do _app_restart "$u" || echo "restart of $u: exit $?"; done
+# _app_port_kept "tcp/80": a port that must keep listening whatever "closes *" says: the README's firewall list lets it in
+# (UFW_ALLOW, FW_ALLOW), or it is the usual port of a required program being restarted, where the scripts know that port.
+_app_port_in() { # "tcp/80" then "80", "80/tcp", "8000:8010/tcp" or a rule that ends in one of them
+  local n=${1#*/} q=${1%%/*} w a b pr; shift
+  for w in $*; do
+    [[ $w =~ ^([0-9]+)(:([0-9]+))?(/(tcp|udp))?$ ]] || continue
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[3]:-$a}; pr=${BASH_REMATCH[5]}
+    (( n >= a && n <= b )) && [[ -z $pr || $pr == "$q" ]] && return 0
+  done; return 1
+}
+_app_port_kept() {
+  local u f; _app_port_in "$1" "${UFW_ALLOW[*]:-}" "${FW_ALLOW[*]:-}" && return 0
+  for u in "${_APP_UP[@]}"; do
+    [[ " ${REQUIRED_SERVICES[*]:-} " == *" ${u%.service} "* ]] || continue
+    for f in usual_ports svc_ports; do declare -F "$f" >/dev/null && _app_port_in "$1" $("$f" "${u%.service}" 2>/dev/null) && return 0; done
+    [[ ${u%.service} == ssh || ${u%.service} == sshd ]] && _app_port_in "$1" "${SSH_PORTS:-22}/tcp" && return 0
+  done; return 1
+}
+_app_bounce() { # [back]: restart what was running; it must run and listen as before. After a put-back ("back") running is enough:
+  # a port can stay away for a reason outside these settings (this run removed the program behind it), and then the program is not dead,
+  # unless that port is one that must keep listening (_app_port_kept). "closes *" lets any port go but those.
+  local u bad miss keep p end; for u in "${_APP_UP[@]}"; do _app_restart "$u" || echo "restart of $u: exit $?"; done
   end=$((SECONDS + _APP_WAIT))
   while :; do
     bad=""; for u in "${_APP_UP[@]}"; do _app_running "$u" || bad+=" $u"; done; miss=""
     if [[ -z $bad ]]; then
-      for p in $(comm -23 <(printf '%s\n' "$_APP_BEFORE") <(_app_ports "${_APP_UP[@]}")); do [[ " $_APP_CLOSES " == *" ${p#*/} "* ]] || _app_port_unknown "$p" || miss+=" $p"; done
+      for p in $(comm -23 <(printf '%s\n' "$_APP_BEFORE") <(_app_ports "${_APP_UP[@]}")); do
+        [[ " $_APP_CLOSES " == *" ${p#*/} "* ]] && continue
+        [[ " $_APP_CLOSES " == *" * "* ]] && ! _app_port_kept "$p" && continue
+        _app_port_unknown "$p" || miss+=" $p"; done
+      if [[ -n $miss && ${1:-} == back ]]; then
+        keep=""; for p in $miss; do _app_port_kept "$p" && keep+=" $p"; done
+        if [[ -z $keep ]]; then echo "put back: it runs, but nothing listens on$miss as before"; miss=""; else miss=$keep; fi
+      fi
       if [[ -z $miss ]]; then
         sleep "$APP_SETTLE"; for u in "${_APP_UP[@]}"; do _app_running "$u" || bad+=" $u"; done
         [[ -z $bad ]] && { _app_fw_again; return 0; }
@@ -749,7 +776,7 @@ _app_rollback() { # why: every file, mode and step back, the service as it was
   for d in "${_APP_NEWD[@]}"; do rmdir "$d" 2>/dev/null; done
   _APP_INFLIGHT=0; _app_reload_units
   if [[ $_APP_HOW != none ]] && (( ${#_APP_UP[@]} )); then
-    _app_bounce || _APP_DEAD="${_APP_UP[*]}"
+    _app_bounce back || _APP_DEAD="${_APP_UP[*]}"
   fi
   _APP_WHY=$1; return 0
 }

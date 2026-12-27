@@ -38,7 +38,7 @@ line with the value now, the wanted value and `ok` or `WOULD CHANGE`. When a lin
 | `+ KEY` | one more line of a key that may stand several times (`Listen`, `server`, `bind`), or one more entry of a list in braces |
 | `mode 640`, `mode <=750` | mode of the file or folder; no VALUE. `<=`: only takes rights away |
 | `owner root:proxy` | owner and group; no VALUE |
-| `closes 110 143` | FILE is `-`: these ports may close because of the other lines (`'dovecot \| - \| closes 110 143'`). A port or address the lines change themselves needs no such line |
+| `closes 110 143` | FILE is `-`: these ports may close because of the other lines (`'dovecot \| - \| closes 110 143'`); `closes *` when any of its ports may (a stealth or raw-socket mode, a dropped include). Even then a port UFW_ALLOW / FW_ALLOW lets in, or the usual port of a required program, must still listen afterwards, or the batch goes back; after such a put-back that port staying away means the program does not come up again. A port or address the lines change themselves needs no such line |
 
 Options on the command line of a service, and FreeBSD's rc.conf:
 

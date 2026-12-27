@@ -426,7 +426,8 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
   [[ $svc == - || $svc =~ ^[A-Za-z0-9_][A-Za-z0-9_.@:*,\ -]*$ ]] || { REPLY="SERVICE is the name of a unit or rc.d script, or -"; return 1; }
   is_protected_path "/$svc" && { REPLY="that belongs to the scoring engine and is never touched"; return 1; }
 
-  [[ $key == *[A-Za-z0-9]* && ( $key != \[* || $key == \[*\]*[A-Za-z0-9]* ) ]] || { REPLY="the KEY is not complete"; return 1; }
+  # "- . | FILE": the shell line that reads another file (". FILE") is the one key without a letter
+  [[ $key == *[A-Za-z0-9]* && ( $key != \[* || $key == \[*\]*[A-Za-z0-9]* ) || $key =~ ^-[[:space:]]+\.$ ]] || { REPLY="the KEY is not complete"; return 1; }
 
   # what is asked for
   [[ $key =~ ^(mode|owner|closes)[[:space:]] && -z $val ]] && have=0   # "mode 640 |"
@@ -436,7 +437,7 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
       mode) [[ $val =~ $RSET_MODE_RE ]] || { REPLY="a mode is three or four digits from 0 to 7: \"mode 640\""; return 1; }
             RSET_BOUND[i]=${BASH_REMATCH[1]}; val=${BASH_REMATCH[2]}; [[ $val == 0??? ]] && val=${val#0} ;;
       owner) [[ $val =~ ^[^:[:space:]]*(:[^:[:space:]]+)?$ && -n $val ]] || { REPLY="an owner is ACCOUNT, ACCOUNT:GROUP or :GROUP"; return 1; } ;;
-      closes) [[ $val =~ ^[0-9[:space:]]+$ && $file == - ]] || { REPLY="write it as: SERVICE | - | closes 110 143"; return 1; }; RSET_ACT[i]=closes; RSET_VAL[i]=$val; return 0 ;;
+      closes) [[ ( $val =~ ^[0-9[:space:]]+$ || $val == '*' ) && $file == - ]] || { REPLY="write it as: SERVICE | - | closes 110 143 (or closes *: any of its ports)"; return 1; }; RSET_ACT[i]=closes; RSET_VAL[i]=$val; return 0 ;;
     esac
   elif [[ $key =~ ^([-+])[[:space:]]+(.+)$ ]]; then
     [[ ${BASH_REMATCH[1]} == + ]] && act=add || act=drop; key=${BASH_REMATCH[2]}
@@ -496,7 +497,16 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
   esac
   [[ $act == set && -n ${RSET_WHERE[i]} ]] && act=arg
   RSET_ACT[i]=$act; RSET_VAL[i]=$val; RSET_SHAPE[i]=$shape; RSET_ED[i]=$(rset_editor "$shape" "${r:-}")
+  # "- .include | FILE": when the file's own shape does not see that line, it is read line by line.
+  if [[ $act == drop ]] && rset_inc_key "$key" && ! rset_seen "${RSET_ED[i]}" "$r" "$key" "$val" && rset_seen incl "$r" "$key" "$val"; then RSET_ED[i]=incl; fi
   return 0
+}
+rset_inc_key() { [[ ${1,,} =~ ^[.@!]?include(dir|_dir|optional)?$ || $1 == . || $1 == source ]]; }   # a line that reads more settings from somewhere
+rset_seen() { # editor file key value: the editor finds such a line (with that value, when one is given)
+  local x; x=$(_app_x "$1" all "$2" "$3" 2>/dev/null) || return 1; [[ -n $x ]] || return 1
+  [[ -z $4 || $4 == '*' ]] && return 0
+  local w=$4; [[ $w == \"*\" || $w == \'*\' ]] && w=${w:1:${#w}-2}
+  sed -E 's/^["\x27]//; s/["\x27]?;?$//' <<<"$x" | grep -qixF -- "$w"
 }
 
 # rset_meets "<="|">=" PRESENT N: a number with the same letters in front (TLSv1.2) and a unit that can be compared.
@@ -906,7 +916,7 @@ rset_do() { # entry: collect its change, and say how things are
     rc) app_rc "$k" "$(rset_dress sh "" "$v")" README ${sec[@]+"${sec[@]}"} ;;
     rcdrop) rset_rcdrop "$i" ;;
     mode|owner) rset_perm "$i" ;;
-    closes) RSET_CLOSES+=" $v"; info "$APP_TITLE: port $v may close with these changes"; return 0 ;;
+    closes) RSET_CLOSES+=" $v"; if [[ $v == '*' ]]; then info "$APP_TITLE: any of its ports may close with these changes"; else info "$APP_TITLE: port $v may close with these changes"; fi; return 0 ;;
   esac
   (( RSET_BAD )) && return 0
   [[ $act == set ]] && rset_elsewhere "$i"
@@ -915,6 +925,8 @@ rset_do() { # entry: collect its change, and say how things are
     if [[ $act =~ ^(arg|prop|rc)$ ]] && ! _app_good "$(rset_present "$i")" "$v" && [[ $v != - ]]; then return 0; fi
     ok "$APP_TITLE: $(rset_note "$i" "$now") - ok"; return 0; fi
   o=${k##*/}; o=${o##*]}; o=${o,,}
+  # A dropped include takes away whatever the file it names served: its ports may go too.
+  if [[ $act == drop ]] && rset_inc_key "$k" && [[ " $RSET_CLOSES " != *" * "* ]]; then RSET_CLOSES+=" *"; info "$APP_TITLE: what $k ${v:-*} served may stop listening with this change"; fi
   if [[ $o =~ (port|ports|listen|bind|sockets?|address|addr|interfaces?)[0-9]*$ || $o == -p || $o =~ ^(listen|bind)|listen[-_]?(on|address|addr) ]]; then
     # The entry itself moves the program to another port: the old one is expected to go, and the new one to come.
     for p in $(rset_ports "$now"); do [[ $act != add ]] && ! rset_ports "$v" | grep -qx "$p" && RSET_CLOSES+=" $p"; done

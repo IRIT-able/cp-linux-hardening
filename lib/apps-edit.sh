@@ -56,11 +56,33 @@ _app_x() { # shape get|set|drop file key [value|regex]
   case $shape in
     eq|sp|colon|ini|sh) _AN=$nocmt _AF=$shape _AO=$op _AK=$k _AS=$sec _AV=$v _AR=$re LC_ALL=C _app_awk_kv "$f" ;;
     nest|brace|sect|tag|lua|words) _AF=${shape/words/sp} _AO=$op _AK=$k _AS="" _AV=$v _AR=$re LC_ALL=C _app_awk_tree "$f" ;;
+    incl) _AO=$op _AK=$k _AR=$re LC_ALL=C _app_awk_incl "$f" ;;
     yaml|json|xml|php)  [[ $op == all ]] && { op=get; local -x APP_RAW=1; }
                         [[ $op == add ]] && return 3
                         _AF=$shape _AO=$op _AK=$k _AS="" _AV=$v _AR=$re LC_ALL=C "_app_awk_$shape" "$f" ;;
     *) echo "no editor for the shape '$shape'" >&2; return 3 ;;
   esac
+}
+
+# _app_awk_incl FILE: an include line read line by line (".include FILE", "include FILE;", "includedir DIR", ".include(try=true) FILE"),
+# for the files whose own shape does not see it: in UCL and ircd-hybrid files it is no key, and a line without ";" runs into the next
+# one there. get/all: the file it names; drop: the file without those lines (_AR: only those whose name fits). Comment lines stay.
+_app_awk_incl() {
+  awk '
+    function nm(r,   k, rest) {
+      k = ENVIRON["_AK"]; sub(/^[ \t]+/, "", r)
+      if (r ~ /^(#|;|\/\/)/ || index(r, k) != 1) return "\001"
+      rest = substr(r, length(k) + 1)
+      if (rest ~ /^\(/) sub(/^\([^)]*\)/, "", rest); else if (rest !~ /^([ \t]|$)/) return "\001"
+      sub(/^[ \t]+/, "", rest); sub(/[ \t]*;?[ \t]*$/, "", rest)
+      if (rest ~ /^".*"$/ || rest ~ /^\047.*\047$/) rest = substr(rest, 2, length(rest) - 2)
+      return rest
+    }
+    { v = nm($0); hit = (v != "\001") }
+    ENVIRON["_AO"] == "drop" { if (hit && (ENVIRON["_AR"] == "" || tolower(v) ~ ENVIRON["_AR"])) { n++; next } print; next }
+    hit { n++; print v; if (ENVIRON["_AO"] == "get") exit }
+    END { exit (n ? 0 : 1) }
+  ' "$1"
 }
 
 # ---------- key = value, key value, key: value, ini and TOML sections, shell variables ----------
