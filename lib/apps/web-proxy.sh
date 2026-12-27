@@ -445,12 +445,45 @@ privoxy_clients() { # FILE NETWORK...: exactly these may use it, and this comput
       else if (t ~ /^#[ \t]*permit-access/ && !at) at = NR }
     END { if (!at) at = NR; for (i = 1; i <= NR; i++) { print L[i]; if (i == at) for (j = 1; j <= n; j++) if (!(a[j] in have)) { print "permit-access  " a[j]; have[a[j]] = 1 } } }' "$f"
 }
+# privoxy_actions FILE...: what its action files do that only the README can judge, one line each: KIND<tab>FILE<tab>what.
+# unblock: a section that turns blocking off (-block, also through an alias); forward: +forward-override to a proxy elsewhere;
+# connect: +limit-connect that lets CONNECT reach every port; xff: +change-x-forwarded-for{add} hands the client's address to
+# every website.
+privoxy_actions() { awk '
+# privoxy action files -> one line per finding: KIND<tab>FILE<tab>detail
+function trim(x) { sub(/^[ \t]+/, "", x); sub(/[ \t]+$/, "", x); return x }
+FNR == 1 { inalias = 0; acts = ""; F = FILENAME; delete AL }
+/^[ \t]*#/ || /^[ \t]*$/ { next }
+{ line = $0; sub(/[ \t]+#.*$/, "", line); line = trim(line) }
+line ~ /^\{\{/ { inalias = (tolower(line) ~ /^\{\{[ \t]*alias[ \t]*\}\}/); acts = ""; next }
+inalias && index(line, "=") { n = trim(substr(line, 1, index(line, "=") - 1)); AL[tolower(n)] = trim(substr(line, index(line, "=") + 1)); next }
+line ~ /^\{/ { inalias = 0; a = line; sub(/^\{/, "", a); sub(/\}[ \t]*$/, "", a); acts = expand(a, 0); next }
+inalias { next }
+acts != "" { pat = line
+  if (acts ~ /(^|[ \t])-block([ \t{]|$)/) print "unblock\t" F "\t" pat
+  if (match(acts, /\+forward-override\{[^}]*\}/)) { f = substr(acts, RSTART + 18, RLENGTH - 19); if (f !~ /^forward[ \t]+\.?$/ && f !~ /(127\.[0-9.]+|localhost|\[::1\])(:[0-9]+)?([ \t]|$)/) print "forward\t" F "\t" pat " -> " f }
+  if (match(acts, /\+limit-connect\{[^}]*\}/)) { f = substr(acts, RSTART + 15, RLENGTH - 16); if (f ~ /(^|,)[ \t]*-?[ \t]*1?-[ \t]*(,|$)/ || f ~ /(^|,)[ \t]*(0|1)-65535/ || f ~ /(^|,)-$/) print "connect\t" F "\t" pat " (" f ")" }
+  if (acts ~ /\+change-x-forwarded-for\{add\}/) print "xff\t" F "\t" pat
+}
+function expand(a, depth,   n, w, i, out, k) { n = split(a, w, /[ \t\\]+/); out = ""
+  for (i = 1; i <= n; i++) { k = tolower(w[i]); if (k == "") continue
+    if ((k in AL) && depth < 5) out = out " " expand(AL[k], depth + 1); else out = out " " w[i] }
+  return out " " }
+' "$@"; }
 privoxy_owner() { sed -E '/^[[:space:]]*Environment=/s/(OWNER=)(root|0)(["[:space:]]|$)/\1privoxy\3/' "$1"; }
 privoxy_debug() { # FILE: 8, 16 and 32768 write the contents of requests, logins included, to the log
   awk "$web_proxy_awk"'{ t = trim($0); split(t, w, /[ \t]+/); v = w[2] + 0
     if (w[1] == "debug" && (int(v / 8) % 2 || int(v / 16) % 2 || int(v / 32768) % 2)) print OFF $0; else print }' "$1"
 }
-privoxy_check() { privoxy --config-test --user privoxy "$privoxy_conf"; }   # as its own account: it may create its log file
+# privoxy_check: the settings test, as its own account, on a copy whose log goes to a new folder: a log file that cannot be
+# opened again (a folder in its place, a file of another account) is not a fault in the settings and stops no other fix.
+privoxy_check() {
+  local d t rc; d=$(mktemp -d /tmp/cp-privoxy.XXXXXX) || return 1; t=$d/config   # in /tmp: its account must reach it
+  awk -v d="$d" 'tolower($1) == "logdir" { next } tolower($1) == "logfile" { next } { print } END { print "logdir " d; print "logfile logfile" }' "$privoxy_conf" >"$t"
+  grep -qiE '^[[:space:]]*confdir[[:space:]]' "$t" || printf 'confdir %s\n' "${privoxy_conf%/*}" >>"$t"
+  id privoxy >/dev/null 2>&1 && chown privoxy "$d"
+  privoxy --config-test --user privoxy "$t"; rc=$?; rm -rf "$d"; return $rc
+}
 privoxy_own() { [[ -d /var/log/privoxy ]] && chown -R privoxy /var/log/privoxy; return 0; }
 
 privoxy_harden() {
@@ -501,6 +534,17 @@ privoxy_harden() {
   x=$(app_get sp "$privoxy_conf" ca-directory) || x=$dir/CA; a=$(app_get sp "$privoxy_conf" ca-key-file) || a=cakey.pem; web_proxy_key "$x/$a" privoxy
   for f in "$dir"/*.action "$dir"/*.filter "$dir"/trust; do
     [[ -f $f ]] || continue; app_nowrite "$f" "only its owner changes the rules"
+    if [[ $f == *.action ]]; then
+      while IFS=$'\t' read -r k _ x; do
+        case $k in
+          # the package's action files turn blocking off for many sites on purpose; user.action is the one for local rules
+          unblock) [[ ${f##*/} != user.action ]] && is_pkg_file "$f" || report "$APP_TITLE: $f turns blocking off (-block) for $x - keep it only when the README wants that site let through" ;;
+          forward) report "$APP_TITLE: $f sends requests for $x - another proxy sees them; keep it only when the README names it" ;;
+          connect) report "$APP_TITLE: $f lets clients tunnel to any port (+limit-connect for $x) - only 443 unless the README wants more" ;;
+          xff) report "$APP_TITLE: $f tells websites the client's address (+change-x-forwarded-for{add} for $x) - block unless the README wants it" ;;
+        esac
+      done < <(privoxy_actions "$f")
+    fi
     [[ $f == *.action ]] && web_proxy_active "$f" | grep -qE '\+ignore-certificate-errors' && report "$APP_TITLE: certificates of websites are not checked (+ignore-certificate-errors in $f)"
     # A filter can be a command that gets every page.
     [[ $f == *.action ]] && web_proxy_active "$f" | grep -qE '\+external-filter[[:space:]]*\{' && report "$APP_TITLE: $f sends pages through an external program (+external-filter) - look at the EXTERNAL-FILTER commands in $dir/*.filter"

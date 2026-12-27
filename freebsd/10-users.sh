@@ -506,6 +506,19 @@ else
       esac
     done
   done
+  # An include line that reads rules from outside sudoers.d: its rules were judged above, the line itself goes too (visudo -c
+  # and your own full rights checked afterwards). SUDOERS_INCLUDE_FIX=no only reports it.
+  left=""; for x in "${SF[@]}"; do [[ $x == "$SUDOERS" || $x == /usr/local/etc/sudoers.d/* || ! -f $x ]] && continue
+    sudoers_lines "$x" | grep -qvE '^[[:space:]]*(Defaults|[@#]include)' && left+=" $x"; done
+  for f in "${SF[@]}"; do
+    is_protected_path "$f" && continue
+    [[ $f != "$SUDOERS" ]] && is_pkg_file "$f" && continue
+    while IFS= read -r line; do
+      if [[ ${SUDOERS_FIX,,} == no || ${SUDOERS_INCLUDE_FIX,,} == no ]]; then report "$f: sudo reads rules from outside /usr/local/etc/sudoers.d: $line"; continue; fi
+      fix "$f: comment out the include of rules from outside /usr/local/etc/sudoers.d: $line" sudoers_include_off "$f" "$line" sudo_full &&
+        is_apply && [[ -n $left ]] && end_warn "$f: rules in${left} are no longer read (include line '$line' commented out); a rule the README grants goes to /usr/local/etc/sudoers.d with visudo"
+    done < <(sudo_includes_outside "$f" /usr/local/etc/sudoers.d)
+  done
   info "edit sudoers only with: visudo   or   visudo -f /usr/local/etc/sudoers.d/<file>"
 fi
 
@@ -517,7 +530,7 @@ section "doas ($DOAS_CONF)"
 # Your own account keeps a rule without a password question while its password is locked ("nopass" and "persist" exclude each other).
 DOAS_SELF=""; self_no_password && DOAS_SELF=$SELF_USER
 doas_edit_stream() { # file admins(space separated) -> stdout
-  awk -v admins=" $2 " -v self="${DOAS_SELF:-}" '
+  awk -v admins=" $2 " -v self="${DOAS_SELF:-}" -v addrule="${DOAS_ADMIN_RULE:-yes}" '
     function nopass(l) { sub(/ persist/, "", l); sub(/^permit/, "permit nopass", l); return l }
     /^[ \t]*(#|$)/ { print; next }
     $1 == "permit" {
@@ -539,14 +552,18 @@ doas_edit_stream() { # file admins(space separated) -> stdout
         if (id == "" && i > 1 && w[i] != "persist" && w[i] != "nolog" && w[i] !~ /^[{}]/) id = w[i]
         out = out (out == "" ? "" : " ") w[i]
       }
-      if (id ~ /^:/) { if (id != ":wheel") { print "# disabled by cp scripts: " $0; next } }
-      else if (id != "root" && index(admins, " " id " ") == 0) { print "# disabled by cp scripts: " $0; next }
+      if (id ~ /^:/) { if (id != ":wheel") { print "# disabled by cp scripts: " $0; dis++; next } }
+      else if (id != "root" && index(admins, " " id " ") == 0) { print "# disabled by cp scripts: " $0; dis++; next }
       if (np && self != "" && id == self) out = nopass(out)
+      # a rule left for wheel or an administrator, for every command as root
+      if ((id == ":wheel" || index(admins, " " id " ")) && out !~ /[ \t]cmd[ \t]/ && (out !~ /[ \t]as[ \t]/ || out ~ /[ \t]as[ \t]+root([ \t]|$)/)) cov = 1
       print out
       if (np && self != "" && id == ":wheel") { i = index(out, " :wheel"); print nopass(substr(out, 1, i) self substr(out, i + 7)) }
       next
     }
-    { print }' "$1"
+    { print }
+    # every rule that let an administrator in went: they would have no doas at all. wheel gets a rule that asks the password.
+    END { if (dis && !cov && tolower(addrule) != "no") { print "# added by cp scripts: the administrators (wheel) keep doas, with their password"; print "permit :wheel" } }' "$1"
 }
 doas_fix() {
   local t; t=$(mktemp /root/.cp-doas.XXXXXX) || return 1

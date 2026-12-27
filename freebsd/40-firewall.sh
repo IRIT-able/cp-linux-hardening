@@ -75,6 +75,18 @@ for s in "${REQUIRED_SERVICES[@]}"; do
     end_warn "NFS: NFSv4 clients get in; NFSv3 clients also need mountd, whose port changes at every start. If the README's clients use NFSv3: sysrc mountd_flags=\"-r -S -p 635\", add 635/tcp and 635/udp to FW_ALLOW, restart mountd"; fi
   case $(svc_key "$s") in vsftpd|proftpd|pure-ftpd|ftpd) report "FTP passive data ports are not opened by these rules - if passive FTP must work from outside, add the pasv port range to FW_ALLOW" ;; esac
 done
+# FW_ONLY="yes": the README lists the ports to let in and says nothing else may be reachable. Only FW_ALLOW is let in; a port a
+# required service uses besides those stays closed and is named. Without FW_ALLOW the switch is ignored (it would close every
+# port). Loopback stays open: the ruleset skips lo0 whatever the ports are.
+if [[ ${FW_ONLY,,} == yes ]]; then
+  if (( ${#FW_ALLOW[@]} )); then
+    ST=("${TCP[@]}") SU=("${UDP[@]}"); TCP=(); UDP=()
+    for p in "${FW_ALLOW[@]}"; do [[ $p == *[!0-9]* ]] || p=$p/tcp; fw_ports "$p"; done
+    miss=(); for p in "${ST[@]}"; do in_list "$p" "${TCP[@]}" || in_list "$p/tcp" "${miss[@]}" || miss+=("$p/tcp"); done
+    for p in "${SU[@]}"; do in_list "$p" "${UDP[@]}" || in_list "$p/udp" "${miss[@]}" || miss+=("$p/udp"); done
+    (( ${#miss[@]} )) && end_warn "FW_ONLY: ports of required services that FW_ALLOW does not list stay closed: ${miss[*]} - if the README needs one, add it to FW_ALLOW"
+  else report "FW_ONLY=\"yes\" but FW_ALLOW is empty: ignored (it would close every port) - write the README's ports into FW_ALLOW"; fi
+fi
 uniq_ports() { printf '%s\n' "$@" | awk 'NF && !s[$0]++' | sort -n | tr '\n' ' '; }   # by text: 6000 and 6000:6010 both stay
 TCP_S=$(uniq_ports "${TCP[@]}"); TCP_S=${TCP_S% }
 UDP_S=$(uniq_ports "${UDP[@]}"); UDP_S=${UDP_S% }

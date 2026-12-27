@@ -154,6 +154,14 @@ while IFS= read -r f; do
     *) is_pkg_file "$f" || report "$f belongs to no package - read it: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | head -3 | tr '\n' ' ')" ;;
   esac
 done < <(cron_files)
+# A program that root's cron jobs run and that group or others may write: whoever can change it runs commands as root at
+# the next start. It keeps its content and owner and loses group and other write. Option PROG_WRITE_FIX.
+mapfile -t cf < <(cron_files)
+while IFS=$'\t' read -r p m; do
+  [[ -n $p ]] && ! is_protected_path "$p" || continue
+  if [[ ${PROG_WRITE_FIX,,} == no ]]; then report "root runs $p from cron, which group or others may change (mode $m; PROG_WRITE_FIX=no)"
+  else fix "chmod go-w $p (was $m): root runs it from a cron job, and group or others could change it" chmod go-w "$p"; fi
+done < <(root_progs_open "${cf[@]}")
 for f in /var/cron/allow /var/cron/deny; do [[ -f $f ]] && info "$f: $(tr '\n' ' ' <"$f")"; done
 for f in /var/at/jobs/*; do
   [[ -f $f ]] || continue
@@ -163,9 +171,22 @@ done
 # ---------- periodic ----------
 section "periodic(8) scripts"
 lp=$(periodic_get local_periodic 2>/dev/null); lp=${lp//'${_localbase}'//usr/local}      # as FreeBSD 15 writes its default
-[[ -n $lp && $lp != "/usr/local/etc/periodic" ]] && report "periodic.conf local_periodic=\"$lp\" (stock: /usr/local/etc/periodic) - scripts there run as root"
-xp=""; [[ -n $lp && $lp != /usr/local/etc/periodic && -d $lp ]] && xp=$lp
-for f in /etc/periodic/*/* /usr/local/etc/periodic/*/* ${xp:+$xp/*/*}; do
+# local_periodic is a list of folders: every one of them is searched, and periodic runs their daily, weekly and monthly scripts
+# as root. A folder beside the stock one that no package uses (it holds no packaged file) is taken out of the list again
+# (the line that adds it is commented out; CRON_FIX); its scripts are judged below like the others.
+xp=(); xo=()
+for d in $lp; do [[ $d == /usr/local/etc/periodic ]] && continue; xp+=("$d"); { [[ -d $d ]] && pkg_files_under "$d"; } || hook_kept "$d" && xo+=("$d"); done
+if (( ${#xp[@]} )); then
+  report "periodic.conf local_periodic=\"$lp\" (stock: /usr/local/etc/periodic) - scripts there run as root"
+  periodic_lp_off() { local f; for f in "${PERIODIC_FILES[@]:1}"; do [[ -f $f ]] && grep -Eq '^[[:space:]]*local_periodic=' "$f" && { edit_file_with "$f" sed -E 's/^([[:space:]]*local_periodic=.*)$/# disabled by cp scripts (a folder no package uses): \1/' "$f" || return 1; }; done
+    [[ $(periodic_get local_periodic | sed 's|${_localbase}|/usr/local|') == /usr/local/etc/periodic ]]; }
+  if (( ${#xo[@]} )); then report "local_periodic: ${xo[*]} holds files of a package or is named by the README - left in the list"
+  elif [[ ${CRON_FIX,,} == no ]]; then :
+  elif ! is_apply; then would "periodic.conf: local_periodic back to the stock /usr/local/etc/periodic (${xp[*]} is no package's)"
+  elif forensics_gate "edit periodic.conf"; then fix "periodic.conf: local_periodic back to the stock /usr/local/etc/periodic (${xp[*]} is no package's)" periodic_lp_off; fi
+fi
+# shellcheck disable=SC2068
+for f in /etc/periodic/*/* /usr/local/etc/periodic/*/* ${xp[@]/%//*/*}; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   case $f in
@@ -396,6 +417,7 @@ for f in /etc/cron.d/* /usr/local/etc/cron.d/* /etc/crontab /etc/dhclient-enter-
   if [[ ${HOOK_FIX,,} == no ]]; then report "$f has $why"
   elif ! is_apply; then would "comment out in $f $why"
   elif forensics_gate "edit $f"; then fix "$f: comment out $why" off_write "$(hook_kind "$f")" "$f" "${ls[@]}"; left_report "$f"; fi
+  [[ ${HOOK_FIX,,} == no ]] || chain_remove "$f" $ps
 done
 for f in /etc/mail/aliases /etc/aliases; do
   [[ -f $f && ! -L $f ]] || continue
@@ -441,7 +463,69 @@ for f in /usr/local/etc/mail/mailer.conf /etc/mail/mailer.conf; do
   if ! is_apply; then would "comment out ${#ls[@]} line(s) in $f and use the system's own mail program"
   elif forensics_gate "edit $f"; then fix "$f: ${#ls[@]} line(s) commented out, the system's own mail program instead" mailer_off "$f" "${ls[@]}"; fi
 done
+# keep_why FILE: why a file a step below would move away stays (the README names it, or a file that stays still runs it);
+# nothing when it may go
+keep_why() {
+  local u
+  if hook_kept "$1" || is_protected_path "$1"; then echo "the README names it"; return; fi
+  u=$(_chain_users "$1" ""); [[ -n $u ]] && echo "$u name(s) it too - read it"
+}
+# pkg runs the Lua or shell of every trigger file (pkg-triggers(5)) as root after each install, upgrade or removal that touches
+# the folders it names. A trigger file from no package is moved away (copy in the backup folder). HOOK_FIX.
+for f in /usr/local/share/pkg/triggers/* /usr/share/pkg/triggers/*; do
+  [[ -f $f ]] && foreign "$f" || continue
+  nhk=$((nhk+1)); report "pkg trigger $f belongs to no package: pkg runs it as root after installs"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  k=$(keep_why "$f"); [[ -n $k ]] && { report "pkg trigger $f stays: $k"; continue; }
+  if ! is_apply; then would "remove the pkg trigger $f (from no package)"
+  elif forensics_gate "remove $f"; then fix "remove the pkg trigger $f (from no package; copy in the backup folder)" remove_file "$f"; fi
+done
+# sshd runs sshrc with /bin/sh at every SSH sign-in of every account (sshd(8), SSHRC); stock FreeBSD has none. One that is
+# no system file and from no package is moved away (copy in the backup folder). HOOK_FIX.
+for f in /etc/ssh/sshrc /usr/local/etc/ssh/sshrc; do
+  [[ -f $f ]] && foreign "$f" || continue
+  nhk=$((nhk+1)); report "$f (from no package) runs at every SSH sign-in: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | head -2 | tr '\n' ' ')"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  k=$(keep_why "$f"); [[ -n $k ]] && { report "$f stays: $k"; continue; }
+  if ! is_apply; then would "remove $f (runs at every SSH sign-in; from no package)"
+  elif forensics_gate "remove $f"; then fix "remove $f (runs at every SSH sign-in; copy in the backup folder)" remove_file "$f"; fi
+done
+# init starts the command of every /etc/ttys line that is on (as root, again whenever it ends). A line whose command is a
+# program from no package is commented out; init reads the file again on kill -HUP 1 or at the next boot. HOOK_FIX.
+if [[ -f /etc/ttys ]]; then
+  ls=() ps=""
+  while IFS= read -r l; do
+    c=$(awk '{ s = $0; sub(/^[ \t]*[^ \t]+[ \t]+/, "", s); if (s ~ /^"/) { sub(/^"/, "", s); sub(/".*$/, "", s) } else sub(/[ \t].*$/, "", s); print s }' <<<"$l")
+    [[ $c == none || -z $c ]] && continue
+    p=$(unowned_prog "$c") || continue
+    ls+=("$l"); ps+="$p "
+  done < <(grep -Ev '^[[:space:]]*(#|$)' /etc/ttys | awk '{ for (i = 3; i <= NF; i++) if ($i ~ /^#/) break; else if ($i ~ /^on(ifconsole|ifexists)?$/) { print; next } }')
+  if (( ${#ls[@]} )); then
+    nhk=$((nhk+1)); report "/etc/ttys: init starts $ps(from no package) as root: $(printf '%s | ' "${ls[@]}")"
+    if [[ ${HOOK_FIX,,} == no ]]; then :
+    elif ! is_apply; then would "comment out ${#ls[@]} line(s) of /etc/ttys that start $ps(from no package)"
+    elif forensics_gate "edit /etc/ttys"; then fix "/etc/ttys: comment out ${#ls[@]} line(s) that start $ps(init reads it again on kill -HUP 1)" off_write plain /etc/ttys "${ls[@]}"; fi
+    [[ ${HOOK_FIX,,} == no ]] || chain_remove /etc/ttys $ps
+  fi
+fi
 (( nhk )) || ok "no cron.d line, start-up or sleep/wake script, skeleton file, mail alias or mailer.conf entry runs a program from no package"
+
+section "Hidden programs in the system's program folders"
+# A file with a hidden name (.name) in a folder of system programs is no part of FreeBSD or of a package: a copy kept there
+# to put a replaced program back, or a program hidden among the real ones. One that is executable or a copy of a program
+# beside it is moved away (copy in the backup folder; HOOK_FIX), its twin named.
+nhid=0
+while IFS= read -r -d '' f; do
+  foreign "$f" || continue
+  twin=""; for g in "${f%/*}"/*; do [[ -f $g && ! -L $g ]] && cmp -s "$f" "$g" && { twin=$g; break; }; done
+  [[ -x $f || -n $twin ]] || continue
+  nhid=$((nhid+1)); report "$f: a hidden program from no package in a system folder${twin:+ (the same file as $twin - compare that one with the package: pkg check -s)}"
+  [[ ${HOOK_FIX,,} == no ]] && continue
+  k=$(keep_why "$f"); [[ -n $k ]] && { report "$f stays: $k"; continue; }
+  if ! is_apply; then would "move the hidden program $f away (from no package)"
+  elif forensics_gate "remove $f"; then fix "move the hidden program $f away (copy in the backup folder)" remove_file "$f"; fi
+done < <(find /bin /sbin /usr/bin /usr/sbin /usr/libexec /lib /usr/lib /libexec /usr/local/bin /usr/local/sbin /usr/local/libexec -maxdepth 1 -name '.?*' -type f -print0 2>/dev/null)
+(( nhid )) || ok "no hidden program in the system's program folders"
 
 section "Single-user mode asks for the root password (/etc/ttys console insecure)"
 # "console ... secure" lets anyone at the console boot to single-user mode as root without a password; so does a ttys
@@ -550,18 +634,16 @@ done
 if [[ -f /etc/libmap.conf ]]; then
   while IFS= read -r l; do report "/etc/libmap.conf maps libraries: $l"; done < <(grep -Ev '^[[:space:]]*(#|$)|^[[:space:]]*includedir[[:space:]]+/usr/local/etc/libmap\.d' /etc/libmap.conf)
 fi
-# Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
-# runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
-for f in /usr/local/lib/python3*/site-packages/*.pth /home/*/.local/lib/python3*/site-packages/*.pth /usr/home/*/.local/lib/python3*/site-packages/*.pth /root/.local/lib/python3*/site-packages/*.pth; do
-  [[ -f $f ]] || continue
-  is_pkg_file "$f" && continue
-  is_protected_path "$f" && continue
-  pth_runs_code "$f" || continue
-  report "Python .pth file from no package runs code at every python start: $f: $(grep -E '^[[:space:]]*import' "$f" | head -1 | cut -c1-120)"
-  [[ ${HOOK_FIX,,} == no ]] && continue
+# Python runs the "import" lines of every .pth file in a site-packages or dist-packages folder, and sitecustomize and
+# usercustomize, at every interpreter start (root's included). One that no package installed (pkg, or pip's RECORD beside
+# it) is moved away (copy in the backup folder); virtualenv's own start-up file of an environment stays. Options PY_HOOK_FIX,
+# HOOK_FIX.
+while IFS=$'\t' read -r f why; do
+  report "Python start-up file from no package: $f: $why"
+  [[ ${HOOK_FIX,,} == no || ${PY_HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove $f"
   elif forensics_gate "remove $f"; then fix "remove Python start-up hook $f (from no package; copy in the backup folder)" remove_file "$f"; fi
-done
+done < <(py_start_hooks)
 for f in /usr/local/etc/libmap.d/* /etc/libmap.d/*; do
   [[ -f $f ]] || continue
   is_pkg_file "$f" && continue
@@ -608,7 +690,43 @@ if [[ -f /etc/login.access ]] && grep -Eq "$LOGIN_ALL_RE" /etc/login.access; the
   elif ! is_apply; then would "comment out + : ALL : ALL in /etc/login.access"
   elif forensics_gate "edit /etc/login.access"; then fix "/etc/login.access: comment out + : ALL : ALL" edit_file_with /etc/login.access login_all_off; fi
 fi
-grep -nE 'LD_PRELOAD|LD_LIBRARY_PATH|LD_32_PRELOAD' /etc/login.conf 2>/dev/null | while IFS= read -r l; do report "/etc/login.conf sets a loader variable: $l"; done
+# login.conf setenv= of any class: sh reads the file ENV names (bash: BASH_ENV) in every shell, the loader LD_PRELOAD in every
+# program, for every account of the class - a sign-in hook. ENV/BASH_ENV pointing at a file of the account's own home (~/...)
+# or a packaged file stay; a file from no package, a missing one and every loader variable go, then cap_mkdb. HOOK_FIX.
+login_env_bad() { # FILE -> the setenv entries to take out, one a line
+  local e n v
+  while IFS= read -r e; do
+    n=${e%%=*}; v=${e#*=}
+    case $n in
+      LD_PRELOAD|LD_LIBRARY_PATH|LD_32_PRELOAD|LD_32_LIBRARY_PATH) echo "$e" ;;
+      ENV|BASH_ENV) [[ $v == "~"* || $v == '$HOME'* ]] && continue; [[ $v == /* ]] && [[ -f $v ]] && ! foreign "$v" && continue; echo "$e" ;;
+    esac
+  done < <(awk '/^[ \t]*#/ { next } { n = split($0, f, ":"); for (i = 1; i <= n; i++) { x = f[i]; gsub(/^[ \t\\]+|[ \t\\]+$/, "", x); if (x ~ /^setenv=/) print substr(x, 8) } }' "$1" |
+    sed 's/\\,/\x01/g' | tr ',' '\n' | tr '\001' ',' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep . | sort -u)
+}
+login_env_stream() { # FILE ENTRY...: the file without those setenv entries (a setenv= left empty goes)
+  local f=$1; shift
+  BAD=$(printf '%s\n' "$@") awk 'BEGIN { n = split(ENVIRON["BAD"], b, "\n"); for (i = 1; i <= n; i++) if (b[i] != "") B[b[i]] = 1 }
+    /^[ \t]*#/ { print; next }
+    { m = split($0, f, ":"); out = ""
+      for (i = 1; i <= m; i++) { x = f[i]; t = x; sub(/^[ \t]+/, "", t)
+        if (i > 1 && t ~ /^setenv=/) { k = split(substr(t, 8), e, ","); v = ""
+          for (j = 1; j <= k; j++) { y = e[j]; gsub(/^[ \t]+|[ \t]+$/, "", y); if (!(y in B)) v = v (v == "" ? "" : ",") e[j] }
+          if (v == "") { drop = 1; continue }
+          x = substr(x, 1, length(x) - length(t)) "setenv=" v }
+        out = out (i > 1 ? ":" : "") x }
+      if (drop) { gsub(/::+/, ":", out); drop = 0; if (out ~ /^[ \t]*:?[ \t]*\\?[ \t]*$/) next }
+      print out }' "$f"
+}
+login_env_fix() { edit_file_with /etc/login.conf login_env_stream /etc/login.conf "$@" && cap_mkdb /etc/login.conf; }
+if [[ -f /etc/login.conf ]]; then
+  mapfile -t lb < <(login_env_bad /etc/login.conf)
+  if (( ${#lb[@]} )); then
+    if [[ ${HOOK_FIX,,} == no ]]; then report "/etc/login.conf sets start-up or loader variables for whole classes: ${lb[*]}"
+    elif ! is_apply; then would "/etc/login.conf: take ${lb[*]} out of setenv (a file every shell or program of the class reads), then cap_mkdb"
+    elif forensics_gate "edit /etc/login.conf"; then fix "/etc/login.conf: take ${lb[*]} out of setenv, then cap_mkdb" login_env_fix "${lb[@]}"; fi
+  fi
+fi
 for f in "${SHELL_RC[@]}"; do grep -nE '^[^#]*(LD_PRELOAD|LD_LIBRARY_PATH)' "$f" 2>/dev/null | while IFS= read -r l; do report "$f: $l"; done; done
 while IFS= read -r l; do report "/etc/hosts redirects a well-known site: $l"; done < <(
   grep -Ev '^[[:space:]]*(#|$)' /etc/hosts 2>/dev/null | grep -Ei 'freebsd\.org|mozilla|google|microsoft|github|uscyberpatriot|pkg\.')

@@ -52,7 +52,7 @@ eq "the module of / is off" 1 "$(grep -c '^# disabled.*\[sysroot\]' $F)"
 s=$(cat $F); run q2 ''; eq "second run changes nothing" "$s 0" "$(cat $F) $(grep -c 'CHANGED\] rsyncd' "$W/out")"
 systemctl stop rsync; mkdir -p /etc/qa-rsyncd.d; printf '[more]\n  path = /srv/qa/open\n  use chroot = no\n' >/etc/qa-rsyncd.d/more.conf; cp /etc/qa-rsyncd.d/more.conf "$W/more"
 printf 'uid = root\nport = 8873\npid file = /run/qa-rsyncd.pid\n[open]\n  path = /srv/qa/open\n&include /etc/qa-rsyncd.d\n' >$F; run inc ''
-eq "an included file is named, not edited" "1 " "$(grep -c 'rsyncd: /etc/qa-rsyncd.d/more.conf.*use chroot = no' "$W/st/cp-warn-inc.txt") $(diff "$W/more" /etc/qa-rsyncd.d/more.conf)"
+eq "an included file gets the same rules (its use chroot = no overrode the main file)" "1 0" "$(grep -c '^  use chroot = yes' /etc/qa-rsyncd.d/more.conf) $(grep -c 'use chroot = no' /etc/qa-rsyncd.d/more.conf)"
 rm -rf /etc/qa-rsyncd.d
 rm -rf /srv/qa $F; [[ -f $W/orig ]] && mv "$W/orig" $F
 (( fail )) && grep -E 'ERROR|command not found' "$W/out"

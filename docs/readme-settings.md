@@ -96,6 +96,8 @@ The shape is recognised from the name and the text of the file.
   the first word of the value into the KEY when that tells the lines apart: `defaults/errorfile 503 | /etc/haproxy/errors/503.http`.
 * `FILE sets KEY too` in the audit: another file beside yours has the key with another value, and the program may take that one (sshd takes the
   first it reads, so a file in `sshd_config.d` wins; most others take the last). Write one more line with that file.
+* An option for `FILE:VAR` (`/etc/default/x:ARGS`) that a drop-in of the unit also writes on its own ExecStart line, beside `$VAR`:
+  the drop-in's copy is taken out, or the program would get it twice and not start; the rest of that line stays.
 * A property of a unit that several lines add to (`Environment`, `ReadWritePaths`, `After`) is not set; use `systemctl edit`.
 * Not possible: files with columns or rules (crontab, fstab, pf.conf, pg_hba.conf, Postfix' master.cf, sudoers).
 

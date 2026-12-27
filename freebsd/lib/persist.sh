@@ -253,6 +253,32 @@ progs_run() {
     if (( any )) || [[ -x $p ]] || grep -Eq -- "$INTERP_RE$(ere "$p")([^A-Za-z0-9._/-]|\$)" <<<"$l"; then echo "$p"; fi
   done < <(progs_in "$l")
 }
+# root_job_lines FILE: the command of each job root runs from a cron table: /etc/crontab and cron.d name the account after
+# the time ("@daily root CMD" too), a table in /var/cron/tabs is its owner's. Variable lines are none.
+root_job_lines() {
+  local l u w; local -a f
+  while IFS= read -r l; do
+    [[ $l =~ ^[[:space:]]*(#|$) || $l =~ ^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*= ]] && continue
+    if [[ $1 == "${CRON_TABS:-/var/cron/tabs}"/* ]]; then [[ ${1##*/} == root ]] && printf '%s\n' "$l"; continue; fi
+    read -ra f <<<"$l"; if [[ ${f[0]:-} == @* ]]; then u=${f[1]:-}; w=2; else u=${f[5]:-}; w=6; fi
+    [[ $u == root || $u == 0 ]] && printf '%s\n' "${f[*]:w}"
+  done <"$1"
+}
+# root_progs_open FILE...: "PATH<tab>MODE" for each program root's jobs in these cron tables run that group or others may
+# write (each once; a link counts as its target).
+root_progs_open() {
+  local f l p m; local -A seen=()
+  for f; do
+    [[ -f $f ]] || continue
+    while IFS= read -r l; do
+      while IFS= read -r p; do
+        [[ -L $p ]] && p=$(realpath "$p" 2>/dev/null)
+        [[ -f $p && -z ${seen[$p]:-} ]] || continue; seen[$p]=1
+        m=$(file_mode "$p"); [[ $m =~ ^[0-7]+$ ]] && (( 8#$m & 8#022 )) && printf '%s\t%s\n' "$p" "$m"
+      done < <(progs_run "$l" source)
+    done < <(root_job_lines "$f")
+  done
+}
 ere() { sed -E 's/[].*+?(){}|$^\\[]/\\&/g' <<<"$1"; }   # text -> a regex that matches just that text
 
 # base_stock PATH: a stock file of a base system that came from distribution sets (pkg lists no base file there): the
@@ -271,10 +297,11 @@ base_stock() {
   m=$(file_mtime "$p"); [[ -n $m ]] && (( m <= REF + 86400 ))
 }
 # foreign PATH: a file that came neither with a package nor with the base system, and is not the scoring engine's.
+pkg_files_under() { local f; while IFS= read -r -d '' f; do is_pkg_file "$f" && return 0; done < <(find "$1" -type f -print0 2>/dev/null); return 1; }   # DIR: a packaged file in it
 foreign() { [[ -f $1 ]] && ! is_pkg_file "$1" && ! is_protected_path "$1" && ! base_stock "$1"; }
-unowned_prog() { local p; while read -r p; do foreign "$p" && { echo "$p"; return 0; }; done < <(progs_run "$1" "${2:-}"); return 1; }   # line [source]: the first such program it runs
+unowned_prog() { local p; while read -r p; do hook_kept "$p" && continue; foreign "$p" && { echo "$p"; return 0; }; done < <(progs_run "$1" "${2:-}"); return 1; }   # line [source]: the first such program it runs (one HOOK_KEEP names is the business's)
 rc_unowned_exec() { # line: the first program it runs that is from no package, not under /etc or /home
-  local p; while read -r p; do [[ $p != /etc/* && $p != /home/* && $p != /usr/home/* ]] && foreign "$p" && { echo "$p"; return 0; }; done < <(progs_run "$1"); return 1; }
+  local p; while read -r p; do [[ $p != /etc/* && $p != /home/* && $p != /usr/home/* ]] && ! hook_kept "$p" && foreign "$p" && { echo "$p"; return 0; }; done < <(progs_run "$1"); return 1; }
 
 # pkg_list_ready: the list of packaged files is loaded and can be trusted. "pkg query" fails while another pkg holds the
 # database; an empty or a cut-off list would make packaged files look planted. Tried a few times; when it still fails,
@@ -298,7 +325,11 @@ pkg_list_ready() {
 
 # ---------- switching lines off ----------
 unflag() { [[ ${CHFLAGS_FIX,,} != no ]] && has_immutable_flag "$1" && clear_flags "$1"; return 0; }
-remove_file() { unflag "$1"; remove_kept "$1"; }   # deleted only when the backup folder holds this very content
+remove_file() { unflag "$1"; remove_kept "$1"; }
+# what chain_remove (lib/common.sh) needs here: from no package and no base file, a required service's (its rc.d script names
+# it), the programs a line starts
+chain_req() { local s; for s in "${REQUIRED_SERVICES[@]}"; do grep -qsF -- "$1" "/usr/local/etc/rc.d/$s" "/etc/rc.d/$s" && return 0; done; return 1; }
+CHAIN_FOREIGN=foreign CHAIN_REQUIRED=chain_req CHAIN_RM=remove_file CHAIN_PROGS=progs_run   # deleted only when the backup folder holds this very content
 # sh_for FILE: the shell that can parse it (sh, else bash). Nothing for csh files and for files neither can parse.
 sh_for() {
   local s; case ${1##*/} in *csh*|.login|.logout|dot.login|dot.logout) return 0 ;; esac

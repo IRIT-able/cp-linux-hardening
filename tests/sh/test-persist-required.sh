@@ -61,6 +61,8 @@ eq "only the backdoor's cron line goes" "1 1" "$(grep -c '^# disabled.*qasync$' 
 if command -v crontab >/dev/null; then for u in qacron root; do
   eq "$u's crontab: the encoded job is off, the other stays" "0 1" "$(crontab -u $u -l | grep -c '^\*.*base64') $(crontab -u $u -l | grep -c '^5 5')"; done
   eq "cron is told to read them again" yes "$( (( $(stat -c %Y /var/spool/cron/crontabs) > spool )) && echo yes)"; fi
-state >"$W/s"; run --apply out2; eq "second run changes nothing" "" "$(state | diff "$W/s" -)"
+# nothing else names the program any more, but the loop still waits for it: without it every login would hang there
+state >"$W/s"; run --apply out2; eq "a program the loop left behind still waits for stays, and is named" "there yes" "$(ex $B) $(grep -q "$B stays: a line of /etc/profile.d/zz-qa-wait.sh still runs it" "$W/out2" && echo yes)"
+eq "second run changes nothing" "" "$(state | diff "$W/s" -)"
 (( fail )) && grep -hE 'CHANGED|ERROR|qa' "$W/out" | cut -c1-220 | head -60
 echo "persist-required: $pass passed, $fail failed"; (( fail == 0 ))

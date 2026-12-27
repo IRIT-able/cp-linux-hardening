@@ -73,10 +73,13 @@ purge_one() {
   [[ -z $(pkg_full "$1") ]] || { echo "$1 is still installed"; return 1; }
 }
 handle() { # label, patterns...
-  local label=$1 p; shift
+  local label=$1 p x; shift
   while read -r p; do
     [[ -z $p ]] && continue
     if is_protected_pkg "$p"; then info "$p ($label) is installed but required by the config - kept"; continue; fi
+    # a package a required service needs (directly or through another) goes nowhere: apt would take the service with it
+    x=$(purge_takes_kept "$p" | sort -u | paste -sd' ' -)
+    if [[ -n $x ]]; then report "$p ($label) stays: purging it would also remove $x, which a required service or the README needs"; continue; fi
     if in_remove "$p"; then
       if ! is_apply; then would "purge $p ($label; listed in REMOVE_PACKAGES)"; continue; fi
       forensics_gate "purge $p" || continue

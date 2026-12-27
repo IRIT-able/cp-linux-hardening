@@ -878,6 +878,7 @@ if [[ -n $RSF && ${RSYNC_HARDEN,,} != no ]] && reviewed rsyncd rsyncd; then
   rm -f "$RSN"
   for mod in "${RS_ROOT[@]}"; do end_warn "rsyncd: module [$mod] still runs as root: no other account can read (or, for uploads, write) all of its folder - give the folder to the account that should, and run again"; done
   (( RS_GLOBAL )) && end_warn "rsyncd: uid/gid = root above the modules of $RSF stays, because modules in ${RSI[*]} may need it: give each of them its own uid and gid, then set the line to nobody"
+  while IFS= read -r l; do report "rsyncd: $l"; done < <(rsyncd_notes "$RSF" "${RSI[@]}")
   [[ -z $RSYNC_HOSTS_ALLOW ]] && info "RSYNC_HOSTS_ALLOW is not set - if the README names the network that may use rsync, set it (hosts allow)"
   m=$(file_mode "$RSF"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSF (was $m)" chmod go-w "$RSF"
   while read -r sf; do

@@ -28,6 +28,12 @@ printf '[PHP]\nmemory_limit = 64M\n' >"$T/min.ini"
 eq "missing keys added at the end (allow_url_include default is safe)" 7 "$(php_ini_stream "$T/min.ini" | wc -l)"
 printf '[PHP]\nexpose_php = Off\ndisplay_errors = stderr\ncgi.fix_pathinfo = 0\nsession.cookie_httponly = On\nsession.use_strict_mode = 1\n' >"$T/ok.ini"
 eq "a hardened php.ini is left as it is" "" "$(diff <(php_ini_stream "$T/ok.ini") "$T/ok.ini")"
+# a key set twice: PHP takes the last active line in any section, the earlier one only misleads a reader
+printf '[PHP]\nexpose_php = Off\nsession.use_strict_mode = 0\nsession.cookie_httponly = 0\n[Session]\nsession.use_strict_mode = 1\nsession.cookie_httponly = 1\n' >"$T/dup.ini"
+dup=$(php_ini_stream "$T/dup.ini")
+eq "an earlier duplicate of a key gets the value of the last one" "2 2 0" "$(grep -c '^session.use_strict_mode = 1$' <<<"$dup") $(grep -c '^session.cookie_httponly = 1$' <<<"$dup") $(grep -c '^session\..*= 0' <<<"$dup")"
+printf '[PHP]\nsession.use_strict_mode = 1\n[Session]\nsession.use_strict_mode = 0\n' >"$T/dup2.ini"
+eq "when the last one is weak both get the strong value" "0 2" "$(php_ini_stream "$T/dup2.ini" | grep -c '^session\..*= 0') $(php_ini_stream "$T/dup2.ini" | grep -c '^session.use_strict_mode = 1$')"
 cat >"$T/www.conf" <<'C'
 [www]
 user = www

@@ -315,7 +315,7 @@ done < <((( ${#WEB_ROOTS[@]} )) && find "${WEB_ROOTS[@]}" -xdev -type f \( -inam
 
 section "Files of personal information (names with card, SSN, phone or address columns)"
 # Spreadsheets/CSV exports of customers or staff in home directories, hidden folders included (one sat in
-# ~/.config/libreoffice/backups). Deleted with PII_FILES_FIX only when a header row names personal columns.
+# ~/.config/libreoffice/backups, one in ~/.cache); only the profile stores of browsers and mail programs are left out (PII_PRUNE). Deleted with PII_FILES_FIX only when a header row names personal columns.
 npii=0
 PII_ALONE='(^|[^a-z])(ssn|social[ _-]?security|credit[ _-]?card|cvv2?|passport)([^a-z]|$)'
 PII_NAME='(^|[^a-z])((first|last|full|customer|client|patient|employee|contact)[ _-]?)?name([^a-z]|$)'
@@ -337,7 +337,7 @@ while IFS= read -r -d '' f; do
   if [[ ${PII_FILES_FIX,,} == no ]]; then report "personal information file: $f ($c personal columns)"; continue; fi
   if ! is_apply; then would "delete $f (personal information: $c personal columns in its header)"
   elif forensics_gate "delete $f"; then fix "delete $f (personal information: $c personal columns; copy in the backup folder)" remove_kept "$f"; fi
-done < <(find /home /root "${OUT_HOMES[@]}" -xdev -type f \( -iname '*.csv' -o -iname '*.tsv' \) -size -20480k ! -path '*/.mozilla/*' ! -path '*/.config/mozilla/*' ! -path '*/.cache/*' ! -path '*/.local/share/Trash/*' -print0 2>/dev/null)
+done < <(find /home /root "${OUT_HOMES[@]}" -xdev "${PII_PRUNE[@]}" -type f \( -iname '*.csv' -o -iname '*.tsv' \) -size -20480k -print0 2>/dev/null)
 (( npii )) || ok "no CSV files of personal information in home directories"
 
 # ---------- images ----------

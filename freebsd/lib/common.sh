@@ -21,7 +21,7 @@ MEDIA_KEEP_PATHS=(/usr/local/www /srv /var/ftp /home/ftp)
 ADMIN_ONLY_GROUPS=(operator)
 FW_ALLOW=()
 # 10 users
-USER_DELETE="yes"; HIDDEN_USER_FIX="yes"; UID0_FIX="yes"; TOOR_LOCK="yes"; ADMIN_GROUP_FIX="yes"; DOAS_FIX="yes"
+USER_DELETE="yes"; HIDDEN_USER_FIX="yes"; UID0_FIX="yes"; TOOR_LOCK="yes"; ADMIN_GROUP_FIX="yes"; DOAS_FIX="yes"; DOAS_ADMIN_RULE="yes"
 ROOT_EMPTY_LOCK="yes"
 # 20 passwords
 LOGIN_CONF_FIX="yes"; PASSWDQC_ENABLE="yes"; NULLOK_FIX="yes"; PASSWORD_EXPIRY_FIX="yes"; WEAK_PW_FIX="yes"
@@ -807,6 +807,9 @@ pkg_safe() { # pkg names... : returns 1 and reports if deleting them would take 
   done < <(pkg_would_remove "$@")
   return $bad
 }
+# pkg_takes_kept NAME...: the protected packages (a required service's, REQUIRED_PACKAGES ...) that "pkg delete NAME" would take
+# with it, because they depend on it (a library <- another library <- the service); nothing when there are none.
+pkg_takes_kept() { local p; while read -r p; do [[ -n $p ]] && ! in_list "$p" "$@" && is_protected_pkg "$p" && echo "$p"; done < <(pkg_would_remove "$@"); return 0; }
 pkg_delete() { pkg delete -y "$@"; }
 pkg_install() { env ASSUME_ALWAYS_YES=yes pkg install -y "$@"; }
 pkg_origin() { pkg query '%o' "$1" 2>/dev/null; }      # e.g. games/xmahjongg

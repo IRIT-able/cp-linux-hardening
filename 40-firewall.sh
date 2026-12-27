@@ -248,6 +248,18 @@ for s in "${REQUIRED_SERVICES[@]}"; do
     svc_keep "$s" "$lo:$hi/tcp"
   fi
 done
+# UFW_ONLY="yes": the README lists the ports to let in and says nothing else may be reachable. Only UFW_ALLOW is opened; a port
+# a required service listens on besides those stays closed (named below), and an allow rule for it goes. Without UFW_ALLOW the
+# switch is ignored: it would close every port. Loopback is never touched (ufw lets it through in its own before.rules).
+UFW_ONLY_ON=0
+if [[ ${UFW_ONLY,,} == yes ]]; then
+  if (( ${#UFW_ALLOW[@]} )); then
+    UFW_ONLY_ON=1; miss=()
+    for r in "${RULES[@]}"; do for x in $(rule_ports "$r"); do within_any "$x" "${ALLOW_CANON[@]}" || in_list "$x" "${miss[@]}" || miss+=("$x"); done; done
+    (( ${#miss[@]} )) && end_warn "UFW_ONLY: ports of required services that UFW_ALLOW does not list stay closed: ${miss[*]} - if the README needs one, add it to UFW_ALLOW"
+    RULES=(); SVC_KEEP=(); SVC_KEEP_WHO=()
+  else report "UFW_ONLY=\"yes\" but UFW_ALLOW is empty: ignored (it would close every port) - write the README's ports into UFW_ALLOW"; fi
+fi
 REQ_RULES=("${RULES[@]}")
 for r in "${UFW_ALLOW[@]}"; do
   r=${r#ufw }; r=${r#allow }; r=${r#limit }; r=${r%% comment *}
@@ -390,7 +402,7 @@ done < <(ufw_rules "deny|reject")
 # and "ufw allow NAME" rules are touched; rules with from/to addresses are reported. Option UFW_PRUNE.
 # Names without a profile file cannot be turned into ports; these are the ones the services' own packages use.
 KEEP=("${RULES[@]}" "${KEEP_TEXT[@]}")
-for s in "${REQUIRED_SERVICES[@]}"; do case $(svc_key "$s") in
+(( UFW_ONLY_ON )) || for s in "${REQUIRED_SERVICES[@]}"; do case $(svc_key "$s") in
   nginx|apache2|lighttpd) KEEP+=("Nginx HTTP" "Nginx HTTPS" "Nginx Full" Apache "Apache Secure" "Apache Full" WWW "WWW Full") ;;
   ssh|x2goserver) within_any 22/tcp "${WANT[@]}" && KEEP+=(OpenSSH) ;;   # a moved SSH port leaves 22 closed
   smbd) { closed 139/tcp || closed 445/tcp; } || KEEP+=(Samba) ;;

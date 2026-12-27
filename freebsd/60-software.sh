@@ -45,10 +45,13 @@ required_expand; keep_service_pkgs
 pkg_files_ready || report "the package database cannot be read (another pkg running, or a damaged database): the lists below are not complete - run this module again"
 
 handle() { # label, package names...
-  local label=$1 p; shift
+  local label=$1 p x; shift
   for p in "$@"; do
     [[ -z $p ]] && continue
     if is_protected_pkg "$p"; then info "$p ($label) is installed but required by the config - kept"; continue; fi
+    # a package a required service needs (directly or through another) goes nowhere: pkg delete would take the service along
+    x=$(pkg_takes_kept "$p" | paste -sd' ' -)
+    if [[ -n $x ]]; then report "$p ($label) stays: deleting it would also remove $x, which a required service or the README needs"; continue; fi
     if in_list "$p" "${REMOVE_PACKAGES[@]}"; then
       if ! is_apply; then would "pkg delete $p ($label; listed in REMOVE_PACKAGES)"; continue; fi
       forensics_gate "pkg delete $p" || continue

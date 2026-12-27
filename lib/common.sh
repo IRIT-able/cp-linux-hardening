@@ -40,7 +40,7 @@ ENABLE_LOCKOUT="ask"
 SYSCTL_EXTRA="yes"; ALLOW_IP_FORWARD="no"; SYSCTL_PER_INTERFACE="yes"; PASS_CLASSES="yes"
 FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin root shadow disk kmem)
-CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=()
+CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=()
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
 APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
@@ -50,7 +50,7 @@ UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; S
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
 # lists of the server programs in lib/apps; their other options get their defaults there (app_opt)
 DATABASES_LOCAL_ONLY=(); YPSERV_NETWORKS=(); AMAVIS_NETWORKS=(); MAIL_KEEP_PROGRAMS=(); DRUPAL_HOSTS=(); PRIVOXY_CLIENTS=(); DANTED_CLIENTS=(); LOGGING_PROGRAMS_KEEP=(); BURP_SUPER_CLIENTS=(); COTURN_USERS=(); TRANSMISSION_ALLOW=(); LPRNG_ALLOW=(); P910ND_ALLOW=(); LPD_ALLOW=(); NTP_SERVERS=(); NUT_LISTEN=(); README_SETTINGS=()
-MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); PDNS_MAX_TCP_CLIENTS=""; PDNS_MAX_CACHE_TTL=""; PDNS_MAX_NEGATIVE_TTL=""; PDNS_UDP_TRUNCATION=""; PDNS_SPOOF_NEARMISS=""; PDNS_DNSSEC=""; TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; MUNIN_ALLOW=(); JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SQUID_BODY_MAX=""; SQUID_DNS_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""; SNMP_SOURCE=""; SNMP_SOURCE6=""; SNMP_TRAP_KEEP=()
+MEDIA_AUTORUN_FIX="yes"; SANE_FIX="yes"; SANE_NET_KEEP=(); DESKTOP_LOCATION="no"; FIREBIRD_FIX="yes"; FIREBIRD_DB_DIRS=""; MPD_FIX="yes"; AUDITD_CONF_FIX="yes"; COLLECTD_FIX="yes"; COLLECTD_SERVERS=(); TINC_FIX="yes"; TINC_NODES=(); TACPLUS_FIX="yes"; TACPLUS_USERS=(); DNSDIST_FIX="yes"; DNSDIST_KEEP_SPOOF="no"; F2B_FIX="yes"; F2B_IGNOREIP=(); F2B_DESTEMAIL=""; F2B_IGNORECOMMAND=""; HITCH_FIX="yes"; PASS_MIN_CLASS=""; COLLECTD_SECURITY_LEVEL=""; APCUPSD_FIX="yes"; APCUPSD_BATTERYLEVEL=""; APCUPSD_MINUTES=""; APCUPSD_NISIP=""; MPD_MAX_CONNECTIONS=""; MPD_DEFAULT_PERMISSIONS=""; FIREFOX_CARD_AUTOFILL="no"; FIREFOX_SITE_ADDONS="no"; NRPE_FIX="yes"; NRPE_ALLOWED_HOSTS=(); NRPE_ARGS="no"; BACULA_FIX="yes"; BACULA_DIRECTORS=(); BACULA_MONITORS=(); INFLUXDB_FIX="yes"; INFLUXDB_AUTH="yes"; GITEA_FIX="yes"; GITEA_REGISTRATION="no"; GITEA_PUBLIC_VIEW="no"; THTTPD_FIX="yes"; THTTPD_LOG=""; NETATALK_FIX="yes"; NETATALK_HOSTS_ALLOW=""; NETATALK_ADMIN_GROUP=""; PDNS_FIX="yes"; PDNS_ALLOW_FROM=""; PDNS_WEBSERVER="no"; PDNS_FORWARD_KEEP=(); PDNS_MAX_TCP_CLIENTS=""; PDNS_MAX_CACHE_TTL=""; PDNS_MAX_NEGATIVE_TTL=""; PDNS_UDP_TRUNCATION=""; PDNS_SPOOF_NEARMISS=""; PDNS_DNSSEC=""; TOR_FIX="yes"; TOR_SOCKS_ALLOW=(); TOR_HTTP_TUNNEL="no"; TOR_BRIDGES="no"; TOR_SAFESOCKS="yes"; SNAPSERVER_FIX="yes"; SNAPSERVER_CONTROL_ANY="no"; RADIUS_FIX="yes"; COCKPIT_FIX="yes"; COCKPIT_PROXY="no"; COCKPIT_IDLE=15; NSD_FIX="yes"; SYSCTL_ACCEPT_RA="no"; MUNIN_FIX="yes"; MUNIN_ALLOW=(); JOURNALD_FIX="yes"; EXIM_FIX="yes"; PASS_WARN_AGE=7; HOME_DIR_MODE="0750"; NETDATA_FIX="yes"; NETDATA_ALLOW=""; NETDATA_STREAM_KEYS=(); MOTION_FIX="yes"; MEDIA_AUTOMOUNT=""; DESKTOP_RECENT_MAX_AGE=""; SYSCTL_TCP_TIMESTAMPS=""; MURMUR_FIX="yes"; MURMUR_USERS=""; MURMUR_REGISTER="no"; AUTOLOGIN_OTHERS_FIX="yes"; FIREFOX_PASSWORD_MANAGER="no"; SNMP_HARDEN="yes"; SNMP_WRITE="no"; SAMBA_ENCRYPT=""; SAMBA_HOSTS_ALLOW=""; MINIDLNA_MEDIA_DIRS=(); FIREFOX_HTTPS_ONLY="yes"; APT_PIN_KEEP=(); SQUID_BODY_MAX=""; SQUID_DNS_KEEP=(); SSH_CLIENT_FIX="yes"; SSH_MAX_SESSIONS=""; SSH_LOGIN_GRACE=""; DEVFS_FIX="yes"; AUDITD_ENABLE="yes"; LOGIN_RETRIES=10; RADICALE_RIGHTS="owner_only"; DOVECOT_PROTOCOLS=""; SAMBA_USERSHARES=""; SAMBA_VALID_USERS=(); SAMBA_ADMIN_USERS_KEEP="no"; SAMBA_SIGNING=""; UFW_CLOSE=(); UFW_ONLY="no"; FW_ONLY="no"; SYSCTL_SYSRQ="0"; RSYNC_HARDEN="yes"; TFTP_HARDEN="yes"; TFTP_UPLOADS="no"; RSYNC_HOSTS_ALLOW=""; RSYNC_LIST="no"; RSYNC_MODULES_KEEP=(); RSYNC_EXEC_KEEP=(); WW_DIR_FIX="yes"; WW_DIR_KEEP=(); PASS_MAXREPEAT=3; LOGIN_RETRIES_MAX=3; DESKTOP_RECENT_FILES=""; CUPS_HARDEN="yes"; CUPS_WEB_INTERFACE=""; CUPS_SERVER_ALIAS=""; CUPS_PRESERVE_JOB_FILES=""; CUPS_BACKEND_FIX="yes"; COCKPIT_PORT=""; SNMP_SOURCE=""; SNMP_SOURCE6=""; SNMP_TRAP_KEEP=()
 MEMCACHED_MAX_MEMORY=""
 MEMCACHED_MAX_CONNS=""
 MEMCACHED_MAX_ITEM=""
@@ -460,6 +460,79 @@ fwd_service() { # -> the required service that needs forwarding
 }
 # Anything belonging to the CyberPatriot scoring engine, or to Bluefire's (the practice images' engine:
 # /opt/bluefire, bluefire-engine.service), is never touched.
+# hook_kept PROGRAM: the README names it (HOOK_KEEP: a program, a folder of the business's own programs, or a pattern), so
+# a cron line, unit or hook that runs it is the business's job and stays though no package installed it. A folder that
+# holds the whole system or anybody's files (/, /usr, /usr/local/bin, /tmp ...) keeps nothing.
+hook_kept() {
+  local k
+  for k in "${HOOK_KEEP[@]}"; do
+    k=${k%/}; [[ $k == /?* ]] || continue
+    # shellcheck disable=SC2053
+    [[ $1 == "$k" || $1 == $k ]] && return 0
+    [[ $k =~ ^/(usr|usr/local|etc|bin|sbin|lib|lib64|var|var/tmp|tmp|dev/shm|run|home|usr/home|root|opt|srv|usr/bin|usr/sbin|usr/local/bin|usr/local/sbin|usr/lib|usr/local/lib|usr/libexec|usr/local/libexec)$ ]] && continue
+    [[ $1 == "$k"/* ]] && return 0
+  done
+  return 1
+}
+# chain_remove FILE PROGRAM...: after a step took out a first stage in FILE (a cron line, a unit, a hook, a start-up line), what
+# it called goes too, two levels deep: each PROGRAM, and the programs a script among them runs. Only a program from no package
+# (CHAIN_FOREIGN), not named by the README (HOOK_KEEP), not a required service's (CHAIN_REQUIRED) and that nothing else in
+# /etc, /usr/local/etc or a crontab names; any other is reported with its path. CHAIN_RM removes one (a copy is kept).
+# CHAIN_PROGS LINE prints the programs a line runs. Option CHAIN_FIX.
+chain_remove() {
+  local src=$1 p; shift
+  [[ ${CHAIN_FIX:-yes} == [Nn][Oo] ]] && return 0
+  for p in "$@"; do [[ $p == /* ]] && _chain_one "$src" "$p" 1; done
+  return 0
+}
+_chain_one() {
+  local src=$1 p=$2 lvl=$3 q l users
+  [[ -f $p && ! -L $p ]] || return 0
+  (( lvl < 2 )) || [[ -x $p ]] || return 0      # behind the first program only what is started, not the files it reads or writes
+  [[ " ${_CHAIN_SEEN:-} " == *" $p "* ]] && return 0; _CHAIN_SEEN+=" $p"
+  if ! "${CHAIN_FOREIGN:-false}" "$p"; then return 0; fi
+  if hook_kept "$p" || is_protected_path "$p" || "${CHAIN_REQUIRED:-false}" "$p"; then info "$p, which $src ran, stays: the README or a required service names it"; return 0; fi
+  # SRC itself still runs it: its line could not be taken out (a loop that would fall apart: "until PROGRAM; do sleep 1; done" would
+  # wait for ever at every login once PROGRAM is gone)
+  if (( lvl < 2 )) && is_apply && _chain_runs "$src" "$p"; then
+    report "$p stays: a line of $src still runs it - take that line out by hand first"; _CHAIN_SEEN=${_CHAIN_SEEN% $p}; return 0; fi
+  # still named by another setting file, a crontab, a unit (also a user's) or a script that stays: a kept job may need it
+  # (that answer is not final: the next hook removed here may have been the last one naming it, so it is asked again then)
+  users=$(_chain_users "$p" "$src")
+  if [[ -n $users ]]; then report "$p, which $src ran, stays: $users name(s) it too - read it"; _CHAIN_SEEN=${_CHAIN_SEEN% $p}; return 0; fi
+  if (( lvl < 2 )) && LC_ALL=C grep -Iq . "$p" && (( $(wc -c <"$p") < 262144 )); then
+    while IFS= read -r l; do while IFS= read -r q; do _chain_one "$p" "$q" $((lvl + 1)); done < <("${CHAIN_PROGS:-false}" "$l"); done < <(grep -Ev '^[[:space:]]*(#|$)' "$p")
+  fi
+  if ! is_apply; then would "remove $p too (from no package; $src ran it)"
+  elif forensics_gate "remove $p"; then fix "remove $p too (from no package; $src ran it; copy in the backup folder)" "${CHAIN_RM:-false}" "$p"; fi
+}
+_chain_runs() { # FILE PROGRAM: an active line of FILE names PROGRAM (the whole path), other than in a test for it ([ -x PROGRAM ])
+  [[ -f $1 ]] && P=$2 awk '/^[ \t]*[#;]/ { next }
+    { s = $0; p = ENVIRON["P"]
+      while ((i = index(s, p)) > 0) { b = substr(s, 1, i - 1); s = substr(s, i + length(p))
+        if (s !~ /^[A-Za-z0-9_.\/-]/ && b !~ /(^|[ \t])-[efrsx][ \t]+["\047]?$/) { hit = 1; exit } } }
+    END { exit !hit }' "$1"
+}
+_chain_users() { # PROGRAM SRC: up to three files besides SRC, PROGRAM itself and the files this chain removes that name PROGRAM
+  # (by its full path, or by its bare name as a whole word: PATH= in a crontab, "cd DIR && ./x", a script in /usr/local/bin)
+  local p=$1 src=$2 b=${1##*/} d dirs=(/etc /usr/local/etc /var/spool/cron /var/cron/tabs /lib/systemd/system /usr/lib/systemd/system
+    /usr/local/bin /usr/local/sbin /usr/local/lib /usr/local/libexec /opt /srv /root/bin /root/.config/systemd)
+  for d in /home/*/.config/systemd /usr/home/*/.config/systemd /home/*/bin /usr/home/*/bin /home/*/.local/bin; do [[ -d $d ]] && dirs+=("$d"); done
+  # each folder once: /lib is often only a link to /usr/lib
+  mapfile -t dirs < <(for d in "${dirs[@]}"; do [[ -d $d ]] && readlink -f "$d"; done | awk '!s[$0]++')
+  (( ${#dirs[@]} )) || return 0
+  local rs; rs=$(readlink -f -- "$src" 2>/dev/null)
+  # only a line that is still on counts (not one a step here commented out), and not SRC itself under another path
+  # the bare name only where a command stands: after the line's start, a space, ; & | ( ` = or a quote, maybe with ./ before it
+  local e; e=$(sed 's/[][\\.*^$()+?{}|]/\\&/g' <<<"$b"); e="(^|[[:space:];&|(\`=\"'])(\\./)?$e(\$|[[:space:];&|)\`\"'])"
+  { grep -rlsF -- "$p" "${dirs[@]}"; grep -rlsIE -- "$e" "${dirs[@]}"; } 2>/dev/null | awk '!s[$0]++' |
+    grep -vxF -e "$src" -e "$p" | grep -vE '/cp-(backup|state)/|\.cp-' |
+    while IFS= read -r d; do
+      [[ " ${_CHAIN_SEEN:-} " == *" $d "* || ( -n $rs && $(readlink -f -- "$d") == "$rs" ) ]] && continue
+      [[ $(readlink -f -- "$d") == "$(readlink -f -- "$p")" ]] && continue
+      { grep -F -- "$p" "$d"; grep -E -- "$e" "$d"; } 2>/dev/null | grep -qvE '^[[:space:]]*[#;]' && echo "$d"
+    done | head -3 | paste -sd' ' -
+}
 is_protected_path() {
   case "${1,,}" in */cyberpatriot*|*/ccs*|*ccsclient*|*scoring*report*|*uniqueid*|*bluefire*) return 0 ;; esac
   return 1
@@ -953,7 +1026,7 @@ php_ini_stream() {
             if (dis != "") WANT["disable_functions"] = 1
             n = split(drop, D, " "); for (i = 1; i <= n; i++) { DROP[D[i]] = 1; WANT[D[i]] = 1 } }
     { L[NR] = $0; k = kv($0)
-      if (k in WANT) { if ($0 ~ /^[ \t]*;/) { if (!(k in COM)) COM[k] = NR } else ACT[k] = NR } }
+      if (k in WANT) { if ($0 ~ /^[ \t]*;/) { if (!(k in COM)) COM[k] = NR } else { if (k in ACT) DUP[k] = DUP[k] " " ACT[k]; ACT[k] = NR } } }
     END {
       for (k in WANT) {
         if (k in ACT) { v = L[ACT[k]]; sub(/^[^=]*=/, "", v); sub(/[ \t]*;.*/, "", v); if (!weak(k, v)) continue
@@ -965,6 +1038,9 @@ php_ini_stream() {
         else if (k in COM) L[COM[k]] = k " = " (k == "disable_functions" ? want(k) : want(k))
         else ADD[k] = 1
       }
+      # PHP takes the last active line of a key, in any section; an earlier one gets the same line, so whoever reads the
+      # file first finds no other value
+      for (k in DUP) { m = split(DUP[k], F, " "); for (i = 1; i <= m; i++) L[F[i]] = L[ACT[k]] }
       for (i = 1; i <= NR; i++) print L[i]
       for (k in ADD) print k " = " (k == "disable_functions" ? want(k) : want(k))
     }' "$1"
@@ -3310,7 +3386,45 @@ rsyncd_files() {
     done < <(sed -nE 's/^[[:space:]]*(&include|&merge)[[:space:]]+(\/[^[:space:]]+).*/\1 \2/p' "$f")
   done
 }
-rsync_prog_bad() { [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; return 0; }
+# rsync_prog_bad PROGRAM: an exec program from no package, and not one the README keeps (RSYNC_EXEC_KEEP: its path).
+rsync_prog_bad() { local k; [[ -e $1 ]] || return 1; is_pkg_file "$1" && return 1; for k in "${RSYNC_EXEC_KEEP[@]}"; do [[ $1 == "$k" ]] && return 1; done; return 0; }
+# rsyncd_notes FILE...: what is only reported, one line each (the README decides): a wildcard in "auth users" (any name in
+# the secrets file gets in), an upload module whose "refuse options" leaves deleting allowed, "max connections = 0" (no limit),
+# and a module that a later file defines again with other values (rsync takes the later ones).
+rsyncd_notes() {
+  awk 'function low(x) { return tolower(x) }
+    function out() { if (s != "" && !ro_set) rw = grw
+      if (s != "" && rw && ref != "" && low(ref) !~ /(^|[ \t])(delete|-?-?del)/) print "module [" s "] in " F ": clients may upload and delete (refuse options = " ref " does not refuse delete)"
+      ref = ""; rw = 0; ro_set = 0 }
+    FNR == 1 { out(); s = ""; F = FILENAME }
+    /^[ \t]*[#;]/ || NF == 0 { next }
+    /^[ \t]*\[/ { out(); s = $0; gsub(/^[ \t]*\[|\][ \t]*$/, "", s); n[s]++; next }
+    { i = index($0, "="); if (!i) next; k = low(substr($0, 1, i - 1)); gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/[ \t]+/, " ", k); v = substr($0, i + 1); gsub(/^[ \t]+|[ \t]+$/, "", v) }
+    k == "auth users" && v ~ /(^|[ ,])[^ ,:]*[*?[][^ ,]*/ { print "module [" s "] in " F ": auth users has a wildcard (" v "): every name in the secrets file gets in - name the README'"'"'s users" }
+    k == "max connections" && v == "0" { print (s == "" ? "" : "module [" s "] in ") F ": max connections = 0, no limit on clients - set the README'"'"'s number (README_SETTINGS)" }
+    k == "refuse options" { ref = v }
+    k == "read only" { x = (low(v) ~ /^(no|false|0)$/); if (s == "") grw = x; else { rw = x; ro_set = 1 } }
+    s != "" { if ((s, k) in V && V[s, k] != v && W[s, k] != F) print "module [" s "] is defined again in " F ": " k " = " v " there replaces " V[s, k] " of " W[s, k]; V[s, k] = v; W[s, k] = F }
+    END { out() }' "$@"
+}
+# unit_weak_dropins UNIT: "FILE<tab>LINE" for each line of a drop-in in /etc or /run that turns off a protection the unit itself
+# sets (ProtectSystem=full, NoNewPrivileges=on ... set to no, false, 0 or nothing there). The service runs as before without it.
+UNIT_GUARDS='ProtectSystem|ProtectHome|NoNewPrivileges|PrivateTmp|PrivateDevices|ProtectKernelTunables|ProtectKernelModules|ProtectKernelLogs|ProtectControlGroups|ProtectClock|ProtectHostname|RestrictSUIDSGID|RestrictRealtime|LockPersonality|MemoryDenyWriteExecute'
+unit_weak_dropins() {
+  local u=${1%.service}.service m f d
+  for m in /etc/systemd/system/$u /run/systemd/system/$u /usr/local/lib/systemd/system/$u /usr/lib/systemd/system/$u /lib/systemd/system/$u; do [[ -f $m ]] && break; done
+  [[ -f $m ]] || return 0
+  for d in /etc/systemd/system/$u.d /run/systemd/system/$u.d; do
+    for f in "$d"/*.conf; do
+      [[ -f $f ]] && ! is_protected_path "$f" || continue
+      GUARDS=$UNIT_GUARDS awk -v F="$f" 'BEGIN { re = "^(" ENVIRON["GUARDS"] ")$" }
+        function kv(l) { if (l ~ /^[ \t]*[#;]/ || index(l, "=") == 0) return 0; K = l; sub(/[ \t]*=.*/, "", K); gsub(/^[ \t]+/, "", K); V = l; sub(/^[^=]*=[ \t]*/, "", V); gsub(/[ \t]+$/, "", V); return K ~ re }
+        function off(v) { v = tolower(v); return v == "" || v ~ /^(no|false|0|off)$/ }
+        FNR == NR { if (kv($0) && !off(V)) U[K] = 1; next }
+        kv($0) && (K in U) && off(V) { print F "\t" $0 }' "$m" "$f"
+    done
+  done
+}
 rsyncd_stream() { # conf -> stdout
   local bad="" p
   while read -r p; do rsync_prog_bad "$p" && bad+=" $p"; done < <(grep -Ei '^[[:space:]]*(pre-xfer|post-xfer|early) exec[[:space:]]*=' "$1" | grep -oE '/[^[:space:]"'"'"';]+')
@@ -3331,8 +3445,15 @@ rsyncd_stream() { # conf -> stdout
     function owner(s, w,  i, j, o) { i = index(owners, " " s "="); if (!i) return ""; o = substr(owners, i + length(s) + 2); j = index(o, " "); o = substr(o, 1, j - 1)
                                      split(o, a, ":"); return w == "u" ? a[1] : a[2] }
     function account(w,   o) { o = owner(sec, w == "uid" ? "u" : "g"); return (o == "" || o == "root") ? (w == "uid" ? "nobody" : "nogroup") : o }
-    function flush(  i, k, need) {
-      if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; return }
+    # openmode MODES: an incoming chmod list ("D2777,F666", "Fo+w") that gives others write and does not take it back
+    function openmode(v,   a, m, i, w, x) { m = split(v, a, ","); w = 0
+      for (i = 1; i <= m; i++) { x = a[i]; sub(/^[DF]/, "", x)
+        if (x ~ /^[0-7]+$/) w = (substr(x, length(x), 1) ~ /[2367]/)
+        else if (x ~ /^[ugoa]*[-+=][rwxXst]*$/ && x ~ /w/ && (x ~ /^[^-+=]*[oa]/ || x ~ /^[-+=]/)) w = (x !~ /-/) }
+      return w }
+    function flush(  i, k, need, x) {
+      if (sec == "") { for (i = 1; i <= n; i++) print buf[i]; n = 0; mungei = 0; return }
+      if (mungei && (mro || (gro && !(("read only") in seen)))) { x = buf[mungei]; sub(/=.*/, "= yes", x); buf[mungei] = x }
       drop = (path ~ /^\/(etc|root|boot|usr|var|bin|sbin|lib|lib64|proc|sys|dev|home)?\/?$/ && index(keep, " " sec " ") == 0)
       for (i = 1; i <= n; i++) print (drop && buf[i] !~ /^[ \t]*$/ ? "# disabled by cp scripts (module offers a system folder): " buf[i] : buf[i])
       if (!drop) {
@@ -3343,7 +3464,7 @@ rsyncd_stream() { # conf -> stdout
         # uid = root above the modules stayed for the one that needs it: the others get their own account
         if (!index(rootkeep, " " sec " ")) { if (groot["uid"] && !("uid" in seen)) print "    uid = " account("uid"); if (groot["gid"] && !("gid" in seen)) print "    gid = " account("gid") }
       }
-      n = 0; delete seen
+      n = 0; delete seen; mungei = 0; mro = 0
     }
     # what is added to a module goes above the line that reads other files
     /^[ \t]*&(include|merge)[ \t]/ { flush(); sec = path = ""; print; next }
@@ -3354,7 +3475,12 @@ rsyncd_stream() { # conf -> stdout
       if (k == "path") path = v
       if (k ~ /^(pre-xfer|post-xfer|early) exec$/) { p = v; if (match(p, /\/[^ \t"\047;]+/) && index(bad, " " substr(p, RSTART, RLENGTH) " ")) { buf[++n] = "# disabled by cp scripts (program from no package): " $0; next } }
       if (sec != "") seen[k] = 1
-      if (sec != "" && (k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }
+      if ((k == "use chroot" || k == "strict modes" || k == "transfer logging") && low(v) !~ /^(yes|true|1)$/) { buf[++n] = ind k " = yes"; next }   # a global "no" (also from a merged file) too
+      # incoming chmod that lets others write what clients upload: others lose write after the given modes
+      if (k == "incoming chmod" && openmode(v)) { buf[++n] = ind k " = " v ",o-w"; next }
+      if (k == "read only") { if (sec == "") gro = (low(v) ~ /^(no|false|0)$/); else mro = (low(v) ~ /^(no|false|0)$/) }
+      # munge symlinks = no where clients upload: a link they send leads anywhere on this machine
+      if (sec != "" && k == "munge symlinks" && low(v) ~ /^(no|false|0)$/) { mungei = n + 1 }
       if (sec != "" && k == "hosts allow" && allow != "" && v != allow) { buf[++n] = ind "hosts allow = " allow; next }
       if (sec != "" && k == "list" && low(list) == "no" && low(v) !~ /^(no|false|0)$/) { buf[++n] = ind "list = no"; next }
       if ((k == "uid" || k == "gid") && low(v) ~ /^(root|0)$/ && (sec == "" ? rootkeep == " " : !index(rootkeep, " " sec " "))) {
@@ -3766,6 +3892,63 @@ sudoers_line_edit() {
   if [[ -s $t ]] && "${VISUDO:-visudo}" -cqf "$t"; then backup_file "$f"; put_back "$t" "$f"; else echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
 }
 sudoers_off_stream() { sed 's/^/# disabled by cp scripts: /' "$1"; }
+# path_clean PATH: an absolute path without ".", "..", "//" and a "/" at the end (the file need not exist; readlink -m is GNU only).
+path_clean() {
+  local p=$1 x; local -a out=() parts=()
+  IFS=/ read -ra parts <<<"$p"
+  for x in "${parts[@]}"; do
+    case $x in ''|.) ;; ..) (( ${#out[@]} )) && unset 'out[${#out[@]}-1]' ;; *) out+=("$x") ;; esac
+  done
+  p=$(IFS=/; echo "/${out[*]}"); echo "$p"
+}
+# sudo_includes_outside FILE DIR: the include lines of FILE (@include, @includedir and the old #include, #includedir) that
+# make sudo read a file or folder outside DIR (its sudoers.d), as they stand in FILE, one per line. sudoers.d itself and a
+# file in it are fine; the rules of an included file are judged with the others, the line that reads them is what this finds.
+sudo_includes_outside() {
+  local f=$1 d raw kind p
+  d=$(path_clean "$2")
+  while IFS= read -r raw; do
+    [[ $raw =~ ^[[:space:]]*[@#](include(dir)?)[[:space:]]+(.*[^[:space:]])[[:space:]]*$ ]] || continue
+    kind=${BASH_REMATCH[1]}; p=${BASH_REMATCH[3]}
+    p=${p#\"}; p=${p%%\"*}; p=${p//\\ / }; p=${p//%h/$(hostname -s 2>/dev/null)}; [[ $p == /* ]] || p=${f%/*}/$p
+    p=$(path_clean "$p")
+    [[ $p == "$d" ]] && continue
+    [[ $kind == include && ${p%/*} == "$d" ]] && continue
+    printf '%s\n' "$raw"
+  done < <(grep -E '^[[:space:]]*[@#]include(dir)?[[:space:]]' "$1" 2>/dev/null)
+}
+# sudo_full USER: sudo itself says USER may run every command.
+sudo_full() { "${SUDO:-sudo}" -n -l -U "$1" 2>/dev/null | grep -qE '^[[:space:]]+\([^)]*\) ([A-Z_]+: )*ALL(,|[[:space:]]|$)'; }
+# sudo_keep_accounts: the accounts that must keep their sudo rights: your own, AUTHORIZED_ADMINS, and SUDO_GROUPS_KEEP (a
+# user, or a group's members).
+sudo_keep_accounts() {
+  local g m
+  { [[ -n ${SELF_USER:-} ]] && echo "$SELF_USER"; printf '%s\n' "${AUTHORIZED_ADMINS[@]}"
+    for g in "${SUDO_GROUPS_KEEP[@]}"; do g=${g#%}; [[ -z $g ]] && continue
+      if m=$(getent group "$g" 2>/dev/null); then m=${m##*:}; tr ',' '\n' <<<"$m"; else echo "$g"; fi; done
+  } | awk 'NF && $1 != "root" && !s[$1]++' | while IFS= read -r m; do id "$m" >/dev/null 2>&1 && echo "$m"; done
+}
+# sudoers_include_off FILE LINE CHECK: that include line is commented out once visudo takes FILE alone and then the whole of
+# sudo's rules (visudo -c). CHECK USER (sudo_full) must still succeed afterwards for every account of sudo_keep_accounts for
+# which it did before; else FILE goes back as it was, and that is a warning at the end.
+sudoers_include_off() {
+  local f=$1 l=$2 t b u had=() lost=""; shift 2
+  t=$(mktemp /root/.cp-sudoers.XXXXXX) || return 1
+  L=$l awk '!d && ($0 "") == ENVIRON["L"] { print "# disabled by cp scripts: " $0; d = 1; next } { print }' "$f" >"$t"
+  if cmp -s "$t" "$f"; then echo "$f has no line \"$l\" any more; left unchanged"; rm -f "$t"; return 1; fi
+  if [[ ! -s $t ]] || ! "${VISUDO:-visudo}" -cqf "$t"; then echo "visudo rejects the edited $f; left unchanged"; rm -f "$t"; return 1; fi
+  if (( $# )); then while IFS= read -r u; do "$@" "$u" && had+=("$u"); done < <(sudo_keep_accounts); fi
+  b=$(mktemp /root/.cp-sudoers.XXXXXX) || { rm -f "$t"; return 1; }
+  cp -p "$f" "$b"; backup_file "$(readlink -f "$f")"; put_back "$t" "$f" || { rm -f "$b"; return 1; }
+  if ! "${VISUDO:-visudo}" -cq >/dev/null 2>&1; then cat "$b" >"$f"; rm -f "$b"; echo "visudo -c fails without the line; $f put back"; return 1; fi
+  for u in "${had[@]}"; do "$@" "$u" || lost+="$u "; done
+  if [[ -n $lost ]]; then
+    cat "$b" >"$f"; rm -f "$b"
+    end_warn "$f: \"$l\" stays: ${lost% } would lose full sudo rights without it - move those rules into the sudoers.d folder"
+    echo "${lost% } would lose full sudo rights without the line; $f put back"; return 1
+  fi
+  rm -f "$b"
+}
 sudoers_strip_stream() { # NOPASSWD:, SETENV: and !authenticate out of active lines
   awk '/^[ \t]*#/ { print; next } { gsub(/NOPASSWD:[ \t]*/, ""); while (match($0, /(^|[ \t:=,)])SETENV:[ \t]*/)) { c = substr($0, RSTART, 1); $0 = substr($0, 1, RSTART - 1) (c ~ /[ \t:=,)]/ ? c : "") substr($0, RSTART + RLENGTH) } gsub(/(,[ \t]*)?!authenticate/, ""); if ($0 ~ /^Defaults[ \t]*$/) $0 = ""; print }' "$1"
 }
@@ -3809,9 +3992,86 @@ bind_opts_user_fix() {
   elif [[ $l =~ =[[:space:]]*[\"\'] ]]; then sed -E "s/^([[:space:]]*OPTIONS[[:space:]]*=[[:space:]]*[\"'])/\1-u bind /" <<<"$l"
   else sed -E 's/^([[:space:]]*OPTIONS[[:space:]]*=)[[:space:]]*(.*)$/\1"-u bind \2"/' <<<"$l"; fi
 }
+# PII_PRUNE: find(1) words that leave out the profile stores of browsers and mail programs in a home (their own forms,
+# address books and caches); every other folder of a home, hidden ones included, is searched for files of personal information.
+PII_PRUNE=( \( -path '*/.mozilla' -o -path '*/.config/mozilla' -o -path '*/.cache/mozilla' -o -path '*/snap/firefox' -o -path '*/snap/chromium' -o -path '*/snap/thunderbird'
+  -o -path '*/.config/google-chrome*' -o -path '*/.cache/google-chrome*' -o -path '*/.config/chromium' -o -path '*/.cache/chromium' -o -path '*/.config/BraveSoftware' -o -path '*/.cache/BraveSoftware'
+  -o -path '*/.config/microsoft-edge*' -o -path '*/.config/opera*' -o -path '*/.var/app/org.mozilla.*' -o -path '*/.var/app/org.chromium.*' -o -path '*/.librewolf' -o -path '*/.waterfox'
+  -o -path '*/.thunderbird' -o -path '*/.icedove' -o -path '*/.mozilla-thunderbird' -o -path '*/.cache/thunderbird' -o -path '*/.local/share/evolution' -o -path '*/.config/evolution' -o -path '*/.cache/evolution'
+  -o -path '*/.claws-mail' -o -path '*/.sylpheed*' -o -path '*/.local/share/geary' -o -path '*/.local/share/kmail2' -o -path '*/.local/share/akonadi' -o -path '*/Maildir' -o -path '*/.maildir' \) -prune -o )
 # pth_runs_code FILE: true when a Python .pth file has an "import" line that runs a program or code (every python
 # start executes those lines; stock .pth files only add paths or import a package's own hook).
 pth_runs_code() { grep -Eq '^[[:space:]]*import[[:space:]].*(os\.system|subprocess|popen|exec[[:space:]]*\(|eval[[:space:]]*\(|spawn|urllib|socket)' "$1" 2>/dev/null; }
+# py_site_dirs: every site-packages and dist-packages folder (the system's, /usr/local's, applications' and virtual
+# environments in /opt, /srv, /var and the homes), and the folders of the standard library, where sitecustomize is found too.
+py_site_dirs() {
+  { find /usr/lib /usr/local/lib /opt /srv /home /usr/home /root /var/lib /var/www -xdev -type d \( -name site-packages -o -name dist-packages \) -prune -print 2>/dev/null
+    for d in /usr/lib/python3* /usr/local/lib/python3* /etc/python3*; do [[ -d $d ]] && printf '%s\n' "$d"; done; } |
+    grep -vE -e '/cp-(backup|state)/' ${CP_STATE_DIR:+-e "^$CP_STATE_DIR/"} ${CP_BACKUP:+-e "^${CP_BACKUP%/*}/"} | sort -u   # not the copies these scripts keep
+}
+# py_pip_owned FILE: a distribution pip or setuptools installed beside it lists it (*.dist-info/RECORD, *.egg-info/installed-files.txt).
+py_pip_owned() {
+  local d=${1%/*} n=${1##*/} r
+  for r in "$d"/*.dist-info/RECORD; do [[ -f $r ]] && N=$n awk -F, '$1 == ENVIRON["N"] || $1 == "./" ENVIRON["N"] { f = 1 } END { exit !f }' "$r" && return 0; done
+  for r in "$d"/*.egg-info/installed-files.txt; do [[ -f $r ]] && grep -qxF -e "../$n" -e "$n" "$r" && return 0; done
+  return 1
+}
+# py_venv_stock FILE: the start-up file virtualenv itself writes into every environment it makes (_virtualenv.pth beside
+# _virtualenv.py, in a folder with pyvenv.cfg above it): the business's own environment, not a plant.
+py_venv_stock() {
+  local d=${1%/*}
+  [[ ${1##*/} == _virtualenv.pth && -f $d/_virtualenv.py ]] || return 1
+  [[ -f $d/../../../pyvenv.cfg || -f $d/../../pyvenv.cfg ]] || return 1
+  ! grep -Ev '^[[:space:]]*(#|$)' "$1" | grep -qvxE '[[:space:]]*import[[:space:]]+_virtualenv[[:space:]]*'
+}
+# py_pth_stock FILE: true when every import line of the .pth is a stock shape setuptools writes and puts in no RECORD: the two
+# "sys.__plen / sys.__egginsert" lines of an older easy-install.pth, or the namespace line of a *-nspkg.pth (a develop install).
+# Moving those away breaks the business's Python programs. Anything more on a line is judged as any other .pth.
+py_pth_stock() {
+  local f=$1 l st n='[A-Za-z_][A-Za-z0-9_.]*' q="'[^';\\\\]*'" ok=1
+  case ${f##*/} in
+    easy-install.pth)
+      grep -E '^import[[:space:]]' "$f" | sed 's/[[:space:]]*$//' | grep -qvxF -e 'import sys; sys.__plen = len(sys.path)' \
+        -e "import sys; new = sys.path[sys.__plen:]; del sys.path[sys.__plen:]; p = getattr(sys, '__egginsert', 0); sys.path[p:p] = new; sys.__egginsert = p + len(new)" \
+        && return 1; return 0 ;;
+    *-nspkg.pth) ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r l; do
+    [[ $l == "import sys, types, os;"* ]] || return 1
+    while IFS= read -r st; do
+      st=${st#"${st%%[![:space:]]*}"}; st=${st%"${st##*[![:space:]]}"}; [[ -z $st ]] && continue
+      grep -qxE -e 'import sys, types, os' -e 'has_mfs = sys\.version_info > \(3, 5\)' \
+        -e "p = os\.path\.join\((sys\._getframe\(1\)\.f_locals\['sitedir'\]|$q), \*\(('$n',[[:space:]]*)+\)\)" \
+        -e "importlib = has_mfs and __import__\('importlib\.util'\)" -e "has_mfs and __import__\('importlib\.machinery'\)" \
+        -e "m = has_mfs and sys\.modules\.setdefault\('$n', importlib\.util\.module_from_spec\(importlib\.machinery\.PathFinder\.find_spec\('$n', \[os\.path\.dirname\(p\)\]\)\)\)" \
+        -e "ie = os\.path\.exists\(os\.path\.join\(p,'__init__\.py'\)\)" \
+        -e "m = (not ie and |m or )sys\.modules\.setdefault\('$n', types\.ModuleType\('$n'\)\)" \
+        -e "mp = \(m or \[\]\) and m\.__dict__\.setdefault\('__path__',\[\]\)" -e '\(p not in mp\) and mp\.append\(p\)' \
+        -e "m and setattr\(sys\.modules\['$n'\], '$n', m\)" <<<"$st" || return 1
+    done < <(tr ';' '\n' <<<"$l")
+    ok=0
+  done < <(grep -E '^import[[:space:]]' "$f")
+  return $ok
+}
+# py_start_hooks: "PATH<tab>WHY" for each file that every Python start runs and that no package (system or pip) installed: a .pth
+# file with an "import" line (site.py executes those lines), sitecustomize.py and usercustomize.py.
+py_start_hooks() {
+  local d f
+  while IFS= read -r d; do
+    for f in "$d"/*.pth "$d"/sitecustomize.py "$d"/usercustomize.py "$d"/sitecustomize.pyc "$d"/usercustomize.pyc; do
+      [[ -f $f ]] || continue
+      is_protected_path "$f" && continue
+      is_pkg_file "$f" && continue
+      py_pip_owned "$f" && continue
+      case $f in
+        *.pth) grep -Eq '^import[[:space:]]' "$f" || continue; py_venv_stock "$f" && continue; py_pth_stock "$f" && continue
+               printf '%s\t%s\n' "$f" "a .pth file whose import line runs at every Python start: $(grep -m1 -E '^import[[:space:]]' "$f" | cut -c1-100)" ;;
+        *) printf '%s\t%s\n' "$f" "${f##*/} runs at every Python start" ;;
+      esac
+    done
+  done < <(py_site_dirs)
+}
 
 # Mosquitto (110-apps-desktop.sh). mqtt_bridges FILE: "start<TAB>end<TAB>name<TAB>address" for each bridge
 # ("connection NAME" up to the next connection/listener line or the end), so an outside one can be commented out.
@@ -4012,6 +4272,9 @@ apt-get() { DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-noninteractive} command apt-get -
 # apt_would_remove <apt-get args...> : packages a command would remove (simulation only)
 apt_would_remove() { apt-get -s "$@" 2>/dev/null | awk '/^(Remv|Purg) /{print $2}' | sort -u; }
 
+# purge_takes_kept NAME...: the protected packages (a required service's, REQUIRED_PACKAGES ...) that purging NAME would
+# take with it, because they depend on it; nothing when there are none.
+purge_takes_kept() { local p; while read -r p; do [[ -n $p ]] && is_protected_pkg "${p%%:*}" && echo "$p"; done < <(apt_would_remove purge "$@"); return 0; }
 # Returns 1 and reports if the simulated command would remove a protected package.
 apt_safe() {
   local p bad=0

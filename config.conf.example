@@ -60,6 +60,10 @@ MEDIA_KEEP_PATHS=(/srv /var/www)
 # Ports for REQUIRED_SERVICES are allowed automatically. Add anything else here, in ufw syntax.
 UFW_ALLOW=()                     # ufw syntax: ("8080/tcp" "https" "from 10.0.0.0/8 to any port 5432")
 UFW_CLOSE=()                     # ports the README says stay closed although a required service uses them, e.g. ("139/tcp")
+# "yes" when the README lists the ports to let in and says nothing else may be reachable ("only 22 and 443"): put exactly those in
+# UFW_ALLOW; required services then add no port of their own (an admin or second port of theirs stays closed, and is named).
+# Leave "no" when the README only names a few ports: required services keep the ports they need. Ignored while UFW_ALLOW is empty.
+UFW_ONLY="no"
 
 # ---- Policy values (defaults satisfy every key read so far) ----
 PASS_MINLEN=12
@@ -90,6 +94,7 @@ SYSCTL_TCP_TIMESTAMPS=""         # "0" when the README says not to reveal the up
 # ---- Sudoers ----
 # Take NOPASSWD and !authenticate out of sudoers rules (package single-command rules are left alone).
 SUDOERS_FIX="yes"
+SUDOERS_INCLUDE_FIX="yes"      # an @include/@includedir in sudoers of a file or folder outside /etc/sudoers.d is commented out (visudo -c checked)
 # A sudo rule that gives every command to a group with members who are not in AUTHORIZED_ADMINS is commented out.
 SUDO_GROUPS_KEEP=()              # groups or users the README gives sudo rights or single sudo commands to, e.g. (helpdesk)
 # New accounts are locked 30 days after their password ran out; group passwords are removed.
@@ -308,6 +313,16 @@ PAM_PERMIT_FIX="yes"
 # search paths in data/temp directories (ld.so.conf.d), LD_PRELOAD/LD_AUDIT in a unit: disabled. A script in cron.daily and the
 # like that only starts a program from no package goes too, and is named at the end of the run: "no" when the README names such a job.
 HOOK_FIX="yes"
+# A program root runs from a cron line, a unit, a timer or a hook loses group and other write (a 777 script in a data folder).
+PROG_WRITE_FIX="yes"
+# Python start-up files from no package (dpkg or pip) in any site-packages/dist-packages folder: a .pth file with an import line,
+# sitecustomize, usercustomize. Moved away (copy kept). "no" when the README names such a file.
+PY_HOOK_FIX="yes"
+# When a step takes out a cron line, unit, hook or start-up line, the programs it called (from no package, not in HOOK_KEEP,
+# named nowhere else) go too, and what those start: two levels. "no": only the first stage goes.
+CHAIN_FIX="yes"
+HOOK_KEEP=()                     # programs (or a folder of the business's own programs) the README names: a cron line, unit or hook
+                                 # that runs one stays, though no package installed it. Example: HOOK_KEEP=("/srv/shop/bin")
 # login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).
 UMASK_FIX="yes"
 # Firefox/Thunderbird autoconfig (mozilla.cfg, defaults/pref/*.js): comment out prefs that turn security off.
@@ -351,6 +366,7 @@ RSYNC_HARDEN="yes"               # rsyncd.conf: no system-folder modules, no for
 RSYNC_HOSTS_ALLOW=""             # the README's network for every module's "hosts allow", e.g. "10.20.0.0/24"; "" leaves it
 RSYNC_LIST="no"                  # "no": "list = no" in every rsyncd module (the module names are not shown); "yes" only if the README wants them listed
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+RSYNC_EXEC_KEEP=()               # pre-/post-xfer exec programs (paths) the README requires, kept although no package installed them
 TFTP_HARDEN="yes"                # tftpd-hpa: --secure, no uploads, not as root, folder not writable by others
 TFTP_UPLOADS="no"                # "yes" only when the README lets devices upload files over TFTP
 # Updates: targeted (default) upgrades only security-sensitive programs (browser, mail, ssh, sudo, bash, openssl,

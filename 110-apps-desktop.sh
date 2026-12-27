@@ -1326,22 +1326,26 @@ if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
     local m port; port=$(sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$RSYNCD" | head -1)
     while IFS=$'\037' read -r m _; do rsync --contimeout=3 --timeout=5 "rsync://127.0.0.1:${port:-873}/$m/" </dev/null >/dev/null 2>&1 && echo "$m"; done < <(rs_mods "$RSYNCD")
   }
+  # The files that &include and &merge lines read get the same rules: a setting there overrides the main file's.
+  mapfile -t RSI < <(rsyncd_files "$RSYNCD" | tail -n +2)
   rsync_fix() {
-    local before="" m now; systemctl is-active --quiet rsync 2>/dev/null && before=$(rs_live)
-    backup_file "$RSYNCD"; undo_save "$RSYNCD" || return 1; cat "$RS_NEW" >"$RSYNCD"
+    local before="" m now f t; systemctl is-active --quiet rsync 2>/dev/null && before=$(rs_live)
+    for f in "$RSYNCD" "${RSI[@]}"; do backup_file "$f"; done; undo_save "$RSYNCD" "${RSI[@]}" || return 1; cat "$RS_NEW" >"$RSYNCD"
+    for f in "${RSI[@]}"; do t=$(mktemp) || return 1; rsyncd_stream "$f" >"$t" && [[ -s $t ]] && ! cmp -s "$t" "$f" && put_back "$t" "$f"; rm -f "$t"; done
     if systemctl is-active --quiet rsync 2>/dev/null; then
       systemctl restart rsync 2>/dev/null; sleep 1
-      if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD"; undo_back "$RSYNCD"; systemctl restart rsync; return 1; fi
+      if ! systemctl is-active --quiet rsync; then echo "rsync did not come back; restoring $RSYNCD ${RSI[*]}"; undo_back "$RSYNCD" "${RSI[@]}"; systemctl restart rsync; return 1; fi
       # with the README's network in RSYNC_HOSTS_ALLOW this machine itself may be refused, so there is nothing to compare
       now=$(rs_live)
       [[ -n ${RSYNC_HOSTS_ALLOW:-} ]] || while IFS= read -r m; do
-        [[ -z $m ]] || grep -qxF "$m" <<<"$now" || ! rs_mods "$RSYNCD" | grep -q "^$m"$'\037' || { echo "module [$m] answered before and does not now; restoring $RSYNCD"; undo_back "$RSYNCD"; systemctl restart rsync; return 1; }
+        [[ -z $m ]] || grep -qxF "$m" <<<"$now" || ! rs_mods "$RSYNCD" | grep -q "^$m"$'\037' || { echo "module [$m] answered before and does not now; restoring $RSYNCD ${RSI[*]}"; undo_back "$RSYNCD" "${RSI[@]}"; systemctl restart rsync; return 1; }
       done <<<"$before"
     fi
     undo_drop
   }
   rs_new || { report "rsyncd: $RSYNCD could not be read - left alone"; cat "$RSYNCD" >"$RS_NEW"; }
   ch=$(diff "$RS_NEW" "$RSYNCD" | grep -c '^<')
+  for f in "${RSI[@]}"; do rsn=$(diff <(rsyncd_stream "$f") "$f" | grep -c "^<"); (( rsn )) && { ch=$((ch+rsn)); diff <(rsyncd_stream "$f") "$f" | grep '^[<>]' | sed "s|^|      $f: |" | tee -a "$CP_LOG"; }; done
   if (( ch == 0 )); then ok "rsyncd: no system-folder module, no foreign exec, no root module, chroot/strict/logging on"
   else
     diff "$RS_NEW" "$RSYNCD" | grep '^[<>]' | sed 's/^/      /' | tee -a "$CP_LOG"
@@ -1352,12 +1356,30 @@ if [[ -n $RSYNCD && ${RSYNC_HARDEN,,} != no ]] && reviewed rsync rsync; then
     done <<<"$rs_dropped"
   fi
   rm -f "$RS_NEW"
-  # Files that &include and &merge lines read are not edited: what this module would change in them is named.
-  while IFS= read -r f; do
-    l=$(diff <(rsyncd_stream "$f") "$f" | sed -n 's/^> *//p' | paste -sd';' | cut -c1-300)
-    grep -Eiq '^[[:space:]]*uid[[:space:]]*=[[:space:]]*(root|0)[[:space:]]*$' < <(sed '/^[[:space:]]*\[/,$d' "$RSYNCD") && ! grep -Eiq '^[[:space:]]*uid[[:space:]]*=' "$f" && l+="${l:+; }its modules run as root (uid = root in $RSYNCD)"
-    [[ -z $l ]] || end_warn "rsyncd: $f, which $RSYNCD reads, is not edited here - compare with the README: $l"
-  done < <(rsyncd_files "$RSYNCD" | tail -n +2)
+  # An included file whose modules take uid = root from the main file is named (its folders' owners are not looked at).
+  for f in "${RSI[@]}"; do
+    grep -Eiq '^[[:space:]]*uid[[:space:]]*=[[:space:]]*(root|0)[[:space:]]*$' < <(sed '/^[[:space:]]*\[/,$d' "$RSYNCD") && grep -q '^[[:space:]]*\[' "$f" && ! grep -Eiq '^[[:space:]]*uid[[:space:]]*=' "$f" &&
+      end_warn "rsyncd: the modules of $f, which $RSYNCD reads, run as root (uid = root in $RSYNCD) - give each a uid there"
+  done
+  while IFS= read -r l; do report "rsyncd: $l"; done < <(rsyncd_notes "$RSYNCD" "${RSI[@]}")
+  # A drop-in of the rsync unit that turns off a protection the unit itself sets (ProtectSystem, NoNewPrivileges ...).
+  mapfile -t RSW < <(unit_weak_dropins rsync)
+  rsync_guard_fix() {
+    local x f l m now before="" was=0; systemctl is-active --quiet rsync 2>/dev/null && { was=1; before=$(rs_live); }
+    for x in "${RSW[@]}"; do f=${x%%$'\t'*}; backup_file "$f"; done; mapfile -t l < <(printf '%s\n' "${RSW[@]}" | cut -f1 | sort -u); undo_save "${l[@]}" || return 1
+    for x in "${RSW[@]}"; do f=${x%%$'\t'*}; L=${x#*$'\t'} awk '!d && $0 == ENVIRON["L"] { print "# disabled by cp scripts (turns off a protection of the unit): " $0; d = 1; next } { print }' "$f" >"$f.cp-new" && put_back "$f.cp-new" "$f"; rm -f "$f.cp-new"; done
+    systemctl daemon-reload 2>/dev/null
+    if (( was )); then systemctl restart rsync 2>/dev/null; sleep 1
+      systemctl is-active --quiet rsync || { echo "rsync did not come back; restoring ${l[*]}"; undo_back "${l[@]}"; systemctl daemon-reload 2>/dev/null; systemctl restart rsync; return 1; }
+      # a protection can shut a module's folder off while the daemon runs: each module that answered before must still answer
+      now=$(rs_live)
+      [[ -n ${RSYNC_HOSTS_ALLOW:-} ]] || while IFS= read -r m; do
+        [[ -z $m ]] || grep -qxF "$m" <<<"$now" || { echo "module [$m] answered before and does not now; restoring ${l[*]}"; undo_back "${l[@]}"; systemctl daemon-reload 2>/dev/null; systemctl restart rsync; return 1; }
+      done <<<"$before"
+    fi
+    undo_drop
+  }
+  (( ${#RSW[@]} )) && fix "rsync unit: comment out the drop-in lines that turn off its own protections: $(printf '%s\n' "${RSW[@]}" | sed 's/\t/: /' | paste -sd';' -)" rsync_guard_fix
   for mod in "${RS_ROOT[@]}"; do end_warn "rsyncd: module [$mod] still runs as root: no other account can read (or, for uploads, write) all of its folder - give the folder to the account that should, and run again"; done
   m=$(stat -c %a "$RSYNCD"); (( 8#$m & 8#022 )) && fix "chmod go-w $RSYNCD (was $m)" chmod go-w "$RSYNCD"
   while read -r sf; do
@@ -2148,6 +2170,44 @@ if (( ${#pd[@]} )); then
   else fix "PHP: weak settings in ${pd[*]}, which win over php.ini" php_dropins "${pd[@]}"; fi
 fi
 php_harden_run php_reload /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini /etc/php/*/cli/php.ini /etc/php/*/cgi/php.ini -- /etc/php/*/fpm/pool.d/*.conf
+# php-fpm.conf reads more pools with include= (a glob). A line that reads pool files from no package in a suspicious place (a
+# hidden folder, one anybody may write: web_inc_odd_place) is commented out, php-fpm -t checked and PHP-FPM reloaded (put back
+# when it does not come up again); one in another place outside the package's folder is only named. PHP_HARDEN.
+php_fpm_odd_includes() { # FILE -> "line<TAB>target<TAB>why" for each such line; why is empty when only reported, "protected:" for a protected path
+  local f=$1 base=${1%/*} n t g x hit
+  while IFS=$'\t' read -r n t; do
+    [[ $t == /* ]] || t=$base/$t
+    case $t in "$base"/*|/usr/share/*|/usr/lib/*) continue ;; esac
+    x="" hit=0; for g in $t; do [[ -f $g ]] || continue; hit=1; is_pkg_file "$(readlink -f "$g")" || { x=1; break; }; done
+    (( hit )) && [[ -z $x ]] && continue
+    is_protected_path "${t%%[*?]*}" && { printf '%s\t%s\tprotected:\n' "$n" "$t"; continue; }
+    printf '%s\t%s\t%s\n' "$n" "$t" "$(web_inc_odd_place "$t")"
+  done < <(awk '!/^[ \t]*;/ && /^[ \t]*include[ \t]*=/ { l = $0; sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+;.*$/, "", l); gsub(/["\047]/, "", l); print NR "\t" l }' "$f")
+}
+php_fpm_inc_off() { # FILE LINE...
+  local f=$1 n u bad; shift
+  undo_save "$f" || return 1; backup_file "$f"
+  for n; do sed -i "${n}s|^|; disabled by cp scripts: |" "$f"; done
+  php_fpm_test || { undo_back "$f"; echo "php-fpm -t refused the file without the line(s) - put back"; return 1; }
+  php_reload; sleep 1; bad=""
+  for u in $(systemctl list-units --type=service --all --no-legend 'php*-fpm.service' 2>/dev/null | awk '{print $1}'); do
+    systemctl is-enabled --quiet "$u" 2>/dev/null && ! systemctl is-active --quiet "$u" 2>/dev/null && bad+="$u "; done
+  if [[ -n $bad ]]; then undo_back "$f"; php_reload; echo "${bad% } did not come up again - $f put back"; return 1; fi
+  undo_drop
+}
+for F in /etc/php/*/fpm/php-fpm.conf; do
+  [[ -f $F ]] || continue
+  pkg_cache_load; sus=()
+  while IFS=$'\t' read -r n t why; do
+    if [[ $why == protected: ]]; then report "php-fpm: $F line $n reads pools from $t (a protected path: left)"
+    elif [[ -n $why ]]; then sus+=("$n"); report "php-fpm: $F line $n reads pools from $t (from no package; $why)"
+    else report "php-fpm: $F line $n reads pools from $t (from no package; left: read it, and comment it out if the site does not need it)"; fi
+  done < <(php_fpm_odd_includes "$F")
+  (( ${#sus[@]} )) || continue
+  if [[ ${PHP_HARDEN:-yes} == [Nn][Oo] ]]; then report "php-fpm: those include lines stay (PHP_HARDEN=no)"
+  elif ! is_apply; then would "php-fpm: comment out ${#sus[@]} include line(s) of $F that read pools from a suspicious place, test, reload"
+  else fix "php-fpm: comment out ${#sus[@]} include line(s) of $F that read pools from a suspicious place" php_fpm_inc_off "$F" "${sus[@]}"; fi
+done
 for F in /etc/php/*/apache2/php.ini /etc/php/*/fpm/php.ini; do [[ -f $F ]] && show php "$F" allow_url_fopen "Off"; done
 for F in /etc/postgresql/*/main/pg_hba.conf; do
   [[ -f $F ]] && grep -nE '^[^#]*\btrust\b' "$F" | while IFS= read -r l; do info "postgresql trusts without a password: $F:$l"; done

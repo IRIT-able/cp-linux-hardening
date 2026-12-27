@@ -38,6 +38,7 @@ Every README-derived value must come from the README text. Never add a user, ser
 | "This machine routes / forwards traffic", a VPN server for other machines | `ALLOW_IP_FORWARD="yes"` | Otherwise `"no"`. |
 | A port the README needs that no required service explains | Linux `UFW_ALLOW`, FreeBSD `FW_ALLOW` | e.g. `("8080/tcp")`. Ports of required services are opened automatically. Not opened by themselves: databases, caches and message stores (MySQL and PostgreSQL are with `MYSQL_NETWORK` / `PG_NETWORK`), and Dovecot's 143 and 110: list those ports here when other machines use them. |
 | A port the README says must stay closed although a required service uses it ("port 139 is not needed") | Linux `UFW_CLOSE` | e.g. `("139/tcp")`; its allow rule is deleted |
+| The README lists the ports to let in and says nothing else may be reachable ("only 22 and 443 are open") | Linux `UFW_ONLY="yes"` with those ports in `UFW_ALLOW`; FreeBSD `FW_ONLY="yes"` with `FW_ALLOW` | required services then open no port of their own (a second or admin port of theirs stays closed and is named). Not when the README only mentions a few ports: then required services need theirs |
 | FreeBSD: "use pf" / "use ipfw" / "do not change the firewall" | `FIREWALL="pf"`, `"ipfw"` or `"none"` | pf is the default. `"none"` when the README forbids touching it. |
 
 ### Package names
@@ -82,6 +83,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `WEB_BACKUP_KEEP` | `()` | README keeps a download, dump or backup in a web root: its file or folder |
 | `UFW_ALLOW` | `()` | README needs a port no required service explains; ufw's own syntax: `("8080/tcp" "https" "443,80/tcp" "from 10.0.0.0/8 to any port 5432")` |
 | `UFW_CLOSE` | `()` | README says a required service's port must not be open: `"N/tcp"` leaves N/udp open, `"N"` closes both |
+| `UFW_ONLY` | `"no"` | README gives the complete list of ports to let in ("nothing else"): `"yes"`, and exactly those ports in `UFW_ALLOW` |
 | `SSH_FORWARDING` | `"no"` | `"yes"` when the README needs SSH tunnels. With x2goserver required, TCP forwarding stays on by itself. X11 over SSH: `SSH_EXTRA="no"` |
 | `SSH_MAX_SESSIONS` | `""` (4) | The README's number when it asks for fewer than 4 sessions per connection, e.g. `"3"` |
 | `SSH_LOGIN_GRACE` | `""` (60) | The README's seconds when it gives a client less than 60 to log in, e.g. `"45"` |
@@ -102,8 +104,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `RSYNC_HOSTS_ALLOW` | `""` | README names the network allowed to reach the rsync daemon (every module gets "hosts allow") |
 | `RSYNC_LIST` | `"no"` | README wants clients to see the module list: `"yes"` |
 | `RSYNC_MODULES_KEEP` | `()` | README needs a module that offers a system folder |
+| `RSYNC_EXEC_KEEP` | `()` | README requires a pre-xfer or post-xfer exec program that no package installed: its path, e.g. `("/srv/app/bin/notify")` |
 | `TFTP_UPLOADS` | `"no"` | README lets devices upload files over TFTP (keeps --create and a writable folder) |
 | `SUDOERS_FIX`, `SUID_FIX`, `PERSIST_UNIT_FIX` | `"yes"` | README authorizes a NOPASSWD rule, a SUID tool, or a custom unit |
+| `SUDOERS_INCLUDE_FIX` | `"yes"` | README keeps sudo rules in a file or folder outside /etc/sudoers.d that sudoers includes (otherwise the include line is commented out) |
 | `PERSIST_FIX`, `SYSTEM_SHELL_FIX`, `SHADOW_COPY_FIX`, `CRED_FILES_FIX`, `PII_FILES_FIX`, `WEB_BACKUP_FIX`, `PWQUALITY_INSTALL` | `"yes"` | README authorizes what the switch removes (a start-up hook, a service account with a shell, a stored password list, a web-root backup) |
 | `SSH_KEYS_FIX` / `SSH_KEYS_KEEP` | `"yes"` / `()` | README says named users log in with SSH keys: list them in `SSH_KEYS_KEEP` (their keys also move out of a central key store that is switched off) |
 | `UFW_PRUNE` | `"yes"` | README needs open ports that are not in `UFW_ALLOW` |
@@ -158,6 +162,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `F2B_DESTEMAIL` | `""` | README names the address that gets fail2ban's reports (empty: an outside address is only reported) |
 | `HITCH_FIX` | `"yes"` | README says old clients need TLS 1.0 or 1.1 through hitch: `"no"` |
 | `HOOK_FIX` | `"yes"` | README names a daily or hourly job (a script in `/etc/cron.daily` that starts a program from no package is switched off, with a line at the end of the run), or says a service needs a preloaded library (`LD_PRELOAD` in its unit) or a script from no package at boot, login or a power event: `"no"` |
+| `PROG_WRITE_FIX` | `"yes"` | README lets a group or other accounts change a script that root runs from cron, a unit or a hook: `"no"` (it is then only reported) |
+| `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file (a `.pth` file with an import line, `sitecustomize.py`) that no package installed: `"no"` |
+| `HOOK_KEEP` | `()` | README names a job of the business that runs its own program (a nightly script in `/srv/shop/bin`): the program or its folder, so HOOK_FIX leaves the cron line, unit or hook that runs it |
+| `CHAIN_FIX` | `"yes"` | the README names a program that a planted job also ran: put it in HOOK_KEEP, or `"no"` to leave every program a removed job ran |
 | `PG_HARDEN` / `PG_NETWORK` | `"yes"` / `"no"` | `PG_NETWORK="yes"` when the README says other machines connect to PostgreSQL |
 | `MYSQL_HARDEN` / `MYSQL_NETWORK` | `"yes"` / `"no"` | `MYSQL_NETWORK="yes"` when the README says other machines connect to the database |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
@@ -243,6 +251,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `ADMIN_GROUP_FIX` | `"yes"` | - |
 | `ADMIN_ONLY_GROUPS` | `(operator)` | README gives a non-admin the operator group |
 | `DOAS_FIX`, `SUDOERS_FIX` | `"yes"` | README authorizes a no-password rule |
+| `DOAS_ADMIN_RULE` | `"yes"` | FreeBSD: when DOAS_FIX leaves no doas rule for wheel or an administrator, `permit :wheel` (password asked) is added; `"no"` when the README has the administrators use sudo or su only |
+| `SUDOERS_INCLUDE_FIX` | `"yes"` | README keeps sudo rules in a file or folder outside /usr/local/etc/sudoers.d that sudoers includes |
 | `LOG_FIX` | `"yes"` | README says no time service runs |
 | `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / everyone read a private key |
 | `RTRUST_FIX` | `"yes"` | README uses `.rhosts` or `hosts.equiv` |
@@ -271,6 +281,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `FIREWALL` | `"pf"` | `"ipfw"` if the README asks for ipfw; `"none"` if it forbids firewall changes |
 | `FIREWALL_ENABLE`, `PF_REWRITE` | `"yes"` | `PF_REWRITE="no"` if the README says the existing pf.conf must be kept |
 | `FW_ALLOW` | `()` | README needs a port no required service explains |
+| `FW_ONLY` | `"no"` | README gives the complete list of ports to let in: `"yes"`, and exactly those in `FW_ALLOW` |
 | `REQUIRED_SERVICES_START` | `"yes"` | - |
 | `SYSLOGD_NO_NETWORK` | `"yes"` | README says this machine is a log server |
 | `SENDMAIL_DISABLE` | `"yes"` | README requires sendmail / local mail delivery |
@@ -281,6 +292,10 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SYSCTL_FIX`, `SYSCTL_EXTRA`, `LOADER_FIX`, `RC_HARDEN` | `"yes"` | - |
 | `ALLOW_IP_FORWARD` | `"no"` | `"yes"`: README says the machine routes. With `"no"` forwarding that is on stays on for a required VPN server, jails or virtual machines, and is reported; `"off"`: off even then |
 | `CRON_FIX`, `RCLOCAL_FIX`, `RCD_FIX`, `SHELL_RC_FIX`, `LISTENER_KILL` | `"yes"` | - |
+| `PROG_WRITE_FIX` | `"yes"` | README lets other accounts change a script that root's cron jobs run |
+| `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file that no package installed |
+| `HOOK_KEEP` | `()` | the programs (or folders, or patterns) a README names for its own jobs; `/`, `/usr/local/bin`, `/tmp` and the like keep nothing |
+| `CHAIN_FIX` | `"yes"` | a program a removed cron line, unit or hook ran goes too (and what it starts), when no package installed it, HOOK_KEEP does not name it and no other setting file names it; `"no"`: only the first stage goes, the rest is left |
 | `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_tap`, `if_tuntap`, `if_bridge`), a VPN or tunnel (drop `if_wg` for WireGuard, `if_gre`, `if_gif`, and `if_tuntap` for OpenVPN or tinc), traffic shaping (drop `dummynet`), or DTrace |
 | `DM_HARDEN` | `"yes"` | README says the display manager must stay as it is |
 | `APACHE_HARDEN`, `NGINX_HARDEN`, `PHP_HARDEN`, `VSFTPD_HARDEN`, `SAMBA_HARDEN`, `MYSQL_HARDEN` | `"yes"` | only act on required services; `MYSQL_HARDEN="no"` if the README says remote database clients connect |

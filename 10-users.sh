@@ -649,6 +649,21 @@ for f in "${SUDO_FILES[@]}"; do
     esac
   done
 done
+# An include line that reads rules from outside /etc/sudoers.d: its rules were judged above, the line itself goes too, so a
+# file that someone may fill later (or a package folder nobody looks at) gives no sudo rights. visudo -c and your own full
+# rights are checked afterwards; the rules still in that file are named. SUDOERS_INCLUDE_FIX=no only reports it.
+if command -v visudo >/dev/null; then
+  left=""; for x in "${SUDO_EXTRA[@]}"; do [[ -f $x ]] && sudoers_lines "$x" | grep -qvE '^[[:space:]]*Defaults' && left+=" $x"; done
+  for f in "${SUDO_FILES[@]}"; do
+    is_protected_path "$f" && continue
+    [[ $f != /etc/sudoers ]] && is_pkg_file "$f" && continue
+    while IFS= read -r line; do
+      if [[ ${SUDOERS_FIX,,} == no || ${SUDOERS_INCLUDE_FIX,,} == no ]]; then report "$f: sudo reads rules from outside /etc/sudoers.d: $line"; continue; fi
+      fix "$f: comment out the include of rules from outside /etc/sudoers.d: $line" sudoers_include_off "$f" "$line" sudo_full &&
+        is_apply && [[ -n $left ]] && end_warn "$f: rules in${left} are no longer read (include line '$line' commented out); a rule the README grants goes to /etc/sudoers.d with visudo"
+    done < <(sudo_includes_outside "$f" /etc/sudoers.d)
+  done
+fi
 info "edit sudoers only with: visudo   or   visudo -f /etc/sudoers.d/<file>"
 
 cp_done

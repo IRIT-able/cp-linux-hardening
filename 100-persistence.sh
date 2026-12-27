@@ -242,7 +242,7 @@ PROG_AWK='
       next
     }
     if (s ~ /^[ \t]*(Exec[A-Za-z]*|[A-Za-z-]+-script|(pre|post)-invoke|[Ss][Ss][Hh][Cc][Oo][Mm][Mm][Aa][Nn][Dd])[ \t]*=/) { sub(/^[^=]*=[ \t]*/, "", s); sub(/^[-@:+!|]+/, "", s) }
-    else if (s ~ /^[ \t]*(install|remove)[ \t]+[A-Za-z0-9_]+[ \t]+/) sub(/^[ \t]*[a-z]+[ \t]+[^ \t]+[ \t]+/, "", s)      # modprobe
+    else if (s ~ /^[ \t]*(install|remove)[ \t]+[A-Za-z0-9_][A-Za-z0-9_*-]*[ \t]+/) sub(/^[ \t]*[a-z]+[ \t]+[^ \t]+[ \t]+/, "", s)      # modprobe ("snd-x" too)
     else if (s ~ /^[ \t]*((pre|post)-)?(up|down)[ \t]+/) sub(/^[ \t]*[a-z-]+[ \t]+/, "", s)      # interfaces
     else if (s ~ /^[ \t]*([0-9]+|@[a-z]+)[ \t]+[0-9]+[ \t]+[^ \t\/]+[ \t]+/) sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", s)      # anacron
     scan(s, 1, "", 0)
@@ -278,6 +278,7 @@ unowned_prog() { # line -> first program it runs (prog_words) that is not from a
   while IFS=$'\t' read -r t p q; do
     [[ -n $q && -f $q ]] && p=$q
     is_protected_path "$p" && continue
+    hook_kept "$p" && continue      # the README names it (HOOK_KEEP)
     [[ -n ${SKIP_HOME:-} && $p == /@(home|root)/* ]] && continue
     if [[ -f $p ]]; then
       owned "$p" && continue
@@ -447,6 +448,10 @@ comment_matching() {
 # fix_lines WHAT FILE COMMAND...: fix, and a line for the player when FILE had to stay as it is.
 fix_lines() { local w=$1 f=$2; shift 2; fix "$w" "$@" || report "$f was left as it is - read it and take those lines out by hand"; }
 hook_remove() { remove_kept "$1"; }
+# what chain_remove (lib/common.sh) needs here: from no package, a required service's, the programs a line starts
+chain_foreign() { ! owned "$1"; }
+chain_progs() { prog_words "$1" | awk -F'\t' '$1 == "C" || $1 == "S" { print $2 }'; }
+CHAIN_FOREIGN=chain_foreign CHAIN_REQUIRED=required_prog CHAIN_RM=hook_remove CHAIN_PROGS=chain_progs
 tmpfiles_suid_off() { safe_sed "$1" true 's/^([[:space:]]*[zZmMfFwd][+!-]*[[:space:]]+\/[^[:space:]]+[[:space:]]+0?[2-7][0-7]{3}([[:space:]].*)?)$/# disabled by cp scripts (set-UID\/set-GID mode): \1/'; }
 ld_remove() { backup_file "$1"; rm -f -- "$1"; ldconfig; }
 HOOKS_CHANGED=0; HOOK_HITS=0
@@ -499,9 +504,11 @@ unit_lines() {
   done
   return 1
 }
+HOOK_SRC=()   # "FILE<tab>ERE" of every hook file hook_case read: the programs root runs from them lose write access for others below
 hook_case() { # label file ERE
   local label=$1 f=$2 re=$3 hits=() lns=() a b p n all INLINE=1 STOCK_TEXT=""
   is_protected_path "$f" && return 0
+  HOOK_SRC+=("$f"$'\t'"$re")
   LC_ALL=C grep -Iq . "$f" || return 0      # empty, or no text
   owned "$f" && pkg_edited "$f" && STOCK_TEXT=1
   [[ $label == run-parts* ]] && ! owned "$f" && INLINE=""   # judged as a whole script further down (bad_script)
@@ -520,7 +527,7 @@ hook_case() { # label file ERE
     fi
     read -ra lns <<<"$a"
   fi
-  if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; return 0; fi
+  if ! is_apply; then would "$label $f: disable it (runs ${hits[*]})"; chain_remove "$f" "${hits[@]}"; return 0; fi
   forensics_gate "disable $f" || return 0
   # a site's own backup job looks just like this: the player has to compare it with the README
   [[ $label == run-parts* ]] && end_warn "$f started ${hits[*]} (from no package) and is switched off - if the README names that job, set HOOK_FIX=\"no\" and copy it back from $CP_BACKUP$f"
@@ -529,6 +536,7 @@ hook_case() { # label file ERE
   if ! owned "$f" && (( all == ${#hits[@]} )); then fix "$label: remove $f (from no package; runs ${hits[*]}; copy in the backup folder)" hook_remove "$f"
   else fix_lines "$label: comment out the lines of $f that run ${hits[*]}" "$f" lines_off "$f" "# disabled by cp scripts: " "${lns[@]}"; fi
   HOOKS_CHANGED=1
+  chain_remove "$f" "${hits[@]}"
 }
 
 edited_load; required_progs_load; REQ_NOTE=$(mktemp)
@@ -1031,20 +1039,21 @@ for f in /etc/apcupsd/*; do
   if ! is_apply; then would "comment out line(s) ${lns[*]} of $f"
   elif forensics_gate "edit $f"; then fix_lines "$f: comment out the event script line(s) that run ${bad[*]}" "$f" lines_off "$f" "$LR_NOTE" "${lns[@]}"; HOOKS_CHANGED=1; fi
 done
-# Python .pth files run their "import" lines at every interpreter start (root's included). One from no package that
-# runs a program or code is removed (copy in the backup folder). Option HOOK_FIX.
-for f in /usr/lib/python3/dist-packages/*.pth /usr/local/lib/python3*/dist-packages/*.pth /usr/lib/python3*/site-packages/*.pth \
-         /usr/local/lib/python3*/site-packages/*.pth /home/*/.local/lib/python3*/site-packages/*.pth /root/.local/lib/python3*/site-packages/*.pth; do
-  [[ -f $f ]] || continue
-  owned "$f" && continue
-  is_protected_path "$f" && continue
-  pth_runs_code "$f" || continue
-  report "Python .pth file from no package runs code at every python start: $f: $(grep -E '^[[:space:]]*import' "$f" | head -1 | cut -c1-120)"
-  [[ ${HOOK_FIX,,} == no ]] && continue
+# Python runs the "import" lines of every .pth file in a site-packages or dist-packages folder, and sitecustomize and
+# usercustomize, at every interpreter start (root's included). One that no package installed (dpkg, or pip's RECORD beside
+# it) is moved away (copy in the backup folder); virtualenv's own start-up file of an environment stays. Options PY_HOOK_FIX,
+# HOOK_FIX.
+while IFS=$'\t' read -r f why; do
+  report "Python start-up file from no package: $f: $why"
+  [[ ${HOOK_FIX,,} == no || ${PY_HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "remove $f"
   elif forensics_gate "remove $f"; then fix "remove Python start-up hook $f (from no package; copy in the backup folder)" hook_remove "$f"; fi
+done < <(py_start_hooks)
+# modprobe runs the command of an install or remove line as root when the module is loaded or removed; it reads these folders.
+for f in /etc/modprobe.d/*.conf /run/modprobe.d/*.conf /usr/local/lib/modprobe.d/*.conf /lib/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do
+  [[ $f == /usr/lib/* && -L /lib && /lib/modprobe.d/${f##*/} -ef $f ]] && continue   # /lib is /usr/lib: once is enough
+  [[ -f $f ]] && { [[ $f != /lib/* && $f != /usr/lib/* ]] || foreign "$f"; } && hook_case "modprobe command" "$f" '^[[:space:]]*(install|remove)[[:space:]]'
 done
-for f in /etc/modprobe.d/*.conf; do [[ -f $f ]] && hook_case "modprobe command" "$f" '^[[:space:]]*(install|remove)[[:space:]]'; done
 # Kernel package hooks (run as root at every kernel install or removal) and initramfs-tools hooks and scripts (run at
 # every initramfs build, so at every kernel update): a hook from no package that runs a program from no package.
 for f in /etc/kernel/postinst.d/* /etc/kernel/preinst.d/* /etc/kernel/postrm.d/* /etc/kernel/prerm.d/* \
@@ -1259,6 +1268,69 @@ for f in /usr/share/dbus-1/system-services/*.service /usr/share/dbus-1/services/
 done
 required_note
 if (( HOOKS_CHANGED )) && is_apply; then systemctl daemon-reload 2>/dev/null; udevadm control --reload-rules 2>/dev/null; fi
+
+# A program that root runs from a cron line, a unit (one without User= or with User=root), a timer's service or a hook, and
+# that group or others may write: whoever can change it runs commands as root at the next start. It keeps its content and
+# owner and loses group and other write (data folders lose that by WW_DIR_FIX, files did not). A program that belongs to an
+# account other than root is named: its owner can still change it. Option PROG_WRITE_FIX.
+section "Programs root runs that others may change"
+# root_cron_lines FILE: the text of each job line root runs from FILE (system crontabs name the account after the time).
+root_cron_lines() {
+  local n l u w; local -a f
+  while IFS=$'\t' read -r n l; do
+    [[ $l =~ ^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*[[:space:]]*= ]] && continue
+    case $1 in
+      /var/spool/cron/crontabs/*) [[ ${1##*/} == root ]] && printf '%s\n' "$l"; continue ;;
+      /etc/anacrontab) printf '%s\n' "$l"; continue ;;
+    esac
+    read -ra f <<<"$l"; if [[ ${f[0]:-} == @* ]]; then u=${f[1]:-}; w=2; else u=${f[5]:-}; w=6; fi
+    [[ $u == root || $u == 0 ]] && printf '%s\n' "${f[*]:$w}"
+  done < <(logical_lines "$1")
+}
+# unit_root FILE: the service runs as root (no User=, or User=root / 0, in the unit and its drop-ins).
+unit_root() {
+  local u; u=$(cat "$1" /etc/systemd/system/"${1##*/}".d/*.conf /usr/lib/systemd/system/"${1##*/}".d/*.conf 2>/dev/null | sed -nE 's/^[[:space:]]*User[[:space:]]*=[[:space:]]*([^[:space:]]*).*/\1/p' | tail -n1)
+  [[ -z $u || $u == root || $u == 0 ]]
+}
+pw_progs() { # LINE...: the files the lines run or hand to an interpreter (also each script a run-parts folder holds)
+  local l t p q d
+  for l; do
+    while IFS=$'\t' read -r t p q; do [[ $t == [CS] ]] && printf '%s\n' "$p"; done < <(prog_words "$l")
+    [[ $l =~ $PW_RUNPARTS ]] && { d=${BASH_REMATCH[2]%/}; for p in "$d"/*; do [[ -f $p ]] && printf '%s\n' "$p"; done; }
+  done
+}
+PW_RUNPARTS='run-parts([[:space:]]+-[^[:space:]]*)*[[:space:]]+(/[A-Za-z0-9._/-]+)'
+mapfile -t PW_LIST < <({
+  for f in /etc/crontab /etc/anacrontab /etc/cron.d/* /var/spool/cron/crontabs/root; do
+    [[ -f $f ]] && ! is_protected_path "$f" || continue
+    mapfile -t pl < <(root_cron_lines "$f"); (( ${#pl[@]} )) && pw_progs "${pl[@]}"
+  done
+  for f in /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do [[ -f $f ]] && printf '%s\n' "$f"; done
+  while IFS= read -r -d '' f; do
+    [[ -f $f && $f != /home/* && $f != /root/* && $f != */user/* ]] && unit_root "$f" || continue
+    mapfile -t pl < <(CP_RE='^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=' logical_lines "$f" | cut -f2- | sed -E 's/^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=[[:space:]]*[-@:+!]*//')
+    for x in "${f%/*}/${f##*/}.d"/*.conf; do [[ -f $x ]] && mapfile -t -O ${#pl[@]} pl < <(CP_RE='^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=' logical_lines "$x" | cut -f2- | sed -E 's/^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=[[:space:]]*[-@:+!]*//'); done
+    (( ${#pl[@]} )) && pw_progs "${pl[@]}"
+  done < <(unit_files service)
+  for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do [[ -f $f ]] || continue; mapfile -t pl < <(apt_cmds "$f" | cut -f2-); (( ${#pl[@]} )) && pw_progs "${pl[@]}"; done
+  for x in "${HOOK_SRC[@]}"; do
+    f=${x%%$'\t'*}; [[ -f $f ]] || continue
+    mapfile -t pl < <(CP_RE=${x#*$'\t'} logical_lines "$f" | cut -f2-); (( ${#pl[@]} )) && pw_progs "${pl[@]}"
+  done
+} | while IFS= read -r p; do [[ -e $p ]] && readlink -f "$p"; done | sort -u)
+npw=0
+for p in "${PW_LIST[@]}"; do
+  [[ -f $p ]] || continue
+  is_protected_path "$p" && continue
+  m=$(stat -c %a "$p"); o=$(stat -c %U "$p")
+  if (( 8#$m & 8#022 )); then
+    npw=$((npw+1))
+    if [[ ${PROG_WRITE_FIX,,} == no ]]; then report "root runs $p, which group or others may change (mode $m; PROG_WRITE_FIX=no)"
+    else fix "chmod go-w $p (was $m): root runs it from a cron job, unit or hook, and group or others could change it" chmod go-w "$p"; fi
+  fi
+  [[ $o == root ]] || is_pkg_file "$p" || { npw=$((npw+1)); report "root runs $p, which belongs to $o: that account can change what root runs - give it to root if the README does not need otherwise (chown root $p)"; }
+done
+(( npw )) || ok "every program that root runs from cron, units and hooks is changed by root alone"
 
 # Scripts from no package whose text opens a listener, starts a reverse shell, or runs a decoded or downloaded script: the
 # cron line, unit or run-parts job that starts one goes. A job whose script does none of that is only reported (it may be

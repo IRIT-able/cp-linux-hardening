@@ -876,6 +876,22 @@ rset_word() { # where value: a value with blanks as one word of a command line, 
   [[ -n $f && $(APP_RAW=1 _app_x sh get "$(_app_now "$f")" "${1##*:}" 2>/dev/null) == \'* ]] && q='"'
   echo "$q$v$q"
 }
+# rset_exec_dup WHERE OPTION VALUE: the README's option goes into a variable (FILE:VAR) that the unit's ExecStart hands to the program
+# as $VAR. When a drop-in reset ExecStart and wrote the same option there too, the program got it twice and refused to start, so
+# the README's value went back. That copy goes from ExecStart ("--x=1" or "--x 1"); the rest of the line stays. The word behind
+# it is taken as its value only when the README's entry has a value: for a plain switch it is a real argument of the program.
+rset_exec_dup() {
+  local w=$1 o=$2 rv=${3:-} var=${1##*:} s x n i val=""; local -a names
+  [[ $APP_OS == linux && -n $APP_UNIT && $w == /*:* ]] || return 0
+  s=$(_app_prop_get "$APP_UNIT" "[Service]ExecStart"); [[ -n $s ]] || return 0
+  [[ $s =~ \$\{?$var([^A-Za-z0-9_]|$) ]] || return 0
+  _app_args get "$s" "$o" >/dev/null || return 0
+  IFS='|' read -ra names <<<"$o"; _app_words "$s"; n=${#APP_W[@]}
+  for (( i = 0; i < n; i++ )); do
+    [[ -n $rv && $rv != - ]] && for x in "${names[@]}"; do [[ ${APP_W[i]} == "$x" ]] && (( i + 1 < n )) && [[ ${APP_W[i+1]} != -* && ${APP_W[i+1]} != \$* ]] && val=value; done
+  done
+  app_arg_drop unit "$o" "README_SETTINGS gives it in $var; ExecStart had it a second time" $val
+}
 rset_do() { # entry: collect its change, and say how things are
   local i=$1 n=${#_APP_OP[@]} now o p sec=() act=${RSET_ACT[$1]} v=${RSET_VAL[$1]} w=${RSET_WHERE[$1]} k=${RSET_KEY[$1]}
   RSET_BAD=0; now=$(rset_present "$i"); rset_secret "$k" "$v" && sec=(secret)
@@ -883,7 +899,7 @@ rset_do() { # entry: collect its change, and say how things are
   case $act in
     set|add|drop) rset_put "$i" ;;
     arg) if [[ $v == *[[:space:]\"\'\`]* ]]; then v=$(rset_word "$w" "$v") || { RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - quotes inside an option cannot be written safely; do it by hand"; }; fi
-      (( RSET_BAD )) || app_arg "$w" "$k" "$v" README ${sec[@]+"${sec[@]}"} ;;
+      (( RSET_BAD )) || { app_arg "$w" "$k" "$v" README ${sec[@]+"${sec[@]}"}; rset_exec_dup "$w" "$k" "$v"; } ;;
     argdrop) if [[ -z $v && -n $now && $now != "(not set)" ]]; then RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - a word stands behind the option; when it belongs to it, write \"- $k | *\""
       elif [[ -z $v || $v == '*' || $v == "$now" ]]; then app_arg_drop "$w" "$k" README ${v:+value}; fi ;;
     prop) app_dropin "$(rset_prop "$i")" "$v" README ${sec[@]+"${sec[@]}"} ;;

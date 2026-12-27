@@ -351,7 +351,19 @@ app_off() { app_edit "$1" "$3" app_off_stream "$2"; }
 _app_rc_files() { # var -> files that set it, /etc/rc.conf when none does
   local f n=0; while IFS= read -r f; do [[ -n $f && -f $f ]] || continue; _app_x sh get "$(_app_now "$f")" "$1" >/dev/null 2>&1 && { echo "$f"; n=1; }
   done < <(printf '%s\n' /etc/rc.conf /etc/rc.conf.local; rc_d_files "$1"); (( n )) || echo /etc/rc.conf; }
-_app_rc_get() { local v out="" rc=1 f; while IFS= read -r f; do v=$(_app_x sh get "$(_app_now "$f")" "$1" 2>/dev/null) && { out=$v; rc=0; }; done < <(_app_rc_files "$1")
+# _app_rc_ref VAR TEXT VALUE: TEXT with ${VAR} and $VAR (the whole name only: not the start of $VAR_extra) replaced by VALUE, in
+# _APP_RCV; false when TEXT does not use VAR.
+_app_rc_ref() { local r=$2 t="" pre post hit=1
+  [[ $r == *"\${$1}"* ]] && { r=${r//"\${$1}"/$3}; hit=0; }
+  while [[ $r == *"\$$1"* ]]; do pre=${r%%"\$$1"*}; post=${r#*"\$$1"}
+    if [[ $post =~ ^[A-Za-z0-9_] ]]; then t+=$pre"\$$1"; else t+=$pre$3; hit=0; fi; r=$post; done
+  _APP_RCV=$t$r; return $hit; }
+# _app_rc_get VAR: its value as rc.subr ends up with it: the files in the order it reads them, every line of each, and a line
+# that builds on the value so far (x_args="$x_args --more", in rc.conf.d) adds to it rather than replacing it.
+_app_rc_get() { local v out="" rc=1 f; while IFS= read -r f; do while IFS= read -r v; do
+    [[ $v == \"*\" || $v == \'*\' ]] && v=${v:1:${#v}-2}
+    _app_rc_ref "$1" "$v" "$out" && { v=$_APP_RCV; v=${v#"${v%%[! ]*}"}; v=${v%"${v##*[! ]}"}; }
+    out=$v; rc=0; done < <(_app_x sh all "$(_app_now "$f")" "$1" 2>/dev/null); done < <(_app_rc_files "$1")
   (( rc )) && out=$(sh_get /etc/defaults/rc.conf "$1" 2>/dev/null) && rc=0; printf '%s\n' "$out"; return $rc; }
 _app_rc_put() { local f rc any=1 old; old=$(_app_rc_get "$1") || old="(not set)"; while IFS= read -r f; do _app_put set sh "$f" "$1" "$2"; rc=$?; (( rc == 0 )) && any=0; (( rc == 3 )) && return 3; done < <(_app_rc_files "$1"); _APP_OLD=$old; return $any; }
 app_rc() {

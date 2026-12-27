@@ -56,7 +56,9 @@ TOOR_LOCK="yes"                  # the stock "toor" UID 0 account keeps its "*" 
 ADMIN_GROUP_FIX="yes"            # wheel holds exactly the authorized admins (pw groupmod wheel -d/-m)
 ADMIN_ONLY_GROUPS=(operator)     # other groups only admins may be in (operator can read disks and shut down)
 DOAS_FIX="yes"                   # doas.conf: drop nopass/keepenv, comment out rules for non-admins (doas -C checked)
+DOAS_ADMIN_RULE="yes"            # when DOAS_FIX leaves no rule for wheel or an administrator, add "permit :wheel" (asks the password)
 SUDOERS_FIX="yes"                # sudoers: drop NOPASSWD/!authenticate, comment out rules for non-admins (visudo -c checked)
+SUDOERS_INCLUDE_FIX="yes"        # an @include/@includedir of a file or folder outside /usr/local/etc/sudoers.d is commented out (visudo -c checked)
 ROOT_EMPTY_LOCK="yes"            # root with an EMPTY password gets "*" (admins use sudo/doas), or a generated one (in /root/cp-state) when no admin can use sudo or doas
 SUDO_GROUPS_KEEP=()              # groups the README gives full sudo rights to, e.g. (helpdesk)
 
@@ -91,6 +93,7 @@ FIREWALL="pf"                    # pf | ipfw (only when the README asks for ipfw
 FIREWALL_ENABLE="yes"            # pf_enable=YES (or firewall_enable=YES), pflog_enable=YES, and start it
 PF_REWRITE="yes"                 # default-deny-in /etc/pf.conf (old one backed up) allowing only required services; one with nat, rdr, anchors, tables or jail rules is edited, not written anew
 FW_ALLOW=()                      # extra inbound ports, e.g. ("8080/tcp" "53/udp" "6000:6010/tcp")
+FW_ONLY="no"                     # "yes" when the README lists the ports to let in and says nothing else: only FW_ALLOW is let in, required services add none (ignored while FW_ALLOW is empty)
 
 # =====================================================================================================================
 # 50-services.sh
@@ -234,6 +237,7 @@ LOGIN_RETRIES=10                 # login.conf default login-retries, lowered to 
 LOGIN_BACKOFF=3                  # login.conf default login-backoff: failed tries before login slows down, lowered to this when higher
 RSYNC_HARDEN="yes"               # rsyncd.conf: system-folder modules off, foreign pre/post-xfer exec off, no root module, chroot/strict modes/logging, list = no; secrets 600 root
 RSYNC_MODULES_KEEP=()            # modules the README needs even though they offer a system folder
+RSYNC_EXEC_KEEP=()               # pre-/post-xfer exec programs (paths) the README requires, kept although no package installed them
 RSYNC_HOSTS_ALLOW=""             # the README's network for "hosts allow" in every module, e.g. "10.0.0.0/24"
 RSYNC_LIST="no"                  # "yes" only if the README wants the module list shown to clients
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE, runs as redis
@@ -274,6 +278,10 @@ PAM_PERMIT_FIX="yes"
 UMASK_FIX="yes"
 # cron.d lines and mail aliases ("|/path") that run a program from no package: commented out.
 HOOK_FIX="yes"
+PROG_WRITE_FIX="yes"             # a program root's cron jobs run loses group and other write
+PY_HOOK_FIX="yes"                # a .pth file with an import line, sitecustomize or usercustomize from no package (pkg or pip) is moved away
+CHAIN_FIX="yes"                  # the programs a removed cron line or hook ran (from no package, named nowhere else) go too, two levels
+HOOK_KEEP=()                     # programs (or a folder of the business's own programs) the README names: a cron line or hook running one stays
 # Move aside authorized_keys files (root's included) of users not in SSH_KEYS_KEEP (copy kept in the backup).
 SSH_KEYS_FIX="yes"
 SSH_KEYS_KEEP=()                 # users the README says log in with SSH keys, e.g. (deploy)

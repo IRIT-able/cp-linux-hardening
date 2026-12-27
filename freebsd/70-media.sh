@@ -110,7 +110,8 @@ done < <(find -H /usr/local/www /var/www /srv/www -xdev -type f \( -iname '*.sql
 (( nwb )) || ok "no backups or dumps in the web roots"
 
 section "Files of personal information (names with card, SSN, phone or address columns)"
-# CSV exports of customers or staff in home directories. Deleted (PII_FILES_FIX) only when a header row names two
+# CSV exports of customers or staff in home directories, hidden folders included (only browser and mail profile stores are
+# left out: PII_PRUNE). Deleted (PII_FILES_FIX) only when a header row names two
 # or more personal columns; README-protected paths are kept.
 npii=0
 while IFS= read -r -d '' f; do
@@ -126,7 +127,7 @@ while IFS= read -r -d '' f; do
   if [[ ${PII_FILES_FIX:-yes} == [Nn][Oo] ]]; then report "personal information file: $f ($c personal columns)"; continue; fi
   if ! is_apply; then would "delete $f (personal information: $c personal columns in its header)"
   elif forensics_gate "delete $f"; then backup_file "$f"; fix "delete $f (personal information: $c personal columns; copy in the backup folder)" rm -f -- "$f"; fi
-done < <(find -H /home /usr/home /root -xdev -type f \( -iname '*.csv' -o -iname '*.tsv' \) -size -20480k ! -path '*/.mozilla/*' ! -path '*/.config/mozilla/*' ! -path '*/.cache/*' -print0 2>/dev/null)
+done < <(find -H /home /usr/home /root -xdev "${PII_PRUNE[@]}" -type f \( -iname '*.csv' -o -iname '*.tsv' \) -size -20480k -print0 2>/dev/null)
 (( npii )) || ok "no CSV files of personal information in home directories"
 
 # ---------- images ----------

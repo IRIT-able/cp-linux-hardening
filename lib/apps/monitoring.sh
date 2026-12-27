@@ -198,10 +198,13 @@ prometheus_listen() { # wanted default-port variable-of-FreeBSD : the address fr
   P_OPEN=1; monitoring_local "$cur" && P_OPEN=0
   return 0
 }
+prometheus_logins() { awk '/^[ \t]*#/ { next } /^[^ \t]/ { on = ($1 == "basic_auth_users:"); next } on && /^[ \t]+[^ \t:]+:/ { n = $1; sub(/:$/, "", n); o = o (o == "" ? "" : " ") n } END { print o }' "$1"; }
 prometheus_web() { # the file with the web server's TLS and logins; P_LOGIN=1 when it asks for one
   local f d; P_LOGIN=0; f=$(prometheus_opt '--web.config|--web.config.file') || return 0
   [[ $f == /* ]] || f=$1/$f; [[ -f $f ]] || return 0; d=${f%/*}
   grep -qE '^[[:space:]]*(basic_auth_users|client_auth_type):' "$f" && P_LOGIN=1
+  # every name that may sign in, so a name the README does not give stands out
+  d=$(prometheus_logins "$f"); [[ -n $d ]] && report "$APP_TITLE: $f: these may sign in: $d - remove a name the README does not give"; d=${f%/*}
   app_set yaml "$f" tls_server_config/min_version TLS12 "no outdated encryption" ok='~^tls1[23]$' unset=ok
   app_secret "$f" "$P_USER" "the logins are in it"
   f=$(app_get yaml "$f" tls_server_config/key_file) && { [[ $f == /* ]] || f=$d/$f; [[ -f $f ]] && app_secret "$f" "$P_USER" "the private key"; }
@@ -216,6 +219,35 @@ prometheus_secret() { if grep -qE '^[^#]*(password|credentials|bearer_token|secr
 prometheus_urls() { # file top-level-key -> the hosts of the url: lines below it that are not this machine
   awk -v k="$2:" '/^[ \t]*#/ { next } /^[^ \t-]/ { on = (index($0, k) == 1) } on && /url:/ { u = $0; sub(/^.*url:[ \t]*/, "", u); gsub(/["\047 \t\r]/, "", u); sub(/[?].*$/, "", u); sub(/\/\/[^\/@]*@/, "//", u); if (u !~ /\/\/(127\.|localhost|\[::1\])/) print u }' "$1"; }
 
+# prometheus_notes FILE: what prometheus.yml (and the rule files it names) does that only the README can judge, one line
+# each: alerts sent to an Alertmanager elsewhere, measured values dropped (metric_relabel_configs action drop), a target that
+# may set its own labels (honor_labels: true), a job asked less often than every 5 minutes, targets read from a file outside
+# the settings folder (file_sd_configs), an alert that waits an hour or more (for:) before it fires.
+prometheus_dur() { awk -v d="$1" 'BEGIN { s = 0; while (match(d, /^[0-9]+(ms|[smhdwy])/)) { n = substr(d, RSTART, RLENGTH); u = n; sub(/^[0-9]+/, "", u); v = n + 0
+  s += v * (u == "ms" ? 0.001 : u == "s" ? 1 : u == "m" ? 60 : u == "h" ? 3600 : u == "d" ? 86400 : u == "w" ? 604800 : 31536000); d = substr(d, RLENGTH + 1) } print int(s) }'; }
+prometheus_notes() {
+  local f=$1 d=${1%/*} x t r
+  awk '/^[ \t]*#/ { next } /^[^ \t-]/ { top = $1 } top == "alerting:" && /targets:/ { on = 1 } top == "alerting:" && on && /["\047]?[A-Za-z0-9.:\[\]-]+:[0-9]+/ {
+      l = $0; while (match(l, /[A-Za-z0-9.\[\]:-]+:[0-9]+/)) { h = substr(l, RSTART, RLENGTH); l = substr(l, RSTART + RLENGTH); if (h !~ /^(127\.|localhost:|\[::1\]:)/) print h } }' "$f" |
+    sort -u | paste -sd' ' - | while read -r x; do [[ -n $x ]] && echo "alerts go to $x (alerting) - keep only the Alertmanager the README names"; done
+  awk '/^[ \t]*#/ { next } /job_name:/ { j = $0; sub(/.*job_name:[ \t]*/, "", j); gsub(/["\047]/, "", j); mr = 0 }
+    /metric_relabel_configs:/ { mr = 1 } mr && /action:[ \t]*["\047]?(drop|labeldrop)/ { print "job " j ": measured values are thrown away (metric_relabel_configs, action drop) - keep only what the README wants" }
+    /honor_labels:[ \t]*true/ { print "job " j ": its targets may set their own labels (honor_labels: true) - they can pass for another job or machine" }
+    j != "" && /^[ \t]+scrape_interval:/ { v = $0; sub(/.*scrape_interval:[ \t]*/, "", v); gsub(/["\047 ]/, "", v); print "I\t" j "\t" v }' "$f" |
+    while IFS=$'\t' read -r x t r; do
+      if [[ $x == I ]]; then (( $(prometheus_dur "$r") > 300 )) && echo "job $t is asked only every $r (scrape_interval) - compare with the README"; else echo "$x"; fi
+    done
+  while read -r x; do
+    [[ $x == /* ]] || x=$d/$x; [[ $x == "$d"/* ]] || echo "targets come from $x, outside ${d} (file_sd_configs) - whoever writes there chooses what is watched"
+  done < <(awk '/^[ \t]*#/ { next } /file_sd_configs:/ { on = 1; next } on && /files:/ { next } on && /^[ \t]*-[ \t]*["\047]?[^ \t:]+["\047]?[ \t]*$/ { v = $0; sub(/^[ \t]*-[ \t]*/, "", v); gsub(/["\047 ]/, "", v); print v; next } on && !/^[ \t]*-/ { on = 0 }' "$f")
+  while read -r x; do
+    [[ $x == /* ]] || x=$d/$x
+    for r in $x; do [[ -f $r ]] || continue
+      while read -r t; do (( $(prometheus_dur "$t") >= 3600 )) && echo "$r: an alert waits $t before it fires (for:) - compare with the README"; done < <(sed -nE 's/^[[:space:]]*for:[[:space:]]*["'\'']?([0-9a-z]+).*/\1/p' "$r")
+    done
+  done < <(awk '/^[ \t]*#/ { next } /^[^ \t-]/ { on = ($1 == "rule_files:") ; next } on && /^[ \t]*-/ { v = $0; sub(/^[ \t]*-[ \t]*/, "", v); gsub(/["\047 ]/, "", v); print v }' "$f")
+  return 0
+}
 prometheus_harden() {
   local P_ARGS P_ADD P_CLOSES=() P_OPEN P_LOGIN P_USER conf v tool=()
   prometheus_places prometheus; P_USER=$(monitoring_account prometheus)
@@ -234,6 +266,7 @@ prometheus_harden() {
   prometheus_secret "$conf"
   v=$(grep -cE '^[^#]*insecure_skip_verify:[[:space:]]*["'\'']?true' "$conf"); (( v )) && report "$APP_TITLE: $conf: certificates are not checked in $v place(s) (insecure_skip_verify: true)"
   v=$(prometheus_urls "$conf" remote_write | sort -u | paste -sd' ' -); [[ -n $v ]] && report "$APP_TITLE: it sends everything it stores to $v (remote_write) - remove what the README does not name"
+  while IFS= read -r v; do report "$APP_TITLE: $conf: $v"; done < <(prometheus_notes "$conf")
   (( P_OPEN && ! P_LOGIN )) && report "$APP_TITLE: everyone who reaches its port can read all it stores, without a login - PROMETHEUS_LISTEN=\"127.0.0.1:9090\" when only this machine (Grafana here) needs it, else let the firewall admit only the README's machines"
   command -v promtool >/dev/null && tool=(check="promtool check config $conf")
   app_commit "${tool[@]}" "${P_CLOSES[@]}" done="no delete or stop over the web, own account, log on"
