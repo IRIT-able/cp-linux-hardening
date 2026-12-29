@@ -4,7 +4,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-ScriptCallees.ps1   (no admin rights; the files exist only in memory)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 foreach ($s in [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null).EndBlock.Statements) {
-    if (($s -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $s.Name -in 'Get-LaunchPaths', 'Get-ScriptCallees', 'Expand-ScriptPathVars', 'Test-SecondStageLine', 'Remove-ScriptCallees', 'Get-StillRunPaths', 'Remove-LaunchTarget', 'Test-KeptFile', 'Test-KeptPath', 'Test-RequiredPath') -or
+    if (($s -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $s.Name -in 'Get-LaunchPaths', 'Test-ReadmeNamesItem', 'Get-ScriptCallees', 'Expand-ScriptPathVars', 'Test-SecondStageLine', 'Remove-ScriptCallees', 'Get-StillRunPaths', 'Remove-LaunchTarget', 'Test-KeptFile', 'Test-KeptPath', 'Test-RequiredPath') -or
         ($s -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($s.Left)" -in '$LaunchTrusted', '$ScriptExtRx', '$ScriptCallRx')) { . ([scriptblock]::Create($s.Extent.Text)) } }
 $d = 'C:\ProgramData\Sync'
 $Files = @{

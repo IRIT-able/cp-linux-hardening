@@ -14,6 +14,9 @@ try {
     foreach ($f in 'C:\Windows\Temp\exampletel.exe', 'C:\ProgramData\ExampleCo\agent.exe', 'C:\Windows\System32\exampleapp.exe', 'C:\Users\Public\up.cmd', 'C:\ProgramData\ExampleCo\ExampleSync.exe') { $script:Trust[$f] = 'Unsigned' }
     Add-Reg "$tc\Appraiser" @{ Command = '%windir%\system32\rundll32.exe appraiser.dll,DoScheduledTelemetryRun' }
     Add-Reg "$tc\Census" @{ Command = '%windir%\system32\CompatTelRunner.exe -m:census.dll -f:CensusRun' }
+    # Windows 11 writes only an entry point name for most of its entries
+    Add-Reg "$tc\InvAgent" @{ Command = 'RunUpdate' }
+    Add-Reg "$tc\AppInv" @{ Command = 'UpdateSoftwareInventoryW invsvc' }
     $f = @(Find-Extra 'TelemetryCommand'); Check (-not $f) "TelemetryCommand finds Windows' own entries: $($f -join ' / ')"
     Add-Reg "$tc\ExampleTemp" @{ Command = 'C:\Windows\Temp\exampletel.exe -q' }
     Add-Reg "$tc\ExampleTasks" @{ Command = '%windir%\Tasks\ExampleTool.exe' }
@@ -25,7 +28,7 @@ try {
     Check ($f.Count -eq 5) "TelemetryCommand: not five findings: $($f -join ' / ')"
     Repair-Extra 'TelemetryCommand'
     foreach ($n in 'ExampleTemp', 'ExampleTasks', 'ExampleData', 'ExampleSys', 'ExampleShell') { Check ((Test-Did "^export .*\\$n$") -and -not (Test-Reg "$tc\$n")) "TelemetryCommand: entry $n was not saved and removed" }
-    Check ((Test-Reg "$tc\Appraiser") -and (Test-Reg "$tc\Census")) 'TelemetryCommand: a Windows entry was removed'
+    Check ((Test-Reg "$tc\Appraiser") -and (Test-Reg "$tc\Census") -and (Test-Reg "$tc\InvAgent") -and (Test-Reg "$tc\AppInv")) 'TelemetryCommand: a Windows entry was removed'
     foreach ($q in 'C:\\Windows\\Temp\\exampletel\.exe', 'C:\\ProgramData\\ExampleCo\\agent\.exe', 'C:\\Windows\\System32\\exampleapp\.exe', 'C:\\Users\\Public\\up\.cmd') { Check (Test-Did "^file $q$") "TelemetryCommand: $q not quarantined" }
     Check (-not (Test-Did '^file C:\\Windows\\(System32\\cmd|Tasks\\ExampleTool)\.exe$')) 'TelemetryCommand: a Microsoft-signed program was quarantined'
     # an entry the README names (the toolkit's Test-ReadmeNamesItem, a stand-in that warns like it) is marked and stays

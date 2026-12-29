@@ -4,7 +4,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-RecoveryHijacks.ps1   (no admin rights, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Get-RecoveryHijacks', 'Get-VerifierDlls') {
+foreach ($n in 'Get-RecoveryHijacks', 'Get-VerifierDlls', 'Test-ReadmeNamesItem') {
     $f = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
 }

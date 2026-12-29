@@ -3,7 +3,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-AutodialDll.ps1   (no admin rights, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Get-RecoveryHijacks', 'Test-AutodialDllOk') {
+foreach ($n in 'Get-RecoveryHijacks', 'Test-AutodialDllOk', 'Test-ReadmeNamesItem') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
 $oldEnv = $env:windir, $env:SystemRoot; $env:windir = 'C:\Windows'; $env:SystemRoot = 'C:\Windows'

@@ -110,7 +110,7 @@ function Test-ExtraOddFailureCommand([string]$Command) { $Command -and $Command.
 function Get-ExtraFailureCommands {
     foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue) {
         $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue; $c = "$($p.FailureCommand)"
-        if ((Test-ExtraOddFailureCommand $c) -and "$($k.PSChildName) $($p.ImagePath) $c" -notmatch $ExtraScoring) { [pscustomobject]@{ Name = $k.PSChildName; Key = $k.PSPath; Command = $c } }
+        if ((Test-ExtraOddFailureCommand $c) -and "$($k.PSChildName) $($p.ImagePath) $c" -notmatch $ExtraScoring -and -not (Test-ExtraReadmeKeeps "failure command of service $($k.PSChildName):" $null $c)) { [pscustomobject]@{ Name = $k.PSChildName; Key = $k.PSPath; Command = $c } }
     }
 }
 # Text in an AD attribute that may hold a password: reported (Detect). Wide on purpose; it also matches room numbers and "temp".
@@ -164,6 +164,13 @@ $PolFiles = if (Get-Command Get-PolFiles -ErrorAction SilentlyContinue) { Get-Po
 
 # A persistence item the README names (the toolkit's Test-ReadmeNamesItem, which warns): its fix leaves it. Without the toolkit, never.
 function Test-ExtraReadmeKeeps([string]$What, [string[]]$Name, [string]$Cmd) { [bool]((Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem $What $Name $Cmd)) }
+# A proxy or update server the README names: the host of an address (http://server1.example:8530, server1.example:8080, http=...;https=...)
+# as Test-ExtraReadmeKeeps matches a name. An IP address is never a name.
+function Test-ExtraReadmeNamesHost([string]$What, [string[]]$Values) {
+    foreach ($v in @($Values | Where-Object { "$_".Trim() })) { foreach ($part in "$v" -split ';') {
+        if ((("$part" -replace '^\s*\w+=(?!/)', '') -match '^\s*(?:[a-z][\w+.-]*://)?(?:[^@/\s]+@)?(\[[^\]]+\]|[^:/\s]+)') -and (Test-ExtraReadmeKeeps $What $Matches[1] '')) { return $true } } }
+    $false
+}
 # Winlogon values that are not Windows' own: Key, Name, Value, What, Safe (the Windows value, or none: the value goes), Pol (a Shell
 # value, taken out of the policy file too), Note and Kept (the README names what it starts).
 function Get-ExtraWinlogonValues {
@@ -232,6 +239,7 @@ function Get-ExtraNetProviders {
         }
         elseif ($trust -eq 'Microsoft') { continue }   # an optional Windows feature, such as Client for NFS
         elseif ($trust -eq 'Signed') { $ask = $true }   # VPN and file server clients add one
+        if (-not $default -and (Test-ExtraReadmeKeeps 'network provider' $n $dll)) { continue }
         [pscustomobject]@{ Name = $n; Dll = $dll; Default = $default; Ask = $ask; Why = $(if ($ask) { if ($trust -eq 'Signed') { 'signed by another vendor' } else { 'the name of a virtual machine tool, but not signed' } }) }
     }
 }
@@ -244,6 +252,7 @@ function Repair-ExtraDllEntry($x, [string]$ValueName, [string]$What) {
         Ok "$What $($x.Name) uses Windows' own $($x.Default) again (was: $($x.Dll)); takes effect after a restart"
     }
     elseif ($x.Ask) { Warn "$What $($x.Name) kept, its DLL is signed by another vendor - check it against the README: $($x.Dll)" }
+    elseif (Test-ExtraReadmeKeeps $What.ToLower() $x.Name $x.Dll) { }   # the README names it: warned there
     else { Remove-Item $x.Path -Recurse -Force; Ok "Removed $($What.ToLower()) $($x.Name) ($($x.Dll))" }
 }
 function Get-ExtraTimeProviders {
@@ -337,7 +346,7 @@ function Get-ExtraAccessibilityATs {
         if ($own -match '\.exe$') { if ($leaf -match '\.' -and $leaf -ne ($own -split '\\')[-1]) { $odd = $true } }
         elseif ($leaf -match '(?i)^(cmd|powershell|pwsh|rundll32|regsvr32|mshta|wscript|cscript|msbuild|conhost|explorer|taskmgr|mmc|regedit)\.exe$') { $odd = $true }
         $params = "$($p.StartParams)"; if ($params -notmatch '(?i)[a-z]:\\|\\\\|://') { $params = '' }
-        if (-not $stock -or $odd -or $params) { [pscustomobject]@{ Name = $n; Path = $k.PSPath; Exe = $exe; Params = $params; Stock = $stock -and $null -ne $ExtraStockATs[$n]; Default = $own } }
+        if ((-not $stock -or $odd -or $params) -and -not (Test-ExtraReadmeKeeps 'accessibility tool' $(if (-not $stock) { $n }) "$exe $params")) { [pscustomobject]@{ Name = $n; Path = $k.PSPath; Exe = $exe; Params = $params; Stock = $stock -and $null -ne $ExtraStockATs[$n]; Default = $own } }
     }
 }
 function Test-ExtraKeepAtProgram([string]$File, [string]$Trust) {   # a validly signed, non-Microsoft program under Program Files (a real assistive tool) keeps its file
@@ -376,7 +385,7 @@ function Get-ExtraNetshHelpers {
                 $ok = $sig -and $sig.Status -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft'
                 if (-not $ok) { $ok = "$((Get-Item -LiteralPath $path).VersionInfo.CompanyName)" -match '^Microsoft' -and $sig.Status -ne 'HashMismatch' }
             }
-            if (-not $ok) { [pscustomobject]@{ Key = $key; Name = $v.Name; Dll = $dll; Path = $path } }
+            if (-not $ok -and -not (Test-ExtraReadmeKeeps 'netsh helper' $v.Name $path)) { [pscustomobject]@{ Key = $key; Name = $v.Name; Dll = $dll; Path = $path } }
         }
     }
 }
@@ -437,9 +446,12 @@ $Extras = [ordered]@{
         Detect = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
                 $m = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).MonitorProcess; if ($m) { "$($_.PSChildName) -> $m" } }
             Get-ExtraSilentExitFlags | ForEach-Object { "$($_.Name) GlobalFlag = 0x$('{0:X}' -f $_.Flag)  (0x200 = monitor silent exit)" } }
-        Fix    = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
+        Fix    = { $kept = @()   # a monitor the README names stays, and so does the flag that switches it on
+            Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
+                $m = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).MonitorProcess
+                if ($m -and (Test-ExtraReadmeKeeps "SilentProcessExit monitor for $($_.PSChildName) ->" $null "$m")) { $kept += $_.PSChildName; return }
                 Remove-Item $_.PSPath -Recurse -Force; Ok "Removed SilentProcessExit monitor for $($_.PSChildName)" }
-            foreach ($e in Get-ExtraSilentExitFlags) {
+            foreach ($e in @(Get-ExtraSilentExitFlags | Where-Object { $_.Name -notin $kept })) {
                 $f = $e.Flag -band (-bnot 0x200)
                 if ($f) { Set-ItemProperty $e.Path GlobalFlag $f -Type DWord } else { Remove-ItemProperty $e.Path -Name GlobalFlag -ErrorAction SilentlyContinue }
                 Ok "Cleared the silent-exit monitoring flag for $($e.Name)" } }
@@ -511,9 +523,10 @@ $Extras = [ordered]@{
     AppCertDlls = @{
         Label  = 'AppCertDlls (a DLL loaded into every process that starts a program; Windows has none)'
         Detect = { $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls' -ErrorAction SilentlyContinue
-            if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch $ExtraPsProps } | ForEach-Object { "$($_.Name) = $($_.Value)" } } }
+            if ($p) { $p.PSObject.Properties | Where-Object { $_.Name -notmatch $ExtraPsProps } | ForEach-Object { "$($_.Name) = $($_.Value)$(if (Test-ExtraReadmeKeeps 'AppCertDlls entry' $_.Name "$($_.Value)") { '   [the README names it: kept]' })" } } }
         Fix    = { $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCertDlls'; $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
             if ($p) { foreach ($v in $p.PSObject.Properties | Where-Object { $_.Name -notmatch $ExtraPsProps }) {
+                    if (Test-ExtraReadmeKeeps 'AppCertDlls entry' $v.Name "$($v.Value)") { continue }
                     Move-ExtraFile ([Environment]::ExpandEnvironmentVariables("$($v.Value)").Trim('"'))
                     Remove-ItemProperty $k -Name $v.Name -ErrorAction SilentlyContinue; Ok "Removed AppCertDlls entry $($v.Name)" } } }
     }
@@ -564,13 +577,17 @@ $Extras = [ordered]@{
     Proxy = @{
         Label  = 'System / browser proxy settings (traffic sent through someone else''s server)'
         Detect = { Get-ExtraProxy }
-        Fix    = {
+        Fix    = { $left = @()   # a proxy server the README names stays where it is set
             foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings', 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings') +
                            @(Get-ExtraUserHives | ForEach-Object { "$_\Software\Microsoft\Windows\CurrentVersion\Internet Settings" })) {
+                $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+                if ($p -and (Test-ExtraReadmeNamesHost 'proxy server' @("$($p.ProxyServer)", "$($p.AutoConfigURL)"))) { $left += $k -replace '^.*::', ''; continue }
                 if (Test-Path $k) { Set-ItemProperty $k ProxyEnable 0 -Type DWord -ErrorAction SilentlyContinue; Remove-ItemProperty $k -Name ProxyServer, AutoConfigURL -ErrorAction SilentlyContinue
                     Remove-ItemProperty "$k\Connections" -Name DefaultConnectionSettings, SavedLegacySettings -ErrorAction SilentlyContinue }   # Windows rebuilds these without the proxy
             }
-            netsh winhttp reset proxy | Out-Null; Ok 'Proxy settings removed (system, every user, WinHTTP)' }
+            $w = (netsh winhttp show proxy 2>$null) -join ' '
+            if ($w -match 'Proxy Server\(s\)\s*:\s*(\S+)' -and (Test-ExtraReadmeNamesHost 'WinHTTP proxy server' @($Matches[1]))) { $left += 'WinHTTP' } else { netsh winhttp reset proxy | Out-Null }
+            Ok "Proxy settings removed (system, every user, WinHTTP)$(if ($left) { "; left where the README names the server: $($left -join ', ')" })" }
     }
     Firefox = @{
         Label  = 'Firefox profiles with unsafe settings (safe browsing, pop-ups, add-on installs, updates, HTTPS-only)'
@@ -778,6 +795,11 @@ $Extras = [ordered]@{
         Label  = 'Local Group Policy startup, shutdown, logon and logoff scripts (scripts.ini / psscripts.ini; Windows sets none)'
         Detect = { Get-ExtraGpScripts | ForEach-Object { "$($_.Scope) $($_.Kind): $($_.Command)   ($($_.File))$(if ($_.Domain) { '   [domain policy: reported only]' })" } }
         Fix    = { $all = @(Get-ExtraGpScripts); $own = @($all | Where-Object { -not $_.Domain })
+            # a local script the README or the config names stays, with the list file it is in (and what that list holds besides)
+            $keepOwn = @($own | Where-Object { (Test-ExtraReadmeNamesFile $_.Script) -or (Test-ExtraReadmeKeeps "$($_.Kind) script" $null $_.Command) })
+            foreach ($x in $keepOwn) { Warn "Kept the local $($x.Kind) script $($x.Command) ($($x.File)): the README or the config names it" }
+            $keepFiles = @($keepOwn | Where-Object { -not $_.Key } | ForEach-Object File)
+            $own = @($own | Where-Object { $_ -notin $keepOwn -and $_.File -notin $keepFiles })
             # A domain policy's computer start-up / shutdown script list goes when nothing in it is kept (KeepPaths, KeepLogonScripts):
             # the list file is quarantined with its scripts and the policy's version raised. User logon scripts of a domain
             # policy, and lists with a kept script in them, are reported.
@@ -800,7 +822,7 @@ $Extras = [ordered]@{
                 $calls = if (Get-Command Get-ScriptCallees -ErrorAction SilentlyContinue) { @(Get-ScriptCallees $f) }   # what the script starts goes too
                 Move-ExtraFile $f; if ($calls) { Remove-ScriptCallees $calls } } }
             if ($own) { gpupdate /target:computer /force | Out-Null }   # the user lists were cleared above: a forced user refresh can ask to sign out
-            foreach ($x in @(Get-ExtraGpScripts | Where-Object { -not $_.Domain })) { Warn "Still there: $($x.Kind) script $($x.Command) ($($x.File))" } }
+            foreach ($x in @(Get-ExtraGpScripts | Where-Object { -not $_.Domain -and $_.File -notin $keepFiles -and $_.Script -notin @($keepOwn | ForEach-Object Script) })) { Warn "Still there: $($x.Kind) script $($x.Command) ($($x.File))" } }
     }
     AccessibilityAT = @{
         Label  = 'Accessibility tools registered under Accessibility\ATs that are not Windows'' own or start a program outside the Windows folder (they run on the sign-in screen)'
@@ -936,8 +958,10 @@ $Extras = [ordered]@{
         Label  = 'Windows Update is pointed at a configured update server'
         Detect = { $s = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name WUServer -ErrorAction SilentlyContinue).WUServer
             $u = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -ErrorAction SilentlyContinue).UseWUServer
-            if ($s) { "WUServer = $s" }; if ($u -eq 1) { 'UseWUServer = 1' } }
+            $kept = $s -and (Test-ExtraReadmeNamesHost 'update server' @("$s"))
+            if ($s) { "WUServer = $s$(if ($kept) { '   [the README names it: kept]' })" }; if ($u -eq 1 -and -not $kept) { 'UseWUServer = 1' } }
         Fix    = { $k = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+            if (Test-ExtraReadmeNamesHost 'update server' @("$((Get-ItemProperty $k -Name WUServer -ErrorAction SilentlyContinue).WUServer)")) { return }   # the README's own update server
             foreach ($n in 'WUServer', 'WUStatusServer') { Remove-ItemProperty $k -Name $n -ErrorAction SilentlyContinue; Set-ExtraPolFile $k $n }
             if (Test-Path "$k\AU") { Set-ItemProperty "$k\AU" -Name UseWUServer -Value 0 -Type DWord }; Set-ExtraPolFile "$k\AU" UseWUServer 0
             if ((Get-ItemProperty $k -ErrorAction SilentlyContinue).WUServer -or (Get-ItemProperty "$k\AU" -ErrorAction SilentlyContinue).UseWUServer -eq 1) { Warn "Windows Update still uses a configured update server - check $k" }
@@ -1050,10 +1074,11 @@ $Extras = [ordered]@{
         Detect = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
                 Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
                     $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
-                    if ($v) { "$($_.PSChildName) -> $v" } } } }
+                    if ($v) { "$($_.PSChildName) -> $v$(if (Test-ExtraReadmeKeeps "VerifierDlls on $($_.PSChildName) ->" $null "$v") { '   [the README names it: kept]' })" } } } }
         Fix    = { foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
                 Get-ChildItem $root -ErrorAction SilentlyContinue | ForEach-Object {
-                    if ((Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls) {
+                    $v = (Get-ItemProperty $_.PSPath -Name VerifierDlls -ErrorAction SilentlyContinue).VerifierDlls
+                    if ($v -and -not (Test-ExtraReadmeKeeps "VerifierDlls on $($_.PSChildName) ->" $null "$v")) {
                         Remove-ItemProperty $_.PSPath -Name VerifierDlls -Force; Ok "Removed VerifierDlls on $($_.PSChildName)"
                         # GlobalFlag 0x100 (FLG_APPLICATION_VERIFIER) is what makes Windows load the provider DLL
                         $g = (Get-ItemProperty $_.PSPath -Name GlobalFlag -ErrorAction SilentlyContinue).GlobalFlag
@@ -1232,7 +1257,7 @@ function Get-ExtraBitsJobs {
         elseif ($cur -and $l -match '\bOWNER:\s*(.+)$') { $cur.Owner = $Matches[1].Trim() }
         elseif ($cur -and $l -match '^NOTIFICATION COMMAND LINE:\s*(.+)$') {
             $cur.Notify = $Matches[1].Trim()
-            if ($cur.Notify -and $cur.Notify -ne 'none' -and "$($cur.Name) $($cur.Notify)" -notmatch $ExtraScoring) { [pscustomobject]$cur }
+            if ($cur.Notify -and $cur.Notify -ne 'none' -and "$($cur.Name) $($cur.Notify)" -notmatch $ExtraScoring -and -not (Test-ExtraReadmeKeeps 'BITS job' $cur.Name $cur.Notify)) { [pscustomobject]$cur }
         }
     }
 }
@@ -1500,7 +1525,9 @@ function Get-ExtraPortRules {
             }
             $limited = [bool]@($f.Keys | Where-Object { $_ -match '^(RA[46]|LA[46]|RPort|IF|IFType|RMauth|RUAuth)' })
             $keep = $hit.Count -and ($whole -or $limited)
-            $note = if ($hit.Count) { "   ($(@($hit.Keys | Sort-Object | ForEach-Object { "$_ is needed by $($hit[$_])" }) -join ', ')$(if (-not $keep) { ': the fix opens only that' }))" }
+            $named = -not $keep -and (Test-ExtraReadmeKeeps 'inbound firewall rule' "$($f['Name'])" '')
+            $note = if ($named) { '   (the README names it)' } elseif ($hit.Count) { "   ($(@($hit.Keys | Sort-Object | ForEach-Object { "$_ is needed by $($hit[$_])" }) -join ', ')$(if (-not $keep) { ': the fix opens only that' }))" }
+            $keep = $keep -or $named
             [pscustomobject]@{ Id = $v.Name; Name = $f['Name']; Port = $ports -join ','; Protocol = $proto; Policy = $key -eq $ExtraFwPolicyKey; Needed = $hit; Keep = [bool]$keep; Note = $note }
         }
     }
@@ -1510,16 +1537,16 @@ function Get-ExtraProxy {
             @(Get-ExtraUserHives | ForEach-Object { "$_\Software\Microsoft\Windows\CurrentVersion\Internet Settings" })
     foreach ($k in $keys) {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
-        if ($p.ProxyEnable -eq 1 -or "$($p.ProxyServer)".Trim() -or "$($p.AutoConfigURL)".Trim()) { "$($k -replace '^.*::', '') : ProxyEnable=$($p.ProxyEnable) ProxyServer=$($p.ProxyServer) AutoConfigURL=$($p.AutoConfigURL)" }
+        if ($p.ProxyEnable -eq 1 -or "$($p.ProxyServer)".Trim() -or "$($p.AutoConfigURL)".Trim()) { "$($k -replace '^.*::', '') : ProxyEnable=$($p.ProxyEnable) ProxyServer=$($p.ProxyServer) AutoConfigURL=$($p.AutoConfigURL)$(if (Test-ExtraReadmeNamesHost 'proxy server' @("$($p.ProxyServer)", "$($p.AutoConfigURL)")) { '   [the README names it: kept]' })" }
     }
     $w = (netsh winhttp show proxy 2>$null) -join ' '
-    if ($w -match 'Proxy Server\(s\)\s*:\s*(\S+)') { "WinHTTP proxy: $($matches[1])" }
+    if ($w -match 'Proxy Server\(s\)\s*:\s*(\S+)') { $h = $matches[1]; "WinHTTP proxy: $h$(if (Test-ExtraReadmeNamesHost 'WinHTTP proxy server' @($h)) { '   [the README names it: kept]' })" }
 }
 function Get-ExtraStoreGames {
     $rx = if ($GamePattern) { $GamePattern } else { 'solitaire|minesweeper|mahjong|candy ?crush|bubble ?witch|farm ?heroes|minecraft|roblox|asphalt|march ?of ?empires|hidden ?city|royal ?revolt' }
     Get-AppxPackage -AllUsers -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -match $rx -and $_.Name -notmatch 'XboxIdentityProvider|XboxSpeechToText|XboxGameCallableUI|XboxGameOverlay|XboxGamingOverlay|GamingApp|GamingServices|Xbox\.TCUI' -and -not $_.IsFramework -and
-        -not ((Get-Command Test-Required -ErrorAction SilentlyContinue) -and (Test-Required $_.Name))
+        -not ((Get-Command Test-Required -ErrorAction SilentlyContinue) -and (Test-Required $_.Name)) -and -not (Test-ExtraReadmeKeeps 'program' @($_.Name, ($_.Name -replace '^[^.]+\.', '')) '')
     }
 }
 # Replaces or appends each safe pref in a Firefox prefs.js (Firefox must be closed: it rewrites prefs.js on exit).
@@ -1544,7 +1571,7 @@ function Get-ExtraLsaPackages {
             $f = if ($n -match '\\') { $n } else { Join-Path $env:windir "System32\$($n -replace '\.dll$', '').dll" }
             $why = if (-not (Test-Path -LiteralPath $f)) { 'file not found' } else { $s = Get-AuthenticodeSignature -LiteralPath $f -ErrorAction SilentlyContinue
                 if ($s.Status -ne 'Valid') { "signature $($s.Status)" } elseif ($s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { 'not signed by Microsoft' } }
-            if ($why) { [pscustomobject]@{ Kind = ($v[1] -replace 's$', ''); Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2] } }
+            if ($why -and -not (Test-ExtraReadmeKeeps "LSA $($v[1] -replace 's$', '')" $n $f)) { [pscustomobject]@{ Kind = ($v[1] -replace 's$', ''); Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2] } }
         }
     }
 }
@@ -1640,7 +1667,7 @@ function Invoke-ExtraProfileHives([scriptblock]$Each) {   # not $Do: inside Invo
     Invoke-ExtraDefaultHive { param($r) & $Each 'Default profile' $r }
     & $Each 'Logon screen (HKEY_USERS\.DEFAULT)' 'Registry::HKEY_USERS\.DEFAULT'
 }
-function Get-ExtraDefaultProfile($Root) { Get-ExtraProfileEntries $Root | Where-Object { "$($_.Name) $($_.Value)" -notmatch $ExtraScoring } }
+function Get-ExtraDefaultProfile($Root) { Get-ExtraProfileEntries $Root | Where-Object { "$($_.Name) $($_.Value)" -notmatch $ExtraScoring -and ($_.Kind -ne 'run' -or -not (Test-ExtraReadmeKeeps 'default profile Run entry' $_.Name $_.Value)) } }
 function Get-ExtraProfileEntries($Root) {
     # a screen saver outside Windows: the logon screen's runs as SYSTEM, the Default profile's in every new account
     $scr = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
@@ -1746,7 +1773,11 @@ function Get-ExtraTelemetryCommands {
     $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\TelemetryController'
     foreach ($k in @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue)) {
         $c = "$((Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue).Command)".Trim(); if (-not $c) { continue }
-        $e = [Environment]::ExpandEnvironmentVariables($c); $prog = Get-ExtraCommandFile $e; $why = @()
+        $e = [Environment]::ExpandEnvironmentVariables($c)
+        # Windows' own entries give only an entry point that CompatTelRunner calls in its own DLL (RunUpdate, UpdateSoftwareInventoryW
+        # invsvc): bare words, no path, no switch. They stay, unless the first word is a program Windows finds on the PATH.
+        if ($e -match '^[A-Za-z_][A-Za-z0-9_]*(\s+[A-Za-z0-9_]+)*$' -and -not (Get-Command -CommandType Application -Name ($e -split '\s+')[0] -ErrorAction SilentlyContinue)) { continue }
+        $prog = Get-ExtraCommandFile $e; $why = @()
         if (-not $prog) { $why += 'its program cannot be told' } elseif (-not (Test-ExtraSystemProgram $prog)) { $why += "$prog is not a Microsoft-signed program in System32" }
         $more = @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value } |
             Where-Object { $_ -ne $prog -and -not (Test-ExtraSystemProgram $_) } | Select-Object -Unique)
@@ -1778,7 +1809,8 @@ function Test-ExtraFtpFolder([string]$Path, [string[]]$Folders) {
     $false
 }
 # Each login: File, Name, Node, Anonymous, Builtin (1.x's own <system user>), Listed (the README gives it), NoList (no user list in
-# the config), NoPass, and Mounts: Virtual, Native, Node, Broad (a whole drive or a system folder), Allowed ($null without FtpFolders
+# the config), NoMatch (FtpUsers is empty and no other login of this server is in Users or Admins: those lists are not about this
+# server), NoPass, and Mounts: Virtual, Native, Node, Broad (a whole drive or a system folder), Allowed ($null without FtpFolders
 # for the login, else whether FtpFolders names it).
 function Get-ExtraFzLogins {
     $allowed = @(Get-ExtraFtpAllowed); $ff = if ($Cfg.FtpFolders -is [hashtable]) { $Cfg.FtpFolders } else { @{} }
@@ -1787,7 +1819,7 @@ function Get-ExtraFzLogins {
         $x = try { Read-ExtraFzXml (Read-ExtraText $f).Text } catch { Warn "FileZilla Server ${f}: $($_.Exception.Message)"; continue }
         $old = $x.DocumentElement.LocalName -eq 'FileZillaServer'
         $users = if ($old) { @($x.SelectNodes('/FileZillaServer/Users/User')) } else { @($x.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'user' }) }
-        foreach ($u in $users) {
+        $logins = @(foreach ($u in $users) {
             $name = if ($old) { $u.GetAttribute('Name') } else { $u.GetAttribute('name') }
             $mounts = @(if ($old) {
                     $homeDir = @($u.SelectNodes('Permissions/Permission') | Where-Object { "$($_.SelectSingleNode("Option[@Name='IsHome']").InnerText)" -eq '1' } | ForEach-Object { $_.GetAttribute('Dir') }) | Select-Object -First 1
@@ -1803,12 +1835,14 @@ function Get-ExtraFzLogins {
             $n = "$name".ToLower()
             [pscustomobject]@{ File = $f; Name = $name; Node = $u; Xml = $x; Anonymous = $n -in 'anonymous', 'ftp' -and $n -notin @($Cfg.FtpUsers | ForEach-Object { "$_".ToLower() })
                 Builtin = "$name" -match '^<.*>$'; Listed = $n -in $allowed; NoList = -not $allowed.Count; NoPass = $nopass; Mounts = $mounts }
-        }
+        })
+        $noMatch = $allowed.Count -and -not @($Cfg.FtpUsers | Where-Object { "$_".Trim() }).Count -and -not @($logins | Where-Object { -not $_.Builtin -and -not $_.Anonymous -and $_.Listed }).Count
+        foreach ($l in $logins) { $l | Add-Member NoteProperty NoMatch ([bool]$noMatch) -PassThru }
     }
 }
 function Get-ExtraFzLines {
     foreach ($l in @(Get-ExtraFzLogins)) {
-        $what = if ($l.Builtin) { $null } elseif ($l.Anonymous) { 'the anonymous login: remove it' } elseif ($l.NoList) { 'check it against the README (no user list in the config)' } elseif (-not $l.Listed) { 'not in the README''s user lists' }
+        $what = if ($l.Builtin) { $null } elseif ($l.Anonymous) { 'the anonymous login: remove it' } elseif ($l.NoList) { 'check it against the README (no user list in the config)' } elseif ($l.NoMatch) { 'check it against the README (FtpUsers is empty and no login of this server is in Users or Admins)' } elseif (-not $l.Listed) { 'not in the README''s user lists' }
         if ($what) { "$($l.File): login $($l.Name) - $what" }
         elseif (-not $l.Builtin -and $l.NoPass) { "$($l.File): login $($l.Name) has no password" }
         foreach ($m in @($l.Mounts | Where-Object { $_.Allowed -eq $false -or $_.Broad })) {
@@ -1820,7 +1854,9 @@ function Wait-ExtraService([string]$Name, [int]$Seconds) {
     $false
 }
 # Logins the README does not give and the anonymous login go, and with FtpFolders a mount point to a folder not given for that login
-# (never a login's last one: the config is checked first). The file is copied, the service stopped, the file written, the service
+# (never a login's last one: the config is checked first). With FtpUsers empty and no login of the server in Users or Admins the
+# logins stay with a warning (the README's accounts are not this server's logins: removing them all would leave the FTP server
+# nobody may use), and so does a login the README names (the toolkit's Test-ReadmeNamesItem). The file is copied, the service stopped, the file written, the service
 # started and the file read back; when the service does not run again the old file goes back.
 function Repair-ExtraFz {
     $all = @(Get-ExtraFzLogins)
@@ -1828,8 +1864,10 @@ function Repair-ExtraFz {
         $file = $g.Name; $x = $g.Group[0].Xml; $done = @(); $gone = @()
         foreach ($l in $g.Group) {
             if ($l.Builtin) { continue }
-            if ($l.Anonymous -or (-not $l.NoList -and -not $l.Listed)) { [void]$l.Node.ParentNode.RemoveChild($l.Node); $gone += $l.Name; $done += "login $($l.Name) removed ($(if ($l.Anonymous) { 'anonymous login' } else { 'the README does not list it' }))"; continue }
+            if ($l.Anonymous -or (-not $l.NoList -and -not $l.NoMatch -and -not $l.Listed -and -not (Test-ExtraReadmeKeeps 'FTP login' $l.Name ''))) { [void]$l.Node.ParentNode.RemoveChild($l.Node); $gone += $l.Name; $done += "login $($l.Name) removed ($(if ($l.Anonymous) { 'anonymous login' } else { 'the README does not list it' }))"; continue }
             if ($l.NoList) { Warn "FileZilla Server ${file}: no user list in the config - login $($l.Name) left; check it against the README"; continue }
+            if ($l.NoMatch) { Warn "FileZilla Server ${file}: FtpUsers is empty and none of its logins is in Users or Admins - login $($l.Name) left; put the FTP logins the README gives in FtpUsers"; continue }
+            if (-not $l.Listed) { continue }   # the README names it (warned above)
             $bad = @($l.Mounts | Where-Object { $_.Allowed -eq $false })
             if ($bad.Count -and $bad.Count -eq @($l.Mounts).Count) { Warn "FileZilla Server ${file}: none of login $($l.Name)'s mount points is a folder FtpFolders gives it - left; check FtpFolders against the README"; continue }
             foreach ($m in $bad) { [void]$m.Node.ParentNode.RemoveChild($m.Node); $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) removed (not a folder the README gives it)" }
@@ -2092,7 +2130,8 @@ function Get-ExtraComHandlerWhy([string]$Dll, [string]$Trusted) {
 function Test-ExtraComTaskKept($c) {
     foreach ($k in @($Cfg.KeepTasks | Where-Object { $_ })) { $k = "$k".Trim(); if ($c.Path -eq $k -or $c.Name -eq $k -or $c.Path -eq "\$($k.TrimStart('\'))") { return 'KeepTasks in the config' } }
     foreach ($k in @($Cfg.KeepPaths | Where-Object { $_ })) { if ("$($c.Dll)".StartsWith("$k".TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or "$($c.Dll)" -eq "$k") { return 'KeepPaths in the config' } }
-    if ($c.Why -ne 'the file is missing') { return }   # an unsigned handler that is there: only the config keeps it
+    if (Test-ExtraReadmeKeeps 'task' $c.Name $c.Dll) { return 'the README names it' }
+    if ($c.Why -ne 'the file is missing') { return }   # an unsigned handler that is there: only the config or the README keeps it
     foreach ($l in @(Get-ExtraInstallLocations)) { if ("$($c.Dll)".StartsWith($l.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return "in the folder of an installed program ($l)" } }
 }
 function Get-ExtraInstallLocations {
@@ -2198,12 +2237,12 @@ function Get-ExtraPsPolicy {
 }
 function Get-ExtraCmdAutoRun {
     foreach ($r in @(Get-ExtraSoftwareRoots) + 'HKLM:\SOFTWARE\WOW6432Node') { $k = "$r\Microsoft\Command Processor"; $v = "$((Get-ItemProperty $k -Name AutoRun -ErrorAction SilentlyContinue).AutoRun)"
-        if ($v.Trim()) { [pscustomobject]@{ Key = $k; Value = $v } } }
+        if ($v.Trim() -and -not (Test-ExtraReadmeKeeps 'Command Processor AutoRun =' $null $v)) { [pscustomobject]@{ Key = $k; Value = $v } } }
 }
 function Get-ExtraSignInHooks {
     foreach ($h in Get-ExtraUserHives) { foreach ($p in @('Environment', 'UserInitMprLogonScript'), @('Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Load'), @('Software\Microsoft\Windows NT\CurrentVersion\Windows', 'Run')) {
         $v = "$((Get-ItemProperty "$h\$($p[0])" -Name $p[1] -ErrorAction SilentlyContinue).($p[1]))"
-        if ($v.Trim() -and $v -notmatch $ExtraScoring) { [pscustomobject]@{ Key = "$h\$($p[0])"; Name = $p[1]; Value = $v } } } }
+        if ($v.Trim() -and $v -notmatch $ExtraScoring -and -not (Test-ExtraReadmeKeeps "sign-in $($p[1]) =" $null $v)) { [pscustomobject]@{ Key = "$h\$($p[0])"; Name = $p[1]; Value = $v } } } }
 }
 # Active Setup: a command Windows runs once for every user who signs in (64-bit and 32-bit list). A built-in stub is a token with no
 # path (U, /UserInstall) or a program of Windows / Program Files. Odd: any path elsewhere in the line (cmd.exe /c C:\...), a folder of
@@ -2217,7 +2256,7 @@ function Get-ExtraActiveSetup {
     foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Active Setup\Installed Components', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Active Setup\Installed Components') {
         foreach ($k in Get-ChildItem $r -ErrorAction SilentlyContinue) {
             $s = "$((Get-ItemProperty -LiteralPath $k.PSPath -Name StubPath -ErrorAction SilentlyContinue).StubPath)"
-            if ($s -and (Test-ExtraOddStub $s) -and "$($k.PSChildName) $s" -notmatch $ExtraScoring) { [pscustomobject]@{ Name = $k.PSChildName; Path = $k.PSPath; Stub = $s } }
+            if ($s -and (Test-ExtraOddStub $s) -and "$($k.PSChildName) $s" -notmatch $ExtraScoring -and -not (Test-ExtraReadmeKeeps 'Active Setup' @($k.PSChildName, "$((Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction SilentlyContinue).'(default)')") $s)) { [pscustomobject]@{ Name = $k.PSChildName; Path = $k.PSPath; Stub = $s } }
         }
     }
 }
@@ -2227,6 +2266,7 @@ function Get-ExtraAeDebug {
         $d = "$((Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger)"; if (-not $d) { continue }
         $f = "$(Get-ExtraCommandFile $d)"
         if ($f -match '(?i)(^|\\)(vsjitdebugger|drwtsn32|WerFault)\.exe$' -and ($f -notmatch '\\' -or $f -match "(?i)^$([regex]::Escape("$env:windir"))\\(System32|SysWOW64)\\[^\\]+$" -or (Get-FileTrust $f) -eq 'Microsoft')) { continue }
+        if (Test-ExtraReadmeKeeps 'AeDebug debugger' $null $d) { continue }
         [pscustomobject]@{ Key = $k; Value = $d }
     }
 }
@@ -2273,16 +2313,16 @@ function Dismount-ExtraUserHives($Set) {
 }
 function Get-ExtraTermServiceDll {
     $d = "$((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\TermService\Parameters' -ErrorAction SilentlyContinue).ServiceDll)"
-    if ($d -and [Environment]::ExpandEnvironmentVariables($d) -notmatch '(?i)^([a-z]:\\Windows|%SystemRoot%|\\SystemRoot)\\System32\\termsrv\.dll$') { $d }
+    if ($d -and [Environment]::ExpandEnvironmentVariables($d) -notmatch '(?i)^([a-z]:\\Windows|%SystemRoot%|\\SystemRoot)\\System32\\termsrv\.dll$' -and -not (Test-ExtraReadmeKeeps 'TermService ServiceDll =' $null $d)) { $d }
 }
 function Get-ExtraBootExecute {
     $p = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -ErrorAction SilentlyContinue
     $b = (@($p.BootExecute) | Where-Object { "$_".Trim() }) -join ' | '
     # "autocheck autochk /p \??\C:" is a disk check somebody asked for; the plain line is Windows' own
     $odd = @(@($p.BootExecute) | Where-Object { "$_".Trim() -and "$_" -notmatch '^\s*autocheck autochk(\s|$)' })
-    if ($odd.Count) { [pscustomobject]@{ Name = 'BootExecute'; Value = $b } }
+    if ($odd.Count -and -not (Test-ExtraReadmeKeeps 'BootExecute =' $null ($odd -join ' '))) { [pscustomobject]@{ Name = 'BootExecute'; Value = $b } }
     # poqexec finishes a Windows update at the next restart
-    foreach ($n in 'SetupExecute', 'Execute', 'S0InitialCommand') { $v = (@($p.$n) | Where-Object { "$_".Trim() -and "$_" -notmatch '(?i)\\poqexec\.exe' }) -join ' | '; if ($v) { [pscustomobject]@{ Name = $n; Value = $v } } }
+    foreach ($n in 'SetupExecute', 'Execute', 'S0InitialCommand') { $v = (@($p.$n) | Where-Object { "$_".Trim() -and "$_" -notmatch '(?i)\\poqexec\.exe' }) -join ' | '; if ($v -and -not (Test-ExtraReadmeKeeps "$n =" $null $v)) { [pscustomobject]@{ Name = $n; Value = $v } } }
 }
 function Get-ExtraShims {
     $root = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags'
@@ -2293,6 +2333,7 @@ function Get-ExtraShims {
             if ($id -eq '{22221111-1111-1111-1111-111111111111}') { continue }   # ships with Windows
             $sig = if ($file) { Get-AuthenticodeSignature -LiteralPath $file -ErrorAction SilentlyContinue }
             if ("$($sig.Status)" -eq 'Valid' -and "$($sig.SignerCertificate.Subject)" -match 'O=Microsoft') { continue }
+            if ($file -and (Test-ExtraReadmeKeeps "shim database for $($e.PSChildName):" $null $file)) { continue }   # by its file: a program the README names may be the target
             [pscustomobject]@{ Exe = $e.PSChildName; Key = $e.PSPath; Name = $v.Name; Sdb = $sdb; File = $file }
         }
     }
@@ -2328,7 +2369,7 @@ function Get-ExtraStartupFolders {
 function Get-ExtraOfficeTest {
     foreach ($h in @('HKLM:') + @(Get-ExtraUserHives)) {
         $k = "$h\Software\Microsoft\Office test\Special\Perf"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')"
-        if ($v) { [pscustomobject]@{ Key = $k; Dll = $v } }
+        if ($v -and -not (Test-ExtraReadmeKeeps 'Office test DLL' $null $v)) { [pscustomobject]@{ Key = $k; Dll = $v } }
     }
 }
 function Get-ExtraAmsi {

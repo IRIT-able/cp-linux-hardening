@@ -11,6 +11,8 @@ $tc = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Telemet
 $script:db = [ordered]@{
     'Appraiser'    = '%windir%\system32\rundll32.exe appraiser.dll,DoScheduledTelemetryRun'
     'Census'       = '%windir%\system32\CompatTelRunner.exe -m:census.dll -f:CensusRun'
+    'InvAgent'     = 'RunUpdate'
+    'AppInv'       = 'UpdateSoftwareInventoryW invsvc'
     'ExampleTemp'  = 'C:\Windows\Temp\exampletel.exe -q'
     'ExampleData'  = '"C:\ProgramData\ExampleCo\agent.exe" /run'
     'ExampleSys'   = 'C:\Windows\System32\exampleapp.exe'
@@ -35,7 +37,7 @@ function Sig($p) { if ($p -match $signed) { 'Valid|Microsoft Windows' } else { '
 function FR($t, [string[]]$Name, [string]$Cmd) { if ("$Name $Cmd" -match 'ExampleSync') { W "  (README names it: ExampleSync) $t" } else { F $t } }
 if ($m.Success) { . ([scriptblock]::Create($m.Value)) }
 foreach ($n in 'ExampleTemp', 'ExampleData', 'ExampleSys', 'ExampleShell') { Check (@($script:flags -match "^Telemetry controller $n runs ").Count -eq 1) "Full-Audit: $n is not flagged: $($script:flags -join ' / ')" }
-Check (-not ($script:flags -match 'Appraiser|Census|ExampleSync')) "Full-Audit: a Windows entry or the README's entry is flagged: $($script:flags -join ' / ')"
+Check (-not ($script:flags -match 'Appraiser|Census|InvAgent|AppInv|ExampleSync')) "Full-Audit: a Windows entry or the README's entry is flagged: $($script:flags -join ' / ')"
 Check ($script:out -match '\(README names it: ExampleSync\) Telemetry controller ExampleSync') "Full-Audit: the README's entry is not listed: $($script:out -join ' / ')"
 Check ($script:flags -match 'ExampleShell runs .*C:\\Users\\Public\\up\.cmd is not in System32') "Full-Audit: the script the shell runs is not named: $($script:flags -join ' / ')"
 
@@ -52,7 +54,7 @@ function Get-AuthenticodeSignature { param($LiteralPath) if ("$LiteralPath" -mat
 if (Get-Command Show-TelemetryCommands -ErrorAction SilentlyContinue) { Show-TelemetryCommands }
 foreach ($n in $script:db.Keys) { Check (@($lines -match "^  ${n}: Command = ").Count -eq 1) "Forensics-Report: entry $n is not listed: $($lines -join ' / ')" }
 foreach ($n in 'ExampleTemp', 'ExampleData', 'ExampleSys', 'ExampleShell', 'ExampleSync') { Check ($lines -match "^  ${n}: .*NOT Windows' own") "Forensics-Report: $n is not marked: $($lines -join ' / ')" }
-foreach ($n in 'Appraiser', 'Census') { Check (-not ($lines -match "^  ${n}: .*NOT Windows' own")) "Forensics-Report: Windows' own $n is marked" }
+foreach ($n in 'Appraiser', 'Census', 'InvAgent', 'AppInv') { Check (-not ($lines -match "^  ${n}: .*NOT Windows' own")) "Forensics-Report: Windows' own $n is marked" }
 $env:windir = $oldWin
 if ($fail) { throw "$fail check(s) failed" }
 'TelemetryController in Full-Audit and Forensics-Report: entries that are not Microsoft programs in System32 are shown, Windows'' own are not'

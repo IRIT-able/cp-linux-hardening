@@ -105,6 +105,8 @@ function Get-OutsidePaths([string]$Cmd) {
 # program directly in System32 or SysWOW64 with bare DLL names. Windows\Temp, Windows\Tasks and other Windows folders do not count.
 function Get-TelemetryOdd([string]$Cmd) {
     $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim(); $win = "$env:windir".TrimEnd('\')
+    # Most of Windows 11's own entries give only an entry point CompatTelRunner calls in its own DLL (RunUpdate): bare words, no path.
+    if ($e -match '^[A-Za-z_][A-Za-z0-9_]*(\s+[A-Za-z0-9_]+)*$' -and -not (Get-Command -CommandType Application -Name ($e -split '\s+')[0] -ErrorAction SilentlyContinue)) { return }
     $paths = @(@(ExePath $e) + @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value }) | Where-Object { $_ } | Select-Object -Unique)
     foreach ($p in $paths) { $q = "$p".Trim('"'); if ($q -notmatch '[\\/]') { $q = "$win\System32\$q" }
         if ($q -notmatch "(?i)^$([regex]::Escape($win))\\(System32|SysWOW64)\\[^\\]+$") { "$p is not in System32"; continue }
@@ -219,7 +221,16 @@ function Get-HostRisk([string]$Cmd) {
     $far = @(Get-OutsidePaths $rest); if ($far) { return "runs $($far[0])" }
     if ($rest -match '(?i)\s-(e|ec|enc\w*)\s|^-(e|ec|enc\w*)\s|frombase64|-w\w*\s+hidden|https?://|javascript:|downloadstring|downloadfile') { 'runs hidden, encoded or downloaded code' }
 }
+# Windows installing an update (TiWorker) or a busy Defender scan makes every section slower: say so at the top, change nothing.
+function Get-UpdatesBusy {
+    $why = @(); if (@(Get-Process -Name TiWorker -ErrorAction SilentlyContinue).Count) { $why += 'TiWorker (Windows installing an update)' }
+    $mp = @(Get-Process -Name MsMpEng -ErrorAction SilentlyContinue)
+    if ($mp.Count) { $a = ($mp | Measure-Object CPU -Sum).Sum; Start-Sleep -Seconds 2; $b = (@(Get-Process -Name MsMpEng -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum
+        if ($b - $a -ge 1) { $why += 'Defender scanning' } }
+    if ($why) { "Windows is installing updates, everything below takes longer ($($why -join ', ') busy)" }
+}
 "Full audit $(Get-Date)  $($OS.Caption) $($OS.Version)  $env:COMPUTERNAME  user $env:USERNAME  DC=$IsDC" | Out-File $out -Encoding utf8
+$busy = Get-UpdatesBusy; if ($busy) { W $busy }
 
 $t0 = Get-Date
 # ------------------------------------------------------------------------------------------------

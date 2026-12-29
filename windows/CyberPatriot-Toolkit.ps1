@@ -1866,9 +1866,10 @@ function Find-BadFiles([string[]]$Roots) {
 # ==============================================================================
 $KeepShares = '^([A-Z]\$|ADMIN\$|IPC\$|print\$|NETLOGON|SYSVOL)$'
 # Windows' own share or one the config keeps. The name alone is not enough: S$ on a folder, or NETLOGON on a machine that
-# is no domain controller, is somebody's share under a borrowed name.
+# is no domain controller, is somebody's share under a borrowed name. Any other share stays when the README names it or its
+# folder (Test-ReadmeNamesItem, with a warning); a hidden one (a name ending in $) only by the config.
 function Test-KeptShare($s) {
-    if ("$($s.Name)" -notmatch $KeepShares) { return $false }
+    if ("$($s.Name)" -notmatch $KeepShares) { return [bool]("$($s.Name)" -notmatch '\$$' -and (Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'share' "$($s.Name)" "$($s.Path)")) }
     if ($s.Name -in (@($Cfg.Shares | ForEach-Object { $_.Name }) + @($Cfg.KeepShares))) { return $true }
     if ($s.Name -match '^([A-Z])\$$') { return [bool]$s.Special -or "$($s.Path)".TrimEnd('\') -eq "$($matches[1]):" }
     if ($s.Name -match '^(NETLOGON|SYSVOL)$') { return [bool]$IsDC }
@@ -2068,6 +2069,7 @@ function Remove-ScriptCallees($Callees) {
         if ($null -eq $still) { $still = @(Get-StillRunPaths) }
         $by = @($still | Where-Object { $_.Path -eq $c.Path } | ForEach-Object { $_.By } | Select-Object -Unique)
         if (Test-KeptFile $c.Path) { Warn "Kept, check it: $($c.Path), called by $($c.From) (a kept path or a required program in the config)" }
+        elseif (Test-ReadmeNamesItem 'file' ($c.Path -split '\\')[-1] $c.Path) { }   # warned there
         elseif ($by) { Warn "Left in place, $($by -join ', ') still runs it - check it: $($c.Path), called by $($c.From)" }
         elseif ((Get-FileTrust $c.Path) -ne 'Unsigned') { Warn "Left in place, it is signed - check it: $($c.Path), called by $($c.From)" }
         else { Move-ToQuarantine $c.Path }
@@ -2079,8 +2081,9 @@ function Remove-ScriptCallees($Callees) {
 function Remove-LaunchTarget($CmdLine, [switch]$ScriptsOnly) {
     foreach ($f in @(Get-LaunchPaths $CmdLine -ScriptsOnly:$ScriptsOnly)) {
         $calls = @(Get-ScriptCallees $f)
-        if (Test-KeptFile $f) {
-            Warn "Kept, check it: $f (a kept path or a required program in the config)"
+        $readme = -not (Test-KeptFile $f) -and (Test-ReadmeNamesItem 'file' ($f -split '\\')[-1] $f)
+        if ($readme -or (Test-KeptFile $f)) {
+            if (-not $readme) { Warn "Kept, check it: $f (a kept path or a required program in the config)" }
             foreach ($c in $calls) { Warn "Kept script $($c.From) calls $($c.Path) - check it against the README" }
         } else { Move-ToQuarantine $f; Remove-ScriptCallees $calls }
     }
@@ -2130,6 +2133,7 @@ function Get-AeDebugHijacks {
         # a stock name counts only as the file in the Windows folder, or as Visual Studio's signed one
         $f = Get-ServiceExe $d
         if ($f -match '(?i)(^|\\)(vsjitdebugger|drwtsn32|WerFault)(\.exe)?$' -and ($f -notmatch '\\' -or $f -match "(?i)^$([regex]::Escape("$env:windir"))\\(System32|SysWOW64)\\[^\\]+$" -or (Get-FileTrust $f) -eq 'Microsoft')) { continue }
+        if (Test-ReadmeNamesItem 'AeDebug debugger' $null "$d") { continue }
         [pscustomobject]@{ Path = $k; Debugger = "$d" }
     }
 }
@@ -2138,12 +2142,12 @@ function Get-AeDebugHijacks {
 function Get-RecoveryHijacks {
     $h = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\Hangs'
     foreach ($n in 'Debugger', 'ReflectDebugger') { $d = (Get-ItemProperty $h -Name $n -ErrorAction SilentlyContinue).$n
-        if ($d -and "$d" -notmatch '(?i)^none$') { [pscustomobject]@{ Path = $h; Name = $n; Value = "$d"; Safe = $null } } }
+        if ($d -and "$d" -notmatch '(?i)^none$' -and -not (Test-ReadmeNamesItem "Hangs $n =" $null "$d")) { [pscustomobject]@{ Path = $h; Name = $n; Value = "$d"; Safe = $null } } }
     $s = 'HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot'; $a = (Get-ItemProperty $s -Name AlternateShell -ErrorAction SilentlyContinue).AlternateShell
-    if ($a -and "$a".Trim() -notmatch '(?i)^cmd\.exe$') { [pscustomobject]@{ Path = $s; Name = 'AlternateShell'; Value = "$a"; Safe = 'cmd.exe' } }
+    if ($a -and "$a".Trim() -notmatch '(?i)^cmd\.exe$' -and -not (Test-ReadmeNamesItem 'SafeBoot AlternateShell =' $null "$a")) { [pscustomobject]@{ Path = $s; Name = 'AlternateShell'; Value = "$a"; Safe = 'cmd.exe' } }
     # Winsock's AutodialDLL is loaded into every program that resolves a name; Windows' own is rasadhlp.dll in System32.
     $w = 'HKLM:\SYSTEM\CurrentControlSet\Services\WinSock2\Parameters'; $d = (Get-ItemProperty $w -Name AutodialDLL -ErrorAction SilentlyContinue).AutodialDLL
-    if ($d -and -not (Test-AutodialDllOk $d)) { [pscustomobject]@{ Path = $w; Name = 'AutodialDLL'; Value = "$d"; Safe = "$env:windir\System32\rasadhlp.dll"; Dll = [Environment]::ExpandEnvironmentVariables("$d".Trim().Trim('"')) } }
+    if ($d -and -not (Test-AutodialDllOk $d) -and -not (Test-ReadmeNamesItem 'AutodialDLL =' $null "$d")) { [pscustomobject]@{ Path = $w; Name = 'AutodialDLL'; Value = "$d"; Safe = "$env:windir\System32\rasadhlp.dll"; Dll = [Environment]::ExpandEnvironmentVariables("$d".Trim().Trim('"')) } }
 }
 function Test-AutodialDllOk([string]$Value) {
     $v = [Environment]::ExpandEnvironmentVariables($Value.Trim().Trim('"'))
@@ -2159,6 +2163,7 @@ function Get-ForeignPrintProcessors {
             $f = [Environment]::ExpandEnvironmentVariables($d); if ($f -notmatch '^([A-Za-z]:)?\\') { $f = "$env:windir\System32\spool\prtprocs\$dir\$f" }
             $trust = Get-FileTrust $f; $own = $k.PSChildName -eq 'winprint'
             if ($trust -eq 'Microsoft' -and -not $own) { continue }
+            if (-not $own -and (Test-ReadmeNamesItem 'print processor' $k.PSChildName $f)) { continue }   # Windows' own entry gets winprint.dll back whatever the README says
             [pscustomobject]@{ Path = $k.PSPath; Name = $k.PSChildName; Driver = $d; Own = $own; Signed = $trust -eq 'Signed' }
         }
     }
@@ -2212,13 +2217,16 @@ function Get-ReadmeText {
 # sentence, as a name.
 # Nothing is named by a word too short or too common to mean one program
 # (windows, update, service, helper ...) or by Windows' own launchers (cmd, powershell, rundll32 ...), nor in a sentence that
-# bans or removes it (prohibited, unauthorized, remove ...) unless it says not to remove it. An attack-style command (netcat, an
-# encoded or downloaded PowerShell command) is never kept. Returns the README's word, or nothing.
+# bans or removes it (prohibited, unauthorized, remove, against our policy, violates, suspicious or infected unless a scanner looks
+# for it, no longer needed, must not be installed or used ...; or before the name "no <words> such as / like / including / e.g. / : / (", not "no other") unless it says
+# not to remove it. An attack-style command (netcat, an encoded or downloaded PowerShell command) is never kept. Returns the README's word, or nothing.
 function Get-ReadmeItemWord([string[]]$Name, [string]$Cmd, [string]$Text) {
     if (-not "$Text".Trim() -or "$Name $Cmd" -match '(?i)(?<![A-Za-z0-9])(nc|nc64|ncat|netcat|socat)(\.exe)?(?![A-Za-z0-9])|\s-e\s+\S*(cmd|powershell|sh)(\.exe)?\b|\s-e(nc|ncodedcommand|c)?\s+[A-Za-z0-9+/=]{16,}|downloadstring|downloadfile|invoke-expression|\biex\b|frombase64string|mimikatz') { return }
     $launch = '^(notepad|explorer|magnify|magnifier|narrator|sethc|utilman|osk|displayswitch|atbroker|taskmgr|regedit|calc|calculator|mmc|cmd|command|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|conhost|svchost|msiexec|forfiles|schtasks|dllhost|taskhostw|certutil|bitsadmin|wmic|net|reg|sc|python|pythonw|java|javaw|node|perl|defender|firewall|userinit|winlogon|wininit|lsass|csrss|smss|spoolsv|sihost|ctfmon|taskhost|compattelrunner|appraiser)$'   # Windows' own programs: what they start is among the other paths
     $stop = '^(windows|microsoft|system|system32|syswow64|update|updates|updater|service|services|svc|program|programs|programdata|debugger|helper|agent|client|server|host|task|tasks|startup|start|launcher|loader|setup|install|installer|backup|sync|monitor|manager|tool|tools|script|scripts|logon|login|user|users|admin|default|runner|check|checker|scan|scanner|security|network|driver|daemon|application|app|office|file|files|data|test|main|core|local|remote|shell|cleanup|maintenance|report|config|settings|support|public|temp|appdata|roaming|desktop|documents|common|shared|run|exe|dll|bin|new|old|x64|x86|bit|the|and|for)$|' + $launch.TrimStart('^')
-    $neg = '(?i)\b(prohibit\w*|unauthori[sz]ed|not\s+(be\s+)?(allowed|permitted|authori[sz]ed|approved)|forbidden|banned|illegal|malicious|malware|backdoors?|hack(ing|ers?)|remov\w*|delet\w*|uninstall\w*|disabl\w*|get\s+rid)\b'
+    $neg = '(?i)\b(prohibit\w*|unauthori[sz]ed|not\s+(be\s+)?(allowed|permitted|authori[sz]ed|approved)|forbidden|banned|illegal|malicious|malware|backdoors?|hack(ing|ers?)|remov\w*|delet\w*|uninstall\w*|disabl\w*|get\s+rid|against\s+(the|our|company)\s+([\w''-]+\s+){0,2}?(polic(y|ies)|rules)|violat(es?|ed|ing|ions?)|(?<!\b(scan|clean|detect|quarantin|protect|catch|find|block|flag)\w*\s+(for\s+|against\s+)?([\w''-]+\s+){0,3})(suspicious|infected)|no\s+longer\s+(needed|used|supported|allowed)|(must|may|should|shall|do|does)\s+not\s+(be\s+)?(install(s|ed|ing)?|us(e|es|ed|ing)|run(s|ning)?(?!\s+as\b)|play(s|ed|ing)?|ha(ve|s|d|ving)))\b'
+    # only before the name: "no torrent clients like NAME", "no games (NAME, ...)", but not "no other remote tool"
+    $noLike = '(?i)\bno\s+(?!other\b)([\w''-]+\s+){0,3}[\w''-]+\s*[,;]?\s*(such\s+as|like|including|e\.g\.,?|:|\()\s*([\w.+#''-]+(\s+[\w.+#''-]+){0,2}\s*(,|\bor\b|\band\b|/)\s*)*$'
     $keep = '(?i)\b(do\s+not|don''t|must\s+not|mustn''t|should\s+not|shouldn''t|never|not\s+be|cannot\s+be|can''t\s+be)\s+(\w+\s+){0,3}?(remov|delet|uninstall|disabl|stop|break|touch)'
     $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim()
     $paths = @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n,;])+?\.(exe|dll|com|scr|sys|cpl|ocx|cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|jar|py|lnk|msi)\b(?!\\)') | ForEach-Object { $_.Value })
@@ -2241,9 +2249,9 @@ function Get-ReadmeItemWord([string[]]$Name, [string]$Cmd, [string]$Text) {
         }
         foreach ($m in [regex]::Matches($Text, $rx, 'IgnoreCase')) {
             $from = [Math]::Max(0, $m.Index - 300)
-            $pre = ($Text.Substring($from, $m.Index - $from) -split '[.!?](?=\s)|\n')[-1]
-            $s = $pre + (($Text.Substring($m.Index, [Math]::Min(300, $Text.Length - $m.Index)) -split '[.!?](?=\s)|\n')[0])
-            if ($s -match $neg -and $s -notmatch $keep) { continue }   # "unauthorized tools such as ...", "remove ..."
+            $pre = ($Text.Substring($from, $m.Index - $from) -split '(?<!\b(?:e\.g|i\.e))[.!?](?=\s)|\n')[-1]   # "e.g. NAME" is not a sentence's end
+            $s = $pre + (($Text.Substring($m.Index, [Math]::Min(300, $Text.Length - $m.Index)) -split '(?<!\b(?:e\.g|i\.e))[.!?](?=\s)|\n')[0])
+            if (($s -match $neg -or $pre -match $noLike) -and $s -notmatch $keep) { continue }   # "unauthorized tools such as ...", "remove ..."
             # one plain word counts as a name (Firefox), not as an ordinary word (notes, or Welcome at the start of a sentence)
             if ($plain -and ($m.Value -cnotmatch '^[A-Z]' -or $pre -notmatch '[A-Za-z0-9]')) { continue }
             return $m.Value
@@ -2302,6 +2310,12 @@ function Repair-HostsFile($Path = "$env:windir\System32\drivers\etc\hosts") {
     [IO.File]::WriteAllLines($Path, [string[]](@('# localhost name resolution is handled within DNS itself.') + $local), [Text.Encoding]::ASCII)
     ipconfig /flushdns | Out-Null; Ok "hosts file reset (the old one: $copy)"
 }
+# A flagged process that is not killed: its program lies under a kept path or belongs to a required program, or the README names it
+# (Test-ReadmeNamesItem: never netcat). Both warn.
+function Test-KeptProcess([string]$Name, [string]$File) {
+    if (Test-KeptFile $File) { Warn "Kept, check it: process $Name ($File) belongs to a kept path or a required program (config)"; return $true }
+    Test-ReadmeNamesItem 'process' $Name $File
+}
 function Invoke-Review {
     Head 'Non-default SMB shares'
     # The Server service may be off (FileSharing = 'off'): no shares then, and the rest of the review still runs.
@@ -2324,7 +2338,7 @@ function Invoke-Review {
         }
         $_ | Add-Member NoteProperty Bad $bad -PassThru | Add-Member NoteProperty FilePath $path -PassThru
     } | Sort-Object ProcessName
-    foreach ($x in @($procs | Where-Object { $_.Bad -and $_.FilePath -and (Test-KeptFile $_.FilePath) })) { Warn "Kept, check it: process $($x.ProcessName) ($($x.FilePath)) belongs to a kept path or a required program (config)"; $x.Bad = $false }
+    foreach ($x in @($procs | Where-Object { $_.Bad -and $_.FilePath })) { if (Test-KeptProcess $x.ProcessName $x.FilePath) { $x.Bad = $false } }
     Select-Items $procs { "{0}{1,-28} pid {2,-6} {3}" -f $(if ($_.Bad) { '!! ' } else { '' }), $_.ProcessName, $_.Id, $_.Path } { $_.Bad -and (CanDestroy) } |
         ForEach-Object {
             Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; Ok "Killed process $($_.ProcessName) ($($_.Id))"
@@ -3298,7 +3312,8 @@ function Find-UnknownPrograms {
     }
     foreach ($u in $unknown) { Warn "Not an installed program and not in the README: $($u.FullName)   exe files: $(($u.Exes.Name | Select-Object -First 6) -join ', ')" }
     Select-Items $unknown { "$($_.FullName)  ($($_.Exes.Count) exe)" } {
-        (CanDestroy) -and ("$($_.Name) $($_.Exes.Name -join ' ')" -match "$BadSoftware|$GamePattern|$RemoteToolPattern|$ToolFilePattern")
+        (CanDestroy) -and ("$($_.Name) $($_.Exes.Name -join ' ')" -match "$BadSoftware|$GamePattern|$RemoteToolPattern|$ToolFilePattern") -and
+            -not (Test-ReadmeNamesItem 'program folder' $_.Name "$($_.FullName) $(@($_.Exes | ForEach-Object { $_.FullName }) -join ' ')")
     } | ForEach-Object {
         $full = $_.FullName
         Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$full\", [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object {
@@ -3323,7 +3338,7 @@ function Remove-StaleFirewallRules {
         if ($f['Dir'] -ne 'In' -or $f['Action'] -ne 'Allow') { continue }
         $app = [Environment]::ExpandEnvironmentVariables("$($f['App'])")
         $why = $null
-        if ("$($f['Name']) $app" -match $RemoteToolPattern -and -not (Test-Required "$($f['Name']) $app")) { $why = 'remote-access or prohibited program' }
+        if ("$($f['Name']) $app" -match $RemoteToolPattern -and -not (Test-Required "$($f['Name']) $app") -and -not (Test-ReadmeNamesItem 'firewall rule' "$($f['Name'])" $app)) { $why = 'remote-access or prohibited program' }
         elseif ($app -match '^[A-Za-z]:\\' -and $app -notmatch '^[A-Za-z]:\\Windows\\' -and -not (Test-Path -LiteralPath $app)) { $why = 'its program is no longer on disk' }
         if ($why) { [pscustomobject]@{ Id = $v.Name; Name = $f['Name']; App = $app; Why = $why } }
     }
@@ -3485,6 +3500,9 @@ function Get-Launchers($Path) {
 function Remove-Backdoor($Path) {
     $launch = @(Get-Launchers $Path); $need = @($launch | Where-Object { $_.Needed })
     if ($need -or (Test-KeptFile $Path)) { Warn "Kept, check it: $Path $(if ($need) { "is started by the required service $($need[0].Name)" } else { 'belongs to a kept path or a required program (config)' })"; return }
+    # what the file really is goes along: a renamed netcat is never kept by its borrowed name
+    $orig = "$((Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue).VersionInfo.OriginalFilename)"
+    if (Test-ReadmeNamesItem 'file' ($Path -split '\\')[-1] "$Path $orig".Trim()) { return }
     Get-Process | Where-Object { $_.Path -eq $Path } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue; Ok "Killed backdoor process $($_.ProcessName) (pid $($_.Id))" }
     foreach ($l in $launch) {
         switch ($l.Kind) {

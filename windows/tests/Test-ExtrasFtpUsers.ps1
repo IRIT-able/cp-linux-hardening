@@ -1,7 +1,8 @@
 # Check of the FtpUsers finding of CP-Extras.ps1: FileZilla Server's logins (users.xml of 1.x, FileZilla Server.xml of 0.9) are compared
 # with the config's Users, Admins and FtpUsers; a login they do not list and the anonymous login are found and removed, a mount point to
 # a folder FtpFolders does not give that login goes (a whole drive is reported too), FileZilla's own <system user> stays. The service is
-# stopped, the file written, the service started; when it does not run again the old file goes back. Without a user list nothing goes.
+# stopped, the file written, the service started; when it does not run again the old file goes back. Without a user list nothing goes;
+# with FtpUsers empty and no login of a server in Users or Admins its logins stay with a warning, and a login the README names stays.
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-ExtrasFtpUsers.ps1   (no admin rights; files in the temp folder)
 param([string]$ExtrasFile = (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1'))
 . (Join-Path $PSScriptRoot 'Extras-Harness.ps1') -ExtrasFile $ExtrasFile
@@ -44,6 +45,21 @@ try {
     # the service does not run with the new file: it goes back
     Set-Files; $script:Break = $true; Repair-Extra 'FtpUsers'
     Check ([IO.File]::ReadAllText($new) -ceq $newText -and (Test-Did '^! .*put back') -and $script:Svc['filezilla-server'] -eq 'Running') 'the old file was not put back when the service stopped'
+    # FtpUsers empty and no login of a server in Users or Admins: that server's logins stay (the anonymous one still goes), with a warning
+    $script:Break = $false; Set-Files; $Cfg.Users = @('carol'); $Cfg.Admins = @('alice'); $Cfg.FtpUsers = @(); $Cfg.FtpFolders = @{}
+    $f = @(Find-Extra 'FtpUsers')
+    Check (@($f -match 'login (scanner|mallory) - check it against the README \(FtpUsers is empty').Count -eq 2 -and @($f -match 'login (bob|scanner) - not in the README').Count -eq 2) "FtpUsers empty: $($f -join ' / ')"
+    Repair-Extra 'FtpUsers'
+    $o = @(([xml][IO.File]::ReadAllText($old)).FileZillaServer.Users.User | ForEach-Object { $_.Name })
+    Check (($o -join ',') -eq 'scanner,mallory' -and (Test-Did '^! .*FtpUsers is empty and none of its logins is in Users or Admins - login mallory left')) "FtpUsers empty, no README login: 0.9 logins left: $($o -join ',')"
+    # FtpUsers empty but a login is a README account: the others go as before
+    $names = @(([xml][IO.File]::ReadAllText($new)).filezilla.user | ForEach-Object { $_.name })
+    Check (($names -join ',') -eq '<system user>,alice' -and (Test-Did '^\+ .*login scanner removed')) "FtpUsers empty, alice is an admin: 1.x logins left: $($names -join ',')"
+    # a login the README names stays (the toolkit's Test-ReadmeNamesItem, a stand-in that warns like it)
+    function Test-ReadmeNamesItem($What, $Name, $Cmd) { if ("$Name" -eq 'bob') { Warn "Kept $What ${Name}: the README names bob"; $true } else { $false } }
+    Set-Files; Repair-Extra 'FtpUsers'; Microsoft.PowerShell.Management\Remove-Item Function:\Test-ReadmeNamesItem
+    $names = @(([xml][IO.File]::ReadAllText($new)).filezilla.user | ForEach-Object { $_.name })
+    Check (($names -join ',') -eq '<system user>,alice,bob' -and (Test-Did '^! Kept FTP login bob: the README names bob')) "a login the README names: 1.x logins left: $($names -join ',')"
     # without a user list nothing is removed
     $script:Break = $false; Set-Files; $Cfg.Users = @(); $Cfg.Admins = @(); $Cfg.FtpUsers = @(); $Cfg.FtpFolders = @{}
     Repair-Extra 'FtpUsers'

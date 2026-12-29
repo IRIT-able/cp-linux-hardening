@@ -222,7 +222,8 @@
     #   GppRunItems      domain controller: Group Policy preference Run / RunOnce items (Registry.xml) for programs outside Windows / Program Files
     #   TaskCopyOut      a line in a task's script or -EncodedCommand that copies or sends files to a share or web address the README does not name: line removed
     #   FtpUsers         FileZilla Server (users.xml, FileZilla Server.xml): logins the README does not list and the anonymous login removed,
-    #                    mount points FtpFolders does not give a login removed; file copied, service restarted, old file back if it fails
+    #                    mount points FtpFolders does not give a login removed; file copied, service restarted, old file back if it fails;
+    #                    with FtpUsers empty and no login in Users or Admins nothing but the anonymous login goes (warned)
     #   IisAnonymous     web.config <allow users="?"/> or "*" (also URL authorization Allow): reported; in an IisStaffOnly folder or one the
     #                    README says only staff may open, replaced by a rule that keeps anonymous visitors out
     #   TaskCallOut      a line in a task's script that calls a script or program in ProgramData, a user's folder or Temp the README

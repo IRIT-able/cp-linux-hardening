@@ -24,6 +24,14 @@ function Get-FilesUnder([string[]]$Path, [string]$Filter = '*', [int]$Depth = -1
     }
 }
 function W($t = '') { $lines.Add("$t") }
+# Windows installing an update (TiWorker) or a busy Defender scan makes every section slower: say so at the top, change nothing.
+function Get-UpdatesBusy {
+    $why = @(); if (@(Get-Process -Name TiWorker -ErrorAction SilentlyContinue).Count) { $why += 'TiWorker (Windows installing an update)' }
+    $mp = @(Get-Process -Name MsMpEng -ErrorAction SilentlyContinue)
+    if ($mp.Count) { $a = ($mp | Measure-Object CPU -Sum).Sum; Start-Sleep -Seconds 2; $b = (@(Get-Process -Name MsMpEng -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum
+        if ($b - $a -ge 1) { $why += 'Defender scanning' } }
+    if ($why) { "Windows is installing updates, everything below takes longer ($($why -join ', ') busy)" }
+}
 
 function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
 
@@ -442,6 +450,8 @@ function Test-OutsideWindows([string]$CommandLine) {
 # program directly in System32 or SysWOW64 with bare DLL names. Windows\Temp, Windows\Tasks and other Windows folders do not count.
 function Get-TelemetryOdd([string]$Cmd) {
     $e = [Environment]::ExpandEnvironmentVariables("$Cmd").Trim(); $win = "$env:windir".TrimEnd('\')
+    # Most of Windows 11's own entries give only an entry point CompatTelRunner calls in its own DLL (RunUpdate): bare words, no path.
+    if ($e -match '^[A-Za-z_][A-Za-z0-9_]*(\s+[A-Za-z0-9_]+)*$' -and -not (Get-Command -CommandType Application -Name ($e -split '\s+')[0] -ErrorAction SilentlyContinue)) { return }
     $first = if ($e -match '^"([^"]+)"') { $Matches[1] } elseif ($e -match '(?i)^(\S+?\.(exe|com|cmd|bat|ps1|vbs|js|dll))(\s|$)') { $Matches[1] } else { ($e -split '\s+')[0] }
     $paths = @(@($first) + @([regex]::Matches($e, '(?i)(?:[a-z]:\\|\\\\)(?:(?![a-z]:\\)[^"<>|*?\r\n])+?\.(exe|dll|com|scr|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta|cpl|msi)\b') | ForEach-Object { $_.Value }) | Where-Object { $_ } | Select-Object -Unique)
     foreach ($p in $paths) { $q = "$p".Trim('"'); if ($q -notmatch '[\\/]') { $q = "$win\System32\$q" }
@@ -1258,6 +1268,7 @@ Say 'checking recently changed files'
 @(Get-AllFiles) -notmatch '\\(Program Files[^\\]*|ProgramData|Recovery)\\|\\AppData\\|\\Users\\(All Users|Default)\\|Forensics-Report|cp-log-|cp-linux-hardening' | ForEach-Object { Get-Item -LiteralPath $_ -Force } |
     Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) } | Sort-Object LastWriteTime -Descending | Select-Object -First 40 | ForEach-Object { W ("  {0:yyyy-MM-dd HH:mm}  {1}" -f $_.LastWriteTime, $_.FullName) }
 
+$busy = Get-UpdatesBusy; if ($busy) { $lines.Insert(0, $busy) }
 $lines | Set-Content -LiteralPath $out -Encoding UTF8
 Write-Host "  Report: $out" -ForegroundColor Green
 Start-Process notepad.exe $out

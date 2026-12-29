@@ -52,7 +52,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 
 ## Extra findings (opt-in fixes)
 
-`CP-Extras.ps1` checks 62 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about.
+`CP-Extras.ps1` checks 62 more things a CyberPatriot image can plant. Forensics-Report's system summary and `-Audit` always show what it finds; the run fixes one only when its name is in the config's `Fix` list (see `cp-config.example.psd1`). Anything found but not in `Fix` is listed in the error report. An unknown name in `Fix` is warned about. A fix that removes or switches off a program, DLL, script, task, rule, login or server the README names leaves it, with a "Kept ...: the README names ..." warning (the same rule as the run's start-up items).
 
 | Name | What it finds (and what the fix does) |
 |---|---|
@@ -113,7 +113,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `DomainScripts` | Domain controller: a script in a domain policy's scripts.ini or psscripts.ini that the README (or KeepLogonScripts) does not name: entry removed, script quarantined, the policy's version raised |
 | `GppRunItems` | Domain controller: a Group Policy preference item (Registry.xml) that adds a Run / RunOnce value for a program outside Windows and Program Files: item removed, program quarantined |
 | `TaskCopyOut` | A line in a scheduled task's script (.cmd, .bat, .ps1) or decoded -EncodedCommand that copies or uploads files to a share or web address the README does not name (line removed, script copied to the quarantine folder first) |
-| `FtpUsers` | FileZilla Server (1.x users.xml, 0.9 FileZilla Server.xml): logins not in Users, Admins or FtpUsers and the anonymous login removed, mount points to folders FtpFolders does not give the login removed (a whole drive or system folder is reported); file copied first, service restarted, old file back if it does not run |
+| `FtpUsers` | FileZilla Server (1.x users.xml, 0.9 FileZilla Server.xml): logins not in Users, Admins or FtpUsers and the anonymous login removed (with FtpUsers empty and no login in Users or Admins, or a login the README names, the logins stay with a warning), mount points to folders FtpFolders does not give the login removed (a whole drive or system folder is reported); file copied first, service restarted, old file back if it does not run |
 | `IisAnonymous` | web.config rules that let everyone in (`<allow users="?"/>`, `"*"`, URL authorization Allow): reported; in a folder IisStaffOnly names or the README says only staff may open, replaced by a rule that keeps anonymous visitors out (copy first) |
 | `TaskCallOut` | A line in a scheduled task's script (.cmd, .bat, .ps1) that calls a script or program in ProgramData, a user's folder or a Temp folder the README does not name (line removed after a copy of the script, the callee quarantined; without a README only reported) |
 | `Robocopy` | A backup job (robocopy in a task's script or action, or an .rcj job file) that deletes files with /MIR, /PURGE, /MOV or /MOVE: the switch is taken out (/MIR becomes /E) unless RobocopyKeep keeps it; /COPY without S, /XF, /XD, /CREATE, /R:0 and /LOG: are reported |
@@ -166,7 +166,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
 | Hosts file entries the README keeps, and every host or device it names | `KeepHosts = @('server1.example')` |
-| The README as a file when the desktop has no readable copy (for the hosts check, and the start-up items the README names, which stay) | `ReadmePath = 'C:\Users\Public\README.html'` |
+| The README as a file when the desktop has no readable copy (for the hosts check, and the start-up items, shares, processes, debuggers, script files, program folders and firewall rules the README names, which stay) | `ReadmePath = 'C:\Users\Public\README.html'` |
 | Chrome may not get round a web filter, or a supervised group uses it | `ChromeSupervised = $true` with `Fix = @('ChromeSettings')` |
 | Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
 | A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')`; VALUE `<delete>` takes a key out |

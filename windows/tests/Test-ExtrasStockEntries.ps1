@@ -73,7 +73,7 @@ try {
     Check ((Test-Did '^! .*VendorNP') -and -not (Test-Did '^file .*Vendor') -and (Test-Did '^file .*Example')) 'the signed one is reported and keeps its file'
     # the main review of the run looks at the debugger and the print processors before these findings: by the same rules
     $tk = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'), [ref]$null, [ref]$null)
-    foreach ($s in $tk.EndBlock.Statements) { if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { if ($s.Name -in 'Get-AeDebugHijacks', 'Get-ForeignPrintProcessors', 'Get-ServiceExe') { . ([scriptblock]::Create($s.Extent.Text)) } elseif ($s.Name -eq 'Invoke-Review') { $review = $s.Extent.Text } } }
+    foreach ($s in $tk.EndBlock.Statements) { if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { if ($s.Name -in 'Get-AeDebugHijacks', 'Get-ForeignPrintProcessors', 'Get-ServiceExe', 'Test-ReadmeNamesItem') { . ([scriptblock]::Create($s.Extent.Text)) } elseif ($s.Name -eq 'Invoke-Review') { $review = $s.Extent.Text } } }
     function Select-Items($Items, $Label, $AutoPick) { $Items | Where-Object { $_ } }
     $a = $review.IndexOf('    Select-Items (Get-AeDebugHijacks)'); $b = $review.IndexOf('    Select-Items (Get-RecoveryHijacks)'); $c = $review.IndexOf('    Select-Items (Get-ForeignPrintProcessors)'); $d = $review.IndexOf('    Select-Items (Get-VerifierDlls)')
     $part = [scriptblock]::Create($review.Substring($a, $b - $a) + $review.Substring($c, $d - $c))
