@@ -418,9 +418,29 @@ rset_editor() { # shape file -> the editor of lib/apps-edit.sh for it. In some f
     ini:*/smb*.conf|ini:*/rsyncd.conf) echo unit ;; *) echo "$1" ;;
   esac
 }
-rset_sections() { # file key -> "[section]", or "[a] or [b]", that set it
-  _RK=${2,,} LC_ALL=C awk '/^[ \t]*\[/ { s = $0; sub(/^[ \t]+/, "", s); sub(/\][ \t\r]*([#;].*)?$/, "]", s); next }
-    s != "" && /=/ { k = tolower($0); sub(/[ \t]*=.*$/, "", k); sub(/^[ \t]+/, "", k); if (k == ENVIRON["_RK"] && !(s in H)) { H[s] = 1; o = o (o == "" ? "" : ", ") s } } END { print o }' "$1"
+rset_sections() { # file [key ...] -> the sections, "[a], [b]", that set one of the keys; no key: every section of the file
+  local f=$1 k _RK=""; shift && for k; do _RK+=${k,,}$'\n'; done
+  _RK=$_RK LC_ALL=C awk 'BEGIN { n = split(ENVIRON["_RK"], A, "\n"); for (i = 1; i <= n; i++) if (A[i] != "") K[A[i]] = 1; all = (ENVIRON["_RK"] == "") }
+    /^[ \t]*\[/ { s = $0; sub(/^[ \t]+/, "", s); sub(/\][ \t\r]*([#;].*)?$/, "]", s); if (all && !(s in H)) { H[s] = 1; o = o (o == "" ? "" : ", ") s }; next }
+    !all && s != "" && /=/ { k = tolower($0); sub(/[ \t]*=.*$/, "", k); sub(/^[ \t]+/, "", k); if ((k in K) && !(s in H)) { H[s] = 1; o = o (o == "" ? "" : ", ") s } } END { print o }' "$f"
+}
+# rset_ini_section act file key: a KEY without a section that the file does not have at the top (before its first
+# section). REPLY: "[section]" when it is read in that one, "" when it stays as written; 1: REPLY says why it cannot
+# be told. It is taken in the one section that sets it (MySQL: also with "-" for "_"), else in the one section the
+# file has; a key in several sections, or in none of several, is a question for the README's author.
+rset_ini_section() {
+  local act=$1 f=$2 k=$3 x n=("$3"); [[ $f == *.cnf ]] && n+=("${k//-/_}" "${k//_/-}")
+  REPLY=$(rset_sections "$f" "${n[@]}")
+  [[ $REPLY == *'], ['* ]] && { REPLY="$k stands in a section here, in more than one: $REPLY; write the KEY as [SECTION]$k with one of them"; return 1; }
+  [[ -n $REPLY ]] && return 0
+  x=$(rset_sections "$f")
+  [[ $x == *'], ['* ]] || { REPLY=$x; return 0; }
+  [[ $act == drop ]] && { REPLY=""; return 0; }   # no line to take out anywhere
+  REPLY="$k is in no section here and the file has several: $x; write the KEY as [SECTION]$k with the one it belongs to"; return 1
+}
+rset_cnf_name() { # file key -> REPLY: the key as the MySQL file spells it, "-" or "_"; else as it was
+  local x; REPLY=$2; _app_x ini get "$1" "$2" >/dev/null 2>&1 && return 0
+  x=${2##*]}; for x in "${x//-/_}" "${x//_/-}"; do [[ $2 == \[*\]* ]] && x=${2%%]*}]$x; _app_x ini get "$1" "$x" >/dev/null 2>&1 && REPLY=$x; done; return 0
 }
 rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong with it
   local i=$1 e=$2 x f=() svc file key val="" shape="" act=set have=0 r
@@ -498,8 +518,7 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
           [[ -n $shape ]] || shape=$(rset_shape "$r" "$key")
           [[ -n $shape ]] || { REPLY="how this file is written cannot be recognised; add its shape as fifth field, one of: $RSET_SHAPES"; return 1; }
           # MySQL takes "-" and "_" in a name for the same
-          if [[ $shape == ini && $r == *.cnf ]] && ! _app_x ini get "$r" "$key" >/dev/null 2>&1; then x=${key##*]}; for x in "${x//-/_}" "${x//_/-}"; do
-            [[ $key == \[*\]* ]] && x=${key%%]*}]$x; _app_x ini get "$r" "$x" >/dev/null 2>&1 && { key=$x; RSET_KEY[i]=$key; }; done; fi
+          [[ $shape == ini && $r == *.cnf ]] && { rset_cnf_name "$r" "$key"; key=$REPLY; RSET_KEY[i]=$key; }
           # "settings/User": the block/key spelling of other shapes. An ini file names its section in brackets, [settings]User;
           # written as it was, the key was not found, a new line "settings/User = ..." went in, the program did not start
           # with it and every line of the entry was put back.
@@ -508,7 +527,9 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
             [[ -n $x ]] && { info "README_SETTINGS: $file: ${key} is read as [$x]${key#*/} (an ini file names its section in brackets)"; key="[$x]${key#*/}"; RSET_KEY[i]=$key; }
           fi
           if [[ $shape =~ ^(ini|unit)$ && $key != \[*\]* && $r != */rsyncd.conf ]] && ! _app_x "$shape" get "$r" "$key" >/dev/null 2>&1; then
-            x=$(rset_sections "$r" "$key"); [[ -z $x ]] || { REPLY="$key stands in a section here; write the KEY as $x$key"; return 1; }; fi
+            rset_ini_section "$act" "$r" "$key" || return 1
+            [[ -z $REPLY ]] || { info "README_SETTINGS: $file: $key is read as $REPLY$key (the section of this ini file that has it)"; key=$REPLY$key; RSET_KEY[i]=$key; }
+            [[ $r == *.cnf ]] && { rset_cnf_name "$r" "$key"; key=$REPLY; RSET_KEY[i]=$key; }; fi
           if [[ $act == set && ( $key == mode && $val =~ ^[0-7]?[0-7][0-7][0-7]$ || $key == owner && $val =~ ^[a-z_][a-z0-9_-]*:[a-z_][a-z0-9_-]*$ ) ]] && ! _app_x "$(rset_editor "$shape" "$r")" get "$r" "$key" >/dev/null 2>&1; then
             REPLY="for the $key of the file itself write \"$key $val\" as KEY, without a VALUE"; return 1; fi
           if [[ $act == add && $shape =~ ^(yaml|json|xml|php|sh)$ ]]; then REPLY="\"+ $key\" does not work in a $shape file; give the whole list as VALUE"; return 1; fi

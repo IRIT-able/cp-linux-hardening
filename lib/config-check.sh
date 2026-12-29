@@ -127,7 +127,7 @@ cc_rset() {
       e="entry $i ($(_app_mask <<<"${RSET_SVC[i]:-?} | ${RSET_FILE[i]:-?} | ${RSET_KEY[i]:-?}" 2>/dev/null || echo "${RSET_SVC[i]:-?} | ${RSET_FILE[i]:-?} | ${RSET_KEY[i]:-?}"))"
       k=${RSET_KEY[i]}; r=${RSET_REAL[i]}; svc=${RSET_SVC[i]}
       if [[ -n ${RSET_ERR[i]} ]]; then
-        if [[ $CC_OFF == 1 ]] && [[ ${RSET_ERR[i]} =~ ^(there\ is\ no\ such\ file|this\ is\ a\ folder|this\ is\ no\ text\ file|how\ this\ file\ is\ written|there\ is\ no\ account|there\ is\ no\ group|this\ folder\ is\ not\ only|.*stands\ in\ a\ section\ here) ]]; then
+        if [[ $CC_OFF == 1 ]] && [[ ${RSET_ERR[i]} =~ ^(there\ is\ no\ such\ file|this\ is\ a\ folder|this\ is\ no\ text\ file|how\ this\ file\ is\ written|there\ is\ no\ account|there\ is\ no\ group|this\ folder\ is\ not\ only|.*stands\ in\ a\ section\ here|.*is\ in\ no\ section\ here) ]]; then
           # another machine: only what can be told without its files
           o=${k##*/}; o=${o##*]}; o=${o,,}; n=${o//[^a-z0-9]/}
           IFS='|' read -r _ _ _ v _ <<<"${orig[i-1]//\\|/}"; rset_trim "$v"; v=$REPLY

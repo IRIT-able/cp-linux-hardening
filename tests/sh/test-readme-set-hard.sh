@@ -59,7 +59,7 @@ X
   # ---- shapes ----
   t $F/flat.conf '| clients | 5' '| new | 1' <<<$'name = "x";\nclients = 10;\nrate = 3;'; eq "name = value; without a block" '<clients = 10;|>clients = 5;|>new = 1;' "$D"
   t $E/unbound/unbound.conf '| server/num-threads | 2' <<<$'# stock\ninclude-toplevel: "/x/*.conf"'; eq "unbound: a file that only includes others" '>server:|>    num-threads: 2' "$D"
-  t $F/php.ini '| memory_limit | 64M' '| [PHP]expose_php | Off' <<<$'; x\n[PHP]\nmemory_limit = 128M\nexpose_php = On'; eq "ini: a key without its section" '<expose_php = On|>expose_php = Off 1' "$D $(said 'write the KEY as \[PHP\]memory_limit')"
+  t $F/php.ini '| memory_limit | 64M' '| [PHP]expose_php | Off' <<<$'; x\n[PHP]\nmemory_limit = 128M\nexpose_php = On'; eq "ini: a key without its section is read in the one section that has it" '<memory_limit = 128M|<expose_php = On|>memory_limit = 64M|>expose_php = Off 1' "$D $(( $(said 'memory_limit is read as \[PHP\]memory_limit') > 0 ))"
   t $E/exim/configure '| message_size_limit | 20M' '| smtp_accept_max | 40' <<<$'primary_hostname = a\nbegin acl\nx:\n  accept hosts = :\nbegin routers\ny:\n  driver = accept\n  smtp_accept_max = 3'
   eq "Exim: only the main part" '>message_size_limit = 20M|>smtp_accept_max = 40 2' "$D $(grep -n '^smtp_accept_max\|^message' $E/exim/configure | tail -1 | cut -d: -f1 | sed 's/3/2/')"
 
