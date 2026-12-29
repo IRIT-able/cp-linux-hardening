@@ -42,9 +42,9 @@ if ($null -eq $cfg) {
     if ($PassThru) { return [pscustomobject]@{ Sentences = 0; Problems = 1; Stop = 'the config cannot be read'; Line = 'config check: the config cannot be read'; Items = @(); ProblemLines = @(); Done = @() } }
     exit 2
 }
-foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'AppSettings', 'Fix', 'KeepPaths', 'KeepPasswords', 'ChangeAtLogon', 'FtpUsers', 'KeepProtocols', 'BaselineSkip', 'DcSettings', 'RemoveRootCerts', 'KeepWebOpen', 'IisStaffOnly', 'KeepShares', 'AdminOnlyFolders', 'RobocopyKeep') {
+foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'AppSettings', 'Fix', 'KeepPaths', 'KeepPasswords', 'ChangeAtLogon', 'FtpUsers', 'FtpReadOnly', 'FtpDisabled', 'KeepProtocols', 'BaselineSkip', 'DcSettings', 'RemoveRootCerts', 'KeepWebOpen', 'IisStaffOnly', 'KeepShares', 'AdminOnlyFolders', 'RobocopyKeep') {
     $cfg[$k] = @($cfg[$k] | Where-Object { $_ }) }
-foreach ($k in 'Groups', 'RdpSettings', 'SmbServer', 'PasswordPolicy', 'TimeService', 'HttpSysLimits', 'FtpFolders', 'SnmpKeep') { if ($cfg[$k] -isnot [hashtable]) { $cfg[$k] = @{} } }
+foreach ($k in 'Groups', 'RdpSettings', 'SmbServer', 'PasswordPolicy', 'TimeService', 'HttpSysLimits', 'FtpFolders', 'FtpNetworks', 'SnmpKeep') { if ($cfg[$k] -isnot [hashtable]) { $cfg[$k] = @{} } }
 # The config's text without comments: a comment quotes the README, a line carries the value.
 $cfgCode = (([IO.File]::ReadAllText((Resolve-Path -LiteralPath $Config).ProviderPath) -split "`r?`n") | ForEach-Object {
     $l = $_; $q = $false; $cut = $l.Length
@@ -157,6 +157,9 @@ $subKeys = @{
 }
 foreach ($k in $subKeys.Keys) { foreach ($s in @($cfg[$k].Keys)) { if ($s -notin $subKeys[$k]) { Add-Problem "config: $k has no key '$s' (it has $($subKeys[$k] -join ', ')) - it is ignored" } } }
 foreach ($g in @($cfg.FtpFolders.Keys)) { if ($g -notin @($cfg.FtpUsers) + $cfgAll) { Add-Problem "FtpFolders '$g' is in neither FtpUsers nor Admins/Users" } }
+foreach ($k in 'FtpReadOnly', 'FtpDisabled', 'FtpNetworks', 'FtpMaxSessions') { $v = $cfg[$k]; $ks = if ($v -is [hashtable]) { @($v.Keys) } elseif ($k -in 'FtpReadOnly', 'FtpDisabled') { @($v) } else { @() }
+    foreach ($g in $ks) { if ($g -notin @($cfg.FtpUsers) + $cfgAll + @($cfg.FtpDisabled)) { Add-Problem "$k '$g' is in neither FtpUsers nor Admins/Users" } } }
+foreach ($g in @($cfg.FtpNetworks.Keys)) { foreach ($n in @("$($cfg.FtpNetworks[$g])" -split '[\s,;]+' | Where-Object { $_ })) { if ($n -notmatch '^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$' -and $n -notmatch ':') { Add-Problem "FtpNetworks '$g': '$n' is not an address or a network like 192.0.2.0/24" } } }
 $readmeFlat = $text.ToLower()
 $appRows = @(foreach ($l in $cfg.AppSettings) { Read-AppCfgLine "$l" })
 foreach ($r in $appRows) {

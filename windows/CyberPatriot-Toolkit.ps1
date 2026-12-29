@@ -3345,19 +3345,21 @@ function Use-CpConfig($Path) {
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
         AppSettings = @(); AdminOnlyFolders = @(); ChromeSupervised = $false; ReadmePath = ''
         KeepProtocols = @(); KeepLogonScriptPaths = $false; IisMaxContentLength = 0; HttpSysLimits = @{}; RobocopyKeep = @()
-        FtpUsers = @(); FtpFolders = @{}; IisStaffOnly = @(); SnmpKeep = @{}
+        FtpUsers = @(); FtpFolders = @{}; FtpReadOnly = @(); FtpNetworks = @{}; FtpMaxSessions = 0; FtpDisabled = @(); IisStaffOnly = @(); SnmpKeep = @{}
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
         $d[$k] = $c[$k]
     }
-    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks', 'AppSettings', 'AdminOnlyFolders', 'KeepProtocols', 'RobocopyKeep', 'FtpUsers', 'IisStaffOnly') {
+    foreach ($k in 'RotateServicePasswords', 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'KeepShares', 'RemoveSoftware', 'RemoveFiles', 'ScanRoots', 'KeepPaths', 'Shares', 'Fix', 'RemoveRootCerts', 'SkipSteps', 'KeepLogonScripts', 'KeepHosts', 'DcSettings', 'KeepWebOpen', 'KeepTasks', 'AppSettings', 'AdminOnlyFolders', 'KeepProtocols', 'RobocopyKeep', 'FtpUsers', 'FtpReadOnly', 'FtpDisabled', 'IisStaffOnly') {
         $d[$k] = @($d[$k] | Where-Object { $_ })
     }
     if (-not $d.Groups) { $d.Groups = @{} }
     if ($d.TimeService -isnot [hashtable]) { Warn 'config: TimeService must be a hashtable like @{ NtpServers = @(''192.0.2.1'') } - ignored'; $d.TimeService = @{} }
     if ($d.SnmpKeep -isnot [hashtable]) { Warn 'config: SnmpKeep must be a hashtable like @{ Communities = @(''name''); Managers = @(''localhost'') } - ignored'; $d.SnmpKeep = @{} }
     if ($d.FtpFolders -isnot [hashtable]) { Warn 'config: FtpFolders must be a hashtable like @{ alice = @(''/incoming'') } - ignored'; $d.FtpFolders = @{} }
+    if ($d.FtpNetworks -isnot [hashtable]) { Warn 'config: FtpNetworks must be a hashtable like @{ alice = ''192.0.2.0/24'' } - ignored'; $d.FtpNetworks = @{} }
+    if ($d.FtpMaxSessions -isnot [hashtable] -and "$($d.FtpMaxSessions)" -notmatch '^\d*$') { Warn 'config: FtpMaxSessions must be a number or a hashtable like @{ alice = 2 } - ignored'; $d.FtpMaxSessions = 0 }
     if ($d.IisLogonMethod -isnot [hashtable]) { Warn 'config: IisLogonMethod must be a hashtable like @{ ''Site/folder'' = ''Network'' } - ignored'; $d.IisLogonMethod = @{} }
     if ($d.SmbServer -isnot [hashtable]) { Warn 'config: SmbServer must be a hashtable like @{ AutoDisconnect = 30; EncryptData = $true } - ignored'; $d.SmbServer = @{} }
     if ($d.HttpSysLimits -isnot [hashtable]) { Warn 'config: HttpSysLimits must be a hashtable like @{ MaxRequestBytes = 65534 } - ignored'; $d.HttpSysLimits = @{} }

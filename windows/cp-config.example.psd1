@@ -128,6 +128,17 @@
     # The folders the README gives each FTP login, as FTP paths or folders: with the FtpUsers fix a mount point to any other folder goes
     # (never a login's last one). Example: @{ alice = @('/incoming'); scanner = @('C:\ExampleCo\Scans') }
     FtpFolders = @{}
+    # FileZilla Server 1.x settings the README gives its logins (FtpUsers fix; a README login without a password also gets a strong
+    # random one from FileZilla's filezilla-server-crypt.exe). FtpReadOnly: logins that may only read ("alice may only download"):
+    # their mount points get read only. Example: @('alice')
+    FtpReadOnly = @()
+    # The network or address each login may connect from: allowed_ips set to it when it is empty or wider. Example: @{ alice = '192.0.2.0/24' }
+    FtpNetworks = @{}
+    # At most this many sessions at once, for every README login (a number) or by login: a higher limit or unlimited is lowered.
+    # Example: 2, or @{ alice = 2 }
+    FtpMaxSessions = 0
+    # Logins the README says are off ("alice's FTP login is disabled"): enabled="false", the login is kept. Example: @('alice')
+    FtpDisabled = @()
 
     # SNMP as the README describes it (SnmpSettings fix): the communities, the hosts that may ask (Managers) and the trap destinations
     # (Traps) it names, and the communities that may write (Write; any other kept community becomes READ ONLY). The README's own SNMP
@@ -196,7 +207,9 @@
     #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
     #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files, missing, or unsigned (System32 too; task, class and DLL removed)
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
-    #                    safe browsing, add-on signatures, remote content and scam detection in mail; the line gets the safe value
+    #                    OCSP and stapling, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes,
+    #                    content sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection in mail and external
+    #                    GnuPG; the line gets the safe value
     #   LibreOfficeMacros  LibreOffice macro security Low / Medium for a user -> Very high
     #   ProfilerEnv      .NET profiler set through environment variables (its DLL is loaded into every .NET program): variables removed
     #   NetProviders     network providers that are not Windows' own (they get every sign-in password): Windows' DLL back, foreign ones out
@@ -234,7 +247,9 @@
     #   TaskCopyOut      a line in a task's script or -EncodedCommand that copies or sends files to a share or web address the README does not name: line removed
     #   FtpUsers         FileZilla Server (users.xml, FileZilla Server.xml): logins the README does not list and the anonymous login removed,
     #                    mount points FtpFolders does not give a login removed; file copied, service restarted, old file back if it fails;
-    #                    with FtpUsers empty and no login in Users or Admins nothing but the anonymous login goes (warned)
+    #                    with FtpUsers empty and no login in Users or Admins nothing but the anonymous login goes (warned);
+    #                    1.x: FtpReadOnly, FtpNetworks, FtpMaxSessions, FtpDisabled applied, a mount on a parent folder narrowed to
+    #                    the subfolder named like its FTP path, a README login without a password gets a random one (crypt tool)
     #   IisAnonymous     web.config <allow users="?"/> or "*" (also URL authorization Allow): reported; in an IisStaffOnly folder or one the
     #                    README says only staff may open, replaced by a rule that keeps anonymous visitors out
     #   TaskCallOut      a line in a task's script that calls a script or program in ProgramData, a user's folder or Temp the README

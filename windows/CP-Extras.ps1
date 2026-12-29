@@ -874,13 +874,13 @@ $Extras = [ordered]@{
                 } } }
     }
     MozillaPrefs = @{
-        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles)'
+        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles): TLS, OCSP, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes, sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection, external GnuPG'
         Detect = { Get-ExtraMozillaPrefs | ForEach-Object { "$($_.File) line $($_.Line): $($_.Key) = $($_.Value)" } }
         Fix    = { Get-Process firefox, thunderbird -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
             foreach ($g in @(Get-ExtraMozillaPrefs | Group-Object File)) {
                 $p = $g.Name; $t = [IO.File]::ReadAllText($p); $nl = if ($t -match "`r`n") { "`r`n" } else { "`n" }; $ls = $t -split "`r?`n"
                 foreach ($b in $g.Group) {
-                    $want = $MozillaSafePrefs[$b.Key] -replace '^>=', ''
+                    $want = Get-ExtraMozSafeValue $MozillaSafePrefs[$b.Key]
                     $ls[$b.Line - 1] = $ls[$b.Line - 1] -replace $MozPrefLine, ('${1}' + $want + '${4}')
                     Ok "$p : $($b.Key) = $want (was $($b.Value))"
                 }
@@ -1181,7 +1181,7 @@ $Extras = [ordered]@{
                 Ok "Removed Group Policy extension $($x.Guid) $($x.Name) (loaded $($x.Dll); key saved to $ExtraQuarantine)" } }
     }
     FtpUsers = @{
-        Label  = 'FileZilla Server logins the README does not list (Users, Admins, FtpUsers), the anonymous login, a remark of a login that holds a password, and mount points outside the folders the README gives a login (FtpFolders) or on a whole drive or system folder'
+        Label  = 'FileZilla Server logins the README does not list (Users, Admins, FtpUsers), the anonymous login, a remark of a login that holds a password, and mount points outside the folders the README gives a login (FtpFolders) or on a whole drive or system folder; in 1.x also what the README gives a login: read only (FtpReadOnly), its networks (FtpNetworks), a session limit (FtpMaxSessions), off (FtpDisabled), and a README login without a password'
         Detect = { Get-ExtraFzLines }
         Fix    = { Repair-ExtraFz }
     }
@@ -1892,7 +1892,7 @@ function Get-ExtraFzFiles {
         if (-not $seen.ContainsKey($f.ToLower()) -and (Test-Path -LiteralPath $f)) { $seen[$f.ToLower()] = $true; $f } } }
 }
 # The FTP logins the README gives: Users, Admins and FtpUsers, without a domain in front.
-function Get-ExtraFtpAllowed { @(@($Cfg.Users) + @($Cfg.Admins) + @($Cfg.FtpUsers) | Where-Object { "$_".Trim() } | ForEach-Object { ("$_".Trim() -split '\\')[-1].ToLower() } | Select-Object -Unique) }
+function Get-ExtraFtpAllowed { @(@($Cfg.Users) + @($Cfg.Admins) + @($Cfg.FtpUsers) + @($Cfg.FtpDisabled) | Where-Object { "$_".Trim() } | ForEach-Object { ("$_".Trim() -split '\\')[-1].ToLower() } | Select-Object -Unique) }
 function Read-ExtraFzXml([string]$Text) { $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null; $x.LoadXml($Text); $x }
 function Test-ExtraFtpFolder([string]$Path, [string[]]$Folders) {
     $p = "$Path".Trim().TrimEnd('\', '/'); if (-not $p) { return $false }
@@ -1917,11 +1917,81 @@ function Get-ExtraFtpWide([string]$Native, [string[]]$Named) {
     if (-not $n -or -not $Named -or (Test-ExtraFtpFolder $n $Named)) { return }
     @($Named | Where-Object { $_.StartsWith("$n\", 'OrdinalIgnoreCase') } | Select-Object -Unique)
 }
+# A mount on an FTP path FtpFolders gives the login (not /) whose folder on disk is named otherwise than the path's last part: the one
+# folder inside it with that name, from a README drive path or else from the disk (3 levels down). Nothing when none or more than one.
+function Get-ExtraFtpLeafDir([string]$Virtual, [string]$Native, [string[]]$Folders, [string]$Readme) {
+    $v = "$Virtual".Trim().TrimEnd('/'); if ($v -notmatch '^/.') { return }
+    if (-not @($Folders | Where-Object { "$_".Trim().TrimEnd('/') -eq $v }).Count) { return }
+    $leaf = ($v -split '/')[-1]; $n = [Environment]::ExpandEnvironmentVariables("$Native").Trim().TrimEnd('\', '/')
+    if (-not $leaf -or -not $n -or ($n -split '[\\/]')[-1] -eq $leaf) { return }
+    $hits = @(foreach ($m in [regex]::Matches("$Readme", '(?<![\w])[A-Za-z]:\\[^\s"''<>|,;]*')) { $p = $m.Value.TrimEnd('.', ')', '\')
+            if (($p -split '\\')[-1] -eq $leaf -and $p.StartsWith("$n\", 'OrdinalIgnoreCase')) { $p } }) | Select-Object -Unique
+    if (-not $hits -and [IO.Directory]::Exists($n)) {
+        $level = @($n); $seen = 0
+        for ($d = 0; $d -lt 3 -and -not $hits -and $level -and $seen -lt 3000; $d++) { $next = @()
+            foreach ($x in $level) { $sub = @(try { [IO.Directory]::GetDirectories($x) } catch { }); $seen += $sub.Count
+                foreach ($y in $sub) { if ([IO.Path]::GetFileName($y) -eq $leaf) { $hits += $y } else { $next += $y } } }
+            $level = $next }
+    }
+    if (@($hits).Count -eq 1) { @($hits)[0] }
+}
+# Whether every entry of a FileZilla allowed_ips list lies inside one of the networks the README gives (IPv4 a.b.c.d or a.b.c.d/n;
+# anything else, an IPv6 entry for one, only when written the same). An empty list allows everybody: $false.
+function ConvertTo-ExtraIpRange([string]$Text) {
+    if ("$Text".Trim() -notmatch '^(\d{1,3}(?:\.\d{1,3}){3})(?:/(\d{1,2}))?$') { return }
+    $ip = $null; if (-not [Net.IPAddress]::TryParse($Matches[1], [ref]$ip)) { return }
+    $bits = if ($Matches[2]) { [int]$Matches[2] } else { 32 }; if ($bits -gt 32) { return }
+    $b = $ip.GetAddressBytes(); $n = ([uint64]$b[0] -shl 24) + ([uint64]$b[1] -shl 16) + ([uint64]$b[2] -shl 8) + [uint64]$b[3]
+    $size = [uint64][math]::Pow(2, 32 - $bits); $lo = $n - ($n % $size); [pscustomobject]@{ Low = $lo; High = $lo + $size - 1 }
+}
+function Test-ExtraIpsInside([string]$Have, [string[]]$Nets) {
+    $items = @("$Have" -split '[\s,;]+' | Where-Object { $_ }); if (-not $items) { return $false }
+    foreach ($i in $items) { $r = ConvertTo-ExtraIpRange $i
+        $in = @($Nets | Where-Object { $w = ConvertTo-ExtraIpRange $_; if ($r -and $w) { $r.Low -ge $w.Low -and $r.High -le $w.High } else { "$_".Trim() -eq $i } }).Count
+        if (-not $in) { return $false } }
+    $true
+}
+# A setting of the config for one login: a hashtable by login (any case), or one value for all.
+function Get-ExtraFtpSetting($Value, [string]$Name) {
+    if ($Value -is [hashtable]) { $k = @($Value.Keys | Where-Object { "$_".ToLower() -eq $Name.ToLower() }) | Select-Object -First 1; if ($k) { $Value[$k] } } else { $Value }
+}
+function Test-ExtraFtpIn($List, [string]$Name) { [bool]@($List | Where-Object { ("$_".Trim() -split '\\')[-1] -eq $Name }).Count }
+# FileZilla Server's own tool that turns a password into the hash users.xml keeps.
+$ExtraFzCrypt = ''
+function Get-ExtraFzCrypt {
+    if ($ExtraFzCrypt) { if (Test-Path -LiteralPath $ExtraFzCrypt) { return $ExtraFzCrypt } else { return } }
+    foreach ($d in "$env:ProgramFiles\FileZilla Server", "${env:ProgramFiles(x86)}\FileZilla Server") { $f = Join-Path $d 'filezilla-server-crypt.exe'; if (Test-Path -LiteralPath $f) { return $f } }
+}
+# A strong random password (never shown, logged or kept): 24 characters, upper and lower case, digits and signs.
+function New-ExtraFzPassword {
+    $set = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%+-=?@^_'; $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { do { $b = New-Object byte[] 24; $rng.GetBytes($b); $p = -join @($b | ForEach-Object { $set[$_ % $set.Length] }) } until ($p -cmatch '[A-Z]' -and $p -cmatch '[a-z]' -and $p -match '\d' -and $p -match '[^A-Za-z\d]') } finally { $rng.Dispose() }
+    $p
+}
+# The hash, salt and iterations of a new password from filezilla-server-crypt.exe ("pw", the password on its input); $null when it fails.
+function Get-ExtraFzHash([string]$Crypt) {
+    $pw = New-ExtraFzPassword
+    try { $out = "$($pw | & $Crypt pw 2>$null)" } catch { $out = '' } finally { $pw = $null }
+    if ($out -match '--pw\.hash=(\S+)' ) { $h = $Matches[1] } else { return }
+    if ($out -match '--pw\.salt=(\S+)') { $s = $Matches[1] } else { return }
+    $it = if ($out -match '--pw\.iterations=(\d+)') { $Matches[1] } else { '100000' }
+    [pscustomobject]@{ Hash = $h; Salt = $s; Iterations = $it }
+}
+function Show-ExtraError($m) { Write-Host "  [!] $m" -ForegroundColor Red; if ($Log) { Add-Content $Log "[!] $m" -ErrorAction SilentlyContinue } }
+# A child of a 1.x user (null when none) and a new one put where FileZilla writes it (before the first of the later ones).
+function Get-ExtraFzChild($User, [string]$Name) { @($User.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq $Name }) | Select-Object -First 1 }
+function Add-ExtraFzChild($User, [string]$Name, [string[]]$Before) {
+    $e = $User.OwnerDocument.CreateElement($Name, $User.NamespaceURI)
+    $at = @(foreach ($b in $Before) { Get-ExtraFzChild $User $b }) | Where-Object { $_ } | Select-Object -First 1
+    if ($at) { [void]$User.InsertBefore($e, $at) } else { [void]$User.AppendChild($e) }; $e
+}
 # A login's remark (0.9 Comments, 1.x description) that holds a password: a word such as password, pwd or kennwort followed by : or =
 # and a value, or a word that is the login's own password (0.9 keeps it as MD5, or SHA-512 of password and salt; 1.x's PBKDF2 is not tried).
 function Test-ExtraFzRemarkPassword([string]$Text, [string]$Hash, [string]$Salt) {
     if (-not "$Text".Trim()) { return $false }
     if ($Text -match '(?i)(?<![A-Za-z])(password|passwort|passwd|passcode|pass|pwd|pw|kennwort|kennw)\s*[:=]\s*\S') { return $true }
+    # The word can stand a few words before its colon: "Password if she forgets: ...", "pwd for the scanner = ...".
+    if ($Text -match '(?i)(?<![A-Za-z])(password|passwort|passwd|passcode|pwd|kennwort)(?:\s+[A-Za-z]+){1,4}\s*[:=]\s*\S') { return $true }
     $Hash = "$Hash".Trim(); if ($Hash -notmatch '^([0-9A-Fa-f]{32}|[0-9A-Fa-f]{128})$') { return $false }
     $alg = if ($Hash.Length -eq 32) { [Security.Cryptography.MD5]::Create() } else { [Security.Cryptography.SHA512]::Create() }
     try {
@@ -1952,19 +2022,36 @@ function Get-ExtraFzLogins {
                         $alias = @($p.SelectNodes('Aliases/Alias') | ForEach-Object { $_.InnerText }) | Select-Object -First 1
                         $v = if ("$($p.SelectSingleNode("Option[@Name='IsHome']").InnerText)" -eq '1') { '/' } elseif ($alias) { $alias } elseif ($homeDir -and $dir.StartsWith("$($homeDir.TrimEnd('\'))\", 'OrdinalIgnoreCase')) { '/' + $dir.Substring($homeDir.TrimEnd('\').Length + 1).Replace('\', '/') } else { $dir }
                         [pscustomobject]@{ Virtual = $v; Native = $dir; Node = $p } } }
-                else { foreach ($m in @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'mount_point' })) { [pscustomobject]@{ Virtual = $m.GetAttribute('tvfs_path'); Native = $m.GetAttribute('native_path'); Node = $m } } })
+                else { foreach ($m in @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'mount_point' })) {   # 1.x writes new_native_path, older ones native_path
+                        $attr = if ("$($m.GetAttribute('new_native_path'))".Trim()) { 'new_native_path' } else { 'native_path' }
+                        [pscustomobject]@{ Virtual = $m.GetAttribute('tvfs_path'); Native = $m.GetAttribute($attr); Node = $m; Attr = $attr } } })
             $key = @($ff.Keys | Where-Object { "$_".ToLower() -eq "$name".ToLower() }) | Select-Object -First 1
             $dirs = @(Get-ExtraFtpNamedDirs $name @(if ($key) { $ff[$key] }) $readme)
             foreach ($m in $mounts) { $m | Add-Member NoteProperty Broad ([bool]([Environment]::ExpandEnvironmentVariables("$($m.Native)") -match $broad))
-                $wide = @(Get-ExtraFtpWide $m.Native $dirs); $m | Add-Member NoteProperty Wide $wide
+                $wide = @(Get-ExtraFtpWide $m.Native $dirs); if (-not $wide -and $key -and -not $old) { $wide = @(Get-ExtraFtpLeafDir $m.Virtual $m.Native @($ff[$key]) $readme) }
+                $m | Add-Member NoteProperty Wide $wide
                 $m | Add-Member NoteProperty Allowed $(if ($wide) { $false } elseif ($key) { (Test-ExtraFtpFolder $m.Virtual @($ff[$key])) -or (Test-ExtraFtpFolder $m.Native @($ff[$key])) } else { $null }) }
-            $nopass = if ($old) { -not "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)".Trim() } else { -not @($u.ChildNodes | Where-Object { $_.LocalName -eq 'password' }).Count }
+            $nopass = if ($old) { -not "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)".Trim() } else { -not @($u.ChildNodes | Where-Object { $_.LocalName -eq 'password' -and $_.GetAttribute('index') -ne '0' -and @($_.ChildNodes | Where-Object { $_.LocalName -eq 'hash' -and "$($_.InnerText)".Trim() }).Count }).Count }
             $rem = if ($old) { $u.SelectSingleNode("Option[@Name='Comments']") } else { @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'description' }) | Select-Object -First 1 }
             $hash = if ($old) { "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)" } else { '' }; $salt = if ($old) { "$($u.SelectSingleNode("Option[@Name='Salt']").InnerText)" } else { '' }
             $secret = if ($rem -and (Test-ExtraFzRemarkPassword "$($rem.InnerText)" $hash $salt)) { $rem } else { $null }
             $n = "$name".ToLower()
+            # 1.x settings the README gives a login: read only (FtpReadOnly), the networks it may come from (FtpNetworks), at most N
+            # sessions (FtpMaxSessions; unlimited, 0 or empty is no limit) and off (FtpDisabled)
+            $ro = @(); $net = $null; $ses = $null; $off = $false
+            if (-not $old -and "$name" -notmatch '^<.*>$') {
+                if (Test-ExtraFtpIn $Cfg.FtpReadOnly $n) { $ro = @($mounts | Where-Object { "$($_.Node.GetAttribute('access'))" -notin '0', '2' }) }
+                $want = @(Get-ExtraFtpSetting $Cfg.FtpNetworks $n | ForEach-Object { "$_" -split '[\s,;]+' } | Where-Object { $_ })
+                $ipNode = Get-ExtraFzChild $u 'allowed_ips'; $have = if ($ipNode) { "$($ipNode.InnerText)".Trim() } else { '' }
+                if ($want -and -not (Test-ExtraIpsInside $have $want)) { $net = [pscustomobject]@{ Want = ($want -join ' '); Have = $have } }
+                $max = 0; $mv = Get-ExtraFtpSetting $Cfg.FtpMaxSessions $n
+                if ($null -ne $mv -and [int]::TryParse("$mv", [ref]$max) -and $max -gt 0) { $sn = Get-ExtraFzChild $u 'session_count_limit'; $sv = if ($sn) { "$($sn.InnerText)".Trim() } else { '' }; $cur = 0
+                    if (-not ([int]::TryParse($sv, [ref]$cur) -and $cur -gt 0 -and $cur -le $max)) { $ses = [pscustomobject]@{ Want = $max; Have = $(if ($sv) { $sv } else { 'unlimited' }) } } }
+                $off = (Test-ExtraFtpIn $Cfg.FtpDisabled $n) -and $u.GetAttribute('enabled') -ne 'false'
+            }
             [pscustomobject]@{ File = $f; Name = $name; Node = $u; Xml = $x; Remark = $secret; Anonymous = $n -in 'anonymous', 'ftp' -and $n -notin @($Cfg.FtpUsers | ForEach-Object { "$_".ToLower() })
-                Builtin = "$name" -match '^<.*>$'; Listed = $n -in $allowed; NoList = -not $allowed.Count; NoPass = $nopass; Mounts = $mounts }
+                Builtin = "$name" -match '^<.*>$'; Listed = $n -in $allowed; NoList = -not $allowed.Count; NoPass = $nopass; Mounts = $mounts; New = -not $old
+                ReadOnly = $ro; Network = $net; Sessions = $ses; Disable = $off }
         })
         $noMatch = $allowed.Count -and -not @($Cfg.FtpUsers | Where-Object { "$_".Trim() }).Count -and -not @($logins | Where-Object { -not $_.Builtin -and -not $_.Anonymous -and $_.Listed }).Count
         foreach ($l in $logins) { $l | Add-Member NoteProperty NoMatch ([bool]$noMatch) -PassThru }
@@ -1974,7 +2061,12 @@ function Get-ExtraFzLines {
     foreach ($l in @(Get-ExtraFzLogins)) {
         $what = if ($l.Builtin) { $null } elseif ($l.Anonymous) { 'the anonymous login: remove it' } elseif ($l.NoList) { 'check it against the README (no user list in the config)' } elseif ($l.NoMatch) { 'check it against the README (FtpUsers is empty and no login of this server is in Users or Admins)' } elseif (-not $l.Listed) { 'not in the README''s user lists' }
         if ($what) { "$($l.File): login $($l.Name) - $what" }
-        elseif (-not $l.Builtin -and $l.NoPass) { "$($l.File): login $($l.Name) has no password" }
+        elseif (-not $l.Builtin -and $l.NoPass) { "$($l.File): login $($l.Name) has no password$(if ($l.New -and $l.Listed) { ' (the fix gives it a strong random one)' })" }
+        if (-not $what -and $l.Listed) {
+            foreach ($m in $l.ReadOnly) { "$($l.File): login $($l.Name) mount point $($m.Virtual) may write (access $(if ($m.Node.HasAttribute('access')) { $m.Node.GetAttribute('access') } else { 'not set' })) - the README gives it read only (FtpReadOnly)" }
+            if ($l.Network) { "$($l.File): login $($l.Name) may connect from $(if ($l.Network.Have) { $l.Network.Have } else { 'anywhere' }) - the README gives $($l.Network.Want) (FtpNetworks)" }
+            if ($l.Sessions) { "$($l.File): login $($l.Name) session limit $($l.Sessions.Have) - the README gives at most $($l.Sessions.Want) (FtpMaxSessions)" }
+            if ($l.Disable) { "$($l.File): login $($l.Name) is enabled - the README says it is off (FtpDisabled)" } }
         if (-not $l.Builtin -and $l.Remark) { "$($l.File): login $($l.Name) - its $(if ($l.Remark.LocalName -eq 'description') { 'description' } else { 'comment' }) holds a password: clear it" }
         foreach ($m in @($l.Mounts | Where-Object { $_.Allowed -eq $false -or $_.Broad })) {
             "$($l.File): login $($l.Name) mount point $($m.Virtual) -> $($m.Native)$(if ($m.Wide) { " (wider than the folder the README gives this login: $($m.Wide -join ', '))" } elseif ($m.Allowed -eq $false) { ' (not a folder the README gives this login)' }) $(if ($m.Broad) { '(a whole drive or a system folder)' })".TrimEnd() }
@@ -2002,11 +2094,29 @@ function Repair-ExtraFz {
             if ($l.NoMatch) { Warn "FileZilla Server ${file}: FtpUsers is empty and none of its logins is in Users or Admins - login $($l.Name) left; put the FTP logins the README gives in FtpUsers"; continue }
             if (-not $l.Listed) { continue }   # the README names it (warned above)
             # a folder on disk wider than the one the login is given becomes that folder (more than one inside: the mount goes)
-            foreach ($m in @($l.Mounts | Where-Object { @($_.Wide).Count -eq 1 })) { $m.Node.SetAttribute($(if ($m.Node.HasAttribute('Dir')) { 'Dir' } else { 'native_path' }), $m.Wide[0])
+            foreach ($m in @($l.Mounts | Where-Object { @($_.Wide).Count -eq 1 })) { $m.Node.SetAttribute($(if ($m.Node.HasAttribute('Dir')) { 'Dir' } elseif ($m.Attr) { $m.Attr } else { 'native_path' }), $m.Wide[0])
                 $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) now -> $($m.Wide[0]) (the folder the README gives it)" }
             $bad = @($l.Mounts | Where-Object { $_.Allowed -eq $false -and @($_.Wide).Count -ne 1 })
             if ($bad.Count -and $bad.Count -eq @($l.Mounts).Count) { Warn "FileZilla Server ${file}: none of login $($l.Name)'s mount points is a folder FtpFolders gives it - left; check FtpFolders against the README"; continue }
             foreach ($m in $bad) { [void]$m.Node.ParentNode.RemoveChild($m.Node); $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) removed (not a folder the README gives it)" }
+            if (-not $l.New) { continue }
+            $u = $l.Node; $later = 'session_count_limit', 'description', 'impersonation', 'methods', 'password'
+            foreach ($m in $l.ReadOnly) { if ($m.Node.ParentNode) { $m.Node.SetAttribute('access', '0'); $done += "login $($l.Name): mount point $($m.Virtual) read only (FtpReadOnly)" } }
+            if ($l.Network) { $e = Get-ExtraFzChild $u 'allowed_ips'; if (-not $e) { $e = Add-ExtraFzChild $u 'allowed_ips' (@('disallowed_ips', 'session_open_limits') + $later) }
+                $e.InnerText = $l.Network.Want; $done += "login $($l.Name): may connect only from $($l.Network.Want) (was $(if ($l.Network.Have) { $l.Network.Have } else { 'anywhere' }); FtpNetworks)" }
+            if ($l.Sessions) { $e = Get-ExtraFzChild $u 'session_count_limit'; if (-not $e) { $e = Add-ExtraFzChild $u 'session_count_limit' $later[1..4] }
+                $e.InnerText = "$($l.Sessions.Want)"; $done += "login $($l.Name): at most $($l.Sessions.Want) sessions (was $($l.Sessions.Have); FtpMaxSessions)" }
+            if ($l.Disable) { $u.SetAttribute('enabled', 'false'); $done += "login $($l.Name): turned off, kept (FtpDisabled)" }
+            if ($l.NoPass) {
+                $crypt = Get-ExtraFzCrypt
+                if (-not $crypt) { Show-ExtraError "FileZilla Server ${file}: login $($l.Name) has no password and filezilla-server-crypt.exe was not found - give it a strong one in FileZilla's administration window"; continue }
+                $h = Get-ExtraFzHash $crypt
+                if (-not $h) { Show-ExtraError "FileZilla Server ${file}: login $($l.Name) has no password and $crypt gave no hash - give it a strong one in FileZilla's administration window"; continue }
+                $ns = $u.NamespaceURI; $pe = $l.Xml.CreateElement('password', $ns); $pe.SetAttribute('index', '1')
+                foreach ($kv in @(@('hash', $h.Hash), @('salt', $h.Salt), @('iterations', $h.Iterations))) { $c = $l.Xml.CreateElement($kv[0], $ns); $c.InnerText = $kv[1]; [void]$pe.AppendChild($c) }
+                $was = @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'password' })
+                if ($was) { [void]$u.ReplaceChild($pe, $was[0]); foreach ($w in @($was | Select-Object -Skip 1)) { [void]$u.RemoveChild($w) } } else { [void]$u.AppendChild($pe) }
+                $done += "login $($l.Name): had no password, now a strong random one (not shown or kept: set one the README gives in FileZilla's administration window if it needs one)" }
         }
         if (-not $done) { continue }
         $r = Read-ExtraText $file; if (-not (Copy-ExtraFile $file)) { continue }
@@ -2370,12 +2480,25 @@ function Get-ExtraComTasks {
 # ---- Firefox / Thunderbird preference files ----
 # Security prefs and their safe value ('>=N': at least N). A pref line in any of the files sets it; mozilla.cfg's
 # lockPref() also greys it out in the options page.
+# The safe value of each pref (Firefox and Thunderbird read the same files). A plain value: any other value is weak and the line gets it.
+# '>=N': a number below N is weak and becomes N; '>=N:W': below N is weak and becomes W. 'bits=M:W': weak when the number lacks a bit of
+# mask M, it becomes W. extensions.autoDisableScopes is such a mask (1 profile, 2 user, 4 application, 8 system folder): an add-on
+# dropped in a scope whose bit is missing runs without the user's say, so 14 (only the profile's own add-ons are not asked about) and
+# 15 are kept and anything without 2, 4 and 8 becomes 15. security.sandbox.content.level: a lower number is a weaker sandbox.
 $MozillaSafePrefs = @{
     'security.tls.version.min' = '>=3'; 'security.OCSP.enabled' = '>=1'; 'security.mixed_content.block_active_content' = 'true'
     'browser.safebrowsing.malware.enabled' = 'true'; 'browser.safebrowsing.phishing.enabled' = 'true'; 'browser.safebrowsing.downloads.enabled' = 'true'
     'xpinstall.signatures.required' = 'true'; 'dom.disable_open_during_load' = 'true'; 'app.update.auto' = 'true'
     'mailnews.message_display.disable_remote_image' = 'true'; 'mail.phishing.detection.enabled' = 'true'; 'mailnews.display.html_as' = '>=1'
+    'network.stricttransportsecurity.preloadlist' = 'true'; 'browser.safebrowsing.blockedURIs.enabled' = 'true'; 'extensions.blocklist.enabled' = 'true'
+    'security.sandbox.content.level' = '>=6'; 'security.cert_pinning.enforcement_level' = '>=1:2'; 'security.ssl.enable_ocsp_stapling' = 'true'
+    'security.data_uri.block_toplevel_data_uri_navigations' = 'true'; 'browser.safebrowsing.downloads.remote.block_potentially_unwanted' = 'true'
+    'extensions.autoDisableScopes' = 'bits=14:15'; 'signon.management.page.breach-alerts.enabled' = 'true'
+    'mail.phishing.detection.ipaddresses' = 'true'; 'mail.phishing.detection.mismatched_hosts' = 'true'; 'mail.phishing.detection.disallow_form_actions' = 'true'
+    'network.dns.disablePrefetch' = 'true'; 'mail.openpgp.allow_external_gnupg' = 'false'
 }
+# The value a weak line gets.
+function Get-ExtraMozSafeValue([string]$Want) { $Want -replace '^(>=\d+:|bits=\d+:|>=)', '' }
 $MozPrefLine = '^(\s*(?:user_pref|pref|lockPref|defaultPref|sticky_pref)\s*\(\s*"([^"]+)"\s*,\s*)(.*?)(\s*\)\s*;?\s*(?://.*)?)$'
 function Get-ExtraMozillaPrefFiles {
     foreach ($d in "$env:ProgramFiles\Mozilla Firefox", "${env:ProgramFiles(x86)}\Mozilla Firefox", "$env:ProgramFiles\Mozilla Thunderbird", "${env:ProgramFiles(x86)}\Mozilla Thunderbird") {
@@ -2392,7 +2515,8 @@ function Get-ExtraMozillaPrefs {
             $i++; if ($l -notmatch $MozPrefLine) { continue }
             $k = $Matches[2]; $v = $Matches[3].Trim(); $want = $MozillaSafePrefs[$k]; if (-not $want) { continue }
             $val = $v.Trim('"')
-            $bad = if ($want -match '^>=(\d+)$') { $n = 0; -not ([int]::TryParse($val, [ref]$n) -and $n -ge [int]$Matches[1]) } else { $val -ne $want }
+            $n = 0; $num = [int]::TryParse($val, [ref]$n)
+            $bad = if ($want -match '^>=(\d+)(:\d+)?$') { -not ($num -and $n -ge [int]$Matches[1]) } elseif ($want -match '^bits=(\d+):') { -not ($num -and ($n -band [int]$Matches[1]) -eq [int]$Matches[1]) } else { $val -ne $want }
             if ($bad) { [pscustomobject]@{ File = $f.FullName; Line = $i; Key = $k; Value = $v } }
         }
     }
