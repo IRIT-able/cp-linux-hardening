@@ -20,11 +20,19 @@ if [[ -f ${CP_CONFIG:-} && -f $(dirname "$0")/config.conf.example ]] && cmp -s "
   AUTHORIZED_ADMINS=(); AUTHORIZED_USERS=(); info "config.conf is still the example: accounts are listed, not judged against a README"
 fi
 
-TMPD=$(mktemp -d /root/.cp-recon.XXXXXX); trap 'rm -rf "$TMPD"' EXIT   # under /root: fs.protected_regular breaks /tmp
+TMPD=$(mktemp -d /root/.cp-recon.XXXXXX); : >"$TMPD/.t0"; trap 'rm -rf "$TMPD"' EXIT   # under /root: fs.protected_regular breaks /tmp
 # Findings go to a file (many checks run inside pipelines, i.e. subshells). Priority: 1 likely scored or dangerous,
 # 2 probably, 3 look at it.
-flag() { local p=$1; shift; printf '%s\t%s\n' "$p" "$*" >>"$TMPD/flags"; report "[P$p] $*"; }
-line() { printf '      %s\n' "$*" | tee -a "$CP_LOG"; }
+# The twelve steps of the hand check (docs/hunt-checklist.md): every section belongs to one, every finding is listed under
+# its step at the end, and each step ends with a count line ("looked at" = lines shown) or says why it did not run.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/audit-steps.sh"   # STEP_NAMES and the step helpers, shared with freebsd/full-audit.sh
+SEC_STEP=0
+flag() { local p=$1; shift; printf '%s\t%s\n' "$p" "$*" >>"$TMPD/flags"; printf '%s\t%s\t%s\n' "$SEC_STEP" "$p" "$*" >>"$TMPD/steps"; report "[P$p] $*"; }
+line() { printf '%s\n' "$SEC_STEP" >>"$TMPD/looked"; printf '      %s\n' "$*" | tee -a "$CP_LOG"; }
+# looked N: N things looked at in this step that were not shown one by one (a file read whole, a list compared).
+looked() { local i; for (( i = 0; i < ${1:-1}; i++ )); do printf '%s\n' "$SEC_STEP" >>"$TMPD/looked"; done; }
+# not_run STEP WHY: the step (or part of it) could not run here; the count lines at the end say so instead of a number.
+not_run() { local st=$1; shift; printf '%s\t%s\n' "$st" "$*" >>"$TMPD/notrun"; info "step $st NOT RUN: $*"; }
 
 # Members of a group, those who have it as their primary group included (/etc/group does not list them). A service
 # account that cannot log in (cups-pk-helper in lpadmin) is left out of the second kind.
@@ -101,9 +109,21 @@ inv_quiet_media() {
 # Every section is timed; a section that is skipped or fails says so here and again in the final summary.
 T0=$(date +%s); SEC_T=$T0; SEC_N=""
 # The checksum pass over every packaged file (R2) is the longest part on a desktop image (10 minutes on Mint). It is
-# started now, at low priority, and runs while the other sections do; R2 waits for it.
-if command -v ionice >/dev/null; then nice -n 10 ionice -c3 dpkg --verify >"$TMPD/verify.raw" 2>/dev/null &
-else nice -n 10 dpkg --verify >"$TMPD/verify.raw" 2>/dev/null & fi
+# started now, at low priority, and runs while the other sections do; R2 waits for it. The packages are split into one
+# run per processor (at most 4), each into its own file; the files are joined in package order, so the output is the
+# same as one run's.
+verify_packages() {
+  local n i lo=(nice -n 10)
+  command -v ionice >/dev/null && lo+=(ionice -c3)
+  n=$(nproc 2>/dev/null || echo 1); (( n > 4 )) && n=4; (( n < 1 )) && n=1
+  dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n' 2>/dev/null | awk '$1 != "not-installed" && $1 != "config-files" {print $2}' >"$TMPD/vpkgs"
+  if (( n == 1 )) || [[ ! -s $TMPD/vpkgs ]]; then "${lo[@]}" dpkg --verify 2>/dev/null; return; fi
+  split -d -n "l/$n" "$TMPD/vpkgs" "$TMPD/vpkgs."
+  for i in "$TMPD"/vpkgs.[0-9]*; do [[ -s $i ]] && { xargs "${lo[@]}" dpkg --verify <"$i" >"$i.out" 2>/dev/null & }; done
+  wait
+  for i in "$TMPD"/vpkgs.[0-9]*; do [[ $i == *.out ]] || cat "$i.out" 2>/dev/null; done
+}
+verify_packages >"$TMPD/verify.raw" &
 VERIFY_PID=$!
 # show_text for a longer text: its first 60 lines, then the active lines (no comments, no blank ones) of the rest. What
 # an author adds to sshd_config, pg_hba.conf or .bashrc stands at the end, after more than 60 lines of stock text.
@@ -116,13 +136,58 @@ show_long() {
   (( $(wc -l <<<"$rest") > 80 )) && printf '      | (the last 80 of %s active lines)\n' "$(wc -l <<<"$rest")"
   return 0
 }
-sec() { local now; now=$(date +%s); [[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $((now - SEC_T)) >>"$TMPD/times"; SEC_N=$1; SEC_T=$now; section "$1"; }
+# sec "Rn TITLE" STEP: a new section, under that step of the hand check.
+sec() { local now; now=$(date +%s); [[ -n $SEC_N ]] && printf '%s\t%s\n' "$SEC_N" $((now - SEC_T)) >>"$TMPD/times"; SEC_N=$1; SEC_T=$now; SEC_STEP=${2:-0}
+  printf '%s\n' "$SEC_STEP" >>"$TMPD/stepsran"; section "$1${2:+ (step $2)}"; }
 skipped() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/skipped"; info "SKIPPED: $*"; }
 failed() { printf '%s: %s\n' "${SEC_N%% *}" "$*" >>"$TMPD/failed"; report "SECTION FAILED: $*"; }
+# Things a stock system has that no package file list names. apt_housekeeping CMD: an APT hook that only deletes
+# files in apt's own cache (container and cloud images clean it after every run).
+APT_HK_RE='^rm -f( /var/cache/apt/[^ ;&|`$()<>]+)+( \|\| true)?$'
+apt_housekeeping() { [[ $1 =~ $APT_HK_RE && $1 != *..* ]]; }
+# stock_image_file PATH: a file the image builder writes itself: a minimised Ubuntu's unminimize and its MOTD note, and
+# the policy-rc.d of a container or chroot build that only stops services from starting while packages install, and
+# its initctl stub.
+stock_image_file() {
+  case $1 in
+    /usr/local/sbin/unminimize|/etc/update-motd.d/60-unminimize) [[ -f /etc/dpkg/dpkg.cfg.d/excludes ]] && grep -qi 'minimi[sz]' "$1" ;;
+    /usr/sbin/policy-rc.d) [[ $(grep -vE '^[[:space:]]*(#|$)' "$1" 2>/dev/null) == 'exit 101' ]] ;;
+    /sbin/initctl|/usr/sbin/initctl)   # the do-nothing stand-in for upstart's initctl, the real one moved aside (dpkg-divert)
+      grep -qxF "${1#/usr}.distrib" /var/lib/dpkg/diversions 2>/dev/null && [[ $(grep -vE '^[[:space:]]*(#|$)' "$1" 2>/dev/null) == 'exit 0' ]] ;;
+    *) return 1 ;;
+  esac
+}
+# caps_not_stock < inv_caps findings: without the capabilities a package's own install script gives its file (setcap in
+# the postinst: netdata's apps.plugin, gstreamer's gst-ptp-helper); those are in the log.
+caps_not_stock() {
+  local pr txt p pk
+  while IFS=$'\t' read -r pr txt; do
+    p=${txt#*: }; p=${p%% *}
+    pk=$(dpkg -S "$p" 2>/dev/null | head -n 1 | cut -d: -f1)
+    if [[ -n $pk ]] && grep -qsE "^[^#]*setcap.*${p##*/}" /var/lib/dpkg/info/"$pk".postinst /var/lib/dpkg/info/"$pk":*.postinst; then
+      printf '      %s (set by the install script of %s)\n' "$txt" "$pk" >>"$CP_LOG"; continue
+    fi
+    printf '%s\t%s\n' "$pr" "$txt"
+  done
+}
+# pkg_made_account USER: the package whose maintainer script or sysusers.d file makes this account (stdout).
+pkg_made_account() {
+  local f
+  f=$(grep -lE "(useradd|adduser)[^#]*[[:space:]]['\"]?$1['\"]?([[:space:]]|$|;|\|)" /var/lib/dpkg/info/*.preinst /var/lib/dpkg/info/*.postinst 2>/dev/null | head -n 1)
+  [[ -z $f ]] && for f in /usr/lib/sysusers.d/*.conf ""; do [[ -n $f ]] && is_pkg_file "$f" && grep -qE "^u[[:space:]]+$1[[:space:]]" "$f" && break; done
+  [[ -n $f ]] || return 1; f=${f##*/}; printf 'package %s\n' "${f%.*}"
+}
+# pkg_put_in_group USER GROUP: the package whose maintainer script adds a system account to that group (stdout).
+pkg_put_in_group() {
+  local uid f
+  uid=$(id -u "$1" 2>/dev/null) || return 1; (( uid < UID_MIN )) || return 1
+  f=$(grep -lE "^[^#]*((adduser|addgroup)([[:space:]]+-[-a-z]+)*[[:space:]]+['\"]?$1['\"]?[[:space:]]+['\"]?$2['\"]?([[:space:]]|$|;)|usermod[^#]*-a?G[[:space:]]*['\"]?([a-z_-]+,)*$2(,[a-z_-]+)*['\"]?[[:space:]]+['\"]?$1['\"]?([[:space:]]|$|;)|gpasswd[[:space:]]+-a[[:space:]]+$1[[:space:]]+$2)" /var/lib/dpkg/info/*.postinst 2>/dev/null | head -n 1)
+  [[ -n $f ]] || return 1; f=${f##*/}; printf 'package %s\n' "${f%.*}"
+}
 info "host $(hostname)  time $(date -Is)  kernel $(uname -r)  os $OS_NAME"
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R1 The author window: when the install ended, and what changed after it"
+sec "R1 The author window: when the install ended, and what changed after it" 4
 inst=$(stat -c %W / 2>/dev/null); [[ $inst =~ ^[0-9]+$ && $inst -gt 0 ]] || inst=0
 for f in /var/log/installer/syslog /var/log/installer/status /var/log/installer/initial-status.gz /etc/machine-id; do
   [[ -e $f ]] && { t=$(stat -c %Y "$f"); (( inst == 0 || t > inst )) && inst=$t; break; }
@@ -189,17 +254,48 @@ for (( i = ${#shown[@]} - 1; i >= 0 && k < 40; i-- )); do
   out=$(show_long "${shown[i]}") && { printf '%s\n' "$out" | tee -a "$CP_LOG"; k=$((k+1)); }
 done
 grep -E ' /var/log/[^ ]*(\.[0-9]+|\.(gz|bz2|xz|zst))$' "$TMPD/changed" | tail -20 | while read -r t p; do show_text "$p" 60 | tee -a "$CP_LOG"; done
+# Against a clean system, whatever the dates say: the drop-in folders of the kernel, loader, PAM, sudo, limits, ssh and
+# systemd hold only packaged files on a fresh install, so a file from no package there is a setting the image added.
+for d in /etc/sysctl.d /etc/modprobe.d /etc/modules-load.d /etc/ld.so.conf.d /etc/security/limits.d /etc/security/namespace.d \
+         /etc/sudoers.d /etc/pam.d /etc/ssh/sshd_config.d /etc/ssh/ssh_config.d /etc/systemd/system.conf.d /etc/systemd/logind.conf.d \
+         /etc/systemd/journald.conf.d /etc/systemd/coredump.conf.d; do
+  [[ -d $d ]] || continue
+  for f in "$d"/*; do
+    [[ -f $f ]] || continue; looked
+    is_pkg_file "$f" || is_protected_path "$f" && continue
+    [[ -L $f && $(readlink "$f") == /etc/alternatives/* ]] && continue   # update-alternatives' link
+    grep -qs 'pam-auth-update' "$f" && continue                          # written by pam-auth-update from packaged profiles
+    case ${f##*/} in cp-*|*-cp-*|98-sysctl-kept*) continue ;; esac       # these scripts' own files
+    a=$(grep -vE '^[[:space:]]*(#|;|$)' "$f" 2>/dev/null | head -n 3 | tr '\n' ';' | cut -c1-160)
+    [[ -n $a ]] && flag 2 "a clean install has no such file: $f, from no package, sets: $a"
+  done
+done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R2 Package files that differ from the package (dpkg --verify of every installed package)"
+# dpkg_unfiltered: dpkg --verify lines without the files dpkg was told not to install (path-exclude in dpkg.cfg.d, as
+# on minimised and container images: their documentation is "missing" by design). The last matching filter wins.
+dpkg_unfiltered() {
+  local f
+  for f in /etc/dpkg/dpkg.cfg.d/* /etc/dpkg/dpkg.cfg; do [[ -f $f ]] && sed -nE 's/^[[:space:]]*path-(exclude|include)[[:space:]]*=[[:space:]]*([^[:space:]]+).*/\1\t\2/p' "$f"; done >"$TMPD/dpkg-filters"
+  [[ -s $TMPD/dpkg-filters ]] || { cat; return; }
+  awk -F'\t' 'function rx(g,   r, i, c) { r = ""; for (i = 1; i <= length(g); i++) { c = substr(g, i, 1)
+         if (c == "*") r = r ".*"; else if (c == "?") r = r "."; else if (index("\\.+^$(){}|", c)) r = r "\\" c; else r = r c }
+         return "^" r "$" }
+    FNR == NR { nf++; inc[nf] = ($1 == "include"); re[nf] = rx($2); next }
+    { split($0, w, " "); if (w[1] != "missing") { print; next }
+      p = $0; sub(/^missing[ \t]+([a-z][ \t]+)?/, "", p); keep = 1; for (i = 1; i <= nf; i++) if (p ~ re[i]) keep = inc[i]
+      if (keep) print }' "$TMPD/dpkg-filters" -
+}
+sec "R2 Package files that differ from the package (dpkg --verify of every installed package)" 5
 # Hash every packaged file. On a desktop image this is about half an hour and it is not cut short: a semi-finals
 # audit that stops at five minutes misses replaced programs. --deep also diffs edited conffiles against the stock .deb.
 wait "$VERIFY_PID" 2>/dev/null
 command -v dpkg >/dev/null || failed "dpkg is missing: package checksums not verified"
-grep -v '^??5?????? c /etc/\(default/grub\|motd\)' "$TMPD/verify.raw" >"$TMPD/verify"
+grep -v '^??5?????? c /etc/\(default/grub\|motd\)' "$TMPD/verify.raw" | dpkg_unfiltered >"$TMPD/verify"
 pkg_cache_load   # pkg_owner below runs in $(...): answer from the loaded file list, not dpkg -S per file
 while read -r flags kind path; do
   [[ -z $path ]] && path=$kind
+  printf '%s\n' "$path" >>"$TMPD/pkgchanged"   # step 3 (org_search) reads it: a packaged file that differs from its package
   is_protected_path "$path" && continue
   pkg=$(pkg_owner "$path")
   case $path in
@@ -236,7 +332,7 @@ if (( DEEP )); then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R3 Packages installed by hand, and suspicious ones"
+sec "R3 Packages installed by hand, and suspicious ones" 5
 manual=$(apt-mark showmanual 2>/dev/null | sort -u)
 initial=""
 [[ -f /var/log/installer/initial-status.gz ]] && initial=$(zcat /var/log/installer/initial-status.gz | awk '/^Package: /{print $2}' | sort -u)
@@ -266,11 +362,11 @@ n=$(wc -l <"$TMPD/apt-history")
 (( n > 40 )) && line "... $((n - 40)) older entries not shown here (they are in the log)"
 sed 's/^/      /' "$TMPD/apt-history" >>"$CP_LOG"; tail -n 40 "$TMPD/apt-history" | sed 's/^/      /'
 for d in /usr/local/bin /usr/local/sbin /usr/local/games /opt /usr/games; do
-  find "$d" -xdev -type f -perm -u+x 2>/dev/null | while read -r f; do is_protected_path "$f" || pkg_listed "$f" || flag 2 "program outside the package manager: $f"; done
+  find "$d" -xdev -type f -perm -u+x 2>/dev/null | while read -r f; do is_protected_path "$f" || pkg_listed "$f" || stock_image_file "$f" || flag 2 "program outside the package manager: $f"; done
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R4 Listening sockets, their program, package and what starts them"
+sec "R4 Listening sockets, their program, package and what starts them" 9
 pkg_cache_load
 ss -H -tulnp 2>/dev/null | while read -r proto state rq sq local peer rest; do
   pid=$(grep -oP 'pid=\K[0-9]+' <<<"$rest" | head -1); name=$(grep -oP 'users:\(\("\K[^"]+' <<<"$rest" | head -1)
@@ -318,7 +414,7 @@ for d in /proc/[0-9]*; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R5 Every crontab, timer and at job"
+sec "R5 Every crontab, timer and at job" 8
 SUSP='(\bnc(\.[a-z]+)?\b|\bncat\b|\bnetcat\b|\bsocat\b|bash -i|sh -i|/dev/tcp/|/dev/udp/|python[0-9.]*[^|]*(socket|pty|subprocess)|perl -e|base64 (-d|--decode)|curl[^|]*\|[[:space:]]*(ba)?sh|wget[^|]*\|[[:space:]]*(ba)?sh|mkfifo|chmod [0-7]*[4-7][0-7]{3} |chmod u?\+s)'
 SUSP+="|$DECSH_SURE_RE"
 for u in $(cut -d: -f1 /etc/passwd); do
@@ -376,7 +472,7 @@ atq 2>/dev/null | while read -r j rest; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R6 Accounts against the README (hidden accounts included)"
+sec "R6 Accounts against the README (hidden accounts included)" 11
 have_userlists || info "AUTHORIZED_ADMINS / AUTHORIZED_USERS are empty in the config: accounts are listed, not judged"
 # The password field of /etc/passwd counts first: when it is empty no password is asked, whatever shadow holds. An empty
 # shell field means /bin/sh. "|| [[ -n $u ]]": the last line is read when the file does not end in a newline too.
@@ -386,6 +482,7 @@ while IFS=: read -r u pw uid gid _ home shell || [[ -n $u ]]; do
   sl=$(getent shadow "$u" | head -n 1); h=$(cut -d: -f2 <<<"$sl"); [[ $pw == x ]] || h=$pw
   nopw=0; [[ -z $h && ( -z $pw || -n $sl ) ]] && nopw=1
   real=0; [[ $shell != */nologin && $shell != */false && $shell != /bin/sync && -n $shell ]] && real=1
+  (( real )) && [[ -f /etc/shells ]] && ! grep -qxF -- "$shell" /etc/shells && flag 2 "$u signs in with $shell, which /etc/shells does not list as a shell"
   hashset=0; [[ $h == \$* ]] && hashset=1
   (( uid == 0 )) && [[ $u != root ]] && flag 1 "second UID 0 account: $u"
   [[ $u == root ]] && { (( nopw )) && flag 1 "root has an EMPTY password"; continue; }
@@ -393,14 +490,15 @@ while IFS=: read -r u pw uid gid _ home shell || [[ -n $u ]]; do
   elif (( nopw )); then flag 2 "$u has an EMPTY password (it cannot log in with its shell $shell)"; fi
   (( real || hashset )) || continue
   if have_userlists && ! is_authorized "$u" && ! is_self "$u"; then
-    if (( uid < UID_MIN )); then flag 1 "HIDDEN account $u (uid $uid, shell $shell, password $( ((hashset)) && echo set || echo none)) - not in the README"
+    if (( uid < UID_MIN && ! hashset && ! nopw )) && w=$(pkg_made_account "$u"); then line "$u (uid $uid, no password): the account $w makes"
+    elif (( uid < UID_MIN )); then flag 1 "HIDDEN account $u (uid $uid, shell $shell, password $( ((hashset)) && echo set || echo none)) - not in the README"
     else flag 1 "account not in the README: $u (uid $uid)"; fi
   elif (( uid < UID_MIN && uid != 0 )); then flag 2 "system account with a login shell or password: $u (uid $uid, $shell)"; fi
 done </etc/passwd
 dups=$(cut -d: -f3 /etc/passwd | sort | uniq -d); [[ -n $dups ]] && flag 1 "duplicate UIDs: $dups"
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R7 Privileged groups"
+sec "R7 Privileged groups" 11
 pgroups=(sudo admin wheel adm lpadmin sambashare docker lxd disk shadow root)
 for g in $(grep -rhoE '^[[:space:]]*%[a-zA-Z0-9_-]+' /etc/sudoers /etc/sudoers.d 2>/dev/null | tr -d ' %' | sort -u) \
          $(grep -rhoE 'unix-group:[a-zA-Z0-9_-]+' /etc/polkit-1 /usr/share/polkit-1/rules.d 2>/dev/null | cut -d: -f2 | sort -u); do pgroups+=("$g"); done
@@ -409,7 +507,9 @@ for g in $(printf '%s\n' "${pgroups[@]}" | sort -u); do
   m=$(grp_members "$g" | paste -sd, -); line "$g: ${m:-(none)}"
   for u in ${m//,/ }; do
     [[ $u == root || $u == syslog ]] && continue
-    have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" && flag 1 "non-administrator $u is in privileged group $g"
+    have_userlists && ! in_list "$u" "${AUTHORIZED_ADMINS[@]}" || continue
+    if w=$(pkg_put_in_group "$u" "$g"); then line "$u in $g: $w puts it there"; continue; fi
+    flag 1 "non-administrator $u is in privileged group $g"
   done
 done
 # Every Defaults line is shown; the ones that weaken sudo are flagged (a password kept for ever, shown as typed,
@@ -436,7 +536,7 @@ sudo_rules | while IFS= read -r l; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R8 Password ageing per account"
+sec "R8 Password ageing per account" 11
 for u in $(awk -F: -v m="$UID_MIN" '$3>=m && $3<60000 {print $1}' /etc/passwd); do
   IFS=: read -r _ h last min max warn inact exp _ < <(getent shadow "$u")
   line "$u: last=$last min=${min:-} max=${max:-} warn=${warn:-} inactive=${inact:-} expire=${exp:-}"
@@ -445,7 +545,7 @@ done
 line "login.defs: $(grep -E '^PASS_(MAX|MIN|WARN)' /etc/login.defs | tr '\n' ' ')"
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R9 Critical-service configs"
+sec "R9 Critical-service configs" 6
 if command -v postconf >/dev/null; then
   postconf -n 2>/dev/null | sed 's/^/      postfix: /' | tee -a "$CP_LOG"
   mn=$(postconf -h mynetworks); grep -Eq '0\.0\.0\.0/0|::/0|\[::\]/0' <<<"$mn" && flag 1 "postfix mynetworks is open: $mn"
@@ -641,18 +741,11 @@ grep -hE '^[[:space:]]*Defaults.*secure_path' /etc/sudoers /etc/sudoers.d/* 2>/d
     fi
   done
 done
-# /etc/hosts: names pinned to public addresses, and any line for a well-known site.
-awk '/^[[:space:]]*(#|$)/{next} {ip=$1; n=""; for(i=2;i<=NF && $i !~ /^#/;i++) n=n" "tolower($i)
-  if (n ~ /(ubuntu|debian|linuxmint|freebsd|mozilla|google|microsoft|apple|github|uscyberpatriot)\.(com|org|net)( |$)/ && ip !~ /^0\.0\.0\.0$/) print "1\t" $0
-  else if (ip !~ /^(127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0$|::1?$|fe80:|fe00::|ff0[0-9]::|f[cd])/ && ip !~ /^172\.(1[6-9]|2[0-9]|3[01])\./) print "2\t" $0}' /etc/hosts 2>/dev/null |
-  while IFS=$'\t' read -r pr l; do
-    [[ $pr == 2 ]] && hostname -I 2>/dev/null | tr ' ' '\n' | grep -qxF "${l%%[[:space:]]*}" && continue
-    flag "$pr" "/etc/hosts sends a name to an outside address: $l"
-  done
+# /etc/hosts: see R24 (step 9), next to the README's own addresses.
 for f in /etc/php/*/*/php.ini; do [[ -f $f ]] && grep -Ei '^[[:space:]]*(expose_php|display_errors|allow_url_include|allow_url_fopen|disable_functions)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R10 Display manager"
+sec "R10 Display manager" 8
 info "display manager: $(cat /etc/X11/default-display-manager 2>/dev/null)"
 for f in /etc/gdm3/daemon.conf /etc/gdm3/custom.conf; do [[ -f $f ]] && grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 grep -Eiq '^[[:space:]]*AllowRoot[[:space:]]*=[[:space:]]*true' /etc/gdm3/*.conf 2>/dev/null && flag 1 "GDM allows root at the greeter"
@@ -696,7 +789,7 @@ if command -v dconf >/dev/null; then
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R11 Browser profiles (every user)"
+sec "R11 Browser profiles (every user)" 11
 find /home /root -maxdepth 6 -name Preferences -path '*/.config/*' 2>/dev/null | while read -r f; do
   python3 -I - "$f" <<'PY' | while IFS= read -r l; do [[ $l == '!'* ]] && flag 1 "${l#!}" || line "$l"; done
 import json, sys
@@ -732,7 +825,7 @@ for f in /etc/firefox/policies/policies.json /usr/lib/firefox/distribution/polic
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R12 Network sysctls per interface"
+sec "R12 Network sysctls per interface" 7
 for d in /proc/sys/net/ipv4/conf/*/; do
   i=$(basename "$d"); v=""
   for k in send_redirects accept_redirects secure_redirects accept_source_route rp_filter log_martians; do v+="$k=$(cat "$d$k" 2>/dev/null) "; done
@@ -758,7 +851,7 @@ lsmod | awk 'NR>1{print $1}' | while read -r m; do f=$(modinfo -n "$m" 2>/dev/nu
 grep -rhEv '^[[:space:]]*(#|$)' /etc/modules /etc/modules-load.d 2>/dev/null | sed 's/^/      autoload: /' | tee -a "$CP_LOG"
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R13 Sensitive file modes"
+sec "R13 Sensitive file modes" 10
 chk() { # path wantmode-max owner group
   [[ -e $1 ]] || return 0
   local m o; m=$(stat -L -c %a "$1"); o=$(stat -L -c %U:%G "$1")
@@ -796,6 +889,8 @@ for h in /home/*; do [[ -d $h ]] && { m=$(stat -c %a "$h"); (( 8#$m & 8#007 )) &
 find / -xdev \( -nouser -o -nogroup \) -not -path '/proc/*' 2>/dev/null | while read -r f; do flag 3 "file with no owner: $f"; done
 grep -D skip -rlIiE '(password|passwd|pwd)[[:space:]]*[:=][[:space:]]*[^[:space:]]{4,}' /home /root /srv /var/www /opt 2>/dev/null \
   --exclude-dir=.cache --exclude-dir=.mozilla --exclude-dir=.config --exclude='*.js' --exclude='*.css' --exclude='*.php' | while read -r f; do
+  [[ $f == "$TMPD"/* ]] && continue   # this audit's own copies (stock packages unpacked for the conffile diff)
+  [[ $f -nt $TMPD/.t0 ]] && continue   # written while the audit runs: its own log
   is_protected_path "$f" || flag 2 "file with what looks like a password: $f"
 done
 [[ -e /etc/ld.so.preload ]] && flag 1 "/etc/ld.so.preload exists: $(cat /etc/ld.so.preload)"
@@ -803,7 +898,7 @@ grep -rnE 'LD_PRELOAD|LD_LIBRARY_PATH' /etc/environment /etc/profile /etc/profil
 for k in $(awk -F: '$6 ~ /^\/./ { print $6 "/.ssh/authorized_keys"; print $6 "/.ssh/authorized_keys2" }' /etc/passwd | sort -u); do [[ -s $k ]] && flag 2 "$k holds $(grep -c . "$k") key(s)"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R14 Package sources"
+sec "R14 Package sources" 5
 # apt_active FILE: the entries apt takes updates from. One-line files: the "deb" lines, comments cut off. Deb822 files
 # (.sources): each stanza on one line, without those that are switched off or only for source packages.
 apt_active() {
@@ -822,7 +917,7 @@ for f in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
   [[ -f $f ]] || continue
   case $f in *.list|*.sources) apt_active "$f" >>"$TMPD/apt-active" ;; *) line "$f: apt does not read a file with this name" ;; esac
   grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"
-  grep -Eq 'snapshot\.debian\.org' "$f" && flag 1 "$f uses a frozen snapshot.debian.org mirror"
+  case $f in *.list|*.sources) apt_active "$f" | grep -Eq 'snapshot\.debian\.org' && flag 1 "$f uses a frozen snapshot.debian.org mirror" ;; esac   # a comment naming one is not
   grep -Eqi 'check-valid-until[=: ]*no|trusted[=: ]*yes|allow-insecure' "$f" && flag 1 "$f turns off apt's checks: $(grep -Eoi 'check-valid-until[=: ]*no|trusted[=: ]*yes|allow-insecure[^] ]*' "$f" | sort -u | tr '\n' ' ')"
   grep -Ev '^[[:space:]]*#' "$f" | grep -Eo 'https?://[^ /]+' | sort -u | while read -r m; do
     case $m in *debian.org|*ubuntu.com|*linuxmint.com|*canonical.com|*mozilla*|*google.com|*microsoft.com|*packages.linuxmint.com|*mirror*) ;; *) flag 2 "unofficial package source $m in $f" ;; esac
@@ -841,6 +936,7 @@ grep -E '::(Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Post-Invoke-(Success|Failure
     from+=" $f"
     pkg_listed "$f" && ! awk -v f="$f" '$NF == f {x = 1} END {exit !x}' "$TMPD/verify.raw" && stock=1
   done
+  apt_housekeeping "$v" && stock=1
   (( stock )) || flag 1 "apt runs this as root (${l%% \"*}, in${from:- a file outside /etc/apt}): $v"
 done
 grep -iE '::(AllowUnauthenticated|AllowInsecureRepositories|AllowWeakRepositories|AllowDowngradeToInsecureRepositories|Trusted) "(1|yes|true|with|on|enable)"|::(Check-Valid-Until|Verify-Peer|Verify-Host) "(0|no|false|without|off|disable)"' "$TMPD/apt-conf" | while IFS= read -r l; do flag 1 "apt takes packages without checking them: $l"; done
@@ -848,7 +944,7 @@ grep -iE '^Acquire::[^ ]*(::Proxy(::[^ ]*)?|Proxy-?Auto-?Detect) "[^"]' "$TMPD/a
 grep -qE 'security\.debian\.org|-security' "$TMPD/apt-active" 2>/dev/null || flag 1 "no security repository is enabled"
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R15 Polling and management agents (the README may forbid them)"
+sec "R15 Polling and management agents (the README may forbid them)" 8
 for p in snmpd snmp nagios-nrpe-server nrpe zabbix-agent zabbix-agent2 munin-node collectd puppet puppet-agent salt-minion chef cfengine3 monit telegraf prometheus-node-exporter netdata glances; do
   pkg_installed "$p" && flag 2 "polling/management agent installed: $p"
 done
@@ -857,7 +953,7 @@ for s in snmpd nagios-nrpe-server zabbix-agent munin-node collectd puppet salt-m
 done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R16 Shell start-up files and MOTD scripts"
+sec "R16 Shell start-up files and MOTD scripts" 8
 for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.bashrc /root/.profile /home/*/.bashrc /home/*/.profile /home/*/.bash_profile /home/*/.bash_logout /home/*/.zshrc; do
   [[ -f $f ]] || continue
   # PROMPT_COMMAND in a packaged script (vte-2.91.sh sets it on every system) is stock; an edited packaged file shows
@@ -869,7 +965,7 @@ for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.
   s=/etc/skel/$(basename "$f"); [[ $f == /root/* ]] && s=/usr/share/base-files/dot${f##*/}
   [[ $f == */.* && -f $s ]] && diff "$s" "$f" | grep -E '^> [[:space:]]*[^#[:space:]]' | head -n 40 | while IFS= read -r l; do line "$f, not in $s: ${l#> }"; done
 done
-for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! pkg_listed "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
+for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! pkg_listed "$f" && ! stock_image_file "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
 # pam_exec anywhere; pam_permit only where it would let an auth through (stock files use it as a no-op filler).
 for f in /etc/pam.d/*; do
   grep -nE '^[^#]*pam_exec\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done
@@ -881,15 +977,195 @@ for f in /etc/rc.local /etc/init.d/*; do [[ -f $f ]] && ! pkg_listed "$f" && fla
 find /home /root -maxdepth 4 -path '*/.config/autostart/*.desktop' 2>/dev/null | while read -r f; do flag 2 "autostart entry: $f: $(grep -m1 '^Exec' "$f")"; done
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R17 Every file: one pass over the local filesystems (--deep; several minutes)"
+# The README the image gives, as one sentence a line (lib/audit-steps.sh). Steps 1, 3, 6, 7 and 9 read it.
+README_F=$(readme_file) || README_F=""
+if [[ -n $README_F ]]; then readme_sentences "$README_F" >"$TMPD/readme-sent"; README_TITLE=$(readme_title "$README_F")
+else README_TITLE=""; : >"$TMPD/readme-sent"; fi
+grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' "$TMPD/readme-sent" 2>/dev/null | sort -u >"$TMPD/readme-ips"
+
+sec "R19 README: what must stay, and every number and rule it asks for" 1
+if [[ ! -s $TMPD/readme-sent ]]; then not_run 1 "no README.html on a desktop"
+else
+  info "README: $README_F ($(wc -l <"$TMPD/readme-sent") sentences); list A = must stay, list B = asked for. Put list A into the keep lists before a run."
+  readme_lists
+fi
+
+sec "R20 Forensics questions: answer them before anything changes" 2
+questions_list || not_run 2 "no Forensics Question files on a desktop"
+
+sec "R21 The organisation's name in files and file names (planted programs get business-like names)" 3
+org_search is_pkg_file "${MEDIA_KEEP_PATHS[@]}"
+
+sec "R22 The settings each required program really uses, next to what the README says about them" 6
+# What a program reads is the file its unit starts it with (a drop-in or a start option can point elsewhere), with every
+# include. Each README sentence that names a setting in brackets is shown with that setting's current value.
+eff_settings() { # eff_settings UNIT EXE CONF -> the effective settings, one per line, on stdout
+  local u=$1 exe=$2 conf=$3 b=${2##*/}
+  case $b in
+    sshd) sshd -T ${conf:+-f "$conf"} 2>/dev/null ;;
+    named) named-checkconf -p ${conf:+"$conf"} 2>/dev/null ;;
+    master|postfix) postconf -n 2>/dev/null; postconf -P 2>/dev/null ;;
+    dovecot) doveconf -n 2>/dev/null ;;
+    nginx) nginx -T 2>/dev/null ;;
+    apache2|apachectl) apache2ctl -t -D DUMP_INCLUDES 2>/dev/null; apache2ctl -S 2>/dev/null; [[ -f /etc/apache2/apache2.conf ]] && cat /etc/apache2/apache2.conf /etc/apache2/conf-enabled/* /etc/apache2/sites-enabled/* 2>/dev/null | grep -vE '^[[:space:]]*(#|$)' ;;
+    smbd) testparm -s 2>/dev/null ;;
+    php-fpm*) "$exe" -tt 2>&1 | sed -E 's/^\[[^]]*\] NOTICE: *//' ;;
+    exim4|exim) exim4 -bP 2>/dev/null || exim -bP 2>/dev/null ;;
+    postgres) runuser -u postgres -- psql -Atc "select name || ' = ' || setting || '  (' || coalesce(sourcefile,'') || ')' from pg_settings where source not in ('default','override')" 2>/dev/null ;;
+    unbound) [[ -n $conf || -f /etc/unbound/unbound.conf ]] && cat "${conf:-/etc/unbound/unbound.conf}" /etc/unbound/unbound.conf.d/*.conf 2>/dev/null | grep -vE '^[[:space:]]*(#|$)' ;;
+    *) [[ -n $conf && -f $conf ]] && conf_with_includes "$conf" ;;
+  esac
+}
+nsv=0
+for s in "${REQUIRED_SERVICES[@]}"; do
+  u=$s; [[ $u == *.* ]] || u=$u.service; exe=""; argv=""; conf=""
+  if systemctl cat "$u" >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+    exe=$(systemctl show -p ExecStart --value "$u" 2>/dev/null | grep -oE 'path=[^ ;]+' | head -n 1 | cut -d= -f2)
+    argv=$(systemctl show -p ExecStart --value "$u" 2>/dev/null | grep -oE 'argv\[\]=[^;]*' | head -n 1 | cut -d= -f2-)
+  else   # no systemd here: the program the service name stands for, with its usual settings file
+    case ${s%.service} in ssh|sshd) exe=sshd ;; bind9|named) exe=named ;; postfix) exe=postfix ;; apache2|httpd) exe=apache2 ;; postgresql*) exe=postgres ;;
+      exim4) exe=exim4 ;; vsftpd) exe=vsftpd; argv="vsftpd /etc/vsftpd.conf" ;; *) exe=${s%.service} ;; esac
+    command -v "$exe" >/dev/null 2>&1 || [[ $exe == postgres ]] || { line "$s: no such unit or program here"; continue; }
+    argv=${argv:-$exe}
+    # The start script reads its options from /etc/default/NAME (SSHD_OPTS, OPTIONS, DAEMON_ARGS ...).
+    d=/etc/default/${s%.service}
+    [[ -f $d ]] && argv+=" $(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?[A-Z_]*(OPTS|OPTIONS|ARGS)=["'"'"']?([^"'"'"']*)["'"'"']?[[:space:]]*$/\3/p' "$d" | tr '\n' ' ')"
+  fi
+  # $VAR in ExecStart comes from the unit's environment files (/etc/default/ssh: SSHD_OPTS="-f FILE").
+  if [[ $argv == *\$* ]]; then
+    for d in $(systemctl show -p EnvironmentFiles --value "$u" 2>/dev/null | awk '{print $1}'); do
+      [[ -f $d ]] || continue
+      while IFS='=' read -r k v; do
+        v=${v%\"}; v=${v#\"}; v=${v%\'}; v=${v#\'}; argv=${argv//\$\{$k\}/$v}; argv=${argv//\$$k/$v}
+      done < <(grep -E '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "$d" | sed -E 's/^[[:space:]]+//')
+    done
+  fi
+  nsv=$((nsv + 1))
+  conf=$(grep -oE '(^| )(-c|-f|--conf(ig)?(-file)?|--configfile|-C)[ =]+[^ ]+' <<<"$argv" | head -n 1 | awk '{print $NF}' | sed 's/^=//')
+  # A settings file given without an option (vsftpd /etc/vsftpd.conf); wrapper units start the real program elsewhere.
+  [[ -n $conf ]] || conf=$(tr ' ' '\n' <<<"$argv" | grep -E '^/etc/.+\.(conf|cfg|cf)$' | head -n 1)
+  case $u in postgresql.service) exe=postgres ;; apache2.service) exe=apache2 ;; esac
+  line "$s: starts $argv"
+  # Drop-ins and start-time files from no package that change how it starts.
+  for d in $(systemctl show -p DropInPaths --value "$u" 2>/dev/null) $(systemctl show -p EnvironmentFiles --value "$u" 2>/dev/null | awk '{print $1}'); do
+    [[ -f $d ]] || continue; is_pkg_file "$d" && continue
+    looked; grep -qE '^[[:space:]]*(Exec|Environment|User|Group|ReadWrite|CapabilityBoundary|AmbientCapabilities)|=' "$d" &&
+      flag 2 "$s: a start-up file from no package changes how it starts ($(grep -vE '^[[:space:]]*(#|$|\[)' "$d" | head -n 3 | tr '\n' ';' | cut -c1-160)): $d"
+  done
+  if [[ -n $conf && -f $conf ]] && ! is_pkg_file "$conf"; then
+    flag 1 "$s is started with a settings file no package brought (the file it really reads; settings in the usual file have no effect): $conf"
+  fi
+  eff_settings "$u" "$exe" "$conf" >"$TMPD/eff-$s" 2>/dev/null
+  n=$(grep -c . "$TMPD/eff-$s"); looked "$n"
+  if (( n )); then line "$s: $n effective lines (all in the log)"; sed 's/^/      | /' "$TMPD/eff-$s" >>"$CP_LOG"
+  else line "$s: no settings dump for this program here: read the file its unit names and every file that file includes"; fi
+  # README sentences that name a setting in brackets or by its exact name, with its current value (step 7).
+  SEC_STEP=7; printf '7\n' >>"$TMPD/stepsran"
+  readme_compare "$s" "$TMPD/eff-$s"
+  SEC_STEP=6
+done
+(( ${#REQUIRED_SERVICES[@]} )) || not_run 6 "REQUIRED_SERVICES is empty in config.conf: the README's programs are not known yet"
+# sshd: certificate authorities, principals, key commands and per-user settings (Match) are where accounts get in unseen.
+if command -v sshd >/dev/null; then
+  sshd -T 2>/dev/null | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedprincipalscommand|authorizedkeyscommand|revokedkeys) ' |
+    grep -viE ' none$' | while read -r k v; do flag 2 "sshd $k is set (who may sign in by certificate or command; the README names the authorities): $v"; done
+  for mu in $(grep -hiE '^[[:space:]]*Match[[:space:]]+(User|Group)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk '{for (i = 3; i <= NF; i++) print $i}' | tr ',' '\n' | grep -v '[*!?]' | sort -u); do
+    id "$mu" >/dev/null 2>&1 || getent group "$mu" >/dev/null || continue
+    usr=$mu; getent group "$mu" >/dev/null && ! id "$mu" >/dev/null 2>&1 && usr=$(getent group "$mu" | cut -d: -f4 | cut -d, -f1)
+    [[ -n $usr ]] || continue
+    diff <(sshd -T 2>/dev/null | sort) <(sshd -T -C "user=$usr,host=x,addr=203.0.113.1" 2>/dev/null | sort) | grep '^>' | cut -c3- | while read -r k v; do
+      flag 2 "sshd gives $usr (Match $mu) its own $k $v"; done
+  done
+fi
+
+sec "R23 More places that start a program by themselves (sign-in, boot, packages, network, desktop, Python)" 8
+# One line per place; a file from no package is a finding. The packaged ones are stock unless R2 says they changed.
+start_dir() { # start_dir PRIORITY WHAT DIR... : every file from no package in those folders
+  local p=$1 what=$2 d f; shift 2
+  for d in "$@"; do
+    [[ -d $d ]] || continue
+    while IFS= read -r f; do
+      looked; is_pkg_file "$f" && continue; is_protected_path "$f" 2>/dev/null && continue
+      flag "$p" "$what, from no package: $f ($(grep -vE '^[[:space:]]*(#|$)' "$f" 2>/dev/null | head -n 2 | tr '\n' ';' | cut -c1-140))"
+    done < <(find "$d" -maxdepth 1 -type f 2>/dev/null)
+  done
+}
+start_dir 2 "runs when a network link comes up or goes down" /etc/network/if-up.d /etc/network/if-pre-up.d /etc/network/if-down.d /etc/network/if-post-down.d /etc/NetworkManager/dispatcher.d /etc/NetworkManager/dispatcher.d/pre-up.d
+start_dir 2 "runs at every kernel or package update" /etc/kernel/postinst.d /etc/kernel/postrm.d /etc/kernel/install.d /etc/initramfs-tools/hooks /etc/initramfs-tools/scripts/init-top
+start_dir 2 "runs when a desktop session starts" /etc/X11/Xsession.d /etc/gdm3/PostLogin /etc/gdm3/PreSession /etc/gdm3/Init /etc/gdm3/PostSession
+start_dir 2 "turns files of one kind into programs (binfmt_misc)" /etc/binfmt.d /usr/local/lib/binfmt.d
+start_dir 2 "a systemd generator (runs at every boot, before the units)" /etc/systemd/system-generators /usr/local/lib/systemd/system-generators /etc/systemd/user-generators
+start_dir 2 "a user unit for every account" /etc/systemd/user /usr/local/lib/systemd/user
+start_dir 2 "sets file modes and makes files at every boot (tmpfiles.d)" /etc/tmpfiles.d /usr/local/lib/tmpfiles.d
+start_dir 2 "gives rights without a password (polkit)" /etc/polkit-1/localauthority/50-local.d /etc/polkit-1/localauthority/90-mandatory.d /etc/polkit-1/rules.d
+# udev rules and APT settings that run a program; lightdm's own hook scripts.
+grep -sHnE 'RUN\+?=|PROGRAM=' /etc/udev/rules.d/*.rules | while IFS=: read -r f n r; do flag 2 "a udev rule runs a program when a device appears: $f:$n $(cut -c1-140 <<<"$r")"; done
+grep -sHnE '(Pre|Post)-Invoke|Pre-Install-Pkgs|Update::Post-Invoke' /etc/apt/apt.conf.d/* | while IFS=: read -r f n r; do is_pkg_file "$f" || apt_housekeeping "$(sed -nE 's/.*\{[[:space:]]*"(.*)";[[:space:]]*\};?[[:space:]]*$/\1/p' <<<"$r")" || flag 2 "APT runs a command at every package action: $f:$n $(cut -c1-140 <<<"$r")"; done
+grep -sHnE '^[[:space:]]*(session-setup|session-cleanup|display-setup|greeter-setup)-script[[:space:]]*=' /etc/lightdm/lightdm.conf /etc/lightdm/lightdm.conf.d/*.conf | while IFS=: read -r f n r; do flag 1 "the display manager runs a script for every sign-in: $f:$n $r"; done
+# Rights handed out at sign-in, and environment every program inherits.
+for f in /etc/security/group.conf /etc/security/capability.conf; do
+  [[ -f $f ]] || continue; looked
+  grep -vE '^[[:space:]]*(#|$)' "$f" | while IFS= read -r r; do
+    case $r in none*|'*'*none) continue ;; esac
+    flag 1 "rights given at sign-in ($([[ $f == *group.conf ]] && echo "pam_group adds groups" || echo "pam_cap adds capabilities")): $f: $r"
+  done
+done
+for f in /etc/environment /etc/security/pam_env.conf /etc/environment.d/*.conf; do
+  [[ -f $f ]] || continue; looked
+  grep -nE '^[^#]*\b(LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|BASH_ENV|ENV|PYTHONPATH|PYTHONSTARTUP|PERL5LIB|PERL5OPT|RUBYOPT|NODE_OPTIONS|PROMPT_COMMAND)\b' "$f" |
+    while IFS=: read -r n r; do flag 1 "every program or shell inherits a loader or start-up variable: $f:$n $r"; done
+done
+# logrotate runs as root every day; a script block in a rule file from no package (or one R2 saw edited) runs with it.
+for f in /etc/logrotate.conf /etc/logrotate.d/*; do
+  [[ -f $f ]] || continue; looked
+  is_pkg_file "$f" && ! awk -v f="$f" '$NF == f {x = 1} END {exit !x}' "$TMPD/verify.raw" && continue
+  awk '/^[ \t]*(prerotate|postrotate|firstaction|lastaction|preremove)[ \t]*$/ {on = 1; next} /^[ \t]*endscript/ {on = 0} on && !/^[ \t]*(#|$)/' "$f" | head -n 3 |
+    while IFS= read -r r; do flag 2 "logrotate runs this as root every day (a rule from no package or an edited one): $f: $(sed -E 's/^[[:space:]]+//' <<<"$r" | cut -c1-140)"; done
+done
+# Python path files: a .pth line starting with "import" runs at the start of every Python program.
+while IFS= read -r f; do
+  looked; is_pkg_file "$f" && continue
+  grep -qE '^[[:space:]]*import[[:space:]]' "$f" && flag 1 "a Python path file runs code at the start of every Python program: $f ($(grep -m1 -E '^[[:space:]]*import' "$f" | cut -c1-120))"
+done < <(find /usr/lib/python3* /usr/local/lib/python3* /usr/lib/python3/dist-packages -maxdepth 2 -name '*.pth' -type f 2>/dev/null)
+
+sec "R24 Open ports against the firewall's own files and the hosts file against the README" 9
+# ufw status lists what was added through ufw; lines put straight into its rule files do not show there.
+for f in /etc/ufw/before.rules /etc/ufw/before6.rules /etc/ufw/after.rules /etc/ufw/after6.rules; do
+  [[ -f $f ]] || continue; looked
+  pk=$(dpkg -V ufw 2>/dev/null | grep -c " $f$")
+  (( pk )) || [[ ! -f /var/lib/dpkg/info/ufw.list ]] || continue   # unchanged since the package: stock lines only
+  grep -nE '^[^#]*-j ACCEPT' "$f" | grep -E -- '--dport|--dports|-s [0-9]' | grep -vE -- '-p icmp|--dport (67|68|5353|546|547) ' |
+    while IFS=: read -r n r; do flag 1 "a rule in ufw's own file lets traffic in and does not show in ufw status: $f:$n $(cut -c1-140 <<<"$r")"; done
+done
+# Rule files loaded at boot (netfilter-persistent, nftables.service) that open a port: not shown by ufw status.
+for f in /etc/iptables/rules.v4 /etc/iptables/rules.v6 /etc/nftables.conf /etc/nftables.d/*.nft /etc/nftables.d/*.conf; do
+  [[ -f $f ]] || continue; looked
+  grep -nE '^[^#]*(-j ACCEPT|[[:space:]]accept([[:space:]]|;|$))' "$f" | grep -E -- '--dports?|dport' | grep -vE -- '-p icmp|(--dport|dport) (67|68|5353|546|547)([^0-9]|$)' |
+    while IFS=: read -r n r; do flag 1 "a firewall file loaded at boot lets traffic in (ufw status does not show it): $f:$n $(cut -c1-140 <<<"$r")"; done
+done
+if command -v nft >/dev/null; then nft list ruleset 2>/dev/null | grep -nE 'dport .* accept' | grep -vE 'ufw-|udp dport (67|68|5353)' | head -n 20 |
+  while IFS= read -r r; do looked; line "nft accept: $r"; done; fi
+hosts_vs_readme
+
+sec "R25 Who may change what root runs" 10
+# A program root starts (units, root's cron jobs) that another account may write, or that lies in a folder another
+# account may write, is a way to root; one in /tmp, /var/tmp or /dev/shm is one whoever owns it (root_runs).
+{ systemctl show -p ExecStart --value $(systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{print $1}') 2>/dev/null | grep -oE 'path=[^ ;]+' | cut -d= -f2
+  # The whole command, one a line: root_runs takes every path in it ("root /bin/sh /srv/x/job.sh" runs job.sh).
+  grep -hvE '^[[:space:]]*(#|$|[A-Z_]+=)' /etc/crontab /etc/cron.d/* 2>/dev/null | awk '$6 == "root" {s = ""; for (i = 7; i <= NF; i++) s = s " " $i; print s}'
+  grep -hvE '^[[:space:]]*(#|$|[A-Z_]+=)' /var/spool/cron/crontabs/root 2>/dev/null | awk '{s = ""; for (i = 6; i <= NF; i++) s = s " " $i; print s}'; } | root_runs
+not_run 12 "it reads what is left after the scripts: compare the audit's findings with the run's log, and look for penalties"
+
+# ---------------------------------------------------------------------------------------------------------------
+sec "R17 Every file: one pass over the local filesystems (--deep; several minutes)" 5
 if (( ! DEEP )); then skipped "whole-disk pass runs only with --deep"
 else
   [[ -s $TMPD/pkgset ]] || failed "no dpkg file lists read: package ownership unknown"
   inv_find "$TMPD" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" >"$TMPD/inv"
   if [[ ! -s $TMPD/inv ]]; then failed "find listed no files"
   else
-    info "$(wc -l <"$TMPD/inv") files and directories read on: $(findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f2fs,jfs 2>/dev/null | tr '\n' ' ')"
-    inv_classify "$TMPD/pkgset" "$inst" "${MEDIA_KEEP_PATHS[*]}" <"$TMPD/inv" >"$TMPD/inv-find"
+    info "$(wc -l <"$TMPD/inv") files and directories read on: $({ echo /; findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f2fs,jfs 2>/dev/null; } | awk '!seen[$0]++' | while read -r m; do [[ -d $m ]] && printf "%s " "$m"; done)"
+    inv_classify "$TMPD/owned-names" "$inst" "${MEDIA_KEEP_PATHS[*]}" <"$TMPD/inv" >"$TMPD/inv-find"
     inv_quiet_media "${MEDIA_KEEP_PATHS[*]}" <"$TMPD/inv" >>"$TMPD/inv-find"
     # Folders named .cache are not in the pass above (browsers fill them); media by name in one is somebody's hiding place.
     find /home /root -xdev -path '*/.cache/*' -type f -size +0 -printf '%s\t%p\n' 2>/dev/null | grep -iE '\.(mp3|mp4|m4a|m4v|wav|wma|wmv|avi|mkv|mov|flac|aac|ogg|oga|ogv|opus|flv|webm|mpg|mpeg|3gp|aiff|mid|midi)$' |
@@ -920,7 +1196,7 @@ else
     # Capabilities, ACLs, attributes
     if command -v getcap >/dev/null; then
       awk -F'\t' '$5=="f" && ($2 ~ /[1357][0-7][0-7]$/ || $2 ~ /[0-7][1357][0-7]$/ || $2 ~ /[0-7][0-7][1357]$/) {p=$7; for(i=8;i<=NF;i++) p=p "\t" $i; print p}' "$TMPD/inv" |
-        tr '\n' '\0' | xargs -0 -r getcap 2>/dev/null | inv_caps "$TMPD/pkgset" >>"$TMPD/inv-find"
+        tr '\n' '\0' | xargs -0 -r getcap 2>/dev/null | inv_caps "$TMPD/pkgset" | caps_not_stock >>"$TMPD/inv-find"
     else skipped "no getcap (libcap2-bin): file capabilities not checked"; fi
     if command -v getfacl >/dev/null; then
       getfacl -R -s -p /etc /root /home /srv /opt /var/www /usr/local /var/spool /tmp /var/tmp /usr/bin /usr/sbin /boot 2>/dev/null | inv_acls >>"$TMPD/inv-find"
@@ -929,8 +1205,12 @@ else
       lsattr -R -a /etc /root /home /srv /opt /var/www /usr/local /var/spool /boot /usr/bin /usr/sbin /usr/lib/x86_64-linux-gnu/security 2>/dev/null | inv_attrs >>"$TMPD/inv-find"
     else skipped "no lsattr: immutable/append-only attributes not checked"; fi
     # "@<epoch>" in a finding becomes a date; protected paths (the scoring engine, README items) are left out.
+    # A path that is itself a mount point (a bind-mounted file or folder) is another filesystem's, not this one's.
+    awk '{print $5}' /proc/self/mountinfo 2>/dev/null | sort -u >"$TMPD/mounts"
     awk -F'\t' '$1!="0"' "$TMPD/inv-find" | sort -u | while IFS=$'\t' read -r pr txt; do
       p=${txt#*: }; p=${p%% (*}; is_protected_path "$p" && continue
+      [[ $p != / ]] && grep -qxF -- "$p" "$TMPD/mounts" && continue
+      stock_image_file "$p" && continue
       while [[ $txt =~ @([0-9]{9,11}) ]]; do txt=${txt/@${BASH_REMATCH[1]}/$(date -d @"${BASH_REMATCH[1]}" '+%F %T')}; done
       flag "$pr" "$txt"
     done
@@ -939,7 +1219,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------------------------
-sec "R18 Log-ins, sudo commands and account changes in the logs"
+sec "R18 Log-ins, sudo commands and account changes in the logs" 2
 # Shown, not judged: who logged in from where is what forensics questions ask, and the README says who may.
 command -v last >/dev/null && last -w -n 40 2>/dev/null | sed '/^$/d; s/^/      last: /' | tee -a "$CP_LOG"
 command -v lastb >/dev/null && lastb -w -n 20 2>/dev/null | sed '/^$/d; s/^/      failed: /' | tee -a "$CP_LOG"
@@ -973,8 +1253,22 @@ section "PRIORITISED FINDINGS (P1 likely scored or dangerous, P2 probably, P3 lo
 if [[ -f $TMPD/flags ]]; then
   sort -s -t$'\t' -k1,1n "$TMPD/flags" | awk -F'\t' '!seen[$0]++' >"$TMPD/flags-u"
   for pr in 1 2 3; do printf '      P%s: %s\n' "$pr" "$(awk -F'\t' -v p=$pr '$1==p' "$TMPD/flags-u" | wc -l)"; done | tee -a "$CP_LOG"
-  inv_group "$TMPD/flags-u" | tee -a "$CP_LOG"
+  # By step of the hand check, in its order; within a step the most likely first.
+  for st in $(seq 0 12); do
+    awk -F'\t' -v s="$st" '$1 == s { sub(/^[^\t]*\t/, ""); print }' "$TMPD/steps" | sort -s -t$'\t' -k1,1n | awk -F'\t' '!seen[$0]++' >"$TMPD/st-$st"
+    [[ -s $TMPD/st-$st ]] || continue
+    printf '      -- step %s: %s\n' "$st" "${STEP_NAMES[$st]:-not in a step}" | tee -a "$CP_LOG"
+    inv_group "$TMPD/st-$st" | tee -a "$CP_LOG"
+  done
 fi
+# One line per step: how much it looked at and found, or why it did not run. A step never drops out silently.
+for st in $(seq 1 12); do
+  why=$(awk -F'\t' -v s="$st" '$1 == s { sub(/^[^\t]*\t/, ""); print; exit }' "$TMPD/notrun" 2>/dev/null)
+  nl=$(grep -cx "$st" "$TMPD/looked" 2>/dev/null); nf=$(awk -F'\t' -v s="$st" '$1 == s' "$TMPD/steps" 2>/dev/null | sort -u | wc -l)
+  if ! grep -qx "$st" "$TMPD/stepsran" 2>/dev/null; then line "step $st (${STEP_NAMES[$st]}): NOT RUN, ${why:-no section of this audit covers it yet}"
+  elif [[ -n $why && ${nl:-0} -eq 0 ]]; then line "step $st (${STEP_NAMES[$st]}): NOT RUN, $why"
+  else line "step $st (${STEP_NAMES[$st]}): ${nl:-0} looked at, $nf findings${why:+ (part not run: $why)}"; fi
+done
 info "section times (seconds):"
 awk -F'\t' '{split($1, a, " "); printf "%s%s=%s", (NR>1?"  ":"      "), a[1], $2} END {print ""}' "$TMPD/times" 2>/dev/null | tee -a "$CP_LOG"
 if [[ -s $TMPD/failed ]]; then report "sections that FAILED:"; sed 's/^/      /' "$TMPD/failed" | tee -a "$CP_LOG"; else ok "no section failed"; fi

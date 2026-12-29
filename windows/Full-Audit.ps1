@@ -19,7 +19,7 @@ function Get-FilesUnder([string[]]$Path, [string]$Filter = '*', [int]$Depth = -1
         Get-ChildItem @a
     }
 }
-# THE HUNTING CHECKLIST. The audit follows the twelve steps of the hunt (CHECKLIST.md): every section says which step it belongs
+# THE HUNTING CHECKLIST. The audit follows the twelve steps of the hand check (docs/hunt-checklist.md): every section says which step it belongs
 # to, every finding is counted under the step that was running, and the end of the file lists the findings step by step, most
 # useful first, each with what to compare it with, and one count line per step ("step 6: 14 looked at, 3 findings", or
 # "step 6: NOT RUN, <why>"). "Looked at" counts the items a step listed or checked: no step drops out silently.

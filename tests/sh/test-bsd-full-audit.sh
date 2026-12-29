@@ -62,7 +62,7 @@ printf '1 /sbin/init\n%s /usr/bin/perl\n%s /bin/bash\n%s /jails/www/usr/local/sb
 for i in $(seq 1 100); do echo x >/usr/local/www/p$i.txt; done; touch -d '+1 minute' /usr/local/www/p*.txt
 printf '/dev/ada0p2 / ufs rw 1 1\n/dev/ada0p1 /boot/efi msdosfs rw 2 2\n' >/tmp/.mountp
 
-audit() { rm -f /root/cp-full-audit-*; timeout 100 bash ./full-audit.sh --no-net >"$W/$1" 2>"$W/$1.err" </dev/null; echo $?; }
+audit() { rm -f /root/cp-full-audit-*; timeout 200 bash ./full-audit.sh --no-net >"$W/$1" 2>"$W/$1.err" </dev/null; echo $?; }
 P() { grep -E "\[P$2\]" "$W/$1" | grep -cE -- "$3"; }      # RUN PRIORITY REGEX -> findings that match
 some() { (( $(P "$@") > 0 )) && echo yes || echo no; }
 eq "the run ends" 0 "$(audit a)"

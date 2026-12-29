@@ -14,9 +14,12 @@ inv_find() { # extra prune paths... -> inventory lines for every local filesyste
   local fs args=() p
   for p in "${INV_PRUNE[@]}" "$@"; do args+=(-path "$p" -o); done
   args+=(-name .cache)
+  # The root filesystem whatever its type (overlay on a live system or in a container), then the other local ones;
+  # a file mounted on its own is no filesystem to walk.
   while read -r fs; do
+    [[ -d $fs ]] || continue
     find "$fs" -xdev \( "${args[@]}" \) -prune -o -printf '%T@\t%m\t%u\t%g\t%y\t%s\t%p\n' 2>/dev/null
-  done < <(findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f2fs,jfs 2>/dev/null | sort -u | grep . || echo /)
+  done < <({ echo /; findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f2fs,jfs 2>/dev/null; } | awk '!seen[$0]++')
 }
 
 inv_pkgset() { # -> every path some package installed, with usrmerge aliases (/bin/x is also /usr/bin/x)
@@ -71,6 +74,9 @@ inv_classify() {
         else if (p ~ /^\/etc\// && p !~ /^\/etc\/(cron\.|init\.d|rc[0-6S]\.d|update-motd\.d|profile\.d|network\/if-|NetworkManager\/dispatcher|console-setup\/cached_)/) print "2\texecutable in /etc from no package: " p
         else if (homedir(p) && !noise(p)) print "3\texecutable in a home directory: " p
       }
+      # A PAM or name-service module is loaded by every sign-in or look-up, executable bit or not.
+      if (y == "f" && !pk && !(bit(m, 64) || bit(m, 8) || bit(m, 1)) && p ~ /^\/(usr\/)?(local\/)?lib(32|64)?\/([^\/]+\/)?(security\/[^\/]+|pam_[^\/]+|libnss_[^\/]+)\.so(\.[0-9.]+)?$/)
+        print "1\ta PAM or name-service module that no package installed (every sign-in or name look-up loads it): " p " (@" t ")"
       # hidden entries where nothing hides
       if (n ~ /^\./ && !pk && (p ~ /^\/(tmp|var\/tmp|dev\/shm|var\/spool|var\/mail|boot|bin|sbin|usr\/bin|usr\/sbin|usr\/local\/s?bin|srv|var\/www|opt)\/[^\/]+$/ || p ~ /^\/etc\/([^\/]+\/)?[^\/]+$/) &&
           n !~ /^\.(X11-unix|ICE-unix|XIM-unix|font-unix|Test-unix|X[0-9]+-lock|pwd\.lock|updated|java|keep|gitkeep|placeholder|resolv\.conf\..*|etckeeper|git|gitignore|wh\..*)$/ && p !~ /^\/etc\/skel\//)
