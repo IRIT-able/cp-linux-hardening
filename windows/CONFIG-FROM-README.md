@@ -26,7 +26,15 @@ Every value comes from the README text or the Forensics-Report evidence. Never a
 3. With `ForensicsAnswers` filled in, set `ForensicsDone = $true`: the run writes the answers before it fixes anything.
 4. Afterwards the person sends the score and `CP-Errors-*.txt`. Missing points: `.\CP-Run.ps1 -Verify` (read-only) re-checks the registry values and services the run set, WMI, firewall, Defender and the README accounts (on a domain controller also the privileged groups and the password policy) and prints the fix command for anything reverted. User rights and the audit policy are not re-checked.
 
-## Mapping
+## Config check (`Check-Config.ps1`)
+
+Read-only, a few seconds; `CP-Run.ps1` runs it before every audit and run, and it runs by hand: `powershell -ExecutionPolicy Bypass -File .\Check-Config.ps1 [-Config .\configs\x.psd1] [-Readme README.html]` (off the image: `pwsh -File Check-Config.ps1 -Config x.psd1 -Readme readme.txt -NoMachine`, which reads no accounts and no program files).
+1. README sentences about a required program, account, port, share, folder or limit that no config line covers, word for word, grouped by program, each with the key that could carry it (`AppSettings`, `FtpUsers`, `RdpSettings`, `SmbServer`, `PasswordPolicy`, `Groups`, ...). Covered means a config line names the same program and value, or the toolkit's own default already meets it (14-character passwords, lockout after 5, IIS error pages, Windows' own hardening). Go through every printed sentence before the run; nothing stops because of them.
+2. Accounts: a name left from the example config, a README account in no list, your own account ("(you)") missing from `Admins`, a strong README password not in `KeepPasswords`. **STOP** (the run changes nothing) when your own account is not in `Admins` or when none of the listed names has an account on the machine.
+3. Setting lines that cannot be read: an unknown key or sub-key, an `AppSettings` line with a wrong field, `[section] key` written with a space, a file, section or key the file does not have, a port or listener line that opens or closes a port without a comment saying so (`# opens 9999, closes 8080`).
+4. A second, short part: the sentences taken as done by the scripts anyway (the standard lines, Windows' own hardening, sentences that ask for no value), one line each with the word that took it out. Read them once. A sentence that also names a value (a number, address, path, file, account, share, required program) or says must stay, do not, keep, only, except or leave is never taken out that way; it is compared like the others. Sentences with no requirement word at all (the story) close this part under their own sub-line, "no requirement word:"; only headings and list entries are left out. The README's "Critical Services" list is read too.
+5. One line at the end, `config check: N README sentences not covered, M problems, K taken as done anyway`; the run's Done section shows both parts and the line again, and they are in the log and the error report.
+
 
 | README / report | Setting | Notes |
 |---|---|---|

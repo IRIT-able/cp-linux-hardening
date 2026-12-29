@@ -88,6 +88,26 @@ if (-not (Test-CpConfig)) {
     Warn 'The config failed its checks (see above). Nothing was changed.'
     Read-Host "`n  Press Enter to close" | Out-Null; exit 1
 }
+# Config check (read-only, a few seconds): README sentences no config line carries, account and setting-line problems. Its
+# sentences never stop the run (the result line comes again at the end); its STOP does, before anything is changed.
+$CfgCheck = $null
+# Both parts of the config check again, for the Done section: what no config line covers (red), and what was taken as done anyway
+function Show-CfgCheck {
+    if (-not $CfgCheck) { return }
+    foreach ($x in @($CfgCheck.Items)) { Say "  [!] README sentence no config line covers ($($x.Key)): $($x.Text)" Red }
+    if (@($CfgCheck.Done).Count) { Say '  Taken as done by the scripts anyway, read them once:' DarkGray; foreach ($x in @($CfgCheck.Done | Where-Object Word -ne 'no requirement word')) { Say "    [$($x.Word)] $($x.Text)" DarkGray }
+        $story = @($CfgCheck.Done | Where-Object Word -eq 'no requirement word'); if ($story.Count) { Say '    no requirement word:' DarkGray; foreach ($x in $story) { Say "      $($x.Text)" DarkGray } } }
+    Say "  [!] $($CfgCheck.Line)$(if ($CfgCheck.Stop) { " - STOP: $($CfgCheck.Stop)" })" $(if ($CfgCheck.Sentences -or $CfgCheck.Problems) { 'Red' } else { 'DarkGray' })
+}
+$cc = Join-Path $PSScriptRoot 'Check-Config.ps1'
+if (Test-Path -LiteralPath $cc) {
+    try { $CfgCheck = & $cc -Config $Config -PassThru } catch { Warn "Config check could not run: $($_.Exception.Message)" }
+    if ($CfgCheck) { Add-Content $Log "[*] $($CfgCheck.Line)"; foreach ($x in @($CfgCheck.Items)) { Add-Content $Log "[!] README sentence no config line covers ($($x.Key)): $($x.Text)" }; foreach ($x in @($CfgCheck.ProblemLines)) { Add-Content $Log "[!] config check: $x" }; foreach ($x in @($CfgCheck.Done)) { Add-Content $Log "[!] config check, taken as done anyway (read once) [$($x.Word)]: $($x.Text)" } }
+    if ($CfgCheck -and $CfgCheck.Stop -and -not $Audit) {
+        Warn "Config check STOP: $($CfgCheck.Stop). Nothing was changed - correct the config and run again."
+        Read-Host "`n  Press Enter to close" | Out-Null; exit 1
+    }
+} else { Warn 'Check-Config.ps1 missing - the config was not compared with the README (download the scripts again)' }
 
 # ------------------------------------------------------------------------------
 # -Audit: read-only. Shows what the README config will be compared against and what is on the machine.
@@ -159,6 +179,7 @@ if ($Audit) {
     if (Get-Command Get-ExtraFindings -ErrorAction SilentlyContinue) { foreach ($f in Get-ExtraFindings) { if ($f.Error) { Warn "Extra finding $($f.Name): could not check ($($f.Error))" }; foreach ($l in $f.Found) { Warn "Extra finding [$($f.Name)$(if ($f.Name -in @($Cfg.Fix)) { ' - in Fix, would be fixed' })] $($f.Label): $l" } } }
     $Cfg.ForensicsDone = $saved
     Head 'Done'
+    Show-CfgCheck
     Info "Read every [!] line above against the README. Log: $Log"
     Read-Host "`n  Press Enter to close" | Out-Null
     exit
@@ -300,6 +321,8 @@ Save-Desired   # for CP-Run.ps1 -Verify later
 
 Head 'Done'
 Ok "Automatic run finished in $([int]((Get-Date) - $t0).TotalSeconds)s"
+Show-CfgCheck
+if ($CfgCheck -and ($CfgCheck.Sentences -or $CfgCheck.Problems)) { Add-Content $Log "[!] $($CfgCheck.Line)" }
 Show-NewPassword
 Save-ErrorReport 'Main run'
 Info "Error report: $ErrorReport  <- READ THIS. Every [!] line is something a person has to decide."
