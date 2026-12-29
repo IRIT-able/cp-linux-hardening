@@ -31,6 +31,8 @@ try {
     [IO.File]::WriteAllText($w8, $xml.Replace('ENC', 'utf-8'), (New-Object Text.UTF8Encoding $false)); [IO.File]::WriteAllText($w16, $xml.Replace('ENC', 'utf-16'), [Text.Encoding]::Unicode); [IO.File]::SetAttributes($w16, 'Hidden')
     $ok = '<configuration><system.webServer><handlers accessPolicy="Read, Script" /></system.webServer></configuration>'; [IO.File]::WriteAllText($wok, $ok)
     Set-IIS
+    foreach ($x in '.bak', '.old', '.swp') { if ($Did -notcontains "appcmd set config /section:system.webServer/security/requestFiltering /+fileExtensions.[fileExtension='$x',allowed='false']") { throw "$x files not denied at server level" } }
+    if ($Did -match 'allowUnlisted') { throw 'allowUnlisted changed' }
     if ($Did -match '^quarantine') { throw "ordinary pages moved away: $($Did -match '^quarantine' -join ', ')" }
     if (-not ($Out -match 'check it: .*report\.aspx')) { throw 'a page that starts a program is not reported' }
     foreach ($w in $w8, $w16) {

@@ -650,13 +650,55 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
         }
     }
 }
+# A browser's database is read from a copy in TEMP (the running browser may hold it locked); when no copy can be made, it is read
+# shared, and last through a shadow copy (esentutl /vss). The file itself is never opened for writing.
+function Read-BrowserBytes([string]$Path) {
+    $tmp = [IO.Path]::Combine([IO.Path]::GetTempPath(), "cp-history-$PID-$([guid]::NewGuid().ToString('N'))")
+    try {
+        try { Copy-Item -LiteralPath $Path -Destination $tmp -Force -ErrorAction Stop; return , (Read-Bytes $tmp) } catch { }
+        try { return , (Read-Bytes $Path) } catch { $why = $_.Exception.Message }
+        if (Get-Command esentutl.exe -ErrorAction SilentlyContinue) { & esentutl.exe /y $Path /vss /d $tmp 2>&1 | Out-Null; if (Test-Path -LiteralPath $tmp) { return , (Read-Bytes $tmp) } }
+        throw "could not read $Path ($why)"
+    } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+}
+# The visited addresses of one History (Chromium) or places.sqlite (Firefox) file and its -wal, each once: the rows with their last
+# visit's time (microseconds from 1601), then the addresses only found as raw text (deleted rows), without a time.
+function Get-BrowserVisits([string]$Database) {
+    $found = @{ Visits = @{}; Downloads = @{}; Chains = @{}; Places = @{}; Saved = @{}; Times = @{} }
+    $raw = foreach ($f in @($Database, "$Database-wal")) {
+        if (-not (Test-Path -LiteralPath $f)) { continue }
+        try { $b = Read-BrowserBytes $f } catch { continue }
+        try { Read-BrowserRows $b $found } catch { }
+        Get-HistoryEntries ([Text.Encoding]::ASCII.GetString($b)) }
+    $seen = @{}
+    foreach ($x in @($found.Visits.Values | Sort-Object { $_.Time } -Descending)) { if (-not $seen[$x.Url]) { $seen[$x.Url] = 1; [pscustomobject]@{ Time = $x.Time; Url = $x.Url } } }
+    foreach ($r in @($raw)) { if ("$r" -match '^https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]+' -and -not $seen[$Matches[0]]) { $seen[$Matches[0]] = 1; [pscustomobject]@{ Time = $null; Url = $Matches[0] } } }
+}
+# A question about the browser history of an account ("Edge history", "Chrome history", "Firefox history", "browser history"): the
+# addresses each of that account's profiles of that browser visited, newest first, at most 60 per file. No account named: every one.
+function Show-QuestionBrowserHistory([string]$Body, [string]$Base = $ProfileBase) {
+    $all = [ordered]@{ Edge = 'AppData\Local\Microsoft\Edge\User Data\*\History'; Chrome = 'AppData\Local\Google\Chrome\User Data\*\History'; Firefox = 'AppData\Roaming\Mozilla\Firefox\Profiles\*\places.sqlite' }
+    $want = @($all.Keys | Where-Object { $Body -match "(?i)\b$_\b" }); if (-not $want) { $want = @($all.Keys) }
+    $accounts = @(Get-ChildItem -LiteralPath $Base -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Where-Object { $_ -notin 'Public', 'Default', 'Default User', 'All Users' })
+    $named = @($accounts | Where-Object { $Body -match "(?i)(?<![\w.-])$([regex]::Escape($_))(?![\w-])" }); if ($named) { $accounts = $named }
+    $when = { param($t) try { if ($t -gt 0) { [DateTime]::FromFileTime($t * 10).ToString('yyyy-MM-dd HH:mm:ss') } else { '(no time)          ' } } catch { '(no time)          ' } }
+    foreach ($u in $accounts) {
+        $files = @(foreach ($br in $want) { Get-ChildItem -Path "$Base\$u\$($all[$br])" -File -Force -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Browser = $br; Path = $_.FullName } } })
+        if (-not $files) { if ($named) { W "    (no $($want -join ' / ') history of $u)" }; continue }
+        foreach ($f in $files) {
+            $v = @(Get-BrowserVisits $f.Path)
+            W "    BROWSER HISTORY of $u ($($f.Browser), $($v.Count) addresses$(if ($v.Count -gt 60) { ', the newest 60 shown' })): $($f.Path)"
+            foreach ($x in $v | Select-Object -First 60) { W "      $(& $when $x.Time)  $($x.Url)" }
+        }
+    }
+}
 function Show-BrowserHistory([string]$Database) {
     W "  $Database"
     $found = @{ Visits = @{}; Downloads = @{}; Chains = @{}; Places = @{}; Saved = @{}; Times = @{} }
     # Recent visits are often still in the write-ahead log (-wal) or journal beside the database, not in the file itself.
     $raw = foreach ($f in @($Database, "$Database-wal", "$Database-journal")) {
         if (-not (Test-Path -LiteralPath $f)) { continue }
-        try { $b = Read-Bytes $f; try { Read-BrowserRows $b $found } catch { W "    (rows of $(Split-Path $f -Leaf) could not all be read, see the raw text: $($_.Exception.Message))" }; Get-HistoryEntries ([Text.Encoding]::ASCII.GetString($b)) } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
+        try { $b = Read-BrowserBytes $f; try { Read-BrowserRows $b $found } catch { W "    (rows of $(Split-Path $f -Leaf) could not all be read, see the raw text: $($_.Exception.Message))" }; Get-HistoryEntries ([Text.Encoding]::ASCII.GetString($b)) } catch { W "    (could not read $(Split-Path $f -Leaf): $($_.Exception.Message))" }
     }
     # Times count microseconds from 1601 (Firefox: from 1970, converted above).
     $when = { param($t) try { if ($t -gt 0) { [DateTime]::FromFileTime($t * 10).ToString('yyyy-MM-dd HH:mm:ss') } else { '(no time)' } } catch { '(no time)' } }
@@ -1056,6 +1098,9 @@ foreach ($q in $questions) {
             $ip = (Get-ItemProperty $k -ErrorAction SilentlyContinue).InitialProgram; if ($ip) { W "    REG $k\InitialProgram = $ip" }
         }
     }
+
+    # Browser history of an account: the addresses it visited (the file's path alone does not answer).
+    if ($body -match '(?i)\b(edge|chrome|chromium|firefox|browser|browsing|web)\b[\w\s''-]{0,20}\bhistory\b|\bhistory\b.{0,40}\b(edge|chrome|firefox|browser)\b') { Show-QuestionBrowserHistory $body }
 
     # Command history: every account's PowerShell (PSReadLine) history, and the hosts its URLs name.
     if ($body -match '(?i)PSReadLine|ConsoleHost_history|command history|commands? (?:that )?(?:were|was) (?:typed|run|entered)' -or

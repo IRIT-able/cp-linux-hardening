@@ -3833,13 +3833,32 @@ function Test-IisMediaHandler([string]$Path, [string]$Type, [string]$Modules, [s
     "$Type" -match '(?i)PageHandlerFactory|SimpleHandlerFactory|WebServiceHandlerFactory|System\.Web\.UI\.Page\b|HttpRemotingHandlerFactory' -or
         "$Modules" -match '(?i)\b(IsapiModule|CgiModule|FastCgiModule)\b' -or "$Script" -match '(?i)(\\|^)(asp|aspnet_isapi|php\d*isapi|php\d*ts)\.dll|php[\w-]*\.exe|perl\w*\.exe|python\w*\.exe|\.cgi\b'
 }
+# Backup, old and source copies of a page that IIS must never hand out (the server level denies them, a web.config may not allow them).
+function Get-IisBackupExts { 'bak', 'old', 'orig', 'save', 'sav', 'swp', 'tmp', 'inc', 'sql' }
+# The backup or source file types a README wants a site to serve: a sentence that names the type (".bak") and
+# speaks of serving, downloading or reaching it, and does not say that it must not be.
+function Get-IisServedExts([string]$Readme) {
+    if (-not "$Readme".Trim()) { return }
+    foreach ($x in Get-IisBackupExts) {
+        foreach ($s in [regex]::Split($Readme, '[.!?;](?=\s)|\r?\n\s*\r?\n')) {
+            if ($s -notmatch "(?i)(?<![\w-])\.$x(?![\w-])" -or $s -notmatch '(?i)\b(serv(e|es|ed|ing)|download\w*|reach\w*|available|access\w*|open|publish\w*|allow\w*)\b') { continue }
+            if ($s -match '(?i)\b(no|not|never|nobody|without|cannot|can''t|mustn''t|block\w*|den(y|ies|ied))\b') { continue }
+            $x; break }
+    }
+}
 function Get-IisTextAttr([string]$Tag, [string]$Name) { if ($Tag -match "(?i)\b$Name\s*=\s*([`"'])([^`"']*)\1") { $Matches[2] } else { '' } }
 # Settings in a site's own web.config win over the server level. Either kind of quotes; only the values change.
 # $KeepBrowse: a folder below its site's root whose own web.config turns directory browsing on keeps it (a download folder the image
 # was built with). Uploads larger than $MaxContent bytes (IIS: 30000000) are refused again. A handler whose program lies outside
 # Windows and Program Files goes, and so does a Refresh or Location header that sends visitors to a host $Readme does not name.
-function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors, [bool]$KeepBrowse = $false, [int64]$MaxContent = 30000000, [string]$Readme = $null) {
+# A request filtering line that explicitly allows a backup or source file type (.bak, .old ...) allows it no more, unless $ServeExt (the
+# types the README wants the site to serve) holds it.
+function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors, [bool]$KeepBrowse = $false, [int64]$MaxContent = 30000000, [string]$Readme = $null, [string[]]$ServeExt = @()) {
     $drop = if ($KeepExecute) { @('Write') } else { 'Write', 'Execute' }
+    $t = [regex]::Replace($t, '<add\s[^>]*\bfileExtension\s*=\s*["'']\.?[A-Za-z0-9]+["''][^>]*>', { param($m)
+        $x = (Get-IisTextAttr $m.Value 'fileExtension').TrimStart('.').ToLower()
+        if ($x -notin @(Get-IisBackupExts) -or $x -in @($ServeExt | ForEach-Object { "$_".TrimStart('.').ToLower() })) { return $m.Value }
+        $m.Value -replace '(?i)(\ballowed\s*=\s*)(["''])true\2', '$1$2false$2' }, 'IgnoreCase')
     foreach ($r in @(if (-not $KeepBrowse) { , @('directoryBrowse', 'enabled', 'true', 'false') }) + @(, @('compilation', 'debug', 'true', 'false')) + @( @('customErrors', 'mode', 'Off', 'RemoteOnly'), @('trace', 'enabled', 'true', 'false'),
                    @('httpErrors', 'errorMode', 'Detailed', 'DetailedLocalOnly'), @('requestFiltering', 'allowDoubleEscaping', 'true', 'false'))) {
         $t = $t -replace "(<$($r[0])\b[^>]*?\b$($r[1])\s*=\s*)([`"'])$($r[2])\2", "`$1`$2$($r[3])`$2"
@@ -3913,7 +3932,7 @@ function Repair-WebConfig($Path, [string[]]$OpenDirs = @(), [string[]]$Roots = @
     if ($keepBrowse) { Warn "${Path}: directory browsing kept, the README or KeepWebOpen names this folder" }
     elseif ($browse) { Warn "${Path}: directory browsing of this folder is turned off - add the folder to KeepWebOpen if the README wants its list of files seen" }
     $max = if ("$($Cfg.IisMaxContentLength)" -match '^\d+$' -and [int64]$Cfg.IisMaxContentLength -gt 0) { [int64]$Cfg.IisMaxContentLength } else { 30000000 }
-    $n = Repair-WebConfigText $t $cgi $open $keepBrowse $max $readme
+    $n = Repair-WebConfigText $t $cgi $open $keepBrowse $max $readme @(Get-IisServedExts $readme)
     if ($n -ceq $t) { return }
     $loads = { try { $x = New-Object Xml.XmlDocument; $x.XmlResolver = $null; $x.Load($Path); $true } catch { $false } }; $was = & $loads
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null
@@ -3922,7 +3941,7 @@ function Repair-WebConfig($Path, [string[]]$OpenDirs = @(), [string[]]$Roots = @
     try {
         [IO.File]::SetAttributes($Path, 'Normal'); [IO.File]::WriteAllBytes($Path, $enc.GetBytes($n))
         if ($was -and -not (& $loads)) { [IO.File]::WriteAllBytes($Path, $b); Warn "${Path}: left as it was (the changed file did not load) - fix it by hand" }
-        else { Ok "Fixed browsing / debug / error / trace / request filtering / upload size / handler / CORS / redirect header / hidden folder / MIME settings in $Path (the old file: $copy)" }
+        else { Ok "Fixed browsing / debug / error / trace / request filtering / upload size / handler / CORS / redirect header / hidden folder / MIME / file type settings in $Path (the old file: $copy)" }
     } catch { Warn "${Path}: $($_.Exception.Message)" }
     finally { [IO.File]::SetAttributes($Path, $attr) }
 }
@@ -4126,6 +4145,14 @@ function Set-IIS {
     Invoke-AppCmd 'Server header removed' set config /section:system.webServer/security/requestFiltering /removeServerHeader:true
     Invoke-AppCmd 'Request filtering: double escaping blocked' set config /section:system.webServer/security/requestFiltering /allowDoubleEscaping:false
     Invoke-AppCmd 'Detailed errors only for local requests' set config /section:system.webServer/httpErrors /errorMode:DetailedLocalOnly
+    # Backup and source copies (.bak, .old ...) are denied at server level (allowUnlisted stays as it is); a type the README wants served stays.
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $serve = @(Get-IisServedExts $readme); $rf = "$(& $AppCmd list config /section:system.webServer/security/requestFiltering)"
+    foreach ($x in Get-IisBackupExts) {
+        if ($x -in $serve) { Warn "Request filtering: .$x files stay allowed, the README wants them served"; continue }
+        if ($rf -match "(?i)<add\s[^>]*\bfileExtension=`"\.$x`"[^>]*\ballowed=`"(true|false)`"") { if ($Matches[1] -eq 'true') { Invoke-AppCmd "Request filtering: .$x files denied (they were allowed)" set config /section:system.webServer/security/requestFiltering "/fileExtensions.[fileExtension='.$x'].allowed:false" } }
+        else { Invoke-AppCmd "Request filtering: .$x files denied" set config /section:system.webServer/security/requestFiltering "/+fileExtensions.[fileExtension='.$x',allowed='false']" }
+    }
     Invoke-AppCmd 'IIS logging on' set config /section:system.webServer/httpLogging /dontLog:false
     Invoke-AppCmd 'Handlers: Read + Script only (no Write/Execute)' set config /section:system.webServer/handlers '/accessPolicy:Read,Script'   # quoted: PowerShell splits an unquoted comma into two arguments
     Invoke-AppCmd 'ASP.NET debug compilation off' set config /commit:WEBROOT /section:system.web/compilation /debug:false

@@ -1172,7 +1172,7 @@ $Extras = [ordered]@{
                 Ok "Removed Group Policy extension $($x.Guid) $($x.Name) (loaded $($x.Dll); key saved to $ExtraQuarantine)" } }
     }
     FtpUsers = @{
-        Label  = 'FileZilla Server logins the README does not list (Users, Admins, FtpUsers), the anonymous login, and mount points outside the folders the README gives a login (FtpFolders) or on a whole drive or system folder'
+        Label  = 'FileZilla Server logins the README does not list (Users, Admins, FtpUsers), the anonymous login, a remark of a login that holds a password, and mount points outside the folders the README gives a login (FtpFolders) or on a whole drive or system folder'
         Detect = { Get-ExtraFzLines }
         Fix    = { Repair-ExtraFz }
     }
@@ -1808,12 +1808,44 @@ function Test-ExtraFtpFolder([string]$Path, [string[]]$Folders) {
         if ($p -eq $f -or ($f -eq '/' -and $p.StartsWith('/')) -or $p.StartsWith("$f/", 'OrdinalIgnoreCase') -or $p.StartsWith("$f\", 'OrdinalIgnoreCase')) { return $true } }
     $false
 }
+# The folders on disk a login is given: FtpFolders entries that are drive paths, and drive paths in README sentences that name the
+# login and FTP or FileZilla.
+function Get-ExtraFtpNamedDirs([string]$Name, [string[]]$Folders, [string]$Readme) {
+    @($Folders | Where-Object { "$_".Trim() -match '^[A-Za-z]:\\' } | ForEach-Object { "$_".Trim().TrimEnd('\') })
+    if (-not "$Readme".Trim() -or -not "$Name".Trim()) { return }
+    foreach ($s in [regex]::Split($Readme, '(?<=[!?;])\s+|(?<=\.)\s+|\r?\n')) {
+        if ($s -notmatch "(?i)(?<![\w.-])$([regex]::Escape($Name))(?![\w-])" -or $s -notmatch '(?i)\b(s?ftps?|filezilla)\b') { continue }
+        foreach ($m in [regex]::Matches($s, '(?<![\w])[A-Za-z]:\\[^\s"''<>|,;]*')) { $m.Value.TrimEnd('.', ')', '\') } }
+}
+# A mount whose folder on disk is wider than the folders the login is given: it is none of them and lies inside none, but holds one
+# or more. Returns those it holds.
+function Get-ExtraFtpWide([string]$Native, [string[]]$Named) {
+    $n = [Environment]::ExpandEnvironmentVariables("$Native").Trim().TrimEnd('\'); $Named = @($Named | Where-Object { $_ })
+    if (-not $n -or -not $Named -or (Test-ExtraFtpFolder $n $Named)) { return }
+    @($Named | Where-Object { $_.StartsWith("$n\", 'OrdinalIgnoreCase') } | Select-Object -Unique)
+}
+# A login's remark (0.9 Comments, 1.x description) that holds a password: a word such as password, pwd or kennwort followed by : or =
+# and a value, or a word that is the login's own password (0.9 keeps it as MD5, or SHA-512 of password and salt; 1.x's PBKDF2 is not tried).
+function Test-ExtraFzRemarkPassword([string]$Text, [string]$Hash, [string]$Salt) {
+    if (-not "$Text".Trim()) { return $false }
+    if ($Text -match '(?i)(?<![A-Za-z])(password|passwort|passwd|passcode|pass|pwd|pw|kennwort|kennw)\s*[:=]\s*\S') { return $true }
+    $Hash = "$Hash".Trim(); if ($Hash -notmatch '^([0-9A-Fa-f]{32}|[0-9A-Fa-f]{128})$') { return $false }
+    $alg = if ($Hash.Length -eq 32) { [Security.Cryptography.MD5]::Create() } else { [Security.Cryptography.SHA512]::Create() }
+    try {
+        foreach ($w in @($Text -split '[\s,;]+' | ForEach-Object { $_.Trim('.', '(', ')', '"', "'") } | Where-Object { $_ })) {
+            $in = if ($Hash.Length -eq 32) { $w } else { "$w$Salt" }
+            if ((-join @($alg.ComputeHash([Text.Encoding]::UTF8.GetBytes($in)) | ForEach-Object { $_.ToString('x2') })) -eq $Hash.ToLower()) { return $true } }
+    } finally { $alg.Dispose() }
+    $false
+}
 # Each login: File, Name, Node, Anonymous, Builtin (1.x's own <system user>), Listed (the README gives it), NoList (no user list in
 # the config), NoMatch (FtpUsers is empty and no other login of this server is in Users or Admins: those lists are not about this
-# server), NoPass, and Mounts: Virtual, Native, Node, Broad (a whole drive or a system folder), Allowed ($null without FtpFolders
-# for the login, else whether FtpFolders names it).
+# server), NoPass, Remark (the node of its remark when that holds a password), and Mounts: Virtual, Native, Node, Broad (a whole drive or a system folder), Allowed ($null without FtpFolders
+# for the login, else whether FtpFolders names it; $false too when its folder on disk is wider than the one FtpFolders or the README
+# gives), Wide (the folders it holds that the login is given).
 function Get-ExtraFzLogins {
     $allowed = @(Get-ExtraFtpAllowed); $ff = if ($Cfg.FtpFolders -is [hashtable]) { $Cfg.FtpFolders } else { @{} }
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
     $broad = '(?i)^[A-Za-z]:\\?$|^[A-Za-z]:\\(Windows|Users|ProgramData|Program Files( \(x86\))?)\\?$'
     foreach ($f in @(Get-ExtraFzFiles)) {
         $x = try { Read-ExtraFzXml (Read-ExtraText $f).Text } catch { Warn "FileZilla Server ${f}: $($_.Exception.Message)"; continue }
@@ -1829,11 +1861,16 @@ function Get-ExtraFzLogins {
                         [pscustomobject]@{ Virtual = $v; Native = $dir; Node = $p } } }
                 else { foreach ($m in @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'mount_point' })) { [pscustomobject]@{ Virtual = $m.GetAttribute('tvfs_path'); Native = $m.GetAttribute('native_path'); Node = $m } } })
             $key = @($ff.Keys | Where-Object { "$_".ToLower() -eq "$name".ToLower() }) | Select-Object -First 1
+            $dirs = @(Get-ExtraFtpNamedDirs $name @(if ($key) { $ff[$key] }) $readme)
             foreach ($m in $mounts) { $m | Add-Member NoteProperty Broad ([bool]([Environment]::ExpandEnvironmentVariables("$($m.Native)") -match $broad))
-                $m | Add-Member NoteProperty Allowed $(if ($key) { (Test-ExtraFtpFolder $m.Virtual @($ff[$key])) -or (Test-ExtraFtpFolder $m.Native @($ff[$key])) } else { $null }) }
+                $wide = @(Get-ExtraFtpWide $m.Native $dirs); $m | Add-Member NoteProperty Wide $wide
+                $m | Add-Member NoteProperty Allowed $(if ($wide) { $false } elseif ($key) { (Test-ExtraFtpFolder $m.Virtual @($ff[$key])) -or (Test-ExtraFtpFolder $m.Native @($ff[$key])) } else { $null }) }
             $nopass = if ($old) { -not "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)".Trim() } else { -not @($u.ChildNodes | Where-Object { $_.LocalName -eq 'password' }).Count }
+            $rem = if ($old) { $u.SelectSingleNode("Option[@Name='Comments']") } else { @($u.ChildNodes | Where-Object { $_.NodeType -eq 'Element' -and $_.LocalName -eq 'description' }) | Select-Object -First 1 }
+            $hash = if ($old) { "$($u.SelectSingleNode("Option[@Name='Pass']").InnerText)" } else { '' }; $salt = if ($old) { "$($u.SelectSingleNode("Option[@Name='Salt']").InnerText)" } else { '' }
+            $secret = if ($rem -and (Test-ExtraFzRemarkPassword "$($rem.InnerText)" $hash $salt)) { $rem } else { $null }
             $n = "$name".ToLower()
-            [pscustomobject]@{ File = $f; Name = $name; Node = $u; Xml = $x; Anonymous = $n -in 'anonymous', 'ftp' -and $n -notin @($Cfg.FtpUsers | ForEach-Object { "$_".ToLower() })
+            [pscustomobject]@{ File = $f; Name = $name; Node = $u; Xml = $x; Remark = $secret; Anonymous = $n -in 'anonymous', 'ftp' -and $n -notin @($Cfg.FtpUsers | ForEach-Object { "$_".ToLower() })
                 Builtin = "$name" -match '^<.*>$'; Listed = $n -in $allowed; NoList = -not $allowed.Count; NoPass = $nopass; Mounts = $mounts }
         })
         $noMatch = $allowed.Count -and -not @($Cfg.FtpUsers | Where-Object { "$_".Trim() }).Count -and -not @($logins | Where-Object { -not $_.Builtin -and -not $_.Anonymous -and $_.Listed }).Count
@@ -1845,15 +1882,17 @@ function Get-ExtraFzLines {
         $what = if ($l.Builtin) { $null } elseif ($l.Anonymous) { 'the anonymous login: remove it' } elseif ($l.NoList) { 'check it against the README (no user list in the config)' } elseif ($l.NoMatch) { 'check it against the README (FtpUsers is empty and no login of this server is in Users or Admins)' } elseif (-not $l.Listed) { 'not in the README''s user lists' }
         if ($what) { "$($l.File): login $($l.Name) - $what" }
         elseif (-not $l.Builtin -and $l.NoPass) { "$($l.File): login $($l.Name) has no password" }
+        if (-not $l.Builtin -and $l.Remark) { "$($l.File): login $($l.Name) - its $(if ($l.Remark.LocalName -eq 'description') { 'description' } else { 'comment' }) holds a password: clear it" }
         foreach ($m in @($l.Mounts | Where-Object { $_.Allowed -eq $false -or $_.Broad })) {
-            "$($l.File): login $($l.Name) mount point $($m.Virtual) -> $($m.Native)$(if ($m.Allowed -eq $false) { ' (not a folder the README gives this login)' }) $(if ($m.Broad) { '(a whole drive or a system folder)' })".TrimEnd() }
+            "$($l.File): login $($l.Name) mount point $($m.Virtual) -> $($m.Native)$(if ($m.Wide) { " (wider than the folder the README gives this login: $($m.Wide -join ', '))" } elseif ($m.Allowed -eq $false) { ' (not a folder the README gives this login)' }) $(if ($m.Broad) { '(a whole drive or a system folder)' })".TrimEnd() }
     }
 }
 function Wait-ExtraService([string]$Name, [int]$Seconds) {
     for ($i = 0; $i -le $Seconds; $i++) { if ("$((Get-Service -Name $Name -ErrorAction SilentlyContinue).Status)" -eq 'Running') { return $true }; if ($i -lt $Seconds) { Start-Sleep 1 } }
     $false
 }
-# Logins the README does not give and the anonymous login go, and with FtpFolders a mount point to a folder not given for that login
+# Logins the README does not give and the anonymous login go, a remark that holds a password is cleared (the other remarks stay),
+# and with FtpFolders a mount point to a folder not given for that login
 # (never a login's last one: the config is checked first). With FtpUsers empty and no login of the server in Users or Admins the
 # logins stay with a warning (the README's accounts are not this server's logins: removing them all would leave the FTP server
 # nobody may use), and so does a login the README names (the toolkit's Test-ReadmeNamesItem). The file is copied, the service stopped, the file written, the service
@@ -1865,10 +1904,14 @@ function Repair-ExtraFz {
         foreach ($l in $g.Group) {
             if ($l.Builtin) { continue }
             if ($l.Anonymous -or (-not $l.NoList -and -not $l.NoMatch -and -not $l.Listed -and -not (Test-ExtraReadmeKeeps 'FTP login' $l.Name ''))) { [void]$l.Node.ParentNode.RemoveChild($l.Node); $gone += $l.Name; $done += "login $($l.Name) removed ($(if ($l.Anonymous) { 'anonymous login' } else { 'the README does not list it' }))"; continue }
+            if ($l.Remark) { $what = if ($l.Remark.LocalName -eq 'description') { 'description' } else { 'comment' }; $l.Remark.InnerText = ''; $done += "login $($l.Name): its $what cleared (it held a password)" }
             if ($l.NoList) { Warn "FileZilla Server ${file}: no user list in the config - login $($l.Name) left; check it against the README"; continue }
             if ($l.NoMatch) { Warn "FileZilla Server ${file}: FtpUsers is empty and none of its logins is in Users or Admins - login $($l.Name) left; put the FTP logins the README gives in FtpUsers"; continue }
             if (-not $l.Listed) { continue }   # the README names it (warned above)
-            $bad = @($l.Mounts | Where-Object { $_.Allowed -eq $false })
+            # a folder on disk wider than the one the login is given becomes that folder (more than one inside: the mount goes)
+            foreach ($m in @($l.Mounts | Where-Object { @($_.Wide).Count -eq 1 })) { $m.Node.SetAttribute($(if ($m.Node.HasAttribute('Dir')) { 'Dir' } else { 'native_path' }), $m.Wide[0])
+                $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) now -> $($m.Wide[0]) (the folder the README gives it)" }
+            $bad = @($l.Mounts | Where-Object { $_.Allowed -eq $false -and @($_.Wide).Count -ne 1 })
             if ($bad.Count -and $bad.Count -eq @($l.Mounts).Count) { Warn "FileZilla Server ${file}: none of login $($l.Name)'s mount points is a folder FtpFolders gives it - left; check FtpFolders against the README"; continue }
             foreach ($m in $bad) { [void]$m.Node.ParentNode.RemoveChild($m.Node); $done += "login $($l.Name): mount point $($m.Virtual) -> $($m.Native) removed (not a folder the README gives it)" }
         }
