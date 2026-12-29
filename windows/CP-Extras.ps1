@@ -601,11 +601,14 @@ $Extras = [ordered]@{
                 try { Set-FirefoxPrefs $p.FullName; Ok "Firefox safe settings written to $($p.FullName)" } catch { Warn "Firefox settings NOT written to $($p.FullName): $($_.Exception.Message)" } } }
     }
     EventLogs = @{
-        Label  = 'Event logs smaller than recommended (Application/System 32 MB, Security 192 MB)'
+        Label  = 'Event logs smaller than recommended (Application/System 32 MB, Security 192 MB), a policy that lets Everyone, anonymous or guests (Security: any user) read a log, or one that forwards the logs to a collector the README does not name'
         Detect = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
-                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { "$n max $([int]($l.MaximumSizeInBytes / 1KB)) KB" } } }
+                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { "$n max $([int]($l.MaximumSizeInBytes / 1KB)) KB" } }
+            Get-ExtraEventLogPolicy | ForEach-Object { $_.Text } }
         Fix    = { foreach ($n in $EventLogMinKB.Keys) { $l = Get-WinEvent -ListLog $n -ErrorAction SilentlyContinue
-                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { wevtutil sl $n /ms:$($EventLogMinKB[$n] * 1KB) | Out-Null; Ok "Event log $n max size $($EventLogMinKB[$n]) KB" } } }
+                if ($l -and $l.MaximumSizeInBytes / 1KB -lt $EventLogMinKB[$n]) { wevtutil sl $n /ms:$($EventLogMinKB[$n] * 1KB) | Out-Null; Ok "Event log $n max size $($EventLogMinKB[$n]) KB" } }
+            # the policy value goes, and its entry in the local policy file (else the next refresh writes it back)
+            foreach ($x in @(Get-ExtraEventLogPolicy)) { Remove-ItemProperty -LiteralPath $x.Key -Name $x.Name -Force -ErrorAction SilentlyContinue; Set-ExtraPolFile $x.Key $x.Name; Ok "Removed the policy $($x.Text -replace ':.*$', '')" } }
     }
     LegalNotice = @{
         Label  = 'No logon legal notice (fix sets LegalNoticeText from the config, or a standard one)'
@@ -661,13 +664,14 @@ $Extras = [ordered]@{
         Fix    = { foreach ($s in $PolFiles.Keys) { [void](Remove-BadPolEntries 'Defender', 'Update', 'Security' $PolFiles[$s]) } }
     }
     LsaPackages = @{
-        Label  = 'LSA packages that are not Microsoft files (a rogue Notification Package sees every new password in plain text)'
+        Label  = 'LSA packages and security support providers (SecurityProviders) that are not Microsoft files (a rogue Notification Package sees every new password in plain text)'
         Detect = { Get-ExtraLsaPackages | ForEach-Object { "$($_.Kind): $($_.Name)  ($($_.File): $($_.Why))" } }
-        Fix    = { $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'
-            foreach ($x in Get-ExtraLsaPackages) {
-                $key = if ($x.Osc) { "$lsa\OSConfig" } else { $lsa }
-                $left = @(@((Get-ItemProperty $key -ErrorAction SilentlyContinue).($x.Value)) | Where-Object { $_ -and "$_".Trim('"').Trim() -ne $x.Name })
-                Set-ItemProperty $key $x.Value -Value ([string[]]$left) -Type MultiString
+        Fix    = { foreach ($x in Get-ExtraLsaPackages) {
+                $key = $x.Key
+                if ($x.Comma) { $left = @("$((Get-ItemProperty $key -ErrorAction SilentlyContinue).($x.Value))" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_.Trim('"') -ne $x.Name })
+                    Set-ItemProperty $key $x.Value -Value ($left -join ', ') -Type String }
+                else { $left = @(@((Get-ItemProperty $key -ErrorAction SilentlyContinue).($x.Value)) | Where-Object { $_ -and "$_".Trim('"').Trim() -ne $x.Name })
+                    Set-ItemProperty $key $x.Value -Value ([string[]]$left) -Type MultiString }
                 Move-ExtraFile $x.File
                 Ok "Removed LSA $($x.Kind) $($x.Name) (takes effect after a restart)" } }
     }
@@ -1038,10 +1042,11 @@ $Extras = [ordered]@{
                 Ok "Removed the shim database for $($x.Exe) ($($x.File))" } }
     }
     OpenCommand = @{
-        Label  = 'The command that opens programs, scripts or consoles is replaced (exefile, batfile, mscfile, ms-settings ...: runs something else first, or skips UAC)'
+        Label  = 'The command that opens programs, scripts or consoles is replaced (exefile, batfile, mscfile, ms-settings ...: runs something else first, or skips UAC), or a common file type (.txt, .ps1, .vbs, .js, .reg, .lnk, .html) opens with a planted class that runs a program outside Windows and Program Files'
         Detect = { Get-ExtraOpenCommands | ForEach-Object { "$($_.Key) = $($_.Value)" } }
         Fix    = { foreach ($x in @(Get-ExtraOpenCommands)) {
-                if ($x.Default) { Set-ItemProperty -LiteralPath $x.Key -Name $x.Name -Value $x.Default -Type $(if ($x.Default -match '%\w+%') { 'ExpandString' } else { 'String' }); Ok "$($x.Class) opens the Windows way again (was: $($x.Value))" }
+                if ($x.Default) { Set-ItemProperty -LiteralPath $x.Key -Name $x.Name -Value $x.Default -Type $(if ($x.Default -match '%\w+%') { 'ExpandString' } else { 'String' }); Ok "$($x.Class) opens the Windows way again (was: $($x.Value))"
+                    if ($x.Prog -and (Export-ExtraRegKey $x.Prog)) { foreach ($f in $x.Files) { Move-ExtraFile $f }; Remove-Item -LiteralPath $x.Prog -Recurse -Force -ErrorAction SilentlyContinue; Ok "Removed the planted file class $($x.Prog -replace '^.*\\') (key saved to $ExtraQuarantine)" } }
                 elseif ($x.Name) { Remove-ItemProperty -LiteralPath $x.Key -Name $x.Name -Force; Ok "Removed the per-user class of $($x.Class) files (was: $($x.Value))" }
                 else { Remove-Item -LiteralPath $x.Key -Recurse -Force; Ok "Removed the per-user open command for $($x.Class) ($($x.Value))" } } }
     }
@@ -1192,6 +1197,11 @@ $Extras = [ordered]@{
                 if (-not (Export-ExtraRegKey $x.Key)) { continue }
                 foreach ($f in $x.Files) { Move-ExtraFile $f }; Remove-Item -LiteralPath $x.Key -Recurse -Force
                 Ok "Removed telemetry controller entry $($x.Name) (ran $($x.Command); key saved to $ExtraQuarantine)" } }
+    }
+    SnmpSettings = @{
+        Label  = 'SNMP: communities, permitted managers and trap destinations neither SnmpKeep nor the README names, a community that may write, or authentication traps off (fix: removed / READ ONLY / traps on, service restarted; with nothing named only reported)'
+        Detect = { Get-ExtraSnmpItems | ForEach-Object { $_.Text } }
+        Fix    = { Repair-ExtraSnmp }
     }
 }
 
@@ -1566,18 +1576,97 @@ function Set-FirefoxPrefs($Path) {
     Write-ExtraFile $Path { [IO.File]::WriteAllText($Path, $t, $f.Encoding) }
 }
 
-# LSA packages whose DLL is missing, unsigned or not signed by Microsoft. Windows' own are skipped by name.
+# Event log policies (Software\Policies\Microsoft\Windows\EventLog): a ChannelAccess that lets Everyone, anonymous or guests read a
+# log (the Security log: any user too), and forwarding to a collector (SubscriptionManager) whose host the README does not name.
+$ExtraEventLogPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EventLog'
+function Get-ExtraEventLogPolicy {
+    foreach ($c in 'Application', 'Security', 'System', 'Setup') {
+        $a = "$((Get-ItemProperty "$ExtraEventLogPolicy\$c" -ErrorAction SilentlyContinue).ChannelAccess)"
+        $who = if ($c -eq 'Security') { 'WD|AN|BG|BU|AU|IU|NU|S-1-1-0|S-1-5-7|S-1-5-32-545|S-1-5-11|S-1-5-4' } else { 'WD|AN|BG|S-1-1-0|S-1-5-7' }
+        if ($a -match "(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;($who)\)") { [pscustomobject]@{ Key = "$ExtraEventLogPolicy\$c"; Name = 'ChannelAccess'; Text = "ChannelAccess of the $c log: $a (gives $($matches[1]) access)" } }
+    }
+    $k = "$ExtraEventLogPolicy\EventForwarding\SubscriptionManager"; $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+    if ($p) { foreach ($q in $p.PSObject.Properties) { if ($q.Name -match $ExtraPsProps -or -not "$($q.Value)".Trim()) { continue }
+            $srv = if ("$($q.Value)" -match '(?i)Server\s*=\s*(?:https?://)?([^:/,\s]+)') { $matches[1] }
+            if ($srv -and (Test-ExtraReadmeKeeps 'event forwarding collector' $srv '')) { continue }
+            [pscustomobject]@{ Key = $k; Name = $q.Name; Text = "event forwarding $($q.Name): $($q.Value) (the logs go to $(if ($srv) { $srv } else { 'another computer' }))" } } }
+}
+# LSA packages whose DLL is missing, unsigned or not signed by Microsoft. Windows' own are skipped by name. The security support
+# providers of SecurityProviders\SecurityProviders (one string, names apart by commas; Windows' own is credssp.dll) are loaded by
+# LSA too: one there that is not a Microsoft-signed DLL in System32 counts the same.
 function Get-ExtraLsaPackages {
-    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $own = 'scecli', 'rassfm', 'msv1_0', 'kerberos', 'wdigest', 'tspkg', 'pku2u', 'schannel', 'cloudap', 'livessp', 'negoexts', 'negotiate', 'ntlm'
-    foreach ($v in @(@($lsa, 'Notification Packages', $false), @($lsa, 'Authentication Packages', $false), @($lsa, 'Security Packages', $false), @("$lsa\OSConfig", 'Security Packages', $true))) {
-        foreach ($n in @((Get-ItemProperty $v[0] -ErrorAction SilentlyContinue).($v[1]))) {
-            $n = "$n".Trim('"').Trim(); if (-not $n -or $n -in $own) { continue }
-            $f = if ($n -match '\\') { $n } else { Join-Path $env:windir "System32\$($n -replace '\.dll$', '').dll" }
-            $why = if (-not (Test-Path -LiteralPath $f)) { 'file not found' } else { $s = Get-AuthenticodeSignature -LiteralPath $f -ErrorAction SilentlyContinue
+    $lsa = 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa'; $own = 'scecli', 'rassfm', 'msv1_0', 'kerberos', 'wdigest', 'tspkg', 'pku2u', 'schannel', 'cloudap', 'livessp', 'negoexts', 'negotiate', 'ntlm', 'credssp'
+    $ssp = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders'
+    foreach ($v in @(@($lsa, 'Notification Packages', $false), @($lsa, 'Authentication Packages', $false), @($lsa, 'Security Packages', $false), @("$lsa\OSConfig", 'Security Packages', $true), @($ssp, 'SecurityProviders', $false))) {
+        $comma = $v[0] -eq $ssp
+        foreach ($n in @(@((Get-ItemProperty $v[0] -ErrorAction SilentlyContinue).($v[1])) | ForEach-Object { if ($comma) { "$_" -split ',' } else { $_ } })) {
+            $n = "$n".Trim('"').Trim(); if (-not $n -or ($n -replace '(?i)\.dll$', '') -in $own) { continue }
+            $f = if ($n -match '\\') { $n } else { "$env:windir\System32\$($n -replace '\.dll$', '').dll" }
+            $why = if (-not (Test-Path -LiteralPath $f)) { 'file not found' } elseif ($comma -and $f -notlike "$env:windir\System32\*") { 'not in System32' } else { $s = Get-AuthenticodeSignature -LiteralPath $f -ErrorAction SilentlyContinue
                 if ($s.Status -ne 'Valid') { "signature $($s.Status)" } elseif ($s.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { 'not signed by Microsoft' } }
-            if ($why -and -not (Test-ExtraReadmeKeeps "LSA $($v[1] -replace 's$', '')" $n $f)) { [pscustomobject]@{ Kind = ($v[1] -replace 's$', ''); Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2] } }
+            $kind = if ($comma) { 'Security Provider' } else { $v[1] -replace 's$', '' }
+            if ($why -and -not (Test-ExtraReadmeKeeps "LSA $kind" $n $f)) { [pscustomobject]@{ Kind = $kind; Key = $v[0]; Value = $v[1]; Name = $n; File = $f; Why = $why; Osc = $v[2]; Comma = $comma } }
         }
     }
+}
+# SNMP (when the service is installed): communities, the hosts that may ask (PermittedManagers), trap destinations and
+# authentication traps. What the config's SnmpKeep or a README sentence about SNMP (community, manager, trap) names stays; a kept
+# community that may write becomes read-only unless SnmpKeep.Write or the README asks for write. Where nothing present is named,
+# a list is only reported: the last community is never removed, and an empty PermittedManagers list lets every host ask.
+$ExtraSnmpKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\SNMP\Parameters'
+$ExtraSnmpRights = @{ 1 = 'NONE'; 2 = 'NOTIFY'; 4 = 'READ ONLY'; 8 = 'READ WRITE'; 16 = 'READ CREATE' }
+function Get-ExtraSnmpValues([string]$Key) {
+    $p = Get-ItemProperty $Key -ErrorAction SilentlyContinue; if (-not $p) { return }
+    foreach ($q in $p.PSObject.Properties) { if ($q.Name -notmatch $ExtraPsProps) { [pscustomobject]@{ Name = $q.Name; Value = $q.Value } } }
+}
+function Get-ExtraSnmpItems {
+    if (-not (Test-Path $ExtraSnmpKey)) { return }
+    $keep = if ($Cfg.SnmpKeep -is [System.Collections.IDictionary]) { $Cfg.SnmpKeep } else { @{} }
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $said = @($readme -split '(?<=[.!?;])\s+|\r?\n' | Where-Object { $_ -match '(?i)\bsnmp\b|\bcommunit(y|ies)\b|\btraps?\b|\bmanagers?\b' })
+    $named = { param([string]$n, $list) $n = $n.Trim(); if (-not $n) { return $false }
+        if (@($list | Where-Object { "$_".Trim() -eq $n }).Count) { return $true }
+        $rx = "(?i)(?<![\w.:-])$([regex]::Escape($n))(?![\w:-]|\.\w)"; [bool](@($said | Where-Object { $_ -match $rx }).Count) }
+    $comms = @(Get-ExtraSnmpValues "$ExtraSnmpKey\ValidCommunities")
+    $cKept = @($comms | Where-Object { & $named $_.Name $keep.Communities })
+    foreach ($c in $comms) {
+        $r = 0; [void][int]::TryParse("$($c.Value)", [ref]$r); $rn = if ($ExtraSnmpRights.ContainsKey($r)) { $ExtraSnmpRights[$r] } else { "rights $r" }
+        $isKept = $cKept -contains $c
+        if ($cKept.Count -and -not $isKept) { [pscustomobject]@{ Kind = 'community'; Key = "$ExtraSnmpKey\ValidCommunities"; Value = $c.Name; Do = 'remove'; What = "community '$($c.Name)'"; Text = "community '$($c.Name)' ($rn): neither SnmpKeep nor the README names it" }; continue }
+        if ($r -band 24) {
+            $rx = "(?i)(?<![\w.:-])$([regex]::Escape($c.Name))(?![\w:-]|\.\w)"
+            $write = @($keep.Write | Where-Object { "$_".Trim() -eq $c.Name }).Count -or @($said | Where-Object { $_ -match $rx -and $_ -match '(?i)\bwrit(e|es|ing|able)\b|read[ /-]?create|\bset\b' }).Count
+            if (-not $write) { [pscustomobject]@{ Kind = 'community'; Key = "$ExtraSnmpKey\ValidCommunities"; Value = $c.Name; Do = 'readonly'; Text = "community '$($c.Name)' may write ($rn): the fix makes it READ ONLY" }; continue }
+        }
+        if (-not $cKept.Count) { [pscustomobject]@{ Kind = 'community'; Key = "$ExtraSnmpKey\ValidCommunities"; Value = $c.Name; Do = 'report'; Text = "community '$($c.Name)' ($rn): reported only, neither SnmpKeep nor the README names a community here" } }
+    }
+    $mans = @(Get-ExtraSnmpValues "$ExtraSnmpKey\PermittedManagers" | Where-Object { "$($_.Value)".Trim() })
+    $mKept = @($mans | Where-Object { & $named "$($_.Value)" $keep.Managers })
+    foreach ($m in $mans) { if ($mKept -contains $m) { continue }
+        if ($mKept.Count) { [pscustomobject]@{ Kind = 'manager'; Key = "$ExtraSnmpKey\PermittedManagers"; Value = $m.Name; Do = 'remove'; What = "permitted manager $($m.Value)"; Text = "permitted manager $($m.Value): neither SnmpKeep nor the README names it" } }
+        else { [pscustomobject]@{ Kind = 'manager'; Key = "$ExtraSnmpKey\PermittedManagers"; Value = $m.Name; Do = 'report'; Text = "permitted manager $($m.Value): reported only, neither SnmpKeep nor the README names a manager here" } } }
+    $traps = @(foreach ($k in Get-ChildItem "$ExtraSnmpKey\TrapConfiguration" -ErrorAction SilentlyContinue) {
+            foreach ($v in Get-ExtraSnmpValues $k.PSPath) { if ("$($v.Value)".Trim()) { [pscustomobject]@{ Key = $k.PSPath; Community = $k.PSChildName; Name = $v.Name; Value = "$($v.Value)" } } } })
+    $tKept = @($traps | Where-Object { & $named $_.Value (@($keep.Traps) + @($keep.Managers)) })
+    foreach ($t in $traps) { if ($tKept -contains $t) { continue }
+        if ($tKept.Count) { [pscustomobject]@{ Kind = 'trap'; Key = $t.Key; Value = $t.Name; Do = 'remove'; What = "trap destination $($t.Value)"; Text = "trap destination $($t.Value) (community $($t.Community)): neither SnmpKeep nor the README names it" } }
+        else { [pscustomobject]@{ Kind = 'trap'; Key = $t.Key; Value = $t.Name; Do = 'report'; Text = "trap destination $($t.Value) (community $($t.Community)): reported only, neither SnmpKeep nor the README names a trap destination here" } } }
+    $a = (Get-ItemProperty $ExtraSnmpKey -ErrorAction SilentlyContinue).EnableAuthenticationTraps
+    if ("$a" -ne '1') { [pscustomobject]@{ Kind = 'authtraps'; Key = $ExtraSnmpKey; Value = 'EnableAuthenticationTraps'; Do = 'set'; Text = "EnableAuthenticationTraps is $(if ($null -eq $a) { 'not set' } else { $a }): a wrong community name sends no trap" } }
+}
+function Repair-ExtraSnmp {
+    $n = 0
+    foreach ($x in @(Get-ExtraSnmpItems)) {
+        switch ($x.Do) {
+            'remove' { Remove-ItemProperty -LiteralPath $x.Key -Name $x.Value -ErrorAction SilentlyContinue; Ok "SNMP: removed $($x.What)"; $n++ }
+            'readonly' { Set-ItemProperty -LiteralPath $x.Key -Name $x.Value -Value 4 -Type DWord; Ok "SNMP: community '$($x.Value)' set to READ ONLY"; $n++ }
+            'set' { Set-ItemProperty -LiteralPath $x.Key -Name $x.Value -Value 1 -Type DWord; Ok 'SNMP: EnableAuthenticationTraps = 1'; $n++ }
+            default { Warn "SNMP $($x.Text) - list what the README names in SnmpKeep and run the fix again" }
+        }
+    }
+    # only a running service: a stopped one stays stopped
+    $s = if ($n -and (Get-Command Get-Service -ErrorAction SilentlyContinue)) { Get-Service SNMP -ErrorAction SilentlyContinue }
+    if ($s -and "$($s.Status)" -eq 'Running') { try { Restart-Service SNMP -Force -ErrorAction Stop; Ok 'SNMP service restarted' } catch { Warn "SNMP service not restarted: $($_.Exception.Message) - restart it in services.msc" } }
 }
 # Chrome keeps each profile's own settings in a JSON file. Policy overrides them while Chrome runs but does not
 # change the file, and a scoring engine may read the file: so the safe values are written there as well.
@@ -2438,8 +2527,19 @@ function Get-ExtraOpenCommands {
         foreach ($v in '(default)', 'IsolatedCommand') {   # IsolatedCommand wins for "Run as administrator"
             if ("$($p.$v)".Trim() -and [Environment]::ExpandEnvironmentVariables("$($p.$v)").Trim() -ne [Environment]::ExpandEnvironmentVariables($std[$c])) { [pscustomobject]@{ Class = $n; Key = $k; Name = $v; Value = "$($p.$v)"; Default = $std[$c] } } }
     }
-    foreach ($e in $ext.Keys) { $k = "HKLM:\SOFTWARE\Classes\$e"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')"
-        if ($v -and $v -ne $ext[$e]) { [pscustomobject]@{ Class = $e; Key = $k; Name = '(default)'; Value = $v; Default = $ext[$e] } } }
+    # A file type given a class Windows does not use: put back. For the document and script types only when that class opens the file
+    # with a program outside Windows and Program Files (an installed editor or browser may own .txt or .html) and the README does not
+    # name it. Such a planted class (Prog) goes too, and its programs outside Program Files are quarantined.
+    $doc = @{ '.txt' = 'txtfile'; '.ps1' = 'Microsoft.PowerShellScript.1'; '.vbs' = 'VBSFile'; '.js' = 'JSFile'; '.reg' = 'regfile'; '.lnk' = 'lnkfile'; '.html' = 'htmlfile'; '.htm' = 'htmlfile' }
+    foreach ($e in @($ext.Keys) + @($doc.Keys)) { $k = "HKLM:\SOFTWARE\Classes\$e"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'(default)')".Trim()
+        $want = if ($ext.ContainsKey($e)) { $ext[$e] } else { $doc[$e] }
+        if (-not $v -or $v -eq $want) { continue }
+        $pk = "HKLM:\SOFTWARE\Classes\$v"; $oc = "$((Get-ItemProperty -LiteralPath "$pk\shell\open\command" -ErrorAction SilentlyContinue).'(default)')"
+        $files = @([regex]::Matches([Environment]::ExpandEnvironmentVariables($oc), '(?i)(?:[a-z]:\\|\\\\)[^"<>|*?\r\n]+?\.(exe|com|scr|dll|cmd|bat|ps1|vbs|vbe|js|jse|wsf|hta)\b') | ForEach-Object { $_.Value } | Where-Object { Test-ExtraOutsideTrusted $_ })
+        $own = $v -in @($ext.Values) + @($doc.Values) + @($std.Keys | ForEach-Object { ($_ -split '\|')[0] })
+        $prog = if ($files.Count -and -not $own -and $v -match '^[\w.+-]+$') { $pk }
+        if ($doc.ContainsKey($e) -and -not $ext.ContainsKey($e) -and (-not $files.Count -or (Test-ExtraReadmeKeeps "file type $e class" $v $oc))) { continue }
+        [pscustomobject]@{ Class = $e; Key = $k; Name = '(default)'; Value = $(if ($oc) { "$v ($oc)" } else { $v }); Default = $want; Prog = $prog; Files = $files } }
     # Windows sets none of these for a single user; a value there wins over the machine's
     foreach ($h in Get-ExtraUserHives) { $cl = if ($h -match '\\CP_(User|Copy)_') { "${h}_Classes" } else { "$h\Software\Classes" }
         foreach ($c in 'exefile', 'comfile', 'batfile', 'cmdfile', 'piffile', 'mscfile', 'ms-settings', 'Folder', 'AppX82a6gwre4fdg3bt635tn5ctqjf8msdd2') { foreach ($verb in 'open', 'runas') {

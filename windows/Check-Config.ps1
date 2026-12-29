@@ -44,7 +44,7 @@ if ($null -eq $cfg) {
 }
 foreach ($k in 'Admins', 'Users', 'CriticalServices', 'RequiredApps', 'UpdateApps', 'AppSettings', 'Fix', 'KeepPaths', 'KeepPasswords', 'ChangeAtLogon', 'FtpUsers', 'KeepProtocols', 'BaselineSkip', 'DcSettings', 'RemoveRootCerts', 'KeepWebOpen', 'IisStaffOnly', 'KeepShares', 'AdminOnlyFolders', 'RobocopyKeep') {
     $cfg[$k] = @($cfg[$k] | Where-Object { $_ }) }
-foreach ($k in 'Groups', 'RdpSettings', 'SmbServer', 'PasswordPolicy', 'TimeService', 'HttpSysLimits', 'FtpFolders') { if ($cfg[$k] -isnot [hashtable]) { $cfg[$k] = @{} } }
+foreach ($k in 'Groups', 'RdpSettings', 'SmbServer', 'PasswordPolicy', 'TimeService', 'HttpSysLimits', 'FtpFolders', 'SnmpKeep') { if ($cfg[$k] -isnot [hashtable]) { $cfg[$k] = @{} } }
 # The config's text without comments: a comment quotes the README, a line carries the value.
 $cfgCode = (([IO.File]::ReadAllText((Resolve-Path -LiteralPath $Config).ProviderPath) -split "`r?`n") | ForEach-Object {
     $l = $_; $q = $false; $cut = $l.Length
@@ -153,6 +153,7 @@ $subKeys = @{
     PasswordPolicy = 'MinimumPasswordLength', 'MaximumPasswordAge', 'MinimumPasswordAge', 'PasswordHistorySize', 'PasswordComplexity', 'ClearTextPassword', 'LockoutBadCount', 'LockoutDuration', 'ResetLockoutCount', 'ForceLogoffWhenHourExpire', 'LSAAnonymousNameLookup', 'EnableGuestAccount', 'EnableAdminAccount'
     TimeService    = 'NtpServers', 'Type', 'SpecialPollInterval', 'OnlyListedSources', 'Serve', 'RequireSecure', 'LogEvents', 'MaxPhaseCorrection', 'NoPolicy'
     HttpSysLimits  = 'MaxFieldLength', 'MaxRequestBytes', 'UrlSegmentMaxLength'
+    SnmpKeep       = 'Communities', 'Managers', 'Traps', 'Write'
 }
 foreach ($k in $subKeys.Keys) { foreach ($s in @($cfg[$k].Keys)) { if ($s -notin $subKeys[$k]) { Add-Problem "config: $k has no key '$s' (it has $($subKeys[$k] -join ', ')) - it is ignored" } } }
 foreach ($g in @($cfg.FtpFolders.Keys)) { if ($g -notin @($cfg.FtpUsers) + $cfgAll) { Add-Problem "FtpFolders '$g' is in neither FtpUsers nor Admins/Users" } }

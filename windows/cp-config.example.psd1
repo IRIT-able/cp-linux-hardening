@@ -129,6 +129,11 @@
     # (never a login's last one). Example: @{ alice = @('/incoming'); scanner = @('C:\ExampleCo\Scans') }
     FtpFolders = @{}
 
+    # SNMP as the README describes it (SnmpSettings fix): the communities, the hosts that may ask (Managers) and the trap destinations
+    # (Traps) it names, and the communities that may write (Write; any other kept community becomes READ ONLY). The README's own SNMP
+    # sentences count too. Example: @{ Communities = @('monitor'); Managers = @('localhost', '192.0.2.5'); Traps = @('192.0.2.5'); Write = @() }
+    SnmpKeep = @{}
+
     # IIS basic-authentication sign-in method the README names for a site or folder, written whichever way it goes (otherwise a
     # folder's method only changes when it is weaker than its site's). Methods: Interactive, Batch, Network, ClearText.
     # Example: @{ 'Site1/upload' = 'Network' }
@@ -160,7 +165,8 @@
     #   RootCerts        remove the root certificates listed in RemoveRootCerts (thumbprints from the summary)
     #   Proxy            remove system / per-user / WinHTTP proxy settings
     #   Firefox          safe browsing, pop-up blocker, add-on install prompts, auto-update, HTTPS-only in every profile
-    #   EventLogs        Application/System 32 MB, Security 192 MB
+    #   EventLogs        Application/System 32 MB, Security 192 MB; policy ChannelAccess open to Everyone and event forwarding to a collector
+    #                    the README does not name removed (registry and Registry.pol)
     #   LegalNotice      set the logon legal notice
     #   StoreGames       remove Store (AppX) games for all users (never RequiredApps)
     #   DcAdmins         domain controller: Domain/Enterprise/Schema Admins = README Admins, and the members Groups lists for that group
@@ -169,8 +175,10 @@
     #   ExploitProtection  system-wide DEP / ASLR / Control Flow Guard switched off, or boot DEP not on for all programs
     #   PolicyFile       Group Policy files (Registry.pol: local computer AND user, on a domain controller every domain policy too) that turn
     #                    Defender / Windows Update off or weaken a security setting (AlwaysInstallElevated, WinRM unencrypted/Basic, NLA,
-    #                    UAC, LocalAccountTokenFilterPolicy, attachment zone info, SmartScreen, firewall)
-    #   LsaPackages      LSA Notification / Security / Authentication packages that are not Microsoft files (password stealers)
+    #                    UAC, LocalAccountTokenFilterPolicy, attachment zone info, SmartScreen, firewall, firewall log below 4096 KB,
+    #                    event forwarding, event log ChannelAccess open to Everyone, a DNS suffix search list the README does not name,
+    #                    AppendToMultiLabelName)
+    #   LsaPackages      LSA Notification / Security / Authentication packages and SecurityProviders entries that are not Microsoft files (password stealers; DLL quarantined)
     #   NetshHelpers     netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined)
     #   AppCertDlls      AppCertDlls entries (loaded into every process that starts another; DLLs quarantined)
     #   UnquotedPaths    quote service program paths that contain spaces
@@ -214,7 +222,8 @@
     #   TermServiceDll   the Remote Desktop service loads another DLL than termsrv.dll
     #   BootExecute      something other than the disk check starts before Windows
     #   Shims            application compatibility databases installed by hand. NOT when the README names an old program that needs one
-    #   OpenCommand      the command that opens programs, scripts or consoles is replaced
+    #   OpenCommand      the command that opens programs, scripts or consoles is replaced, or .txt/.ps1/.vbs/.js/.reg/.lnk/.html opens with a
+    #                    planted class whose program is outside Windows / Program Files (class back, planted class removed, program quarantined)
     #   StartupFolder    a Startup folder points somewhere else
     #   OfficeTest       the "Office test" key loads a DLL into every Office program
     #   AmsiOff          script scanning (AMSI) switched off for a user, or Defender's part of it replaced
@@ -233,6 +242,8 @@
     #   Robocopy         backup jobs (robocopy in task scripts, task actions, .rcj files): /MIR (made /E), /PURGE, /MOV, /MOVE taken out
     #                    (RobocopyKeep keeps one); /COPY without S, /XF, /XD, /CREATE, /R:0 and /LOG: are reported
     #   GpExtensions     a Group Policy client extension (Winlogon\GPExtensions) whose DLL is outside Windows / Program Files (key saved, DLL quarantined)
+    #   SnmpSettings     SNMP: communities, permitted managers and trap destinations neither SnmpKeep nor the README names removed (where
+    #                    nothing present is named: only reported), a community that may write made READ ONLY, authentication traps on
     #   TelemetryCommand an AppCompatFlags\TelemetryController Command that is not a Microsoft-signed program in System32 (key saved, file quarantined)
     Fix = @()                # e.g. @('Winlogon', 'PortProxy')
     RemoveRootCerts = @()    # thumbprints, only with 'RootCerts' in Fix

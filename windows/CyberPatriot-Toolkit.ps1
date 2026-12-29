@@ -1167,8 +1167,12 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # the user policy that lets screen savers resume without a password, or switches the screen saver off
         @('\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$', '^(ScreenSaverIsSecure|ScreenSaveActive)$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^(EnableFirewall|DefaultInboundAction)$', 'eq', 0, 1),
+        # a firewall log too small to hold a day of dropped connections (KB; Windows' own is 4096, the toolkit's 16384)
+        @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile\\Logging$', '^LogFileSize$', 'lt', 4096, 16384),
         # name lookups by broadcast, digest sign-ins over WinRM, Defender's cloud, unwanted-app and network protection off
         @('\\Policies\\Microsoft\\Windows NT\\DNSClient$', '^EnableMulticast$', 'ne', 0, 0),
+        # a name with dots gets the search suffixes too: lookups of inside names go to the suffixes' (outside) servers
+        @('\\Policies\\Microsoft\\Windows NT\\DNSClient$', '^AppendToMultiLabelName$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\Client$', '^AllowDigest$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\PowerShell\\ScriptBlockLogging$', '^EnableScriptBlockLogging$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fEncryptRPCTraffic$', 'eq', 0, 1),
@@ -1228,6 +1232,21 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2, 7 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Cryptography\\Configuration\\SSL\\00010002$' -and $e.Name -match '(?i)^(Functions|EccCurves)$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data) -match '(?i)_NULL_|_WITH_NULL|NULL_(SHA|MD5)|_anon_|_EXPORT') {
             $e   # a cipher suite order that offers suites without encryption or authentication (removed: Windows' own order then applies)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^SearchList$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows NT\\DNSClient$') {
+            # a DNS suffix search list: short names are looked up under these suffixes. Only the suffixes the README names stay (the
+            # safe value); with none named the entry goes and Windows' own list (the computer's domain) applies.
+            $sfx = @([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -split '[,;\s]+' | Where-Object { $_ })
+            $named = @($sfx | Where-Object { (Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'DNS suffix' $_ '') })
+            if ($sfx.Count -and $named.Count -lt $sfx.Count) { $e | Add-Member -NotePropertyName Safe -NotePropertyValue $(if ($named.Count) { $named -join ',' } else { $null }) -Force; $e }
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -notmatch '^\*\*' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\EventLog\\EventForwarding\\SubscriptionManager$' -and
+                -not ("$([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0))" -match '(?i)Server\s*=\s*(?:https?://)?([^:/,\s]+)' -and (Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'event forwarding collector' $matches[1] ''))) {
+            $e   # event logs forwarded to a collector the README does not name (no safe value: no forwarding is the default)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^ChannelAccess$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\EventLog\\([^\\]+)$' -and
+                [Text.Encoding]::Unicode.GetString($e.Data) -match $(if ($matches[1] -eq 'Security') { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|BU|AU|IU|NU|S-1-1-0|S-1-5-7|S-1-5-32-545|S-1-5-11|S-1-5-4)\)' } else { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|S-1-1-0|S-1-5-7)\)' })) {
+            $e   # who may read an event log: Everyone, anonymous or guests (and for Security any user) may (no safe value: Windows' own access then applies)
         }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\PowerShell$' -and $e.Name -match '(?i)^ExecutionPolicy$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)^(Unrestricted|Bypass)$') {
@@ -1316,10 +1335,10 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
     # The policy no longer forces these: give each setting its safe value where the policy had applied it.
     foreach ($e in @($bad | Where-Object { $null -ne $_.Safe })) {
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
-        foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type DWord -ErrorAction SilentlyContinue } }
+        foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type $(if ($e.Safe -is [string]) { 'String' } else { 'DWord' }) -ErrorAction SilentlyContinue } }
     }
     # ...and an entry with no safe value (absent is the Windows default): remove what the policy had applied.
-    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$' })) {
+    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$|\\EventLog\\EventForwarding\\SubscriptionManager$|\\Policies\\Microsoft\\Windows\\EventLog\\[^\\]+$|\\Policies\\Microsoft\\Windows NT\\DNSClient$' })) {
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
         foreach ($r in $roots) { Remove-ItemProperty "$r\$($e.Key)" -Name $e.Name -ErrorAction SilentlyContinue }
     }
@@ -2835,7 +2854,7 @@ function Set-DefaultBrowserChrome {
 # A config may name an app the way a README does ("Notepad++", "7-Zip") instead of by its winget id. The update step
 # only knows ids, so a plain name used to fall straight through to "update it by hand". Known names map to their id.
 $AppIdAliases = [ordered]@{
-    '^notepad\+\+$' = 'Notepad++.Notepad++'; '^(google )?chrome$' = 'Google.Chrome'; '^(mozilla )?firefox$' = 'Mozilla.Firefox'
+    '^notepad\+\+$' = 'Notepad++.Notepad++'; '^(google )?chrome$' = 'Google.Chrome'; '^(mozilla )?firefox[ -]?esr$' = 'Mozilla.Firefox.ESR'; '^(mozilla )?firefox$' = 'Mozilla.Firefox'
     '^(mozilla )?thunderbird$' = 'Mozilla.Thunderbird'; '^libre ?office$' = 'TheDocumentFoundation.LibreOffice'
     '^7-?zip$' = '7zip.7zip'; '^putty$' = 'PuTTY.PuTTY'
 }
@@ -2862,15 +2881,21 @@ function Update-NamedApps([string[]]$Ids) {
     # installing winget is ~300 MB and big installers (Chrome MSI, LibreOffice) stall for minutes on CP VMs.
     $haveWinget = [bool](Get-Command winget -ErrorAction SilentlyContinue)
     foreach ($id in @($Ids | ForEach-Object { Resolve-AppId $_ })) {
+        # Firefox ESR is another winget package and another download: updated as Firefox it would get the release channel (or
+        # winget finds no Mozilla.Firefox to upgrade). With only the ESR installed, the ESR is updated.
+        if ($id -eq 'Mozilla.Firefox') { $ff = @(Get-Installed | Where-Object { $_.DisplayName -match '^Mozilla Firefox\b' })
+            if (@($ff | Where-Object { $_.DisplayName -match '^Mozilla Firefox ESR\b' }).Count -and -not @($ff | Where-Object { $_.DisplayName -notmatch '^Mozilla Firefox ESR\b' }).Count) { Info 'UpdateApps: Firefox ESR is installed - updated as Mozilla.Firefox.ESR'; $id = 'Mozilla.Firefox.ESR' } }
         Info "Updating $id..."
         if (Install-Direct $id) { continue }
+        $why = 'winget is not on this computer'
         if ($haveWinget) {
             $p = Start-Process winget "upgrade --id $id --exact --silent --include-unknown --accept-package-agreements --accept-source-agreements" -NoNewWindow -PassThru
-            if (-not $p.WaitForExit(240000)) { $p | Stop-Process -Force -ErrorAction SilentlyContinue; Warn "${id}: winget took over 4 minutes - stopped. Update it by hand."; continue }
+            if (-not $p.WaitForExit(240000)) { $p | Stop-Process -Force -ErrorAction SilentlyContinue; Warn "${id}: NOT UPDATED - winget took over 4 minutes and was stopped. Update it by hand."; continue }
             if ($p.ExitCode -eq 0) { Ok "$id has been updated (winget)"; continue }
             if ($p.ExitCode -eq -1978335189) { Say "  [=] $id already up to date" DarkGreen; continue }   # UPDATE_NOT_APPLICABLE
+            $why = "winget upgrade exit code $($p.ExitCode)$(if ($p.ExitCode -eq -1978335212) { ' (no installed package with this id)' })"
         }
-        Warn "${id}: update it by hand - Help > About, or the vendor site (x64 build, no ads)"
+        Warn "${id}: NOT UPDATED ($why; the direct download did not work either) - update it by hand: Help > About, or the vendor site (x64 build, no ads)"
     }
 }
 
@@ -2956,13 +2981,17 @@ function Install-Direct($Id) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $file = Join-Path $env:TEMP "cp-direct-$($Id -replace '\W', '')"
     try {
-        if ($Id -in 'Mozilla.Thunderbird', 'Mozilla.Firefox') {
-            $prod = if ($Id -match 'Thunderbird') { 'thunderbird' } else { 'firefox' }
-            $latest = (Invoke-RestMethod "https://product-details.mozilla.org/1.0/${prod}_versions.json" -UseBasicParsing -TimeoutSec 20)."LATEST_$($prod.ToUpper())_VERSION"
-            $have = Get-InstalledVersion "^Mozilla $prod"
-            if ($have -and $latest -and -not (Test-Newer $have $latest)) { Say "  [=] $prod $have is already the latest ($latest)" DarkGreen; return $true }
-            if (Install-FromUrl $prod @("https://download.mozilla.org/?product=$prod-latest-ssl&os=win64&lang=en-US") "$file.exe" '/S' $prod) {
-                Ok "$prod has been updated to $latest (was $have)"; return $true
+        if ($Id -in 'Mozilla.Thunderbird', 'Mozilla.Firefox', 'Mozilla.Firefox.ESR') {
+            # the ESR has its own version (FIREFOX_ESR), download and entry in installed programs; the release channel's is the one without ESR
+            $prod = if ($Id -match 'Thunderbird') { 'thunderbird' } else { 'firefox' }; $esr = $Id -eq 'Mozilla.Firefox.ESR'
+            $label = if ($esr) { 'firefox ESR' } else { $prod }
+            $json = Invoke-RestMethod "https://product-details.mozilla.org/1.0/${prod}_versions.json" -UseBasicParsing -TimeoutSec 20
+            $latest = if ($esr) { $json.FIREFOX_ESR } else { $json."LATEST_$($prod.ToUpper())_VERSION" }
+            $have = Get-InstalledVersion $(if ($esr) { '^Mozilla Firefox ESR\b' } elseif ($prod -eq 'firefox') { '^Mozilla Firefox\b(?! ESR\b)' } else { "^Mozilla $prod" })
+            if ($have -and $latest -and -not (Test-Newer $have $latest)) { Say "  [=] $label $have is already the latest ($latest)" DarkGreen; return $true }
+            $dl = if ($esr) { 'firefox-esr-latest-ssl' } else { "$prod-latest-ssl" }
+            if (Install-FromUrl $label @("https://download.mozilla.org/?product=$dl&os=win64&lang=en-US") "$file.exe" '/S' $prod) {
+                Ok "$label has been updated to $latest (was $have)"; return $true
             }
             return $false
         }
@@ -3133,7 +3162,7 @@ function Use-CpConfig($Path) {
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
         AppSettings = @(); AdminOnlyFolders = @(); ChromeSupervised = $false; ReadmePath = ''
         KeepProtocols = @(); KeepLogonScriptPaths = $false; IisMaxContentLength = 0; HttpSysLimits = @{}; RobocopyKeep = @()
-        FtpUsers = @(); FtpFolders = @{}; IisStaffOnly = @()
+        FtpUsers = @(); FtpFolders = @{}; IisStaffOnly = @(); SnmpKeep = @{}
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
@@ -3144,6 +3173,7 @@ function Use-CpConfig($Path) {
     }
     if (-not $d.Groups) { $d.Groups = @{} }
     if ($d.TimeService -isnot [hashtable]) { Warn 'config: TimeService must be a hashtable like @{ NtpServers = @(''192.0.2.1'') } - ignored'; $d.TimeService = @{} }
+    if ($d.SnmpKeep -isnot [hashtable]) { Warn 'config: SnmpKeep must be a hashtable like @{ Communities = @(''name''); Managers = @(''localhost'') } - ignored'; $d.SnmpKeep = @{} }
     if ($d.FtpFolders -isnot [hashtable]) { Warn 'config: FtpFolders must be a hashtable like @{ alice = @(''/incoming'') } - ignored'; $d.FtpFolders = @{} }
     if ($d.IisLogonMethod -isnot [hashtable]) { Warn 'config: IisLogonMethod must be a hashtable like @{ ''Site/folder'' = ''Network'' } - ignored'; $d.IisLogonMethod = @{} }
     if ($d.SmbServer -isnot [hashtable]) { Warn 'config: SmbServer must be a hashtable like @{ AutoDisconnect = 30; EncryptData = $true } - ignored'; $d.SmbServer = @{} }

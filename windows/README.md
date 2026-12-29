@@ -67,14 +67,14 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `RootCerts` | Root certificates from no known public CA (removes only thumbprints in `RemoveRootCerts`) |
 | `Proxy` | System, per-user and WinHTTP proxy settings |
 | `Firefox` | Unsafe settings in Firefox profiles (safe browsing, pop-ups, add-on installs, updates, HTTPS-only) |
-| `EventLogs` | Event logs smaller than 32 MB (Application/System) or 192 MB (Security) |
+| `EventLogs` | Event logs smaller than 32 MB (Application/System) or 192 MB (Security); a policy ChannelAccess that lets Everyone, anonymous or guests (Security: any user) read a log, and event forwarding to a collector the README does not name (policy value and its Registry.pol entry removed) |
 | `LegalNotice` | No logon legal notice (text from `LegalNoticeText`) |
 | `StoreGames` | Store (AppX) games for any user (never `RequiredApps`) |
 | `DcAdmins`, `DcUsers` | Domain controller: Domain/Enterprise/Schema Admins not in the README's Admins or Groups; enabled domain users not in the README (disabled, never deleted; accounts of required services stay) |
 | `DnsZones` | DNS zone transfers allowed, or AD zones taking non-secure updates |
 | `ExploitProtection` | DEP / ASLR / Control Flow Guard switched off system-wide, or boot DEP not on for all programs |
 | `PolicyFile` | Group Policy `Registry.pol` files (local computer and user; on a domain controller every domain policy) that turn Defender or Windows Update off, add Defender exclusions, or weaken a setting (AlwaysInstallElevated, WinRM Basic/unencrypted, NLA, UAC, token filter, attachment zone info, SmartScreen, firewall, Netlogon NT4 encryption, earlier versions hidden or not restorable, disk quotas off), or start programs at logon (a policy Run list: the program it starts is removed too). Entries are removed and the setting gets its safe value; a cleaned domain policy gets its version raised |
-| `LsaPackages` | LSA Notification / Security / Authentication packages that are not Microsoft files (password filters) |
+| `LsaPackages` | LSA Notification / Security / Authentication packages, and security support providers in SecurityProviders that are not Microsoft-signed DLLs in System32 (credssp.dll stays), that are not Microsoft files (password filters; DLL quarantined) |
 | `NetshHelpers` | netsh helper DLLs that are not signed Microsoft files in System32 (DLL quarantined) |
 | `AppCertDlls` | AppCertDlls entries (DLLs quarantined) |
 | `UnquotedPaths` | Service program paths with spaces and no quotes (fix quotes them) |
@@ -119,10 +119,11 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `Robocopy` | A backup job (robocopy in a task's script or action, or an .rcj job file) that deletes files with /MIR, /PURGE, /MOV or /MOVE: the switch is taken out (/MIR becomes /E) unless RobocopyKeep keeps it; /COPY without S, /XF, /XD, /CREATE, /R:0 and /LOG: are reported |
 | `GpExtensions` | A Group Policy client extension whose DLL lies outside Windows and Program Files (key saved to the quarantine folder, DLL quarantined, key removed) |
 | `TelemetryCommand` | A compatibility telemetry controller entry whose Command is not a Microsoft-signed program in System32 or SysWOW64, or names another program or script (Windows\Temp, Windows\Tasks, ProgramData ...); key saved, file quarantined, key removed; one the README names stays with a warning |
+| `SnmpSettings` | SNMP: communities, permitted managers and trap destinations neither SnmpKeep nor a README sentence about SNMP names (removed; where nothing present is named only reported, so the last community stays), a community that may write (READ ONLY unless SnmpKeep.Write or the README asks for write), EnableAuthenticationTraps off (set to 1); a running SNMP service is restarted |
 | `TermServiceDll` | The Remote Desktop service loads another DLL than termsrv.dll, as RDP Wrapper does (set back) |
 | `BootExecute` | A program started before Windows loads: BootExecute, SetupExecute, Execute, S0InitialCommand (set back) |
 | `Shims` | Application compatibility databases installed by hand (removed, .sdb file quarantined) |
-| `OpenCommand` | A replaced open command for programs, scripts or consoles, for the machine or one user (set back or removed) |
+| `OpenCommand` | A replaced open command for programs, scripts or consoles, for the machine or one user (set back or removed); a common file type (.txt, .ps1, .vbs, .js, .reg, .lnk, .html, .htm, .exe, .bat, .cmd) whose class is not Windows' own and runs a program outside Windows and Program Files (Windows' class back, the planted class removed after a copy, its program quarantined; a class the README names stays) |
 | `StartupFolder` | A Startup folder that points somewhere else (set back) |
 | `OfficeTest` | The "Office test" key with a DLL for every Office program (removed) |
 | `AmsiOff` | AmsiEnable = 0 for a user (removed); a foreign AMSI provider is only shown |
@@ -179,6 +180,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | The largest upload the README allows (bytes; else IIS's 30000000) | `IisMaxContentLength = 104857600` |
 | Longer HTTP.sys request headers the README needs (else at most 16384 bytes) | `HttpSysLimits = @{ MaxRequestBytes = 65534 }` |
 | FTP-only logins and each login's folders (FileZilla Server, `FtpUsers` fix) | `FtpUsers = @('scanner')`, `FtpFolders = @{ scanner = @('/incoming') }` |
+| SNMP communities, managers and trap destinations the README names (`SnmpSettings` fix) | `SnmpKeep = @{ Communities = @('monitor'); Managers = @('localhost', '192.0.2.5') }` |
 | Robocopy switches the README keeps in a backup job | `RobocopyKeep = @('/MIR')` |
 | Scheduled tasks the README keeps (the COM handler task repair leaves them) | `KeepTasks = @('\Example\Nightly sync')` |
 | Old protocols or ciphers the README keeps (they win over the baseline; the run prints `Kept TLS 1.1 (config)`) | `KeepProtocols = @('TLS 1.1')` |
