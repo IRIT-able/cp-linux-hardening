@@ -4,7 +4,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-WebConfigExposure.ps1   (no admin rights, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Repair-WebConfigText', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr') {
+foreach ($n in 'Repair-WebConfigText', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr', 'Get-IisBackupExts', 'Get-IisSecretExts') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
     if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text)) }
 $in = "<configuration>`r`n  <system.webServer>`r`n    <httpProtocol><customHeaders>`r`n      <add name=`"Access-Control-Allow-Origin`" value=`"*`" />`r`n      <add value='*' name='access-control-allow-origin'/>`r`n" +

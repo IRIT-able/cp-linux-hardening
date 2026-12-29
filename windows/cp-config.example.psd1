@@ -48,6 +48,7 @@
     KeepPaths = @()
 
     # Scheduled tasks the README keeps, by name or full path ('\Folder\Name'): the COM handler task repair (Fix ComTasks) leaves them.
+    # A job script given as a file ('C:\Jobs\nightly.cmd') is checked by Fix TaskCallOut like a task's script, whether a task runs it or not.
     KeepTasks = @()
 
     # Protocols and ciphers the README keeps ("the old scanner still needs TLS 1.1"): the run leaves them on (server and client side)
@@ -114,8 +115,9 @@
     # The largest upload the README allows a web site, in bytes ("uploads up to 100 MB" = 104857600). A web.config upload limit above it
     # (or above IIS's 30000000 when this is 0) goes back to it.
     IisMaxContentLength = 0
-    # HTTP.sys request limits the README needs higher than Windows' 16384 bytes (a program that sends long headers or Kerberos tickets):
-    # @{ MaxFieldLength = 65534; MaxRequestBytes = 65534 }. Without it a larger value goes back to 16384.
+    # HTTP.sys request limits the README needs higher than Windows' 16384 bytes (a program that sends long headers or Kerberos tickets)
+    # or URL segments longer than 260 characters: @{ MaxFieldLength = 65534; MaxRequestBytes = 65534; UrlSegmentMaxLength = 1024 }.
+    # Without it a larger value (or 0, which means the largest) goes back to 16384, UrlSegmentMaxLength to 260.
     HttpSysLimits = @{}
     # Robocopy switches the README wants kept in a backup job ("the mirror job must delete what was removed at the source"): @('/MIR').
     RobocopyKeep = @()

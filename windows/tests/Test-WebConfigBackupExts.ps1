@@ -5,9 +5,9 @@
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($n in 'Repair-WebConfigText', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr', 'Get-IisBackupExts', 'Get-IisServedExts') {
+foreach ($n in 'Repair-WebConfigText', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr', 'Get-IisBackupExts', 'Get-IisSecretExts', 'Get-IisServedExts') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
-    if (-not $f -and $n -notmatch '^Get-Iis(Served|Backup)Exts$') { throw "$n not found" }; if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
+    if (-not $f -and $n -notmatch '^Get-Iis(Served|Backup|Secret)Exts$') { throw "$n not found" }; if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } }
 $in = "<configuration>`r`n  <system.webServer>`r`n    <security><requestFiltering><fileExtensions allowUnlisted=`"true`">`r`n" +
     "      <add fileExtension=`".bak`" allowed=`"true`" />`r`n      <add allowed='true' fileExtension='.old'/>`r`n      <add fileExtension=`".pdf`" allowed=`"true`" />`r`n" +
     "    </fileExtensions></requestFiltering></security>`r`n  </system.webServer>`r`n</configuration>`r`n"

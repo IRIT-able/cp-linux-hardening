@@ -1095,7 +1095,7 @@ $Extras = [ordered]@{
             $bad = @($all | Where-Object { -not $_.Kept })
             if ($bad -and $bad[0].NoReadme) { foreach ($x in $bad) { Warn "No README found, left in place - check it: $($x.Task) copies to $($x.Host): $($x.Line.Trim())" }; return }
             foreach ($g in @($bad | Where-Object File | Group-Object File)) {
-                if (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique)) { foreach ($x in $g.Group) { Ok "Removed from $($g.Name): $($x.Line.Trim()) (copied to $($x.Host))" } } }
+                if (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique) $g.Group) { foreach ($x in $g.Group) { Ok "Removed from $($g.Name): $($x.Line.Trim()) (copied to $($x.Host))" } } }
             foreach ($g in @($bad | Where-Object { -not $_.File } | Group-Object Task, B64)) {
                 $x0 = $g.Group[0]; $dec = ConvertFrom-ExtraEncodedCommand "$($x0.Action.Execute) $($x0.Action.Arguments)"
                 $rest = @(($dec -split '\r?\n|;') | Where-Object { -not (Get-ExtraCopyOutHost $_) -or (Get-ExtraCopyOutHost $_) -notin @($g.Group | ForEach-Object Host) }) -join ';'
@@ -1109,14 +1109,18 @@ $Extras = [ordered]@{
                 catch { Warn "Task $($x0.Task): $($_.Exception.Message) - take the copy to $($x0.Host) out by hand" } } }
     }
     TaskCallOut = @{
-        Label  = 'A line in a scheduled task''s script (.cmd, .bat, .ps1) that calls a script or program in ProgramData, a user''s folder or a Temp folder (the README names it: kept)'
-        Detect = { Get-ExtraTaskCallOut | ForEach-Object { "$($_.Task)$(if ($_.File) { " ($($_.File))" } else { ' (encoded command)' }): $($_.Line.Trim())   -> $($_.Callee)$(if ($_.Kept) { ' [the README names it: kept]' })" } }
+        Label  = 'A line in a scheduled task''s script (.cmd, .bat, .ps1) that calls a script or program in ProgramData, a user''s folder or a Temp folder (the README names it, or a script in the job''s own folder: kept)'
+        Detect = { Get-ExtraTaskCallOut | ForEach-Object { "$($_.Task)$(if ($_.File) { " ($($_.File))" } else { ' (encoded command)' }): $($_.Line.Trim())   -> $($_.Callee)$(if ($_.Own) { ' [a script in the job''s own folder: kept]' } elseif ($_.Kept) { ' [the README names it: kept]' })" } }
         Fix    = { $all = @(Get-ExtraTaskCallOut); $bad = @($all | Where-Object { -not $_.Kept })
+            # a line that also calls a kept script stays as it is
+            $keptAt = @($all | Where-Object { $_.Kept -and $_.File } | ForEach-Object { "$($_.File)|$($_.Index)".ToLower() })
+            foreach ($x in @($bad | Where-Object { $_.File -and "$($_.File)|$($_.Index)".ToLower() -in $keptAt })) { Warn "Left in place, the line also calls a kept script - check it: $($x.File): $($x.Line.Trim())" }
+            $bad = @($bad | Where-Object { -not $_.File -or "$($_.File)|$($_.Index)".ToLower() -notin $keptAt })
             if ($bad -and $bad[0].NoReadme) { foreach ($x in $bad) { Warn "No README found, left in place - check it: $($x.Task) calls $($x.Callee): $($x.Line.Trim())" }; return }
             $keep = @($all | Where-Object Kept | ForEach-Object { $_.Callee.ToLower() })
             foreach ($x in @($bad | Where-Object { -not $_.File })) { Warn "Task $($x.Task): its encoded command calls $($x.Callee) - take it out by hand (or remove the task)" }
             foreach ($g in @($bad | Where-Object File | Group-Object File)) {
-                if (-not (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique))) { continue }
+                if (-not (Remove-ExtraScriptLines $g.Name @($g.Group | ForEach-Object Index | Select-Object -Unique) $g.Group)) { continue }
                 foreach ($x in $g.Group) { Ok "Removed from $($g.Name): $($x.Line.Trim()) (it called $($x.Callee))" } }
             foreach ($c in @($bad | Where-Object File | ForEach-Object Callee | Select-Object -Unique)) { if ($c.ToLower() -notin $keep) { Move-ExtraFile $c } } }
     }
@@ -2022,30 +2026,74 @@ function Get-ExtraTaskCopyOut {
 }
 # A line of a task's script that calls (or names, to call it later) a script or program in ProgramData, a user's folder or a Temp folder:
 # the paths it names there. Comments and lines that only print are not calls. $env:X, ${env:X}, %X%, %~dp0 and $PSScriptRoot are followed.
-function Get-ExtraCallOutPaths([string]$Line, [string]$Dir) {
+# -Any: every script it calls, wherever it lies (not in Windows), for a job the README says calls only some.
+function Get-ExtraCallOutPaths([string]$Line, [string]$Dir, [switch]$Any) {
     if ($Line -match '^\s*(@?rem\b|::|#)' -or $Line -match '(?i)^\s*@?(echo|Write-(Host|Output|Verbose)|Add-Content|Out-File)\b') { return }
     $l = [regex]::Replace($Line, '(?i)\$\{?env:(\w+(?:\(x86\))?)\}?', { param($m) $v = [Environment]::GetEnvironmentVariable($m.Groups[1].Value); if ($v) { $v } else { $m.Value } })
     if ($Dir) { $d = $Dir.TrimEnd('\').Replace('$', '$$') + '\'; $l = $l -replace '(?i)%~dp0\\?', $d -replace '(?i)\$PSScriptRoot\\', $d }
     $l = [Environment]::ExpandEnvironmentVariables($l)
     foreach ($m in [regex]::Matches($l, '(?i)[a-z]:\\(?:(?![a-z]:\\)[^"''<>|*?\r\n])+?\.(exe|com|scr|cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|dll|py|jar|msi)\b(?!\\)')) {
-        if ($m.Value -match '(?i)^[a-z]:\\(ProgramData|Users)\\|\\Temp\\' -and $m.Value -notmatch $ExtraScoring) { $m.Value } }
+        if ($m.Value -match $ExtraScoring) { continue }
+        if ($m.Value -match '(?i)^[a-z]:\\(ProgramData|Users)\\|\\Temp\\' -or ($Any -and $m.Value -match '(?i)\.(cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|hta|py)$' -and $m.Value -notmatch '(?i)^[a-z]:\\Windows\\')) { $m.Value } }
+}
+# Job scripts no scheduled task starts: a .cmd, .bat or .ps1 a README sentence names as a job, task or scheduled script, and a path in
+# the config's KeepTasks. File and Only (the scripts the README says it calls only: "it calls only C:\Jobs\steps\a.cmd", also in
+# the next sentence). Only the files that exist.
+function Get-ExtraReadmeJobs {
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $jobs = [ordered]@{}; $last = $null; $px = '(?i)[a-z]:\\[^\s"''<>|*?;,]+?\.(cmd|bat|ps1)\b'
+    foreach ($k in @($Cfg.KeepTasks | Where-Object { "$_" -match '(?i)^[a-z]:\\.+\.(cmd|bat|ps1)$' })) { $f = [Environment]::ExpandEnvironmentVariables("$k".Trim()); if (-not $jobs.Contains($f.ToLower())) { $jobs[$f.ToLower()] = [pscustomobject]@{ File = $f; Only = @() } } }
+    foreach ($sn in [regex]::Split($readme, '(?<=[.!?])\s+|\r?\n')) {
+        $paths = @([regex]::Matches($sn, $px) | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) })
+        $only = @(); if ($sn -match '(?i)\b(calls?|runs?|starts?)\s+only\b(.*)$') { $only = @([regex]::Matches($Matches[2], $px) | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Value) }) }
+        $job = @($paths | Where-Object { $_ -notin $only } | Select-Object -First 1)
+        if ($job -and $sn -match '(?i)\b(jobs?|tasks?|scheduled|nightly|daily|weekly|hourly)\b') {
+            $f = $job[0]; if (-not $jobs.Contains($f.ToLower())) { $jobs[$f.ToLower()] = [pscustomobject]@{ File = $f; Only = @() } }; $last = $jobs[$f.ToLower()] }
+        elseif (-not $job -and -not $only) { if ($sn.Trim()) { $last = $null }; continue }
+        if ($only -and $last) { $last.Only = @($last.Only) + $only } }
+    foreach ($j in $jobs.Values) { if ($j.File -notmatch $ExtraScoring -and (Test-Path -LiteralPath $j.File)) { $j } }
 }
 # Task, File, Index, Line, Callee and Kept (the README, KeepLogonScripts or KeepPaths names the callee), NoReadme.
+# Job scripts the README names (Get-ExtraReadmeJobs) are read too, with Task 'README job'; for one the README says calls only some
+# scripts, every other script it calls counts (Only), wherever it lies.
 function Get-ExtraTaskCallOut {
     $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
-    foreach ($x in @(Get-ExtraTaskScriptLines)) {
+    $rows = @(Get-ExtraTaskScriptLines); $only = @{}
+    $seen = @($rows | Where-Object File | ForEach-Object { "$($_.File)".ToLower() })
+    $extra = @(foreach ($j in @(Get-ExtraReadmeJobs)) {
+        if ($j.Only) { $only[$j.File.ToLower()] = @($j.Only | ForEach-Object { "$_".ToLower() }) }
+        if ($j.File.ToLower() -in $seen) { continue }; $seen += $j.File.ToLower()
+        $lines = @(Get-Content -LiteralPath $j.File -ErrorAction SilentlyContinue)
+        for ($i = 0; $i -lt $lines.Count; $i++) { [pscustomobject]@{ Task = 'README job'; File = $j.File; B64 = ''; Index = $i; Line = "$($lines[$i])"; Action = $null } } })
+    foreach ($x in @($rows + $extra)) {
         $dir = if ($x.File) { $x.File -replace '\\[^\\]*$', '' } else { '' }
-        foreach ($c in @(Get-ExtraCallOutPaths $x.Line $dir | Select-Object -Unique)) {
+        $o = if ($x.File) { $only["$($x.File)".ToLower()] } else { $null }
+        foreach ($c in @(Get-ExtraCallOutPaths $x.Line $dir -Any:([bool]$o) | Select-Object -Unique)) {
             if ($x.File -and $c -eq $x.File) { continue }
-            $kept = (Test-ExtraReadmeNamesFile $c) -or (Test-ExtraReadmeKeeps 'task script call' ($c -split '\\')[-1] $c)
-            $x | Select-Object Task, File, Index, Line, Decoded | Add-Member NoteProperty Callee $c -PassThru | Add-Member NoteProperty Kept ([bool]$kept) -PassThru | Add-Member NoteProperty NoReadme (-not $readme) -PassThru } }
+            # a script in the job's own folder is part of the job: its line stays (not when the README says what the job calls only)
+            $own = -not $o -and $dir -and ($c -replace '\\[^\\]*$', '') -eq $dir -and $c -match '(?i)\.(cmd|bat|ps1|psm1|vbs|vbe|js|jse|wsf|py)$'
+            $kept = if ($o) { $c.ToLower() -in $o } else { (Test-ExtraReadmeNamesFile $c) -or (Test-ExtraReadmeKeeps 'task script call' ($c -split '\\')[-1] $c) }
+            $x | Select-Object Task, File, Index, Line, Decoded | Add-Member NoteProperty Callee $c -PassThru | Add-Member NoteProperty Kept ([bool]($kept -or $own)) -PassThru |
+                Add-Member NoteProperty Own ([bool]($own -and -not $kept)) -PassThru | Add-Member NoteProperty NoReadme (-not $readme) -PassThru } }
 }
-# Takes lines out of a script and writes it back in its own encoding and line ends, after a copy in the quarantine folder.
-function Remove-ExtraScriptLines([string]$File, [int[]]$Index) {
+# Takes lines out of a script and writes it back in its own encoding and line ends, after a copy in the quarantine folder. Lines are
+# counted the way Get-Content counts them (a CR alone ends a line too), each keeps its own line end. $Rows (the findings, with Index
+# and Line) name the text: a line that is not at its place any more is found by its text. A line whose text is nowhere is not
+# replaced by its neighbour: nothing is changed. False when the file could not be changed.
+function Remove-ExtraScriptLines([string]$File, [int[]]$Index, $Rows = @()) {
     if (-not (Copy-ExtraFile $File)) { return $false }
-    $r = Read-ExtraText $File; $nl = if ($r.Text -match "`r`n") { "`r`n" } else { "`n" }
-    $lines = [regex]::Split($r.Text, '\r?\n'); $keep = for ($i = 0; $i -lt $lines.Count; $i++) { if ($i -notin $Index) { $lines[$i] } }
-    Save-ExtraText $File (@($keep) -join $nl) $r.Encoding; $true
+    try {
+        $r = Read-ExtraText $File; $p = [regex]::Split($r.Text, '(?<=\r\n|\r(?!\n)|\n)'); $c = @($p | ForEach-Object { $_.TrimEnd([char]13, [char]10) })
+        $want = @{}; foreach ($x in @($Rows | Where-Object { $_ -and -not $_.Decoded })) { $want[[int]$x.Index] = "$($x.Line)" }
+        $drop = @{}
+        foreach ($i in $Index) {
+            if (-not $want.ContainsKey($i) -or ($i -lt $c.Count -and $c[$i] -ceq $want[$i])) { $drop[$i] = $true; continue }
+            $at = @(for ($j = 0; $j -lt $c.Count; $j++) { if ($c[$j] -ceq $want[$i]) { $j } })
+            if (-not $at.Count) { throw "the line is not there any more: $($want[$i].Trim())" }   # never the line that stands there now
+            foreach ($j in $at) { $drop[$j] = $true } }
+        $keep = for ($i = 0; $i -lt $p.Count; $i++) { if (-not $drop.ContainsKey($i)) { $p[$i] } }
+        Save-ExtraText $File (@($keep) -join '') $r.Encoding; $true
+    } catch { Warn "${File}: not changed ($($_.Exception.Message)) - take the line out by hand"; $false }
 }
 function Save-ExtraText([string]$File, [string]$Text, $Encoding) { Write-ExtraFile $File { [IO.File]::WriteAllText($File, $Text, $Encoding) } }
 # ---- Domain policies: script lists and Group Policy preference Run items ----

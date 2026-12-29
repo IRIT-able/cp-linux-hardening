@@ -152,7 +152,7 @@ $subKeys = @{
     SmbServer      = 'AutoDisconnect', 'EncryptData', 'RejectUnencryptedAccess', 'AuditSmb1Access'
     PasswordPolicy = 'MinimumPasswordLength', 'MaximumPasswordAge', 'MinimumPasswordAge', 'PasswordHistorySize', 'PasswordComplexity', 'ClearTextPassword', 'LockoutBadCount', 'LockoutDuration', 'ResetLockoutCount', 'ForceLogoffWhenHourExpire', 'LSAAnonymousNameLookup', 'EnableGuestAccount', 'EnableAdminAccount'
     TimeService    = 'NtpServers', 'Type', 'SpecialPollInterval', 'OnlyListedSources', 'Serve', 'RequireSecure', 'LogEvents', 'MaxPhaseCorrection', 'NoPolicy'
-    HttpSysLimits  = 'MaxFieldLength', 'MaxRequestBytes'
+    HttpSysLimits  = 'MaxFieldLength', 'MaxRequestBytes', 'UrlSegmentMaxLength'
 }
 foreach ($k in $subKeys.Keys) { foreach ($s in @($cfg[$k].Keys)) { if ($s -notin $subKeys[$k]) { Add-Problem "config: $k has no key '$s' (it has $($subKeys[$k] -join ', ')) - it is ignored" } } }
 foreach ($g in @($cfg.FtpFolders.Keys)) { if ($g -notin @($cfg.FtpUsers) + $cfgAll) { Add-Problem "FtpFolders '$g' is in neither FtpUsers nor Admins/Users" } }
@@ -165,7 +165,11 @@ foreach ($r in $appRows) {
     # a port-like key, or a key that switches a listener off: the program may stop listening where it did, or listen somewhere new
     $bare = ($r.Key -replace '^\[[^\]]*\]', '' -split '[/@]')[-1]
     $portKey = $bare -match '(?i)port$|^port|listen|^bind'
-    $offKey = $bare -match '(?i)^(enabled?|\w*(server|listener|service)enabled?)$' -and $r.Value -match '(?i)^(0|false|off|no|disabled?|<delete>)$'
+    # a bare 'enabled' only when what it belongs to (the xml element, json object or ini section) names a listener, port or service:
+    # httpRedirect@enabled, directoryBrowse@enabled and other IIS feature switches open or close no port
+    $segs = @($r.Key -replace '^\[([^\]]*)\]', '$1/' -split '[/@]' | Where-Object { $_ }); $ctx = if ($segs.Count -gt 1) { $segs[-2] } else { '' }
+    $ctxListen = -not $ctx -or $ctx -match '(?i)listen|port|bind|endpoint|server|service|socket|^(https?|ftps?|sftp|ssh|telnet|rdp|smb|tcp|udp|vnc|web|webui|api|remote\w*)s?$'
+    $offKey = ($bare -match '(?i)^\w*(server|listener|service)enabled?$' -or ($bare -match '(?i)^enabled?$' -and $ctxListen)) -and $r.Value -match '(?i)^(0|false|off|no|disabled?|<delete>)$'
     $said = $cfgCode -split "`n" | Where-Object { $_ -match [regex]::Escape($r.Key) }
     $raw = ([IO.File]::ReadAllText((Resolve-Path -LiteralPath $Config).ProviderPath) -split "`r?`n")
     $note = @(for ($i = 0; $i -lt $raw.Count; $i++) { if ($raw[$i].Contains($r.Key)) { "$($raw[$i])"; if ($i) { "$($raw[$i - 1])" } } }) -join ' '

@@ -6,7 +6,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-WebConfigHandlersHeaders.ps1   (no admin rights, changes nothing)
 param([string]$Toolkit = (Join-Path (Split-Path $PSScriptRoot) 'CyberPatriot-Toolkit.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Toolkit, [ref]$null, [ref]$null)
-foreach ($fn in 'Repair-WebConfigText', 'Test-IisBrowseNamed', 'Repair-IisForeignHandlers', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr') {
+foreach ($fn in 'Repair-WebConfigText', 'Test-IisBrowseNamed', 'Repair-IisForeignHandlers', 'Test-IisMediaExt', 'Test-IisMediaHandler', 'Get-IisTextAttr', 'Get-IisBackupExts', 'Get-IisSecretExts') {
     $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $fn }, $true)
     if ($f) { . ([scriptblock]::Create($f.Extent.Text)) } else { [Console]::Out.WriteLine("FAILED: no function $fn"); exit 1 } }
 trap { [Console]::Out.WriteLine("FAILED: $_"); exit 1 }

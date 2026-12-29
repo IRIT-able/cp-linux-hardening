@@ -165,6 +165,11 @@ try {
     Assert-Problem $r 'port 9999 is not in the README' 'a port the README does not name'
     $r = Invoke-Check (Edit-Full "        '- | %ProgramData%\ExampleApp\app.ini | [Server]GuestLogin | 0'" "        # opens 9999, closes 8080`n        '- | %ProgramData%\ExampleApp\app.ini | [Server]Port | 9999'")
     Assert (-not @($r.ProblemLines | Where-Object { $_ -match 'port 9999' }).Count) 'a port the config says it opens is reported'
+    # a switch of an IIS feature is no listener; a server's own switch is
+    $r = Invoke-Check (Edit-Full "        '- | %ProgramData%\ExampleApp\app.ini | [Server]GuestLogin | 0'" "        '- | C:\inetpub\wwwroot\web.config | configuration/system.webServer/httpRedirect@enabled | false'")
+    Assert (-not @($r.ProblemLines | Where-Object { $_ -match 'httpRedirect' }).Count) "an httpRedirect switch read as a listener: $(@($r.ProblemLines) -join ' | ')"
+    $r = Invoke-Check (Edit-Full "        '- | %ProgramData%\ExampleApp\app.ini | [Server]GuestLogin | 0'" "        '- | %ProgramData%\ExampleApp\app.ini | [Listener]Enabled | false'")
+    Assert-Problem $r 'switches a listener off' 'a listener switched off without a comment'
     # with the files read (machine mode, stand-in accounts): a section and a key the file does not have
     $ini = Join-Path $Tmp 'app.ini'; [IO.File]::WriteAllText($ini, "[server]`r`nMaxClients=100`r`n[Log]`r`nLevel=debug`r`n")
     $m = Edit-Full '%ProgramData%\ExampleApp\app.ini | [Server]MaxClients' "$ini | [Server]MaxClients"

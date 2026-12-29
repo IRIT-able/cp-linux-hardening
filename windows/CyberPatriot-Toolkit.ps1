@@ -611,13 +611,15 @@ function Set-ReadmeSmbServer {
         try { Set-SmbServerConfiguration @p -Force -ErrorAction Stop; Ok "SMB server $k = $v$(if ($c.ContainsKey($k)) { ' (README)' })" } catch { Warn "SMB server $k : $($_.Exception.Message)" }
     }
 }
-# HTTP.sys: no %u-encoded URLs (an old way past filters), and request headers and lines no longer than 16384 bytes (Windows' default;
-# a planted larger limit lets huge requests through). A README value in HttpSysLimits (MaxFieldLength, MaxRequestBytes) may raise them.
+# HTTP.sys: no %u-encoded URLs (an old way past filters), request headers and lines no longer than 16384 bytes and URL segments no
+# longer than 260 characters (Windows' defaults; a planted larger limit lets huge requests through, and 0 means the largest value).
+# A README value in HttpSysLimits (MaxFieldLength, MaxRequestBytes, UrlSegmentMaxLength) may raise them.
 function Set-HttpSysLimits {
     $p = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'; $c = if ($Cfg.HttpSysLimits -is [hashtable]) { $Cfg.HttpSysLimits } else { @{} }
     Set-Reg $p PercentUAllowed 0 'HTTP.sys refuses %u-encoded URLs'
-    foreach ($n in 'MaxFieldLength', 'MaxRequestBytes') {
-        $max = if ("$($c[$n])" -match '^\d+$' -and [int64]$c[$n] -gt 0) { [int64]$c[$n] } else { 16384 }
+    $def = @{ MaxFieldLength = 16384; MaxRequestBytes = 16384; UrlSegmentMaxLength = 260 }
+    foreach ($n in 'MaxFieldLength', 'MaxRequestBytes', 'UrlSegmentMaxLength') {
+        $max = if ("$($c[$n])" -match '^\d+$' -and [int64]$c[$n] -gt 0) { [int64]$c[$n] } else { $def[$n] }
         $have = (Get-ItemProperty $p -Name $n -ErrorAction SilentlyContinue).$n
         $v = if ("$have" -match '^\d+$' -and [int64]$have -gt 0 -and [int64]$have -le $max) { [int64]$have } else { $max }
         Set-Reg $p $n $v "HTTP.sys $n = $v (at most $max$(if ($c.ContainsKey($n)) { ', README' }))" }
@@ -3835,11 +3837,13 @@ function Test-IisMediaHandler([string]$Path, [string]$Type, [string]$Modules, [s
 }
 # Backup, old and source copies of a page that IIS must never hand out (the server level denies them, a web.config may not allow them).
 function Get-IisBackupExts { 'bak', 'old', 'orig', 'save', 'sav', 'swp', 'tmp', 'inc', 'sql' }
-# The backup or source file types a README wants a site to serve: a sentence that names the type (".bak") and
+# Keys, certificates, databases, settings and source code: a web.config may not give them a MIME type (that serves them).
+function Get-IisSecretExts { 'key', 'pem', 'pfx', 'p12', 'mdb', 'ldb', 'config', 'cs', 'vb' }
+# The backup or source file types (or the types in $Exts) a README wants a site to serve: a sentence that names the type (".bak") and
 # speaks of serving, downloading or reaching it, and does not say that it must not be.
-function Get-IisServedExts([string]$Readme) {
+function Get-IisServedExts([string]$Readme, [string[]]$Exts = @(Get-IisBackupExts)) {
     if (-not "$Readme".Trim()) { return }
-    foreach ($x in Get-IisBackupExts) {
+    foreach ($x in $Exts) {
         foreach ($s in [regex]::Split($Readme, '[.!?;](?=\s)|\r?\n\s*\r?\n')) {
             if ($s -notmatch "(?i)(?<![\w-])\.$x(?![\w-])" -or $s -notmatch '(?i)\b(serv(e|es|ed|ing)|download\w*|reach\w*|available|access\w*|open|publish\w*|allow\w*)\b') { continue }
             if ($s -match '(?i)\b(no|not|never|nobody|without|cannot|can''t|mustn''t|block\w*|den(y|ies|ied))\b') { continue }
@@ -3851,10 +3855,17 @@ function Get-IisTextAttr([string]$Tag, [string]$Name) { if ($Tag -match "(?i)\b$
 # $KeepBrowse: a folder below its site's root whose own web.config turns directory browsing on keeps it (a download folder the image
 # was built with). Uploads larger than $MaxContent bytes (IIS: 30000000) are refused again. A handler whose program lies outside
 # Windows and Program Files goes, and so does a Refresh or Location header that sends visitors to a host $Readme does not name.
-# A request filtering line that explicitly allows a backup or source file type (.bak, .old ...) allows it no more, unless $ServeExt (the
-# types the README wants the site to serve) holds it.
+# A request filtering line that explicitly allows a backup or source file type (.bak, .old ...) allows it no more, and a staticContent
+# mimeMap that serves one of them or a key, certificate, database, settings or source file (.key, .pfx, .mdb ...) goes together with its
+# <remove> line for the same type, unless $ServeExt (the types the README wants the site to serve) holds it.
 function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors, [bool]$KeepBrowse = $false, [int64]$MaxContent = 30000000, [string]$Readme = $null, [string[]]$ServeExt = @()) {
     $drop = if ($KeepExecute) { @('Write') } else { 'Write', 'Execute' }
+    $serve = @($ServeExt | ForEach-Object { "$_".TrimStart('.').ToLower() }); $deny = @(Get-IisBackupExts) + @(Get-IisSecretExts) | Where-Object { $_ -notin $serve }
+    $t = [regex]::Replace($t, '(?s)<staticContent\b.*?</staticContent\s*>', { param($b)
+        $gone = @(foreach ($m in [regex]::Matches($b.Value, '(?i)<mimeMap\s[^>]*/>')) { $x = (Get-IisTextAttr $m.Value 'fileExtension').TrimStart('.').ToLower(); if ($x -in $deny) { $x } })
+        if (-not $gone) { return $b.Value }
+        [regex]::Replace($b.Value, '(?m)^[ \t]*<(mimeMap|remove)\s[^>]*/>[ \t]*\r?\n?|<(mimeMap|remove)\s[^>]*/>', { param($m)
+            if ((Get-IisTextAttr $m.Value 'fileExtension').TrimStart('.').ToLower() -in $gone) { '' } else { $m.Value } }, 'IgnoreCase') }, 'IgnoreCase')
     $t = [regex]::Replace($t, '<add\s[^>]*\bfileExtension\s*=\s*["'']\.?[A-Za-z0-9]+["''][^>]*>', { param($m)
         $x = (Get-IisTextAttr $m.Value 'fileExtension').TrimStart('.').ToLower()
         if ($x -notin @(Get-IisBackupExts) -or $x -in @($ServeExt | ForEach-Object { "$_".TrimStart('.').ToLower() })) { return $m.Value }
@@ -3884,7 +3895,7 @@ function Repair-WebConfigText([string]$t, [bool]$KeepExecute, [bool]$KeepCors, [
     $cors = '(?i)<add\s[^>]*\bname\s*=\s*["'']Access-Control-Allow-Origin["''][^>]*\bvalue\s*=\s*["'']\*["''][^>]*/>',
             '(?i)<add\s[^>]*\bvalue\s*=\s*["'']\*["''][^>]*\bname\s*=\s*["'']Access-Control-Allow-Origin["''][^>]*/>'
     foreach ($rx in @(if (-not $KeepCors) { $cors }) + @('(?i)<remove\s+segment\s*=\s*["''](App_Data|App_Code|App_GlobalResources|App_LocalResources|App_WebReferences|App_Browsers|bin|web\.config)["'']\s*/>',
-                    '(?i)<mimeMap\s[^>]*\bfileExtension\s*=\s*["'']\.(bak|old|orig|save|swp|tmp|config|cs|vb|inc|sql|mdb|ldb)["''][^>]*/>')) {
+                    ('(?i)<mimeMap\s[^>]*\bfileExtension\s*=\s*["'']\.(' + (@($deny) -join '|') + ')["''][^>]*/>'))) {
         $t = [regex]::Replace($t, "(?m)^[ \t]*$rx[ \t]*\r?\n?|$rx", '')
     }
     [regex]::Replace($t, '(<handlers\b[^>]*?\baccessPolicy\s*=\s*)(["''])([^"'']*)\2', {
@@ -3932,7 +3943,9 @@ function Repair-WebConfig($Path, [string[]]$OpenDirs = @(), [string[]]$Roots = @
     if ($keepBrowse) { Warn "${Path}: directory browsing kept, the README or KeepWebOpen names this folder" }
     elseif ($browse) { Warn "${Path}: directory browsing of this folder is turned off - add the folder to KeepWebOpen if the README wants its list of files seen" }
     $max = if ("$($Cfg.IisMaxContentLength)" -match '^\d+$' -and [int64]$Cfg.IisMaxContentLength -gt 0) { [int64]$Cfg.IisMaxContentLength } else { 30000000 }
-    $n = Repair-WebConfigText $t $cgi $open $keepBrowse $max $readme @(Get-IisServedExts $readme)
+    $serve = @(Get-IisServedExts $readme (@(Get-IisBackupExts) + @(Get-IisSecretExts)))
+    foreach ($x in $serve) { if ($t -match "(?i)<mimeMap\s[^>]*\bfileExtension\s*=\s*[`"']\.$x[`"']") { Warn "${Path}: the MIME type of .$x files stays, the README wants them served" } }
+    $n = Repair-WebConfigText $t $cgi $open $keepBrowse $max $readme $serve
     if ($n -ceq $t) { return }
     $loads = { try { $x = New-Object Xml.XmlDocument; $x.XmlResolver = $null; $x.Load($Path); $true } catch { $false } }; $was = & $loads
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null
