@@ -3,7 +3,7 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-AuditAdRights.ps1   (no admin rights, changes nothing)
 param([string]$Audit = (Join-Path (Split-Path $PSScriptRoot) 'Full-Audit.ps1'))
 $src = Get-Content -LiteralPath $Audit -Raw
-$m = [regex]::Match($src, '(?ms)^    \$AdClassNames = @\{.*?(?=^    Sec ''GROUP POLICY'')')
+$m = [regex]::Match($src, '(?ms)^    \$AdClassNames = @\{.*?(?=^    Sec ''GROUP POLICY\b)')
 if (-not $m.Success) { throw 'directory permission block not found in Full-Audit.ps1' }
 $block = [scriptblock]::Create($m.Value)
 $dn = 'DC=example,DC=internal'; $none = '00000000-0000-0000-0000-000000000000'

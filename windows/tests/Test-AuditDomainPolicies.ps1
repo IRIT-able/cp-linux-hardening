@@ -9,7 +9,12 @@ if ($f) { . ([scriptblock]::Create($f.Extent.Text)) }
 $m = [regex]::Match($src, '(?ms)^    \$sysvol = "[^\n]+\n(.*?)(?=^    \$acl = Get-Acl "\$env:windir\\SYSVOL\\sysvol")')
 if (-not $m.Success) { throw 'domain policy block not found in Full-Audit.ps1' }
 $root = Join-Path ([IO.Path]::GetTempPath()) "adp-$PID"; $sep = [IO.Path]::DirectorySeparatorChar
-$code = if ($sep -eq '/') { $m.Groups[1].Value -replace '\$sc\\(Scripts|Preferences)', '$$sc/$1' -replace '(Scripts)\\\$ini', '$1/$$ini' -replace 'windir\\SYSVOL', 'windir/SYSVOL' } else { $m.Groups[1].Value }   # also runs off Windows
+# the policy loop and its helpers are functions of the script
+$fns = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Show-SysvolPolicies', 'Get-GpoScripts', 'Get-GpoPreferences', 'Get-CommandFollow', 'Get-EncodedText', 'ConvertFrom-B64', 'Get-NamedPaths', 'Shorten', 'Test-OutsidePath' }, $false) | ForEach-Object { $_.Extent.Text })
+$vars = @($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -in '$ScriptExtRx', '$DownloadRx' }, $false) | ForEach-Object { $_.Extent.Text })
+function Look { }
+$code = ($fns + $vars + @($m.Groups[1].Value)) -join "`n"
+$code = if ($sep -eq '/') { $code -replace '\$sc\\(Scripts|Preferences)', '$$sc/$1' -replace '(Scripts)\\\$ini', '$1/$$ini' -replace 'windir\\SYSVOL', 'windir/SYSVOL' } else { $code }   # also runs off Windows
 function W($t) { $script:out += "$t" }
 function F($t) { $script:flags += "$t" }
 $id = '11111111-2222-3333-4444-555555555555'
