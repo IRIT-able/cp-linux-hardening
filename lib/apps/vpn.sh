@@ -208,6 +208,7 @@ openvpn_conf() { # file folder unit
     case $v in 127.*|localhost|::1) [[ -n $x ]] || info "$APP_TITLE: the management port $n has no password; accounts on this machine can control the server"; continue ;; esac
     [[ $n == unix ]] && continue
     if [[ -n $x ]]; then report "$APP_TITLE: the management interface listens on $v:$n (with a password, but unencrypted) - use 127.0.0.1 unless the README needs it from elsewhere"
+    elif listen_stays "$APP_TITLE management interface" "$n" management "$f"; then :
     else app_set sp @ management "127.0.0.1 $n" "anyone on the network could control the server" ok='~^(127\.|localhost |::1 |[^ ]+ unix)'; fi
   done < <(openvpn_vals_all management)
 

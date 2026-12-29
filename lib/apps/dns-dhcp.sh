@@ -510,6 +510,8 @@ kea_api() { # file path address-key: an HTTP door to the control commands
   if [[ -n $u ]]; then app_get json "$f" "$p/key-file" >/dev/null || info "$APP_TITLE: the control API listens on $a with a password but without TLS ($f)"
   elif [[ ${KEA_API_NETWORK,,} == yes ]]; then report "$APP_TITLE: the control API on $a asks for no password ($f): add \"authentication\" (kept, KEA_API_NETWORK=yes)"
   elif grep -qs 'high-availability' "${f%/*}"/*.conf; then report "$APP_TITLE: the control API on $a asks for no password ($f); the second server of the pair may use it, so it is left - add \"authentication\" on both"
+  # its port open in the config: it stays (listen_stays)
+  elif listen_stays "$APP_TITLE control API" "$(app_get json "$f" "$p/${k%-*}-port" || echo 8000)" "$k" "$f"; then :
   else app_set json "$f" "$p/$k" '"127.0.0.1"' "the control API asks for no password, so only for this machine"; fi
 }
 kea_file() { # file section: the settings of one of its programs
@@ -531,7 +533,8 @@ kea_file() { # file section: the settings of one of its programs
   # The DNS updater believes whoever reaches it.
   if [[ $s == DhcpDdns ]]; then v=$(app_get json "$f" "$s/ip-address") && ! dns_dhcp_local "$v" && {
     a=$(app_get json "${f%/*}/kea-dhcp4.conf" Dhcp4/dhcp-ddns/server-ip || app_get json "${f%/*}/kea-dhcp6.conf" Dhcp6/dhcp-ddns/server-ip)
-    if [[ -z $a ]] || dns_dhcp_local "$a"; then app_set json "$f" "$s/ip-address" '"127.0.0.1"' "takes DNS changes from anyone, without a key"
+    if { [[ -z $a ]] || dns_dhcp_local "$a"; } && listen_stays "$APP_TITLE DNS updater" "$(app_get json "$f" "$s/port" || echo 53001)/udp" ip-address "$f"; then :
+    elif [[ -z $a ]] || dns_dhcp_local "$a"; then app_set json "$f" "$s/ip-address" '"127.0.0.1"' "takes DNS changes from anyone, without a key"
     else report "$APP_TITLE: $f: the DNS updater listens on $v and asks for no key; only the DHCP server may reach it"; fi; }; fi
   # Libraries it loads and the script one of them runs. From the last to the first: a removal renumbers those behind it.
   n=$(kea_count "$f" "$s/hooks-libraries")
@@ -664,7 +667,7 @@ pdns_harden() {
     elif if pdns_yes api; then ! app_weak_password "$key"; else ! app_weak_password "$pw"; fi; then pdns_list webserver-allow-from $(dns_dhcp_nets "") "the web page and API are open to everyone (PDNS_AUTH_WEB_FROM)"
     else
       pdns_list webserver-allow-from 127.0.0.1 ::1 "the web page and API are open to everyone (PDNS_AUTH_WEB_FROM)"
-      [[ $(dns_dhcp_unwild "$from") == *[0-9]* ]] || { app_set eq @ webserver-address 127.0.0.1 "only this machine may open it" ok='~^(127\.|::1$)' unset=ok; a=127.0.0.1; }
+      [[ $(dns_dhcp_unwild "$from") == *[0-9]* ]] || listen_stays "$APP_TITLE web page" "$(app_get eq @ webserver-port || echo 8081)" webserver-address || { app_set eq @ webserver-address 127.0.0.1 "only this machine may open it" ok='~^(127\.|::1$)' unset=ok; a=127.0.0.1; }
     fi; app_apart
   elif [[ -n $PDNS_AUTH_WEB_FROM ]]; then app_set eq @ webserver-allow-from "$(dns_dhcp_unwild "$from" $PDNS_AUTH_WEB_FROM)" "PDNS_AUTH_WEB_FROM"; fi
   if pdns_yes webserver || pdns_yes api; then
@@ -745,6 +748,7 @@ kresd_harden() {
     [[ -z $kind && $port == 8453 ]] && kind=webmgmt
     [[ $kind == control && $addr =~ ^(127\.|::1|localhost|net\.lo) ]] && report "$APP_TITLE: its console listens on port ${port:-?} of this machine: every user here can give it orders. A socket file has file rights: net.listen('/run/knot-resolver/control/NAME', nil, { kind = 'control' })"
     if dns_dhcp_local "$addr"; then [[ $kind == dns || -z $kind ]] && [[ $addr == 127.* && $pp == 53 ]] && { p=$addr; pp=${port:-53}; }; continue; fi
+    case $kind in control|webmgmt) [[ -n $port ]] && listen_stays "$APP_TITLE $kind" "$port" net.listen "$conf" && continue ;; esac
     case $kind in
       control) closes+=" $port"; app_edit "$conf" "its console was open to the network" dns_dhcp_lua cut "$c" ;;
       webmgmt) if [[ ${KRESD_WEB_NETWORK,,} == yes ]]; then report "$APP_TITLE: the status page on port ${port:-?} asks for no password (kept, KRESD_WEB_NETWORK=yes)"
@@ -955,7 +959,8 @@ dnsdist_harden() {
           setConsoleACL*|addConsoleACL*) dns_dhcp_wild "$c" && app_edit "$f" "everyone may open its console" dns_dhcp_lua cut "$c" ;;
           controlSocket*) [[ $c =~ [\"\']([^\"\']*)[\"\'] ]] && a=${BASH_REMATCH[1]} || continue
             # A console other machines may use, with a key, was set up on purpose.
-            dns_dhcp_local "$a" || (( cacl && key )) || { x=""; [[ $a =~ (\]|^[0-9.]+):([0-9]+)$ ]] && x=:${BASH_REMATCH[2]}; app_edit "$f" "its console only for this machine" dns_dhcp_lua put "$c" "controlSocket('127.0.0.1$x')"; } ;;
+            x=5199; [[ $a =~ :([0-9]+)$ ]] && x=${BASH_REMATCH[1]}
+            dns_dhcp_local "$a" || (( cacl && key )) || listen_stays "$APP_TITLE console" "$x" controlSocket "$f" || { x=""; [[ $a =~ (\]|^[0-9.]+):([0-9]+)$ ]] && x=:${BASH_REMATCH[2]}; app_edit "$f" "its console only for this machine" dns_dhcp_lua put "$c" "controlSocket('127.0.0.1$x')"; } ;;
           webserver\(*|webserver\"*|webserver\'*|setWebserverConfig*)
             new=$(dns_dhcp_lua_literal "$c" "$web")
             new=$(sed -E 's/((api|dashboard)RequiresAuthentication)( *= *)false/\1\3true/g; s/(apiReadWrite *= *)true/\1false/' <<<"$new")
@@ -964,7 +969,7 @@ dnsdist_harden() {
               if dns_dhcp_wild "$c" || ! [[ $c =~ acl\ *= ]]; then new=$(sed -E 's/(statsRequireAuthentication *= *)false/\1true/' <<<"$new")
               else report "$APP_TITLE: $f: its numbers can be read without a password (statsRequireAuthentication=false) by the networks in acl - right only for a monitoring program of the README"; fi; fi
             if (( ! wnet )) && [[ $c =~ ^webserver\(\ *[\"\']([^\"\']+)[\"\'] ]]; then a=${BASH_REMATCH[1]}
-              dns_dhcp_local "$a" || { [[ $a =~ (\]|^[0-9.]+):([0-9]+)$ ]] && new=${new/"$a"/127.0.0.1:${BASH_REMATCH[2]}}; }; fi
+              dns_dhcp_local "$a" || { [[ $a =~ (\]|^[0-9.]+):([0-9]+)$ ]] && ! listen_stays "$APP_TITLE web page" "${BASH_REMATCH[2]}" webserver "$f" && new=${new/"$a"/127.0.0.1:${a##*:}}; }; fi
             [[ $new == "$c" ]] || app_edit "$f" "its web page and API only for this machine or DNSDIST_WEB_FROM, with a password" dns_dhcp_lua put "$c" "$new"
             for v in $(dnsdist_passwords "$c"); do
               dnsdist_weak "${v#*=}" && report "$APP_TITLE: ${v%%=*} of the web page is weak in $f - choose a long one (hashPassword() makes a hash of it)"; done ;;

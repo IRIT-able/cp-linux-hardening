@@ -95,10 +95,66 @@ else
 fi
 for f in /var/log/daily.log /var/log/weekly.log /var/log/monthly.log; do [[ -s $f ]] && info "$f exists ($(wc -l <"$f" | tr -d ' ') lines)"; done
 
+# ---------- mirrors that do not answer, and the time limit ----------
+# A mirror whose name or address does not answer makes every fetch wait pkg's long default timeouts. So every pkg call that
+# goes on the network has short ones (pkg_net), the network part of this step (catalogues, base and package downloads,
+# the vulnerability list) gets UPDATE_MAX_MIN minutes in all (net_run), and first each repository host gets a test download
+# of its meta file, 10 seconds at most. One that fails is replaced for this run by its second mirror (when that answers the
+# same test), or its repositories are switched off, in a temporary copy of the repository files (pkg -R): the files under
+# /etc/pkg and /usr/local/etc/pkg stay as they are. Nothing that installs runs under the limit.
+MIRRORS_BUILTIN=(pkg.freebsd.org=pkgmir.geo.freebsd.org)
+pkg_url_fill() { # URL: as pkg fetches it: without "pkg+", with ABI, VERSION_MAJOR, VERSION_MINOR and ARCH filled in
+  local u=${1#pkg+} abi maj min arch
+  abi=$(pkg config abi 2>/dev/null); maj=${abi#*:}; maj=${maj%%:*}; arch=${abi##*:}
+  min=$(freebsd-version -u 2>/dev/null); min=${min#*.}; min=${min%%[!0-9]*}
+  u=${u//\$\{ABI\}/$abi}; u=${u//\$\{VERSION_MAJOR\}/$maj}; u=${u//\$\{VERSION_MINOR\}/$min}; u=${u//\$\{ARCH\}/$arch}
+  echo "$u"
+}
+pkg_meta_test() { # URL: 0 when its meta.conf (else meta.txz) comes within 10 s; else the reason on stdout
+  local t0 f o rc=1 left h; t0=$(date +%s)
+  for f in meta.conf meta.txz; do
+    left=$(( 10 - ($(date +%s) - t0) )); (( left > 0 )) || { rc=124; break; }
+    o=$(timeout -k 2 "$left" fetch -q -T "$left" -o "$PKG_MDIR/meta" "${1%/}/$f" 2>&1); rc=$?
+    (( rc == 0 )) && return 0
+    (( rc == 124 || rc == 137 )) && break
+  done
+  h=${1#*://}; net_why "$o" "$rc" "${h%%/*}"; return 1
+}
+pkg_mirrors_check() {
+  command -v fetch >/dev/null || { info "no fetch: the package mirrors are not tested first"; return 0; }
+  PKG_MDIR=$(mktemp -d) || return 0
+  local tag url sig uf sf fp u h hr sec why why2 seen=" " m=""; local -A R=()
+  while IFS=$'\t' read -r tag url sig uf sf fp; do
+    [[ -n $tag ]] || continue
+    u=$(pkg_url_fill "$url"); [[ $u =~ ^https?:// ]] || continue
+    h=${u#*://}; h=${h%%/*}; h=${h,,}
+    if [[ $seen != *" $h "* ]]; then
+      seen+="$h "; R[$h]=""
+      if ! why=$(pkg_meta_test "$u"); then
+        sec=$(second_mirror "$h")
+        if [[ -n $sec ]] && why2=$(pkg_meta_test "$(url_swap "$u" "$h" "$sec")"); then
+          info "mirror $h did not answer in 10 s ($why); using $sec for this run"; R[$h]=$sec
+        else
+          report "mirror $h did not answer in 10 s ($why)$([[ -n $sec ]] && echo "; nor did $sec ($why2)" || echo "; no second mirror is known (UPDATE_SECOND_MIRRORS)"): its repositories are left out of this run"
+          R[$h]=-
+        fi
+      fi
+    fi
+    hr=${url#pkg+}; hr=${hr#*://}; hr=${hr%%/*}
+    case ${R[$h]} in
+      "") ;;
+      -) m+="\"$tag\": { enabled: no }"$'\n' ;;
+      *) m+="\"$tag\": { url: \"$(url_swap "${url#pkg+}" "$hr" "${R[$h]}")\", mirror_type: \"none\" }"$'\n' ;;
+    esac
+  done < <(pkg_repo_state "${REPO_FILES[@]}")
+  PKG_MIRRORS=$m
+}
+
 # ---------- package repository settings ----------
 section "Package repositories and update servers"
-fix_os_sources
 REPO_FILES=(); for f in /etc/pkg/*.conf /usr/local/etc/pkg/repos/*.conf; do [[ -f $f ]] && REPO_FILES+=("$f"); done   # REPOS_DIR of pkg.conf(5)
+net_limit_start; pkg_mirrors_check
+fix_os_sources
 for f in "${REPO_FILES[@]}"; do grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|      $f: |" | tee -a "$CP_LOG"; done
 while IFS=$'\t' read -r tag url sig uf sf fp; do
   [[ -n $tag ]] || continue
@@ -135,7 +191,7 @@ elif [[ $uv != *-RELEASE* ]]; then
 else
   fu() { env PAGER=cat freebsd-update --not-running-from-cron "$@"; }
   fu_all() {
-    fu fetch || return 1
+    net_run env PAGER=cat freebsd-update --not-running-from-cron fetch || return 1     # the download, under the time limit
     if fu updatesready; then fu install || return 1; else echo "no base updates to install"; fi
     return 0
   }
@@ -145,6 +201,7 @@ else
   elif confirm "Run freebsd-update fetch and install now? It can take several minutes."; then
     info "running freebsd-update fetch / install (output in the log)..."
     fix "freebsd-update fetch and install" fu_all
+    (( NET_LATE )) && end_red "NOT UPDATED: the base system: freebsd-update fetch did not finish within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes and was stopped (slow or dead mirror); run freebsd-update fetch install again later"
     nk=$(freebsd-version -k 2>/dev/null); [[ $nk != "$(uname -r)" ]] && report "the new kernel $nk is installed but not running: reboot to finish (only when the team agrees)"
     command -v sshd >/dev/null && { "$(ssh_prog)" -t 2>>"$CP_LOG" || err "sshd -t fails after the update - check $(ssh_conf)"; }
   fi
@@ -155,26 +212,33 @@ section "Package upgrades (pkg)"
 if ! pkg -N >/dev/null 2>&1; then
   report "pkg is not bootstrapped (pkg -N fails) - no packages are managed with pkg here"
 else
-  pkg update -q >>"$CP_LOG" 2>&1 || report "pkg update failed (no network, or a bad repository config - see the log)"
-  plan=$(pkg upgrade -n 2>/dev/null | pkg_plan_parse)
+  pkg_net update -q >>"$CP_LOG" 2>&1 || { (( NET_LATE )) || report "pkg update failed (no network, or a bad repository config - see the log)"; }
+  plan=""; (( NET_LATE )) || plan=$(pkg_net upgrade -n 2>/dev/null | pkg_plan_parse)
   nup=$(awk -F'\t' 'NF && $1 != "REMOVED"' <<<"$plan" | grep -c .)
   mapfile -t gone < <(awk -F'\t' '$1=="REMOVED"{print $2}' <<<"$plan")
   bad=(); for p in "${gone[@]}"; do [[ -n $p ]] && is_protected_pkg "$p" && bad+=("$p"); done
-  if [[ -z $plan ]]; then ok "every package is up to date"
+  if (( NET_LATE )); then end_red "NOT UPDATED: the packages: the package catalogue did not come within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes (slow or dead mirror); nothing upgraded - pkg update and pkg upgrade again later"
+  elif [[ -z $plan ]]; then ok "every package is up to date"
   else
     info "pkg upgrade would change $nup package(s)$( (( ${#gone[@]} )) && echo " and REMOVE: ${gone[*]}")"
     if (( ${#bad[@]} )); then err "pkg upgrade would remove protected package(s) ${bad[*]} - not run; upgrade packages one at a time (pkg upgrade NAME)"
     elif [[ ${PKG_UPGRADE,,} == no ]]; then report "$nup package update(s) pending (PKG_UPGRADE=no) - by hand: pkg upgrade"
     elif ! is_apply; then would "install $nup package update(s) with pkg upgrade -y (asks first; can take 10-30 minutes)"
     elif confirm "Install $nup package update(s) now? It can take 10-30 minutes; do it last."; then
-      info "running pkg upgrade -y (output in the log)..."
-      if env ASSUME_ALWAYS_YES=yes pkg upgrade -y >>"$CP_LOG" 2>&1; then changed "installed $nup package update(s)"; else err "pkg upgrade failed (see the log)"; fi
+      # The downloads under the time limit (-F), then the install from them without the network (-U) and without a limit.
+      info "downloading, then running pkg upgrade -y (output in the log)..."
+      if ! ASSUME_ALWAYS_YES=yes pkg_net upgrade -F -y >>"$CP_LOG" 2>&1; then
+        if (( NET_LATE )); then end_red "NOT UPDATED: $nup package update(s): the downloads did not finish within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes (slow or dead mirror); nothing installed - pkg upgrade again later"
+        else err "pkg upgrade could not download the packages (see the log)"; fi
+      elif pkg_ro; env ASSUME_ALWAYS_YES=yes pkg "${PKG_RO[@]}" upgrade -y -U >>"$CP_LOG" 2>&1; then changed "installed $nup package update(s)"
+      else err "pkg upgrade failed (see the log)"; fi
     fi
   fi
   if [[ ${PKG_AUDIT,,} != no ]]; then
-    aud=$(pkg audit -F 2>&1)
+    aud=""; (( NET_LATE )) || aud=$(pkg_net audit -F 2>&1)
     mapfile -t vul < <(pkg_audit_parse <<<"$aud")
-    if (( ${#vul[@]} )); then
+    if (( NET_LATE )); then report "pkg audit -F was not run or was stopped: the time limit of the network part (UPDATE_MAX_MIN=$UPDATE_MAX_MIN) is used up"
+    elif (( ${#vul[@]} )); then
       for p in "${vul[@]}"; do report "package with a known vulnerability: $p (pkg audit; upgrade it, or delete it if the README does not need it)"; done
     elif grep -q 'is vulnerable' <<<"$aud"; then report "pkg audit reports vulnerabilities - see the log"; printf '%s\n' "$aud" >>"$CP_LOG"
     elif grep -qiE 'unable|fail|error' <<<"$aud"; then report "pkg audit -F could not fetch the vulnerability database (network?)"
@@ -200,4 +264,5 @@ for s in "${REQUIRED_SERVICES[@]}"; do
   is_apply && sleep 2 && ! svc_running "$k" && report "required service $k is still not running - read /var/log/messages and start it by hand: service $k start"
 done
 (( down )) || ok "every required service is running"
+[[ -n $PKG_MDIR ]] && rm -rf -- "$PKG_MDIR"
 cp_done

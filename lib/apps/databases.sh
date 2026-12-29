@@ -26,10 +26,14 @@ app_register nats-server "NATS" have="nats-server" unit="nats-server nats" rc="n
 
 # ---------- shared ----------
 databases_local_only() { local x; for x in "${DATABASES_LOCAL_ONLY[@]}"; do [[ ${x,,} == "$APP_KEY" ]] && return 0; done; return 1; }
+# databases_local PORT KEYS FILE: DATABASES_LOCAL_ONLY names this program, so it is narrowed to this machine; when the config
+# opens its port as well, listen_stays says in red that the config says both. databases_kept PORT KEYS FILE: the address
+# stays because the config opens the port or the README names the setting (listen_stays, with its line).
+databases_local() { databases_local_only || return 1; listen_stays "$APP_TITLE" "$1" "$2" "${3:-}" "DATABASES_LOCAL_ONLY=($APP_KEY)"; return 0; }
+databases_kept() { listen_stays "$APP_TITLE" "$1" "$2" "${3:-}"; }
 databases_loopback() { # address list (blanks, commas, brackets) -> 0 when every one is this machine
   local a n=0; for a in $(tr ',[]"\047' '     ' <<<"$1"); do n=1; case ${a,,} in 127.*|localhost|::1|_local*_|/*) ;; *) return 1 ;; esac; done; (( n )); }
-databases_opened() { # port -> 0 when the config opens it in the firewall, so the README wants it reachable
-  local x; for x in "${UFW_ALLOW[@]}" "${FW_ALLOW[@]}"; do [[ $x =~ (^|[^0-9])$1([^0-9]|$) ]] && return 0; done; return 1; }
+databases_opened() { listen_port_allowed "$1"; }   # port -> 0 when the config opens it in the firewall, so the README wants it reachable
 databases_private() { # file account why: only when others can read or change it (a package's group-writable file is fine)
   local f m; f=$(readlink -f "$1" 2>/dev/null); [[ -f ${f:=$1} ]] || return 0
   m=$(stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f"); (( 8#$m & 7 )) && app_secret "$f" "$2" "$3"; return 0; }
@@ -168,10 +172,10 @@ mongod_harden() {
     fi
   fi
 
-  if databases_local_only; then
+  if databases_local "$port" "net/bindIp|bind_ip|net/bindIpAll|bind_ip_all" "$conf"; then
     mongod_set net/bindIp bind_ip 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)" ok='~^(127[.][0-9.]*|localhost|::1)$'
     mongod_set net/bindIpAll bind_ip_all false "only this machine uses it" unset=ok; app_arg_drop $where --bind_ip_all "only this machine uses it"; app_arg_drop $where --bind_ip "only this machine uses it" value if='^[^1l]'
-  elif ! databases_loopback "$ip" || app_arg_get $where --bind_ip_all >/dev/null 2>&1; then
+  elif { ! databases_loopback "$ip" || app_arg_get $where --bind_ip_all >/dev/null 2>&1; } && ! databases_kept "$port" "net/bindIp|bind_ip|net/bindIpAll|bind_ip_all" "$conf"; then
     report "$APP_TITLE listens on $ip port $port, beyond this machine$( (( on )) || echo ", without a login"). When the README has nobody else use it: DATABASES_LOCAL_ONLY=(mongod)"
   fi
 
@@ -208,9 +212,10 @@ databases_search() { # folder-of-the-settings account
   app_set eq "$d/log4j2.properties" rootLogger.level info "a log is kept" unset=ok ok='!~^(off|fatal|error)$'
   DATABASES_CLOSES=""; databases_jvm "$d/jvm.options" "$d"/jvm.options.d/*.options "/etc/default/$APP_KEY"
   host=$(databases_yget "$c" http/host || databases_yget "$c" network/host) || host=127.0.0.1
-  if databases_local_only; then
+  v=$(databases_yget "$c" http/port) || v=9200; v=${v%%-*}
+  if databases_local "$v" "network/host|http/host|network/bind_host|http/bind_host" "$c"; then
     if ! databases_loopback "$host"; then databases_yset "$c" network/host 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)"; for k in http/host network/bind_host http/bind_host; do databases_yset "$c" $k 127.0.0.1 "only this machine uses it" unset=ok; done; fi
-  elif ! databases_loopback "$host"; then report "$APP_TITLE listens on $host, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=($APP_KEY)"; fi
+  elif ! databases_loopback "$host" && ! databases_kept "$v" "network/host|http/host|network/bind_host|http/bind_host" "$c"; then report "$APP_TITLE listens on $host, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=($APP_KEY)"; fi
   databases_private "$c" "$a" "the settings can hold passwords"
   for f in "$d"/*.keystore "$d"/users "$d"/users_roles "$d"/*.p12 "$d"/*key*.pem "$d"/*.key "$d"/certs/*.p12 "$d"/certs/*.key "$d"/certs/*key*.pem; do databases_private "$f" "$a" "passwords or private keys are in it"; done
 }
@@ -344,8 +349,8 @@ couchdb_harden() {
   [[ $(app_get ini @ '[prometheus]additional_port') == true ]] && ! databases_loopback "$(app_get ini @ '[prometheus]bind_address' || echo 127.0.0.1)" && report "$APP_TITLE: its statistics are open to the network without a login ([prometheus] bind_address)"
 
   port=$(app_get ini @ '[chttpd]port') || port=5984; ip=$(app_get ini @ '[chttpd]bind_address') || ip=127.0.0.1
-  if databases_local_only; then app_set ini @ '[chttpd]bind_address' 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)" unset=ok ok='~^(127[.]|::1|localhost)'
-  elif ! databases_loopback "$ip"; then report "$APP_TITLE listens on $ip port $port, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=(couchdb)"; fi
+  if databases_local "$port" "bind_address"; then app_set ini @ '[chttpd]bind_address' 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)" unset=ok ok='~^(127[.]|::1|localhost)'
+  elif ! databases_loopback "$ip" && ! databases_kept "$port" "bind_address"; then report "$APP_TITLE listens on $ip port $port, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=(couchdb)"; fi
 
   # Administrators. A password still in plain text is turned into a hash when CouchDB starts.
   while IFS=$'\t' read -r n v; do [[ -n $n ]] && app_weak_password "$v" "$n" couch couchdb && report "$APP_TITLE: administrator '$n' has a weak password - choose a long one (tell whoever uses it)"
@@ -415,8 +420,8 @@ pgbouncer_harden() {
   done
   for k in log_connections log_disconnections log_pooler_errors; do app_set ini @ "[pgbouncer]$k" 1 "who connects is in the log" unset=ok; done
   x=$(app_get ini @ '[pgbouncer]listen_addr') || x=127.0.0.1
-  if databases_local_only; then app_set ini @ '[pgbouncer]listen_addr' 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)" unset=ok ok='~^(127[.][0-9.]*|localhost|::1)$'
-  elif [[ -n $x ]] && ! databases_loopback "$x"; then report "$APP_TITLE listens on $x port $port, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=(pgbouncer)"; fi
+  if databases_local "$port" "listen_addr"; then app_set ini @ '[pgbouncer]listen_addr' 127.0.0.1 "only this machine uses it (DATABASES_LOCAL_ONLY)" unset=ok ok='~^(127[.][0-9.]*|localhost|::1)$'
+  elif [[ -n $x ]] && ! databases_loopback "$x" && ! databases_kept "$port" "listen_addr"; then report "$APP_TITLE listens on $x port $port, beyond this machine. When the README has nobody else use it: DATABASES_LOCAL_ONLY=(pgbouncer)"; fi
   for x in "${_APP_LAYERS[@]}" "$f"; do databases_private "$x" "$acct" "database passwords are in it"; done
   x=$(app_get ini @ '[pgbouncer]client_tls_key_file') && databases_private "$x" "$acct" "it is a private key"
   app_commit done="passwords needed, connections logged, settings private"
@@ -461,8 +466,8 @@ activemq_conf() { # one folder of settings
   f=$d/jetty-spring.properties
   if [[ -f $f ]]; then v=$(app_get eq "$f" jetty.http.host) || v=0.0.0.0
     [[ $(app_get eq "$f" jettyXmlFiles) == *jetty-security.xml* ]] || end_warn "$APP_TITLE: the web console asks for no login: put jetty-security.xml back into jettyXmlFiles in $f"; fi
-  if databases_local_only; then for f in "$x" "$d/jetty.xml" "$d/jetty-spring.properties"; do app_edit "$f" "only this machine uses it (DATABASES_LOCAL_ONLY)" activemq_local_stream; done
-  elif [[ -n $v ]] && grep -qE '^[[:space:]]*<import[^>]*jetty' "$x" && ! databases_loopback "$v"; then report "$APP_TITLE: the web console is open to the network (host $v in $d): 127.0.0.1 is the package's own value"; fi
+  if databases_local "61616 8161" "host|jetty.http.host" "$x"; then for f in "$x" "$d/jetty.xml" "$d/jetty-spring.properties"; do app_edit "$f" "only this machine uses it (DATABASES_LOCAL_ONLY)" activemq_local_stream; done
+  elif [[ -n $v ]] && grep -qE '^[[:space:]]*<import[^>]*jetty' "$x" && ! databases_loopback "$v" && ! databases_kept 8161 "jetty.http.host" "$d/jetty-spring.properties"; then report "$APP_TITLE: the web console is open to the network (host $v in $d): 127.0.0.1 is the package's own value"; fi
   # Accounts of the console: "name: password, role" and "name=password"
   while IFS= read -r v; do u=${v%%[:=]*}; p=${v#*[:=]}; p=${p# }; p=${p%%,*}; [[ $p == OBF:* || $p == MD5:* || $p == CRYPT:* ]] && continue
     app_weak_password "$p" "$u" activemq && report "$APP_TITLE: account '${u// /}' of the web console or the broker has a weak or the default password in $d (jetty-realm.properties, users.properties): choose a long one, tell whoever uses it"
@@ -555,7 +560,7 @@ nats_server_harden() {
     v=$(nats_server_get "$k|${k}_port$([[ $k == http ]] && echo '|monitor_port')") || continue
     p=${v##*:}; i=$ip; [[ $v == *:* ]] && i=${v%:*}
     [[ $p =~ ^[0-9]+$ ]] && (( p )) || continue; databases_loopback "${i:-0.0.0.0}" && continue
-    if databases_opened "$p"; then report "$APP_TITLE: its status pages on port $p need no password, and the config opens that port: let only the README's monitoring machine in"
+    if listen_stays "$APP_TITLE status pages" "$p" "$k|${k}_port|monitor_port"; then report "$APP_TITLE: its status pages on port $p need no password, and the config opens that port: let only the README's monitoring machine in"
     else app_edit @ "the status pages, which need no password, only on this machine" nats_server_web "$k|${k}_port|$([[ $k == http ]] && echo monitor_port)" "127.0.0.1:$p"; fi
   done
   v=$(app_arg_get $where '-m|--http_port') && ! databases_loopback "$ip" && report "$APP_TITLE: its status pages on port $v need no password (-m in its command line): write 'http: \"127.0.0.1:$v\"' into $conf instead"
@@ -567,8 +572,9 @@ nats_server_harden() {
   done
   if app_arg_get $where '--user|--pass|--auth' >/dev/null; then login=1; report "$APP_TITLE: its password stands in the command line, where every user can read it: move it into an authorization block of $conf"; fi
   v=$(nats_server_get no_auth_user) && report "$APP_TITLE: whoever does not log in gets the rights of '$v' (no_auth_user in $conf): check that against the README"
-  if databases_local_only; then databases_loopback "$ip" || app_edit "$conf" "only this machine uses it (DATABASES_LOCAL_ONLY)" nats_server_host
-  elif ! databases_loopback "$ip"; then
+  p=$(nats_server_get port) || p=$(nats_server_get listen) || p=4222; p=${p##*:}; [[ $p =~ ^[0-9]+$ ]] || p=4222
+  if databases_local "$p" "host|net|addr|listen" "$conf"; then databases_loopback "$ip" || app_edit "$conf" "only this machine uses it (DATABASES_LOCAL_ONLY)" nats_server_host
+  elif ! databases_loopback "$ip"; then databases_kept "$p" "host|net|addr|listen" "$conf"
     if (( login )); then info "$APP_TITLE listens on $ip, with a login"; else end_warn "$APP_TITLE: whoever reaches it can read and send every message without a login. Give the README's programs accounts (authorization { users = [...] } in $conf) and change them at the same time, or, when only this machine uses it: DATABASES_LOCAL_ONLY=(nats-server)"; fi
   fi
   if (( secret )); then for f in "${_APP_LAYERS[@]}"; do databases_private "$f" nats "passwords are in it"; done; else app_nowrite "$conf" "nobody else changes the settings"; fi

@@ -190,6 +190,8 @@ prometheus_listen() { # wanted default-port variable-of-FreeBSD : the address fr
   if [[ -n $want ]]; then
     if [[ ! $want =~ ^[][A-Za-z0-9.:_-]*:[0-9]+$ ]]; then report "$APP_TITLE: '$want' in config.conf is no ADDRESS:PORT - not used"
     elif [[ $want != "$cur" ]]; then
+      # only this machine, while the config opens that port: the config says both (listen_stays, in red)
+      monitoring_local "$want" && listen_stays "$APP_TITLE" "${want##*:}" "" "" "the config's address $want"
       old=${cur##*:}; new=${want##*:}; [[ $old == "$new" ]] || P_CLOSES=(closes="$old")
       if [[ -n $3 && $APP_OS == freebsd ]] && ! prometheus_opt --web.listen-address >/dev/null; then app_rc "$3" "$want" "the address from the README"
       else w=$P_ADD; for new in "${P_ARGS[@]}"; do app_arg_get "$new" --web.listen-address >/dev/null 2>&1 && { w=$new; break; }; done; app_arg "$w" --web.listen-address "$want" "the address from the README"; fi

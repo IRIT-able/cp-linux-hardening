@@ -508,13 +508,14 @@ section "MySQL / MariaDB"
 mapfile -t MYF < <(my_files "$([[ $LE == /usr/local/etc ]] && echo /etc/my.cnf)" "$([[ $LE == /usr/local/etc ]] && echo /etc/mysql/my.cnf)" "$LE/mysql/my.cnf" "$LE"/mysql/conf.d/*.cnf "$LE/my.cnf")
 if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
   main=""; for f in "${MYF[@]}"; do grep -Eq '^[[:space:]]*\[mysqld\]' "$f" && main=$f; done; main=${main:-${MYF[0]}}
-  todo=(); li=0; ba=""      # "file|name|value"
+  todo=(); li=0; ba=""; mp=3306      # "file|name|value"
   for f in "${MYF[@]}"; do
     while IFS=$'\t' read -r k v; do
       case $k in
         local-infile) li=1; my_off "$v" || todo+=("$f|local-infile|0") ;;
         skip-grant-tables) my_off "$v" || { report "$f: skip-grant-tables is set - anyone can log in to the database as anyone"; todo+=("$f|skip-grant-tables|DROP"); } ;;
         bind-address) ba=$v ;;
+        port) [[ $v =~ ^[0-9]+$ ]] && mp=$v ;;
       esac
     done < <(my_occ "$f")
   done
@@ -525,7 +526,9 @@ if (( ${#MYF[@]} )) && reviewed mysql-server "mysql/mariadb"; then
   if [[ $ba != 127.0.0.1 && $ba != localhost && $ba != ::1 ]]; then
     # A required database may serve other machines (the README decides), so bind-address is only changed when the
     # service is not required.
-    if is_protected_service mysql-server; then report "mysql bind-address = ${ba:-unset (all addresses)} - the README requires the database; if only this machine uses it, set bind-address = 127.0.0.1 by hand"
+    # the config opens the server's port, or the README names the setting: bind-address stays (listen_stays)
+    if listen_stays "MySQL/MariaDB" "$mp" bind-address "$main"; then :
+    elif is_protected_service mysql-server; then report "mysql bind-address = ${ba:-unset (all addresses)} - the README requires the database; if only this machine uses it, set bind-address = 127.0.0.1 by hand"
     else
       n=${#todo[@]}; for f in "${MYF[@]}"; do my_occ "$f" | grep -q '^bind-address' && todo+=("$f|bind-address|127.0.0.1"); done
       (( n < ${#todo[@]} )) || todo+=("$main|bind-address|127.0.0.1")

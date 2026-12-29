@@ -923,7 +923,9 @@ burp_harden() {
   acct=$(app_get eq @ user) || acct=root   # it reads its files again for every client, after it has given up root
   [[ $acct == root ]] && info "$APP_TITLE: it runs as root, as the package has it (user = in $conf)"
   # Whoever uses the status port needs a client's password and certificate, so a monitor on another machine may be wanted.
-  if [[ $BURP_STATUS_OPEN == [Nn]* ]]; then code_backup_edit @ "the status port only for this machine (BURP_STATUS_OPEN=no)" burp_status_stream
+  v=$(burp_values "$conf" listen_status | head -1); v=${v##*:}; [[ $v =~ ^[0-9]+$ ]] || v=4972
+  if [[ $BURP_STATUS_OPEN == [Nn]* ]]; then listen_stays "$APP_TITLE status port" "$v" "" "" 'BURP_STATUS_OPEN="no"'; code_backup_edit @ "the status port only for this machine (BURP_STATUS_OPEN=no)" burp_status_stream
+  elif [[ -z $BURP_STATUS_OPEN ]] && listen_stays "$APP_TITLE status port" "$v" listen_status "$conf"; then :
   elif [[ -z $BURP_STATUS_OPEN ]]; then for f in "${_APP_LAYERS[@]}"; do v=$(burp_values "$f" listen_status | grep -vE '^(127\.|::1|localhost)' | paste -sd' ' -); [[ -n $v ]] && report "$APP_TITLE: its status port is open to other machines ($v in $f) - when the README has no monitor on another machine, set BURP_STATUS_OPEN=\"no\""; done; fi
   app_set eq @ password_check 1 "a client must know its password" unset=ok
   app_drop eq @ ssl_ciphers "allows ciphers without encryption or with broken ones" if='(^|[:, ])[+]?(all|null|enull|anull|export|exp|low|rc4|des|adh|aecdh|complementofall|sslv2|sslv3)([:, +@-]|$)|seclevel=0'

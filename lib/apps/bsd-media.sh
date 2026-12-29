@@ -164,17 +164,17 @@ prosody_more() { # FILE main|part GUESTS-KEEP LIMITS(yes: module and numbers, bl
         if (l ~ /^[ \t]*(openmetrics|statistics)_allow_cidrs?[ \t]*=.*\/0["\047]/ && (l !~ /[{]/ || l ~ /[}]/)) { out("-- disabled by cp scripts (figures for every address): " l); continue }
         if (l ~ /^[ \t]*log[ \t]*=/) {
           r = l; sub(/^[^=]*=[ \t]*/, "", r)
-          if (r ~ /^(nil|["\047]\/dev\/null["\047]|[{][ \t]*[}])[ \t]*;?[ \t]*(--.*)?$/) l = "log = \"*syslog\"; -- logging was off"
+          if (r ~ /^(nil|["\047]\/dev\/null["\047]|[{][ \t]*[}])[ \t]*;?[ \t]*(--.*)?$/) { ind = l; sub(/[^ \t].*$/, "", ind); out(ind "-- cp scripts: logging was off"); l = ind "log = \"*syslog\";" }
           else if (r ~ /^[{]/ && r !~ /[}]/) { e = 0; for (j = i + 1; j <= NR && L[j] !~ /^[ \t]*[}]/; j++) if (L[j] !~ /^[ \t]*(--|$)/) e = 1
-            if (!e && r ~ /^[{][ \t]*(--.*)?$/) { out(l); l = "\tinfo = \"*syslog\"; -- logging was off" }
+            if (!e && r ~ /^[{][ \t]*(--.*)?$/) { out(l); out("\t-- cp scripts: logging was off"); l = "\tinfo = \"*syslog\";" }
             inlog = 1 }
           gsub(/["\047]\/dev\/null["\047]/, "\"*syslog\"", l) }
         else if (inlog) { if (l ~ /^[ \t]*[}]/) inlog = 0; else gsub(/["\047]\/dev\/null["\047]/, "\"*syslog\"", l) }
-        if (limits == "yes" && !mod && !first && l ~ /^[ \t]*modules_enabled[ \t]*=[ \t]*[{]/) { mod = 1; sub(/[{]/, "{\n\t\t\"limits\"; -- added by cp scripts\n", l); sub(/\n$/, "", l) }
+        if (limits == "yes" && !mod && !first && l ~ /^[ \t]*modules_enabled[ \t]*=[ \t]*[{]/) { mod = 1; sub(/[{]/, "{\n\t\t-- cp scripts: added\n\t\t\"limits\";\n", l); sub(/\n$/, "", l) }
         out(l) }
       add = ""
-      if (main == "main" && addlog == "yes") add = add "log = \"*syslog\"; -- added by cp scripts\n"
-      if (main == "main" && (limits == "block" || mod)) add = add "limits = { c2s = { rate = \"10kb/s\"; }; s2sin = { rate = \"30kb/s\"; }; } -- added by cp scripts\n"
+      if (main == "main" && addlog == "yes") add = add "-- cp scripts: added\nlog = \"*syslog\";\n"
+      if (main == "main" && (limits == "block" || mod)) add = add "-- cp scripts: added\nlimits = { c2s = { rate = \"10kb/s\"; }; s2sin = { rate = \"30kb/s\"; }; }\n"
       for (i = 1; i <= m; i++) { if (L2[i] == "\001") { printf "%s", add; add = "" } else print L2[i] }
       printf "%s", add }' "$1"
 }
@@ -529,6 +529,8 @@ snapserver_harden() {
   local conf new=no v s bad=() dir any=${SNAPSERVER_CONTROL_ANY,,} before
   conf=$(app_file "$APP_ETC/snapserver.conf" "$APP_ETC/snapcast/snapserver.conf") || { report "$APP_TITLE: no settings file found"; return 0; }
   grep -qsE '^[[:space:]]*\[tcp-control\]' "$conf" "$conf.sample" && new=yes
+  # the config opens the control port: it stays open (listen_stays, asked again by snapserver_conf_stream)
+  if [[ $any != yes ]]; then v=$(app_get ini "$conf" "[$([[ $new == yes ]] && echo tcp-control || echo tcp)]port") || v=1705; listen_port_allowed "$v" && any=yes; fi
   before=${#_APP_OP[@]}
   app_edit "$conf" "control port local (SNAPSERVER_CONTROL_ANY), web pages of the package, no program or open tcp:// source" snapserver_conf_stream "$new"
   dir=$(app_get ini "$conf" '[stream]plugin_dir') || dir=/usr/local/share/snapserver/plug-ins
@@ -672,7 +674,7 @@ xrdp_more() { # FILE: the lines that must go
     tolower($0) ~ /^[ \t]*param[ \t]*=[ \t]*"?-ac"?[ \t]*$/ { print "# disabled by cp scripts (an X server everybody may use): " $0; next } { print }' "$1"
 }
 xrdp_harden() {
-  local xi="" si="" v key acct=root f d
+  local xi="" si="" v p key acct=root f d
   d=$APP_ETC/xrdp; [[ -f $d/xrdp.ini ]] && xi=$d/xrdp.ini; [[ -f $d/sesman.ini ]] && si=$d/sesman.ini
   [[ -n $xi$si ]] || { report "$APP_TITLE: no settings file found"; return 0; }
   if [[ -n $xi ]]; then
@@ -701,7 +703,8 @@ xrdp_harden() {
     [[ -n $v ]] && report "$APP_TITLE: a session type in $xi has a password written into it - put password=ask there"
   fi
   if [[ -n $si ]]; then
-    v=$(xrdp_get "$si" Globals ListenAddress); [[ -n $v ]] && ! bsd_media_local "$v" && xrdp_set "$si" Globals ListenAddress 127.0.0.1 "only xrdp on this machine talks to it"
+    # its port (ListenPort, 3350) open in the config: the address stays (listen_stays)
+    v=$(xrdp_get "$si" Globals ListenAddress); [[ -n $v ]] && ! bsd_media_local "$v" && ! { p=$(xrdp_get "$si" Globals ListenPort); listen_stays "$APP_TITLE session manager" "${p:-3350}" ListenAddress "$si"; } && xrdp_set "$si" Globals ListenAddress 127.0.0.1 "only xrdp on this machine talks to it"
     xrdp_yes "$(xrdp_get "$si" Security AllowRootLogin)" && xrdp_set "$si" Security AllowRootLogin false "root does not log in over the network"
     v=$(xrdp_get "$si" Security MaxLoginRetry); [[ $v =~ ^[0-9]+$ ]] && (( 10#$v == 0 || 10#$v > 3 )) && xrdp_set "$si" Security MaxLoginRetry 3 "three tries"
     if [[ -n $XRDP_GROUP ]]; then
@@ -858,16 +861,21 @@ i2pd_harden() {
   if [[ ${v,,} == @(true|1|yes|on) ]]; then
     [[ -n $p ]] && app_weak_password "$p" i2pd i2p && if bsd_media_local "$a"; then info "$APP_TITLE: the password of the web console (pass in [http]) is weak"
     else report "$APP_TITLE: the web console is open to the network with a weak password (pass in [http])"; fi
-  elif ! bsd_media_local "$a"; then i2pd_set http address 127.0.0.1 "the web console was open to the network without a login"; fi
+  elif ! bsd_media_local "$a" && ! listen_stays "$APP_TITLE web console" "$(i2pd_get http port || echo 7070)" address "$i2pd_conf"; then i2pd_set http address 127.0.0.1 "the web console was open to the network without a login"; fi
   # With it the console answers only to its own address as a name: right for this machine, but over the network it would refuse people with a login.
   if bsd_media_local "$(i2pd_get http address || echo 127.0.0.1)"; then i2pd_set http strictheaders true "other web pages cannot use the console through a browser" unset=ok; fi
-  for s in sam bob i2cp i2pcontrol; do i2pd_set "$s" address 127.0.0.1 "a control port only for programs on this machine" ok='~^(127\.|localhost|::1)' unset=ok; done
+  # a control port the config opens keeps its address (listen_stays); the ports are those i2pd uses by default
+  for s in sam:7656 bob:2827 i2cp:7654 i2pcontrol:7650; do p=${s#*:}; s=${s%:*}; v=$(i2pd_get "$s" port) && p=$v
+    listen_stays "$APP_TITLE [$s]" "$p" "" "$i2pd_conf" && continue
+    i2pd_set "$s" address 127.0.0.1 "a control port only for programs on this machine" ok='~^(127\.|localhost|::1)' unset=ok; done
   if [[ $(i2pd_get i2pcontrol enabled) == @(true|1|yes|on) ]]; then v=$(i2pd_get i2pcontrol password) || v=itoopie
     [[ $v == itoopie || -z $v ]] && i2pd_set i2pcontrol password "$(app_password "i2pd I2PControl")" "it was the password every i2pd is shipped with" secret; fi
   for s in httpproxy socksproxy; do
     a=$(i2pd_get "$s" address) || a=127.0.0.1; v=$(i2pd_get "$s" enabled) || v=true
     bsd_media_local "$a" || [[ ${v,,} == @(false|0|no|off) ]] && continue
-    if [[ ${I2PD_PROXY_LOCAL,,} == yes ]]; then i2pd_set "$s" address 127.0.0.1 "only this machine uses the proxy (I2PD_PROXY_LOCAL)"
+    p=$(i2pd_get "$s" port) || { [[ $s == httpproxy ]] && p=4444 || p=4447; }
+    if [[ ${I2PD_PROXY_LOCAL,,} == yes ]]; then listen_stays "$APP_TITLE [$s]" "$p" "" "" 'I2PD_PROXY_LOCAL="yes"'; i2pd_set "$s" address 127.0.0.1 "only this machine uses the proxy (I2PD_PROXY_LOCAL)"
+    elif listen_stays "$APP_TITLE [$s]" "$p"; then end_warn "$APP_TITLE: an open proxy: everybody who reaches it may use [$s] on $a, and the config opens its port - let only the README's networks in with the firewall"
     else end_warn "$APP_TITLE: an open proxy: everybody who reaches it may use [$s] on $a - set I2PD_PROXY_LOCAL=\"yes\" when the README has no other machine use it, or let only its networks in with the firewall"; fi
   done
   i2pd_set reseed verify true "the first contacts come from signed lists"   # off when nothing is said

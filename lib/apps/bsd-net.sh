@@ -526,7 +526,8 @@ bsdnet_nghttpx() {
   app_drop eq @ tls-proto-list "names old TLS versions, and is out of use" if='sslv|tlsv1([.][01])?(,|$)'
   for k in ciphers client-ciphers; do app_drop eq @ $k "allows ciphers without encryption or with broken ones" if='(^|:)[+]?(all|enull|null|anull|adh|aecdh|exp|export|low|rc4|des|3des|md5)(:|$)|seclevel=[01]'; done
   for k in no-http2-cipher-black-list no-http2-cipher-block-list client-no-http2-cipher-black-list client-no-http2-cipher-block-list; do app_drop eq @ $k "HTTP/2 with ciphers it forbids" if='^yes$'; done
-  if [[ ${NGHTTPX_API_REMOTE,,} != yes ]]; then
+  # an API port the config opens stays (listen_stays)
+  if [[ ${NGHTTPX_API_REMOTE,,} != yes ]] && ! listen_stays "$APP_TITLE API" "$(bsdnet_nghttpx_api_ports "${files[@]}" | sed 's/.*,//' | paste -sd' ' -)" frontend "$conf"; then
     closes=$(bsdnet_nghttpx_api_ports "${files[@]}" | paste -sd' ' -)
     app_edit @ "the API can point the proxy at other servers: this machine only (NGHTTPX_API_REMOTE)" bsdnet_nghttpx_api
   fi

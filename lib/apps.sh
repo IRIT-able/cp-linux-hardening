@@ -749,7 +749,7 @@ _app_port_in() { # "tcp/80" then "80", "80/tcp", "8000:8010/tcp" or a rule that 
   done; return 1
 }
 _app_port_kept() {
-  local u f; _app_port_in "$1" "${UFW_ALLOW[*]:-}" "${FW_ALLOW[*]:-}" && return 0
+  local u f; listen_port_allowed "${1#*/}/${1%%/*}" && return 0
   for u in "${_APP_UP[@]}"; do
     [[ " ${REQUIRED_SERVICES[*]:-} " == *" ${u%.service} "* ]] || continue
     for f in usual_ports svc_ports; do declare -F "$f" >/dev/null && _app_port_in "$1" $("$f" "${u%.service}" 2>/dev/null) && return 0; done

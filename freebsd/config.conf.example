@@ -271,6 +271,8 @@ PERIODIC_MAIL_KEEP="no"          # "yes" keeps a periodic daily/weekly/monthly o
 FREEBSD_UPDATE="yes"             # freebsd-update fetch install (asks; slow; last)
 PKG_UPGRADE="yes"                # pkg upgrade -y (asks; refused if it would remove a protected package)
 PKG_AUDIT="yes"                  # pkg audit -F: list packages with known vulnerabilities
+UPDATE_MAX_MIN=12                # minutes for the network part (catalogues, downloads); then it stops and names in red what was not updated
+UPDATE_SECOND_MIRRORS=()         # second mirrors for repository hosts that fail a 10-second test, "host=other", e.g. ("pkg.freebsd.org=pkg.example.invalid")
 
 # ---- added for practice-image gaps (defaults come from the Linux lib) ----
 # Comment out "auth sufficient pam_permit.so" in /etc/pam.d (su without a password).
@@ -401,9 +403,9 @@ PGBOUNCER_FIX="yes"              # PgBouncer
 PGBOUNCER_AUTH=""                # as MONGOD_AUTH
 ACTIVEMQ_FIX="yes"               # ActiveMQ
 NATS_SERVER_FIX="yes"            # NATS
-DATABASES_LOCAL_ONLY=()          # programs only this machine uses, they then listen on 127.0.0.1: mongod elasticsearch opensearch couchdb pgbouncer activemq nats-server
+DATABASES_LOCAL_ONLY=()          # programs only this machine uses, they then listen on 127.0.0.1: mongod elasticsearch opensearch couchdb pgbouncer activemq nats-server (also when FW_ALLOW opens the port: then a red line says the config says both)
 PG_HARDEN="yes"                  # PostgreSQL: listen on localhost, scram-sha-256, connections logged, no network client without a password
-PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL
+PG_NETWORK="no"                  # "yes" only when the README says other machines connect to PostgreSQL; its port in FW_ALLOW leaves listen_addresses alone too
 PG_LOCAL_TRUST="yes"             # "no": 'local ... trust' in pg_hba.conf goes too: postgres logs in as itself (peer), the others with their password; only when every login has one
 FIREBIRD_FIX="yes"               # Firebird: no Legacy_Auth, WireCrypt on, no UDF/external files, no Redirection, DatabaseAccess Restrict, security.db RemoteAccess false
 FIREBIRD_DB_DIRS=""              # DatabaseAccess Restrict folders, ";"-separated ("" = databases.conf paths and the folders of every database found)

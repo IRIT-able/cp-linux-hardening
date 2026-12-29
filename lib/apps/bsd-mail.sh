@@ -749,7 +749,7 @@ uwsgi_harden() {
   for v in uwsgi_flags $(bsd_mail_rc_vars 'uwsgi_[A-Za-z0-9_]+_flags'); do
     app_arg_drop "rc:$v" "-L|--disable-logging" "requests were not logged"
     for k in --uid --gid; do app_arg "rc:$v" $k "$acct" "a web application needs no root rights" ok='!~^(root|wheel|toor|0)$' unset=ok; done
-    x=$(app_arg_get "rc:$v" "--stats|--stats-server") && app_arg "rc:$v" "--stats|--stats-server" "127.0.0.1:${x##*:}" "the statistics page was open to everyone" ok='~^(127[.]|localhost:|/|[^:]*$)'
+    x=$(app_arg_get "rc:$v" "--stats|--stats-server") && ! { [[ $x == *:* ]] && listen_stays "$APP_TITLE statistics" "${x##*:}" "stats|stats-server"; } && app_arg "rc:$v" "--stats|--stats-server" "127.0.0.1:${x##*:}" "the statistics page was open to everyone" ok='~^(127[.]|localhost:|/|[^:]*$)'
   done
 
   if (( ${#files[@]} )); then
@@ -805,7 +805,7 @@ rabbitmq_harden() {
     fi
     if grep -qE '^[^#%]*(default_pass|password)' "$f"; then app_secret "$f" "$acct" "a password is in it"; else app_nowrite "$f" "it decides who may log in"; fi
   done
-  grep -qs rabbitmq_management "$dir/enabled_plugins" && (( ! on )) && [[ ${RABBITMQ_MGMT_REMOTE,,} != yes ]] && report "$APP_TITLE: other machines reach the management page (port 15672) - management.tcp.ip = 127.0.0.1 in $dir/rabbitmq.conf when the README does not need that"
+  grep -qs rabbitmq_management "$dir/enabled_plugins" && (( ! on )) && [[ ${RABBITMQ_MGMT_REMOTE,,} != yes ]] && ! listen_port_allowed 15672 && report "$APP_TITLE: other machines reach the management page (port 15672) - management.tcp.ip = 127.0.0.1 in $dir/rabbitmq.conf when the README does not need that"
   for f in "$dir"/rabbitmq-env.conf "$dir"/enabled_plugins; do [[ -f $f ]] && app_nowrite "$f" "it is read when the broker starts"; done
   f=/var/db/rabbitmq/.erlang.cookie   # Erlang refuses one that its group can read
   [[ -f $f ]] && v=$(bsd_mail_mode "$f") && (( 8#$v & 8#077 )) && app_do "$f: mode $v, now go-rwx (who has it controls the broker)" bsd_mail_chmod bsd_mail_chmod_back "$f" go-rwx "$v"
@@ -927,7 +927,8 @@ postgresql_harden() {
     for f in "${files[@]}"; do v=$(pg_conf_get "$f" hba_file); [[ -n $v ]] && hba=$v; done; [[ $hba == /* ]] || hba=$d/$hba
     for f in "${files[@]}"; do v=$(pg_conf_get "$f" port); [[ -n $v ]] && port=$v; v=$(pg_conf_get "$f" unix_socket_directories); [[ -n $v ]] && sock=${v%%,*}; done
     x=""; for f in "${files[@]}"; do x+=$(bsd_mail_words "$(pg_conf_get "$f" listen_addresses)" '^(localhost|127\..*|::1)$'); done
-    [[ -z $x || ${PG_NETWORK,,} == yes ]] || bsd_mail_pg_want listen_addresses "'localhost'" . keep "only the programs on this machine use it (PG_NETWORK)" "${files[@]}"
+    # the config opens the server's port, or the README names the setting: listen_addresses stays (listen_stays)
+    [[ -z $x || ${PG_NETWORK,,} == yes ]] || listen_stays "$APP_TITLE" "$port" listen_addresses "${files[0]}" || bsd_mail_pg_want listen_addresses "'localhost'" . keep "only the programs on this machine use it (PG_NETWORK)" "${files[@]}"
     bsd_mail_pg_want password_encryption scram-sha-256 '^(md5|on|off|plain)$' keep "passwords stored so that they can be found out" "${files[@]}"
     bsd_mail_pg_want log_connections on '^(off|no|false|0)?$' add "connections were not logged" "${files[@]}"
     for k in log_min_messages log_min_error_statement; do bsd_mail_pg_want $k "$([[ $k == log_min_messages ]] && echo warning || echo error)" '^(fatal|panic)$' keep "hardly anything was logged" "${files[@]}"; done

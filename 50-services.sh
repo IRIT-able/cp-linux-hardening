@@ -920,28 +920,48 @@ section "Prosody chat server settings (PROSODY_FIX)"
 # prosody_stream in lib/common.sh has the rules: no registration from a client, encrypted client and server links,
 # no password over an unencrypted link. The private keys it names (and those in /etc/prosody/certs) become
 # root:prosody 640. prosodyctl must accept the result and the service must come back, or the old files are put back.
+# A host (or the global part) with authentication = "anonymous" lets anybody in without an account: that line is commented
+# out (the host then takes the global setting) unless the README names the host or anonymous chat logins (readme_says),
+# keeps the file (readme_kept), or Jitsi Meet is set up here (it lets its guests in this way on purpose).
 if [[ -f /etc/prosody/prosody.cfg.lua ]]; then
   pr_files=(/etc/prosody/prosody.cfg.lua); for f in /etc/prosody/conf.d/*.lua /etc/prosody/conf.avail/*.lua; do [[ -f $f ]] && pr_files+=("$f"); done
-  pr_chg=(); pr_cert=yes
+  pr_chg=(); pr_cert=yes; pr_anon_off=""; declare -gA pr_anon=()
+  pr_stream() { prosody_anon_stream "$1" "${pr_anon[$1]:-}" | prosody_stream /dev/stdin "$2" "$3"; }
+  if prosody_active "${pr_files[@]}" | grep -qiE 'jitsi|jicofo|"focus[.@]'; then
+    prosody_active "${pr_files[@]}" | grep -qE '^[[:space:]]*authentication[[:space:]]*=[[:space:]]*"anonymous"' &&
+      report "prosody: guests need no account (authentication = \"anonymous\"), kept because Jitsi Meet is set up here - check the README"
+  elif readme_says 'anonymous|without (an? )?(account|password)' 'chat|xmpp|jabber|prosody|messag|conference|guest'; then
+    prosody_active "${pr_files[@]}" | grep -qE '^[[:space:]]*authentication[[:space:]]*=[[:space:]]*"anonymous"' &&
+      info "prosody: guests without an account (authentication = \"anonymous\") stay - the README names anonymous logins"
+  else
+    for f in "${pr_files[@]}"; do
+      while IFS=$'\t' read -r n h; do
+        if readme_kept "$f"; then info "prosody $f: authentication = \"anonymous\" stays, $REPLY names the file"; continue; fi
+        if [[ -n $h ]] && readme_says "(^|[^a-z0-9.-])${h//./[.]}([^a-z0-9-]|\$)"; then info "prosody: guests without an account on $h stay - the README names that host"; continue; fi
+        pr_anon[$f]+=" $n"; pr_anon_off+="${pr_anon_off:+, }${h:-the global part} ($f)"
+        report "prosody $f: ${h:-the global part} lets anybody in without an account (authentication = \"anonymous\") and the README names neither the host nor anonymous logins"
+      done < <(prosody_anon "$f")
+    done
+  fi
   if ! prosody_cert "${pr_files[@]}"; then pr_cert=no
     for f in "${pr_files[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; cmp -s <(prosody_stream "$f" "$m") <(prosody_stream "$f" "$m" no) || {
       report "prosody: links may stay unencrypted (c2s_require_encryption, s2s_require_encryption), because there is no certificate yet and nobody could log in - get one ('prosodyctl cert generate NAME' makes one), then run this again"; break; }; done; fi
   for f in "${pr_files[@]}"; do
     m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main
-    cmp -s <(prosody_stream "$f" "$m" $pr_cert) "$f" || { pr_chg+=("$f"); diff "$f" <(prosody_stream "$f" "$m" $pr_cert) | grep -E '^>' | while IFS= read -r l; do report "prosody $f: ${l#> }"; done; }
+    cmp -s <(pr_stream "$f" "$m" $pr_cert) "$f" || { pr_chg+=("$f"); diff "$f" <(pr_stream "$f" "$m" $pr_cert) | grep -E '^>' | while IFS= read -r l; do report "prosody $f: ${l#> }"; done; }
   done
-  if (( ${#pr_chg[@]} == 0 )); then ok "prosody: no client registration, encrypted links, no plain-text passwords"
+  if (( ${#pr_chg[@]} == 0 )); then ok "prosody: no client registration, encrypted links, no plain-text passwords, no guests the README does not name"
   else
     pr_fix() {
       local f m; conf_begin prosody "${pr_chg[@]}" || return 1
-      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" prosody_stream "$f" "$m" $pr_cert || { conf_back; return 1; }; done
+      for f in "${pr_chg[@]}"; do m=""; [[ $f == /etc/prosody/prosody.cfg.lua ]] && m=main; edit_file_with "$f" pr_stream "$f" "$m" $pr_cert || { conf_back; return 1; }; done
       if command -v prosodyctl >/dev/null && prosodyctl check config 2>&1 | grep -qi "couldn't load\|syntax error\|unexpected symbol\|error loading"; then
         conf_back "prosodyctl did not accept the new settings - old files put back"; return 1
       fi
       conf_end 2
     }
     if [[ ${PROSODY_FIX:-yes} == [Nn][Oo] ]]; then report "prosody settings left (PROSODY_FIX=no)"
-    elif forensics_gate "edit prosody config"; then fix "prosody settings in ${pr_chg[*]} (checked with prosodyctl, restarted; put back if it does not start)" pr_fix; fi
+    elif forensics_gate "edit prosody config"; then fix "prosody settings in ${pr_chg[*]}${pr_anon_off:+; guests without an account (authentication = \"anonymous\") off for: $pr_anon_off} (checked with prosodyctl, restarted; put back if it does not start)" pr_fix; fi
   fi
   # Private keys: only root and the prosody group may read them.
   pr_keys() {
@@ -1060,7 +1080,9 @@ if [[ -f /etc/xrdp/xrdp.ini || -f /etc/xrdp/sesman.ini ]]; then
     sp=$(iget $xi Globals ssl_protocols); [[ -n $sp && $sp =~ (SSLv[23]|TLSv1(,|$|[[:space:]]|\.1)) ]] && xs+=("Globals|ssl_protocols|TLSv1.2, TLSv1.3")
   fi
   if [[ -f $si ]]; then
-    la=$(iget $si Globals ListenAddress); [[ -n $la && ! $la =~ ^(127\.0\.0\.1|::1|localhost)$ ]] && ss+=("Globals|ListenAddress|127.0.0.1")
+    # the session manager's own port (ListenPort, 3350): it stays where it is when the config opens that port (listen_stays)
+    la=$(iget $si Globals ListenAddress); lp=$(iget $si Globals ListenPort); [[ $lp =~ ^[0-9]+$ ]] || lp=3350
+    [[ -n $la && ! $la =~ ^(127\.0\.0\.1|::1|localhost)$ ]] && ! listen_stays "xrdp-sesman" "$lp" ListenAddress "$si" && ss+=("Globals|ListenAddress|127.0.0.1")
     xon "$(iget $si Security AllowRootLogin)" && ss+=("Security|AllowRootLogin|false")
     mr=$(iget $si Security MaxLoginRetry); [[ $mr =~ ^[0-9]+$ ]] && (( mr == 0 || mr > 3 )) && ss+=("Security|MaxLoginRetry|3")
     if [[ -n $XRDP_GROUP ]]; then

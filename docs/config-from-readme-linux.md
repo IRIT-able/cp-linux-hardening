@@ -141,6 +141,8 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SHELL_TMOUT` | `900` | README names an idle time for shells (seconds), or `0` to leave it |
 | `APT_SAFE_FIX`, `APT_HOLD_FIX` / `APT_HOLDS_KEEP` | `"yes"` / `()` | README pins or holds a package version: list the package in `APT_HOLDS_KEEP` |
 | `AUTO_UPDATES_INSTALL`, `AUDITD_INSTALL` | `"yes"` | README forbids installing packages |
+| `UPDATE_MAX_MIN` | `12` | minutes for the network part of 120-updates.sh (apt-get update and the downloads); then it stops and names in red what was not updated. Leave it unless the round's time asks for another value |
+| `UPDATE_SECOND_MIRRORS` | `()` | `"host=other[/path]"` entries: a second mirror for a host that fails its 10-second test download (built in for the Ubuntu, Debian and Mint hosts). Only when the README names a local mirror |
 | `UFW_HARDEN` | `"yes"` | README keeps its own rules in ufw's before/after files |
 | `LOG_FIX` | `"yes"` | README turns a logging service off |
 | `CTRL_ALT_DEL_OFF` | `"yes"` | README wants Ctrl-Alt-Del to restart the machine |
@@ -310,6 +312,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `CHROMIUM_PROFILE_HARDEN`, `CHROMIUM_CLOSE`, `FIREFOX_POLICY` | `"yes"` | - |
 | `FTP_MODE` / `FTP_ROOT` | `""` / `"/var/ftp"` | README describes anonymous FTP and its directory |
 | `PERIODIC_FIX`, `FREEBSD_UPDATE`, `PKG_UPGRADE`, `PKG_AUDIT` | `"yes"` | README forbids upgrading (e.g. a pinned application version) |
+| `UPDATE_MAX_MIN` / `UPDATE_SECOND_MIRRORS` | `12` / `()` | as on Linux: the time limit of the network part (catalogues, downloads), and `"host=other"` second mirrors (pkg.FreeBSD.org has one built in) |
 | `INETD_KEEP` / `INETD_TFTP_DIR` / `TFTP_UPLOADS` | `()` / `"/tftpboot"` / `"no"` | README needs inetd: list its inetd services (e.g. `(tftp)`); the TFTP folder; devices may upload |
 | `ACCOUNTING` | `"yes"` | README says process accounting must stay off |
 | `INETD_FLAGS` | `()` | README gives a kept inetd service's exact options: `("ftp=-l -l -h")` |

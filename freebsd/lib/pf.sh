@@ -113,8 +113,8 @@ pf_f2b_anchor() {
   awk '{ L[NR] = $0; l = $0; sub(/#.*/, "", l); if (l ~ /^[ \t]*anchor[ \t]+"?f2b\/[*]/) have = 1
       if (!at && !d && !more && l ~ /^[ \t]*pass([ \t]|$)/) at = NR
       more = (l ~ /\\[ \t]*$/); d += gsub(/[{]/, "", l) - gsub(/[}]/, "", l) }
-    END { for (i = 1; i <= NR; i++) { if (i == at && !have) print "anchor \"f2b/*\"   # cp scripts"; print L[i] }
-      if (!at && !have) print "anchor \"f2b/*\"   # cp scripts" }'
+    END { for (i = 1; i <= NR; i++) { if (i == at && !have) print "# cp scripts: added\nanchor \"f2b/*\""; print L[i] }
+      if (!at && !have) print "# cp scripts: added\nanchor \"f2b/*\"" }'
 }
 # pf_anchor_files file -> "NAME FILE" for every 'load anchor "NAME" from "FILE"' line in the ruleset; an anchor's
 # pass rules live in FILE, where pf_inbound on pf.conf alone never sees them.
@@ -230,7 +230,7 @@ pf_edit_text() {
     function off(i) { return "# disabled by cp scripts: " L[i] }
     function add(proto, ports, have,   n, w, i, o) { n = split(ports, w, " "); o = ""
       for (i = 1; i <= n; i++) if (w[i] != "" && !((proto, w[i]) in ok)) o = o (o == "" ? "" : ", ") w[i]
-      if (o != "") print "pass in proto " proto " to port { " o " } keep state   # cp scripts" }
+      if (o != "") print "# cp scripts: added\npass in proto " proto " to port { " o " } keep state" }
     BEGIN { n = split(names, w, " "); for (i = 1; i <= n; i++) { split(w[i], a, "="); nm[a[1]] = a[2] } }
     { L[NR] = $0; l = clean($0); if (l == "" || macro(l)) next
       E[NR] = l = expand(l)
@@ -240,7 +240,7 @@ pf_edit_text() {
       if (!first && l ~ /^(pass|block|match|anchor|antispoof)([ \t]|$)/) first = NR }
     END {
       for (i = 1; i <= NR; i++) {
-        if (i == first && !blocked) print "block in log all   # cp scripts"
+        if (i == first && !blocked) print "# cp scripts: added\nblock in log all"
         l = E[i]; o = L[i]
         if (l ~ /^set[ \t]+skip[ \t]+on[ \t]/) { tokens(l); group(4); n = split(LIST, w, " "); s = ""; bad = 0
           for (j = 1; j <= n; j++) if (virtual(w[j])) s = s " " w[j]; else bad = 1
@@ -254,11 +254,12 @@ pf_edit_text() {
         else if (l ~ /^pass([ \t]|$)/ && l !~ /[ \t]in([ \t]|$)/ && l ~ /[ \t]out([ \t]|$)/) out = 1
         print o
       }
-      if (!first && !blocked) print "block in log all   # cp scripts"
-      if (!out) print "pass out all keep state   # cp scripts"
+      if (!first && !blocked) print "# cp scripts: added\nblock in log all"
+      if (!out) print "# cp scripts: added\npass out all keep state"
       if (wide || !blocked) {   # nothing let these in any more: ping and IPv6 neighbours, and the hosts behind nat
-        print "pass in inet proto icmp icmp-type { echoreq, unreach } keep state   # cp scripts\npass in inet6 proto icmp6 all keep state   # cp scripts"
-        for (i = 1; i <= nn; i++) print "pass in from " (natl[i] ~ / / ? "{ " natl[i] " }" : natl[i]) " to any keep state   # cp scripts"
+        print "# cp scripts: added\npass in inet proto icmp icmp-type { echoreq, unreach } keep state\npass in inet6 proto icmp6 all keep state"
+        if (nn) print "# cp scripts: added (the hosts behind nat)"
+        for (i = 1; i <= nn; i++) print "pass in from " (natl[i] ~ / / ? "{ " natl[i] " }" : natl[i]) " to any keep state"
       }
       add("tcp", tcp); add("udp", udp)
     }'

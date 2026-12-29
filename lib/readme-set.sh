@@ -111,8 +111,11 @@ _app_awk_tree() {
     # refresh_pattern ...) mostly belong side by side, and one of them must not take the place of all others
     function several(p,   j) { if (CNT[p] < 2 || SEGC[nseg] > 1 || (FORM !~ /^(sp|tag)$/ && STYLE != "hap") || word ~ /^(options|indexoptions|allowoverride|(ssl|tls)(protocol|ciphersuite)|ssl-default-.*|server(ident|name|admin)|user|group|timeout.*|max.*|loglevel)$/) return 0
       for (j = 1; j <= m; j++) if (PA[M[j]] == p && wend(V[M[j]], 1) <= length(V[M[j]])) return 1; return 0 }
+    # hid(p): the block p is looked through by a path that does not name it: <IfModule> and its like, and in Lua a VirtualHost or
+    # Component line (a key under it, indented or not, is found like one of the global part)
+    function hid(p) { return SEE[p] || (FORM == "lua" && VIRT[p]) }
     function under(p, j) {   # p is the block parts 1 to j name
-      if (j == 0) { while (p && SEE[p]) p = PA[p]; return p == 0 }
+      if (j == 0) { while (p && hid(p)) p = PA[p]; return p == 0 }
       if (!p) return 0
       if (hmatch(p, j) && under(PA[p], j - 1)) return 1
       return SEE[p] ? under(PA[p], j) : 0 }
@@ -260,7 +263,7 @@ _app_awk_tree() {
         if (KIND[s] == "b" && !islist(s)) { if (!hmatch(s, nseg)) continue } else if (!keyat(s)) continue
         if (!under(PA[s], nseg - 1)) continue
         if (KIND[s] == "b" && islist(s) && !nth(s, nseg)) continue
-        if (!SEE[PA[s]]) direct = 1; M[++m] = s }
+        if (!hid(PA[s])) direct = 1; M[++m] = s }
       # "Listen 80" and, inside <IfModule ssl_module>, "Listen 443": the one that stands there without a condition is meant.
       if (direct && (OP == "add" || word ~ ENVIRON["_AL"]) && OP !~ /^(all|drop)$/) { k = 0; for (j = 1; j <= m; j++) if (!SEE[PA[M[j]]]) M[++k] = M[j]; m = k }
       for (j = 1; j <= m; j++) { s = M[j]; V[s] = value(s); p = PA[s]
@@ -306,7 +309,7 @@ _app_awk_tree() {
           if (t != "") put_in(b, t) } }
       for (i = 1; i <= n; i++) {
         if (BEFORE[i] != "") printf "%s", BEFORE[i]
-        if (!GONE[i]) print (CUTL[i] && trim(L[i]) !~ (FORM == "lua" ? "^--" : "^#")) ? OFF L[i] : L[i]
+        if (!GONE[i]) print (CUTL[i] && trim(L[i]) !~ (FORM == "lua" ? "^--" : "^#")) ? (FORM == "lua" ? indent(i) OFF ltrim(L[i]) : OFF L[i]) : L[i]
         if (AFTER[i] != "") print substr(AFTER[i], 2) }
       if (TAIL != "") print TAIL }' "$1"
 }
@@ -745,7 +748,11 @@ rset_ours() { local i k; for i in "${RSET_CUR[@]}"; do [[ ${RSET_ACT[i]} == set 
 # key or that its value is none: such a line about one of our keys counts as refused.
 rset_test() {
   local o rc k; o=$(timeout 90 "$@" 2>&1 </dev/null); rc=$?; printf '%s\n' "$o"; (( rc )) && return $rc
-  while IFS= read -r k; do [[ -n $k ]] && grep -wF -- "$k" <<<"$o" | grep -vi deprecated | grep -iE '(unknown|unrecogni[sz]ed|invalid|not a valid|not valid|unused parameter|ignoring|syntax error)' && return 1; done < <(rset_ours); return 0
+  while IFS= read -r k; do [[ -n $k ]] && grep -wF -- "$k" <<<"$o" | grep -vi deprecated | rset_warn_words "$k" && return 1; done < <(rset_ours); return 0
+}
+rset_warn_words() { # KEY, lines on stdin -> the lines that hold a warning word outside the key's own name (ignore_unknown_nameservers, a program echoing the line it reads, is no warning)
+  awk -v k="$1" '{ l = $0; while ((i = index(l, k)) > 0) l = substr(l, 1, i - 1) " " substr(l, i + length(k))
+    if (tolower(l) ~ /(unknown|unrecogni[sz]ed|invalid|not a valid|not valid|unused parameter|ignoring|syntax error)/) { print; n++ } } END { exit !n }'
 }
 # These need more than one command.
 rset_ck_postfix() {

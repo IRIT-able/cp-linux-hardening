@@ -817,6 +817,20 @@ pkg_takes_kept() { local p; while read -r p; do [[ -n $p ]] && ! in_list "$p" "$
 pkg_delete() { pkg delete -y "$@"; }
 pkg_install() { env ASSUME_ALWAYS_YES=yes pkg install -y "$@"; }
 pkg_origin() { pkg query '%o' "$1" 2>/dev/null; }      # e.g. games/xmahjongg
+# pkg_net ARGS: pkg for a call that goes on the network: fetch timeouts of 15 s and one retry instead of pkg's long
+# defaults, the time limit of the updates step (net_run), and the repositories as PKG_MIRRORS changes them for this run.
+PKG_MIRRORS=""; PKG_MDIR=""; PKG_RO=()
+pkg_net() { pkg_ro; net_run env FETCH_TIMEOUT=15 FETCH_RETRY=1 pkg "${PKG_RO[@]}" "$@"; }
+# pkg_ro: PKG_RO = the options that point pkg at this run's repositories: a fresh copy of the repository files in their
+# order, then PKG_MIRRORS (later blocks of the same name change only the keys they hold). Empty when every mirror answered.
+pkg_ro() {
+  local i=10 f
+  PKG_RO=(); [[ -n $PKG_MIRRORS && -d $PKG_MDIR ]] || return 0
+  rm -f "$PKG_MDIR"/*.conf
+  for f in /etc/pkg/*.conf /usr/local/etc/pkg/repos/*.conf; do [[ -f $f ]] && cp "$f" "$PKG_MDIR/$i-${f##*/}" && i=$((i+1)); done
+  printf '%s' "$PKG_MIRRORS" >"$PKG_MDIR/99-cp-mirrors.conf"
+  PKG_RO=(-R "$PKG_MDIR")
+}
 pkg_comment() { pkg query '%c' "$1" 2>/dev/null; }
 
 # Root's Linux helpers that call apt/dpkg are replaced with no-ops or pkg equivalents.
@@ -849,7 +863,7 @@ pkg_sig_fix() {
   undo_save "$1" && edit_file_with "$1" pkg_sig_stream "$1" || return 1
   pkg -vv >/dev/null 2>&1 || { echo "pkg cannot read its configuration with the edited $1; restored"; undo_back "$1"; return 1; }
   for t in $tags; do
-    env ASSUME_ALWAYS_YES=yes pkg update -f -r "$t" >/dev/null 2>&1 || { echo "pkg update of $t fails with signature checks on (no network, or the wrong keys); $1 restored - check it by hand"; undo_back "$1"; return 1; }
+    ASSUME_ALWAYS_YES=yes pkg_net update -f -r "$t" >/dev/null 2>&1 || { echo "pkg update of $t fails with signature checks on (no network, or the wrong keys); $1 restored - check it by hand"; undo_back "$1"; return 1; }
   done
   undo_drop
 }

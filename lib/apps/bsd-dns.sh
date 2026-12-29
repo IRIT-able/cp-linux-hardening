@@ -261,7 +261,10 @@ chrony_harden() {
 #  - dnstap (a copy of every query to another program) off unless DNSTAP is yes;
 #  - an include: of a file outside DIR (its own folder: a data folder its account may write, a home) goes.
 nsd_wrap() {
-  nsd_lines "$1" | _NS=$2 _NR=$3 _NB=" $4 " _ND=$5 _NE=$6 awk '
+  # the control port (control-port, 8952) open in the config: control-interface stays (listen_stays)
+  local nr=$3 np; np=$(nsd_lines "$1" | sed -nE 's/^[[:space:]]*control-port:[[:space:]]*"?([0-9]+).*/\1/p' | tail -1)
+  [[ $nr == yes ]] || ! grep -qE '^[[:space:]]*control-interface:' "$1" || ! STDERR=1 listen_stays "NSD remote control" "${np:-8952}" control-interface || nr=yes
+  nsd_lines "$1" | _NS=$2 _NR=$nr _NB=" $4 " _ND=$5 _NE=$6 awk '
     function every(a) { return a ~ /^(0\.0\.0\.0|::0?)(\/0|&0\.0\.0\.0)$/ || a == "0.0.0.0-255.255.255.255" }
     function off(why) { print "# disabled by cp scripts (" why "): " $0 }
     BEGIN { ns = split(ENVIRON["_NS"], S, " "); for (i = 1; i <= ns; i++) IS[S[i]] = 1 }
@@ -484,13 +487,14 @@ named_harden() {
 
   # ---- control channel and status page: this machine only ----
   if [[ ${BIND_REMOTE_CONTROL,,} != yes ]]; then
-    while IFS=$'\t' read -r p x; do [[ $x == 127.* || $x == "::1 "* ]] || named_do "rndc from this machine only (BIND_REMOTE_CONTROL)" first "^$(named_re "$p")\$" 127.0.0.1; done < <(named_all '^controls>inet [^>]*$')
-    named_do "rndc from this machine only (BIND_REMOTE_CONTROL)" swap "^controls>inet [^>]*>$named_any\$" localhost
+    # a control port the config opens (953 unless the line says "port N") stays (listen_stays)
+    while IFS=$'\t' read -r p x; do v=953; [[ $x =~ port\ ([0-9]+) ]] && v=${BASH_REMATCH[1]}; [[ $x == 127.* || $x == "::1 "* ]] || listen_stays "$APP_TITLE rndc" "$v" controls || named_do "rndc from this machine only (BIND_REMOTE_CONTROL)" first "^$(named_re "$p")\$" 127.0.0.1; done < <(named_all '^controls>inet [^>]*$')
+    listen_port_allowed 953 || named_do "rndc from this machine only (BIND_REMOTE_CONTROL)" swap "^controls>inet [^>]*>$named_any\$" localhost
   fi
   while IFS=$'\t' read -r p x; do
     [[ $x == 127.* || $x == "::1 "* ]] && continue
     [[ $x != *allow* || ${x//\"/} =~ \ $named_any\  ]] || { info "$APP_TITLE: its status page answers ${x#*allow } - compare it with the README"; continue; }
-    v=80; [[ $x =~ port\ ([0-9]+) ]] && v=${BASH_REMATCH[1]}; closes+="$v "
+    v=80; [[ $x =~ port\ ([0-9]+) ]] && v=${BASH_REMATCH[1]}; listen_stays "$APP_TITLE status page" "$v" statistics-channels && continue; closes+="$v "
     named_do "the status page from this machine only" first "^$(named_re "$p")\$" 127.0.0.1
   done < <(named_all '^statistics-channels>inet( [^>]*)?$')   # without an allow list it has no name, and answers everyone
   named_do "the status page from this machine only" swap "^statistics-channels>inet [^>]*>$named_any\$" localhost
@@ -624,12 +628,15 @@ recursor_yaml() { # main file
   app_set yaml @ logging/trace '"no"' "no debug output" ok='~^(no|false|fail)$' unset=ok
   app_set yaml @ recursor/version_string anonymous "it told everyone its version" ok='!~[0-9]' unset=ok
   if v=$(app_get yaml @ recursor/socket_mode) && [[ $v =~ [1-7]$ ]]; then app_set yaml @ recursor/socket_mode '"0660"' "everyone on this machine could control it"; fi
-  if [[ ${PDNS_WEBSERVER,,} != yes ]]; then app_set yaml @ webservice/webserver false "no status page (PDNS_WEBSERVER)" unset=ok
+  # the status page's port (webservice/port, 8082) open in the config: it stays on, on its address (listen_stays)
+  local wp; wp=$(app_get yaml @ webservice/port) || wp=8082
+  if [[ $(app_get yaml @ webservice/webserver) == true ]] && listen_stays "$APP_TITLE status page" "$wp" "webservice/address|webservice/webserver"; then :
+  elif [[ ${PDNS_WEBSERVER,,} != yes ]]; then app_set yaml @ webservice/webserver false "no status page (PDNS_WEBSERVER)" unset=ok
   elif [[ $(app_get yaml @ webservice/webserver) == true ]]; then
     for k in password api_key; do v=$(app_get yaml @ webservice/$k) && [[ $v != \$scrypt* ]] && app_weak_password "$v" && report "$APP_TITLE: webservice/$k is weak - choose a long one"; done
     grep -qE '^[[:space:]]+-?[[:space:]]*addresses:' "${_APP_LAYERS[@]}" && info "$APP_TITLE: webservice/listen names the addresses of its status page - keep it to this machine"
   fi
-  app_set yaml @ webservice/address 127.0.0.1 "the status page from this machine only" ok='~^(127[.]|::1$)' unset=ok
+  listen_port_allowed "$wp" || app_set yaml @ webservice/address 127.0.0.1 "the status page from this machine only" ok='~^(127[.]|::1$)' unset=ok
   recursor_limit incoming/max_tcp_clients "$PDNS_MAX_TCP_CLIENTS"; recursor_limit incoming/udp_truncation_threshold "$PDNS_UDP_TRUNCATION"
   recursor_limit recordcache/max_ttl "$PDNS_MAX_CACHE_TTL"; recursor_limit recordcache/max_negative_ttl "$PDNS_MAX_NEGATIVE_TTL"; recursor_limit recursor/spoof_nearmiss_max "$PDNS_SPOOF_NEARMISS"
   app_set yaml @ recursor/setuid "$recursor_acct" "gives up root after the start" ok='!~^(root|toor|0)?$' $recursor_unset
@@ -752,7 +759,7 @@ dnscrypt_proxy_harden() {
   # ---- status page (2.1.13 and later) ----
   if [[ $(app_get ini @ "[monitoring_ui]enabled") == true ]]; then
     v=$(app_get ini @ "[monitoring_ui]listen_address") || v=""
-    if [[ -n $v ]] && ! [[ $v =~ ^(127\.|localhost:|\[::1\]:) ]]; then closes=${v##*:}; app_set ini @ "[monitoring_ui]listen_address" "\"127.0.0.1:${v##*:}\"" "the status page from this machine only"; fi
+    if [[ -n $v ]] && ! [[ $v =~ ^(127\.|localhost:|\[::1\]:) ]] && ! listen_stays "$APP_TITLE status page" "${v##*:}" listen_address; then closes=${v##*:}; app_set ini @ "[monitoring_ui]listen_address" "\"127.0.0.1:${v##*:}\"" "the status page from this machine only"; fi
     app_set ini @ "[monitoring_ui]username" '"admin"' "the status page asked for no login" ok='~.' unset=ok
     v=$(app_get ini @ "[monitoring_ui]password") || v=""
     if app_weak_password "$v" admin; then

@@ -277,7 +277,8 @@ haproxy_harden() {
     (( ${#haproxy_sets[@]} > 1 )) && { list=yes; grep -qE '^[[:space:]]*userlist[[:space:]]+cp-stats([[:space:]]|$)' "$f" && list=no; }
     [[ $list == no && -n $HAPROXY_STATS_PASSWORD ]] && hash=$(haproxy_hash "$HAPROXY_STATS_PASSWORD") && [[ $hash == \$5\$* ]] &&
       app_edit "$f" "the statistics page asks for HAPROXY_STATS_PASSWORD" haproxy_page_password "$hash" "$HAPROXY_STATS_PASSWORD"
-    [[ $HAPROXY_REMOTE_SOCKET == [Yy]* ]] || app_edit "$f" "the admin socket has no password: this computer only" haproxy_socket remote
+    # a socket port the config opens stays (listen_stays)
+    [[ $HAPROXY_REMOTE_SOCKET == [Yy]* ]] || listen_stays "$APP_TITLE admin socket" "$(grep -E '^[[:space:]]*stats[[:space:]]+socket[[:space:]]' "$f" | awk '{ print $3 }' | grep -oE ':[0-9]+$' | tr -d : | paste -sd' ' -)" "" "$f" || app_edit "$f" "the admin socket has no password: this computer only" haproxy_socket remote
     app_edit "$f" "the admin socket is for its owner and group" haproxy_socket mode
     app_edit "$f" "no old TLS versions" haproxy_tls versions
     app_edit "$f" "no weak ciphers" haproxy_tls ciphers

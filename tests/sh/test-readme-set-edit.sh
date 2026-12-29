@@ -281,7 +281,7 @@ eq "lua: ... above the first host" 0 "$(_app_x lua set "$T/f" authentication int
 s "lua: in a table" lua set limits/c2s/rate 3kb/s $'<     rate = "10kb/s";\n>     rate = "3kb/s";'
 s "lua: a new table" lua set limits/s2sin/rate 3kb/s $'>   s2sin = {\n>   \trate = "3kb/s";\n>   };'
 s "lua: + in a list" lua add modules_enabled limits $'> \t"limits";'
-s "lua: - from a list" lua drop modules_enabled '^saslauth$' $'< \t"saslauth";\n> -- disabled by cp scripts: \t"saslauth";'
+s "lua: - from a list" lua drop modules_enabled '^saslauth$' $'< \t"saslauth";\n> \t-- disabled by cp scripts: "saslauth";'
 s "lua: of one host" lua set 'VirtualHost "example.org"/c2s_require_encryption' true $'> \tc2s_require_encryption = true'
 s "lua: a list" lua set admins '{ "root@example.org" }' $'< admins = { }\n> admins = { "root@example.org" }'
 

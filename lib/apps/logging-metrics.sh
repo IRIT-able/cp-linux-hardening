@@ -561,6 +561,8 @@ kibana_harden() {
   for k in xpack.encryptedSavedObjects.encryptionKey xpack.reporting.encryptionKey; do
     v=$(kibana_get "$conf" "$k") && [[ ${v,,} =~ something|changeme|password|secret|example|abcdefgh|12345678|aaaaaaaa ]] && report "$APP_TITLE: $k is a well known text - make a new one (kibana-encryption-keys generate); what was saved with the old one needs it in decryptionOnly.keys"
   done
+  # KIBANA_LISTEN on this machine while the config opens its port: the config says both (listen_stays, in red)
+  [[ -n $KIBANA_LISTEN ]] && logging_metrics_local "$KIBANA_LISTEN" && { v=$(kibana_get "$conf" server.port) || v=5601; listen_stays "$APP_TITLE" "$v" "" "" "KIBANA_LISTEN=\"$KIBANA_LISTEN\""; }
   [[ -n $KIBANA_LISTEN ]] && kibana_set "$conf" server.host "\"$KIBANA_LISTEN\"" "KIBANA_LISTEN"
   v=$(kibana_get "$conf" server.host) || v=localhost
   logging_metrics_local "$v" || { [[ $(kibana_get "$conf" server.ssl.enabled) == [Tt]rue ]] || report "$APP_TITLE answers on $v without encryption - set server.ssl.* with a certificate, or KIBANA_LISTEN=127.0.0.1 when a web server on this machine passes the visitors on"; }
@@ -638,8 +640,11 @@ graphite_carbon_harden() {
   while IFS= read -r s; do
     # A pickle that is not checked runs any code its sender puts into it.
     app_set ini "$conf" "[$s]USE_INSECURE_UNPICKLER" False "whoever sends measurements could run code" unset=ok
-    graphite_carbon_on "$conf" "[$s]ENABLE_MANHOLE" && { v=$(app_get ini "$conf" "[$s]MANHOLE_PORT") || v=7222; closes+=" $v"; }
-    app_set ini "$conf" "[$s]ENABLE_MANHOLE" False "a console into the running program" unset=ok
+    # a console port the config opens stays (listen_stays)
+    v=$(app_get ini "$conf" "[$s]MANHOLE_PORT") || v=7222
+    if graphite_carbon_on "$conf" "[$s]ENABLE_MANHOLE" && listen_stays "$APP_TITLE [$s] console" "$v" ENABLE_MANHOLE "$conf"; then :
+    else graphite_carbon_on "$conf" "[$s]ENABLE_MANHOLE" && closes+=" $v"
+      app_set ini "$conf" "[$s]ENABLE_MANHOLE" False "a console into the running program" unset=ok; fi
     # Without the line the cache makes as many files as it is asked for; the other programs write none. 0 is no missing limit: nothing new is stored then.
     o=(unset=ok); [[ $s == cache ]] && o=()
     app_set ini "$conf" "[$s]MAX_CREATES_PER_MINUTE" 50 "invented names could fill the disk with files" ok='!~^[+]?inf' "${o[@]}"
@@ -656,6 +661,7 @@ graphite_carbon_harden() {
       fi
     fi
     if [[ -n $GRAPHITE_CARBON_LISTEN ]]; then
+      logging_metrics_local "$GRAPHITE_CARBON_LISTEN" && { v=$(app_get ini "$conf" "[$s]LINE_RECEIVER_PORT") || v=2003; listen_stays "$APP_TITLE [$s]" "$v" "" "" "GRAPHITE_CARBON_LISTEN=\"$GRAPHITE_CARBON_LISTEN\""; }
       for v in LINE_RECEIVER PICKLE_RECEIVER CACHE_QUERY UDP_RECEIVER PROTOBUF_RECEIVER; do
         # With an address of the network, what asks at 127.0.0.1 (Graphite's web part, a relay on this machine) must still get through.
         if ! logging_metrics_local "$GRAPHITE_CARBON_LISTEN"; then
@@ -693,6 +699,7 @@ loki_harden() {
   # 0 means "no limit"; without the line the program's own limit counts.
   for k in max_global_streams_per_user max_entries_limit_per_query max_query_length max_query_series; do app_drop yaml "$conf" "limits_config/$k" "one sender or query could use up the machine" if='^0[a-z]*$'; done
   if [[ -n $LOKI_LISTEN ]]; then
+    logging_metrics_local "$LOKI_LISTEN" && { v=$(app_get yaml "$conf" server/http_listen_port) || v=3100; listen_stays "$APP_TITLE" "$v" "" "" "LOKI_LISTEN=\"$LOKI_LISTEN\""; }
     app_set yaml "$conf" server/http_listen_address "$LOKI_LISTEN" "LOKI_LISTEN"
     # Its parts call each other on the grpc port, at instance_addr or else at the address of the first network card. When the
     # port moves without that address, Loki runs and answers but stores nothing.

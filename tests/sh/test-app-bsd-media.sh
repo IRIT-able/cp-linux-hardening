@@ -64,7 +64,7 @@ eq "guests stay where Jitsi Meet is set up" "1 1" "$(grep -c 'authentication = "
 
 # the package's own file
 bsd; sed -e 's,/etc/prosody,/usr/local/etc/prosody,; s,/var/lib/prosody,/var/db/prosody,' /etc/prosody/prosody.cfg.lua >$C; chmod 640 $C; chown root:prosody $C; cp $C "$HW/stock"; svc prosody; app_run --apply
-eq "stock file: at most the few lines it does not say" "" "$(diff "$HW/stock" $C | grep '^<')$(diff "$HW/stock" $C | grep '^>' | grep -vE 'allow_registration = false|allow_unencrypted_plain_auth|s2s_require_encryption|c2s_require_encryption|limits')"
+eq "stock file: at most the few lines it does not say" "" "$(diff "$HW/stock" $C | grep '^<')$(diff "$HW/stock" $C | grep '^>' | grep -vE 'allow_registration = false|allow_unencrypted_plain_auth|s2s_require_encryption|c2s_require_encryption|limits|-- cp scripts: added')"
 eq "stock file: accepted" 0 "$(loads)"; cp $C "$HW/once"; app_run --apply; eq "stock file: a second run changes nothing" "" "$(diff "$HW/once" $C)"
 # a mistake that was there before: one report, nothing changed; PROSODY_FIX=no: nothing changed
 bsd; weak; svc prosody; echo 'modules_enabled = = {' >>$C; a=$(cat $C); app_run --apply; eq "a broken file is left alone" "$a 1" "$(cat $C) $(has 'already fails')"

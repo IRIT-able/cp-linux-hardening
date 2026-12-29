@@ -361,12 +361,15 @@ nut_harden() {
         [[ -n $ask ]] && listen+=(127.0.0.1)
       fi
       if [[ -z $ask ]]; then ask=${listen[0]}; [[ $ask == *:* && $ask != \[* ]] && ask="[$ask]"; fi
+      # only this machine, while the config opens upsd's port (3493): the config says both (listen_stays, in red)
+      only=1; for h in "${NUT_LISTEN[@]}"; do time_iot_loopback "$h" || only=0; done
+      (( only )) && listen_stays "$APP_TITLE" 3493 "" "" "NUT_LISTEN=(${NUT_LISTEN[*]})"
       app_edit $d/upsd.conf "listens only where the README says (NUT_LISTEN)" nut_listen_stream "${listen[@]}"
     fi
     while read -r _ h _; do
       (( ${#listen[@]} )) && ! in_list "$h" "${listen[@]}" && continue
       time_iot_loopback "$h" && continue; local_=0
-      [[ $h =~ ^(0\.0\.0\.0|::|\*)$ ]] && report "$APP_TITLE: upsd answers every network (LISTEN $h) - set NUT_LISTEN=(127.0.0.1) when the README names no other machine that watches the UPS"
+      [[ $h =~ ^(0\.0\.0\.0|::|\*)$ ]] && ! listen_stays "$APP_TITLE" 3493 LISTEN "$d/upsd.conf" && report "$APP_TITLE: upsd answers every network (LISTEN $h) - set NUT_LISTEN=(127.0.0.1) when the README names no other machine that watches the UPS"
     done < <(awk 'toupper($1) == "LISTEN"' $d/upsd.conf)
     for h in "${NUT_LISTEN[@]}"; do time_iot_loopback "$h" || local_=0; done
     ver=$(upsc -V 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
@@ -442,8 +445,13 @@ apcupsd_conf() { # apcupsd.conf folder-of-the-package
   if [[ $(app_get sp "$c" NETSERVER) != [Oo][Ff][Ff] ]]; then
     # A status port moved from the network to this machine: the firewall's rule for it has to go as well.
     v=$(app_get sp "$c" NISIP) || v=0.0.0.0
-    [[ $v != 127.* && $APCUPSD_NISIP == 127.* ]] && { p=$(app_get sp "$c" NISPORT) || p=3551; [[ $p =~ ^[0-9]+$ ]] || p=3551; apcupsd_closes+=" $p"; }
-    app_set sp "$c" NISIP "$APCUPSD_NISIP" "the state of the UPS only for this machine or APCUPSD_NISIP"
+    p=$(app_get sp "$c" NISPORT) || p=3551; [[ $p =~ ^[0-9]+$ ]] || p=3551
+    # APCUPSD_NISIP is 127.0.0.1 unless the config says otherwise: a status port the config opens stays where it is (listen_stays)
+    if [[ $v != 127.* && $APCUPSD_NISIP == 127.* ]] && listen_stays "$APP_TITLE status port" "$p" NISIP "$c"; then :
+    else
+      [[ $v != 127.* && $APCUPSD_NISIP == 127.* ]] && apcupsd_closes+=" $p"
+      app_set sp "$c" NISIP "$APCUPSD_NISIP" "the state of the UPS only for this machine or APCUPSD_NISIP"
+    fi
   fi
   s=$(app_get sp "$c" SCRIPTDIR) || s=$d
   if [[ ${s%/} != "$d" && -x $d/apccontrol ]]; then app_set sp "$c" SCRIPTDIR "$d" "root runs every script in that folder"; s=$d; fi
@@ -501,8 +509,6 @@ apcupsd_harden() {
 # other web pages may not use the REST API (OPENHAB_CORS="yes" keeps it), own account, passwords and accounts private,
 # log on, no untested add-ons. OPENHAB_LOGIN="yes": items only after signing in. Reported: items open to all,
 # basic authentication, administrators, extra console users and keys, foreign add-on lists, commands for the exec add-on.
-openhab_port_open() { # port: the config names it for the firewall, so the README needs it
-  local x; for x in "${UFW_ALLOW[@]}" "${FW_ALLOW[@]}"; do [[ $x =~ (^|[^0-9])$1([^0-9]|$) ]] && return 0; done; return 1; }
 openhab_saved() { # data-folder pid key -> what openHAB remembers from the web page or an earlier start
   sed -n "s/^$3=[A-Z]*\"\\(.*\\)\"\$/\\1/p" "$1/config/${2//.//}.config" 2>/dev/null | tail -1; }
 openhab_own() { # pid -> the files of this service alone, where its keys are short: named after it (cors.cfg), or "pid:NAME" in the first line
@@ -570,7 +576,8 @@ openhab_harden() {
   # What openHAB remembers can be older than this file of the console.
   w=$(openhab_get org.apache.karaf.shell sshHost); v=$(app_get eq "$k1" sshHost) && { [[ -z $w ]] || time_iot_loopback "$w"; } && w=$v
   if [[ -n $w ]] && ! time_iot_loopback "$w"; then
-    if [[ ${OPENHAB_CONSOLE_REMOTE,,} == yes ]] || openhab_port_open 8101; then info "$APP_TITLE: the console listens on $w (the config asks for it)"
+    if [[ ${OPENHAB_CONSOLE_REMOTE,,} == yes ]]; then info "$APP_TITLE: the console listens on $w (the config asks for it)"
+    elif listen_stays "$APP_TITLE console" 8101 sshHost "$k1"; then :
     else
       app_together; openhab_cfg org.apache.karaf.shell sshHost 127.0.0.1 "the console controls everything"; app_set eq "$k1" sshHost 127.0.0.1 "the console controls everything" unset=ok; app_apart
     fi

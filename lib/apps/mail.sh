@@ -526,8 +526,10 @@ clamav_daemon_harden() {
     clamconf -g clamd.conf 2>/dev/null | grep -q EnableShutdownCommand && app_set sp "$conf" EnableShutdownCommand no "whoever reaches the socket could stop the scanner" first
     if v=$(app_get sp "$conf" TCPSocket first); then
       x=$(mail_values "$(_app_now "$conf")" TCPAddr | tr '\n' ' ')
-      if [[ -n $CLAMAV_TCP_ADDR ]]; then app_set sp "$conf" TCPAddr "$CLAMAV_TCP_ADDR" "CLAMAV_TCP_ADDR" first
+      if [[ -n $CLAMAV_TCP_ADDR ]]; then [[ -z $(mail_words "$CLAMAV_TCP_ADDR" '^(localhost|127\..*|::1)$') ]] && listen_stays "$APP_TITLE" "$v" TCPAddr "" "CLAMAV_TCP_ADDR=\"$CLAMAV_TCP_ADDR\""
+        app_set sp "$conf" TCPAddr "$CLAMAV_TCP_ADDR" "CLAMAV_TCP_ADDR" first
       elif [[ -z $(mail_words "$x" '^(localhost|127\..*|::1)$') && -n $x ]]; then :
+      elif listen_stays "$APP_TITLE" "$v" TCPAddr "$conf"; then :
       else report "$APP_TITLE: clamd takes orders from the network without a login (TCPSocket $v on ${x:-every address }in $conf); when only this machine uses it, set CLAMAV_TCP_ADDR=\"127.0.0.1\""; fi
     fi
     for k in ExcludePath OnAccessExcludePath OnAccessExcludeUname; do while IFS= read -r v; do

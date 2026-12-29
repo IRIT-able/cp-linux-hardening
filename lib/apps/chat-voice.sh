@@ -448,9 +448,12 @@ coturn_harden() {
       { [[ -z $help ]] || grep -q -- '--no-cli' <<<"$help"; } && app_edit "$conf" "the management console has a weak password" coturn_on no-cli
       grep -qE -- '--cli([^-a-z]|$)' <<<"$help" && app_edit "$conf" "the management console has a weak password" coturn_off cli
     fi
-    app_set eq "$conf" cli-ip 127.0.0.1 "the management console is unencrypted" ok='~^(127[.]|::1)' unset=ok
+    v=$(app_get eq "$conf" cli-port) || v=5766
+    listen_stays "$APP_TITLE console" "$v" cli-ip "$conf" || app_set eq "$conf" cli-ip 127.0.0.1 "the management console is unencrypted" ok='~^(127[.]|::1)' unset=ok
   fi
-  app_set eq "$conf" web-admin-ip 127.0.0.1 "the administration page is not for the network" ok='~^(127[.]|::1)' unset=ok
+  # a port the config opens keeps its address (listen_stays)
+  v=$(app_get eq "$conf" web-admin-port) || v=8080
+  listen_stays "$APP_TITLE administration page" "$v" web-admin-ip "$conf" || app_set eq "$conf" web-admin-ip 127.0.0.1 "the administration page is not for the network" ok='~^(127[.]|::1)' unset=ok
   app_edit "$conf" "the administration page is not for the network" coturn_off web-admin-listen-on-workers
   # Since 4.7 the old TLS versions are off unless asked for; before, they had to be switched off.
   for k in tlsv1 tlsv1_1; do
@@ -650,7 +653,8 @@ ejabberd_harden() {
   [[ -z $ctl && $APP_OS == freebsd ]] && ctl=${conf%/*}/ejabberdctl.cfg
   if [[ -n $ctl ]]; then
     v=$(app_get sh "$ctl" ERLANG_NODE) || v=ejabberd@localhost; [[ $APP_OS == freebsd ]] && { n=$(_app_rc_get ejabberd_node) && [[ -n $n ]] && v=$n; }
-    if [[ $v == *@localhost ]]; then
+    if [[ $v == *@localhost ]] && listen_stays "$APP_TITLE Erlang port" 4369 "INET_DIST_INTERFACE|ERL_EPMD_ADDRESS" "$ctl"; then :
+    elif [[ $v == *@localhost ]]; then
       app_set sh "$ctl" INET_DIST_INTERFACE 127.0.0.1 "the Erlang port, which can run any command, only on this machine" ok='~^(127[.]|::1)' create
       app_set sh "$ctl" ERL_EPMD_ADDRESS 127.0.0.1 "the list of Erlang ports only on this machine" ok='~^(127[.]|::1)' unset=ok
       app_rc ejabberd_epmd_address 127.0.0.1 "the list of Erlang ports only on this machine" ok='~^(127[.]|::1)' unset=ok
@@ -749,7 +753,7 @@ asterisk_weak() { # FILE KEY SECTION-TYPE : names of the accounts with a weak pa
     while IFS=$'\t' read -r s v; do app_weak_password "$v" "$s" && echo "$s"; done | sort -u | head -40 | tr '\n' ' '; }
 asterisk_harden() {
   local asterisk_dir=$APP_ETC/asterisk acct=asterisk f k v n x y='^(yes|true|on|1|y|t)$' no='^(no|false|off|0|n|f)$'
-  local sip=() iax=() pj=() man=() web=() status=() closes="" webon=1
+  local sip=() iax=() pj=() man=() web=() status=() closes="" webon=1 p
   [[ -f $asterisk_dir/asterisk.conf || -f $asterisk_dir/extensions.conf ]] || { report "$APP_TITLE: no settings in $asterisk_dir"; return; }
   local main=$asterisk_dir/asterisk.conf; local -A asterisk_l=()
   for k in asterisk http manager ari sip iax pjsip pjsip_wizard users voicemail prometheus logger phoneprov; do asterisk_l[$k.conf]=$(asterisk_read $k.conf); done
@@ -847,10 +851,12 @@ asterisk_harden() {
       continue; fi
     v=$(asterisk_val $n.conf general bindaddr) || { v=0.0.0.0; [[ $n == http ]] && continue; }
     asterisk_near "$v" && continue
-    if [[ ${ASTERISK_ADMIN_LOCAL,,} == yes ]]; then
+    p=$(asterisk_val $n.conf general bindport) || { [[ $n == http ]] && p=8088 || p=5038; }
+    if [[ ${ASTERISK_ADMIN_LOCAL,,} == yes ]]; then listen_stays "$APP_TITLE $n" "$p" bindaddr "" 'ASTERISK_ADMIN_LOCAL="yes"'
       app_edit "$asterisk_dir/$n.conf" "only on this machine (ASTERISK_ADMIN_LOCAL)" asterisk_set general bindaddr '^' 127.0.0.1 add
       while IFS= read -r f; do app_edit "$f" "only on this machine (ASTERISK_ADMIN_LOCAL)" asterisk_set general bindaddr '^' 127.0.0.1
         app_edit "$f" "only on this machine (ASTERISK_ADMIN_LOCAL)" asterisk_set general tlsbindaddr '^(0[.]0[.]0[.]0|\[?::\]?)(:8089)?$' "$([[ $n == http ]] && echo 127.0.0.1:8089 || echo 127.0.0.1:5039)"; done < <(asterisk_files $n.conf)
+    elif listen_stays "$APP_TITLE $n" "$p" bindaddr "$asterisk_dir/$n.conf"; then :
     else report "$APP_TITLE: $([[ $n == http ]] && echo "the web server (ARI, manager pages)" || echo "the manager interface (port 5038, unencrypted)") listens on the network (bindaddr in $asterisk_dir/$n.conf) - set ASTERISK_ADMIN_LOCAL=\"yes\" when the README names no program that uses it from another machine"; fi
   done
   # Manager accounts. A list that allows everybody becomes this machine; one without any list gets it, when the port is local.

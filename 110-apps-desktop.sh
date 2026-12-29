@@ -1706,16 +1706,17 @@ if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protecte
   if [[ ${MYSQL_HARDEN:-yes} == [Nn][Oo] ]]; then report "MariaDB/MySQL settings not reviewed (MYSQL_HARDEN=no)"
   else
     todo=()
-    ba=$(my_eff bind-address); sn=$(my_eff skip-networking)
+    ba=$(my_eff bind-address); sn=$(my_eff skip-networking); mp=$(my_eff port); [[ $mp =~ ^[0-9]+$ ]] || mp=3306
     if [[ ${MYSQL_NETWORK:-no} != [Yy][Ee][Ss] && $sn != ON && $sn != 1 ]]; then
-      case $ba in 127.0.0.1|localhost|::1) ;; *) todo+=("bind-address=127.0.0.1") ;; esac
+      # the config opens the server's port, or the README names the setting: it keeps serving other machines (listen_stays)
+      case $ba in 127.0.0.1|localhost|::1) ;; *) listen_stays MariaDB/MySQL "$mp" "bind-address" || todo+=("bind-address=127.0.0.1") ;; esac
     fi
     li=$(my_eff local-infile)
     case ${li^^} in 0|OFF) ;; *) todo+=("local-infile=0") ;; esac
     # skip-grant-tables: every account signs in as anyone without a password. "" takes the line out.
     sg=$(my_sgt); [[ -n $sg ]] && todo+=("skip-grant-tables=")
     if (( ${#todo[@]} )); then fix "MariaDB/MySQL: ${todo[*]} (was bind-address=${ba:-default all addresses}, local-infile=${li:-default}${sg:+, skip-grant-tables=$sg}), then restart [README]" my_apply "${todo[@]}"
-    else ok "MariaDB/MySQL listens on localhost only and refuses LOAD DATA LOCAL"; fi
+    else ok "MariaDB/MySQL listens $(case $ba in 127.0.0.1|localhost|::1) echo "on localhost only" ;; *) echo "where the config lets it in" ;; esac) and refuses LOAD DATA LOCAL"; fi
     if [[ -n $(my_sgt) ]]; then report "MariaDB/MySQL runs without accounts (skip-grant-tables) - its accounts are checked once that is gone"; else my_accounts; fi
   fi
 fi
@@ -1895,7 +1896,9 @@ PY
   # and addresses that need none, update-policy grants over a whole zone (zonesub ANY), an open resolver in options, an RPZ
   # record that answers with an address, and wpad/isatap records that point outside the local networks. No line moves.
   bind_weak() { # scan|fix
-    python3 -I - "$1" "$BIND_CONF" "${BIND_REMOTE_CONTROL:-no}" <<'PY'
+    # rndc's port (953) open in the config: its address stays as with BIND_REMOTE_CONTROL="yes" (listen_stays)
+    local brc=${BIND_REMOTE_CONTROL:-no}; [[ ${brc,,} == yes ]] || ! STDERR=1 listen_stays "BIND rndc" 953 controls || brc=yes
+    python3 -I - "$1" "$BIND_CONF" "$brc" <<'PY'
 import ipaddress, os, re, sys
 mode, main, remote = sys.argv[1], sys.argv[2], sys.argv[3] == "yes"
 base = os.path.dirname(main) or "/etc/bind"
@@ -2488,7 +2491,7 @@ if command -v pg_lsclusters >/dev/null && is_protected_service postgresql; then
       if (( ${#todo[@]} )) || [[ -n $trust ]]; then
         [[ -n $trust ]] && report "$hba lets network clients in without a password: $(tr '\n' ';' <<<"$trust")"
         fix "PostgreSQL $ver/$clu: ${todo[*]}${trust:+ pg_hba trust->$meth on host lines}, then restart [README]" pg_apply "$ver" "$clu" "$meth" "$loop" "$(printf '%s\n' "${pgf[@]}")" "${todo[@]}"
-      else ok "PostgreSQL $ver/$clu: localhost only, SCRAM passwords, connections logged, no trust for network clients"; fi
+      else ok "PostgreSQL $ver/$clu: $(listen_port_allowed "$port" && echo "listens where the config lets it in" || echo "localhost only"), SCRAM passwords, connections logged, no trust for network clients"; fi
     done < <(pg_lsclusters -h 2>/dev/null)
   fi
 fi
@@ -2531,7 +2534,8 @@ done
 for F in /etc/mysql/mysql.conf.d/mysqld.cnf /etc/mysql/mariadb.conf.d/50-server.cnf /etc/mysql/my.cnf; do
   [[ -f $F ]] || continue
   is_protected_service mysql || continue
-  show mysql "$F" bind-address "127.0.0.1"
+  # the config opens the database's port: bind-address 127.0.0.1 is no advice then (listen_stays)
+  listen_port_allowed "$(v=$(val "$F" port); echo "${v:-3306}")" || show mysql "$F" bind-address "127.0.0.1"
   show mysql "$F" local-infile "0"
 done
 [[ -d /etc/mysql ]] && command -v my_print_defaults >/dev/null && is_protected_service mysql && [[ -n $(my_sgt) ]] &&

@@ -5,12 +5,13 @@
 #   --readme FILE   the README saved as .html or .txt (default: CP_README, else a README on a desktop of this machine)
 #   --offline       the config was written for another machine: no look at this machine's accounts and files
 #   --os linux|freebsd   which example config and which modules count (default: this machine's)
-# Three parts and one result line, "config check: N README sentences not covered, M problems":
+# Four parts and one result line, "config check: N README sentences not covered, M problems":
 #   1. README sentences about a program, account, port, share, folder or limit that no config line covers, word for word,
 #      grouped by program, with the key that could carry each; then the ones the scripts do by themselves anyway.
 #   2. accounts: names still from the example config, README accounts in no list, the own account (lib/self-user.sh)
 #   3. README_SETTINGS lines that cannot be read as written (lib/readme-set.sh, read only): its errors, a section or a key
 #      the file does not have, a port a setting closes without a "closes" line.
+#   4. ports the config opens (UFW_ALLOW, FW_ALLOW) while a setting of the config, or its default, closes the program behind them.
 # docs/config-check.md says more. Exit status: 0 nothing found, 1 something found, 2 no README or no config.
 set -u
 CC_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; CC_REPO="$(cd "$CC_LIB/.." && pwd)"
@@ -163,6 +164,53 @@ cc_rset() {
   ) 2>/dev/null
 }
 
+# cc_ports CONFIG OS: part 4, in a subshell of its own: a port the config opens in its firewall list (UFW_ALLOW, FW_ALLOW)
+# while a setting of the config, or the default of one it leaves out, would close the program behind it to other
+# machines. An explicit local-only setting wins in the run, with a red line (listen_stays): the config says both. A default
+# no longer closes it (the run keeps the address because of the port), but the config should say so. One line a problem.
+cc_ports() {
+  local cfg=$1 os=$2
+  (
+    set +u
+    if [[ $os == freebsd ]]; then . "$CC_REPO/freebsd/lib/common.sh"; else . "$CC_REPO/lib/common.sh"; fi
+    set +u; . "$cfg" >/dev/null 2>&1 </dev/null; set +u
+    (( ${#UFW_ALLOW[@]} + ${#FW_ALLOW[@]} )) || exit 0
+    local lst=UFW_ALLOW x p e n; [[ $os == freebsd ]] && lst=FW_ALLOW
+    lo() { [[ $1 =~ ^(tcp://|http://)?(127\.[0-9.]*|localhost|\[?::1\]?)([:/]|$) ]]; }
+    both() { # SETTING PROGRAM PORT...: the config's own setting keeps PROGRAM to this machine
+      local s=$1 g=$2 p; shift 2
+      for p; do listen_port_allowed "$p" || continue
+        echo "$s keeps $g to this machine, and $REPLY opens its port $p: the config says both - the run narrows it as $s asks; take out the one the README does not want"; return; done; }
+    dflt() { # OPTION WANT PROGRAM PORT...: the option is not WANT, so its default closes PROGRAM
+      local o=$1 w=$2 g=$3 p; shift 3
+      for p; do listen_port_allowed "$p" || continue
+        echo "$REPLY opens port $p, and $o is not \"$w\": its default would close $g to other machines - the run keeps it open because of the port; write $o=\"$w\" when the README has other machines use it, else take the port out of $lst"; return; done; }
+    for x in "${DATABASES_LOCAL_ONLY[@]}"; do
+      case ${x,,} in mongod) p=27017 ;; elasticsearch|opensearch) p=9200 ;; couchdb) p=5984 ;; pgbouncer) p=6432 ;; activemq) p="61616 8161" ;; nats-server) p=4222 ;; *) continue ;; esac
+      both "DATABASES_LOCAL_ONLY=($x)" "$x" $p
+    done
+    if (( ${#NUT_LISTEN[@]} )); then n=1; for x in "${NUT_LISTEN[@]}"; do lo "$x" || n=0; done; (( n )) && both "NUT_LISTEN=(${NUT_LISTEN[*]})" upsd 3493; fi
+    lo "${CLAMAV_TCP_ADDR:-}" && both "CLAMAV_TCP_ADDR=\"$CLAMAV_TCP_ADDR\"" clamd 3310
+    lo "${KIBANA_LISTEN:-}" && both "KIBANA_LISTEN=\"$KIBANA_LISTEN\"" Kibana 5601
+    lo "${LOKI_LISTEN:-}" && both "LOKI_LISTEN=\"$LOKI_LISTEN\"" Loki 3100
+    lo "${GRAPHITE_CARBON_LISTEN:-}" && both "GRAPHITE_CARBON_LISTEN=\"$GRAPHITE_CARBON_LISTEN\"" carbon 2003 2004
+    for e in PROMETHEUS_LISTEN:Prometheus NODE_EXPORTER_LISTEN:node_exporter ALERTMANAGER_LISTEN:Alertmanager; do
+      n=${e%%:*}; x=${!n:-}; lo "$x" && [[ $x =~ :([0-9]+)$ ]] && both "$n=\"$x\"" "${e#*:}" "${BASH_REMATCH[1]}"; done
+    [[ ${I2PD_PROXY_LOCAL,,} == yes ]] && both 'I2PD_PROXY_LOCAL="yes"' "the i2pd proxies" 4444 4447
+    [[ ${ASTERISK_ADMIN_LOCAL,,} == yes ]] && both 'ASTERISK_ADMIN_LOCAL="yes"' "Asterisk's manager and web server" 5038 8088
+    [[ ${BURP_STATUS_OPEN:-} == [Nn]* ]] && both "BURP_STATUS_OPEN=\"$BURP_STATUS_OPEN\"" "Burp's status port" 4972
+    [[ ${PG_HARDEN:-yes} == [Nn][Oo] || ${PG_NETWORK:-no} == [Yy][Ee][Ss] ]] || dflt PG_NETWORK yes PostgreSQL 5432
+    [[ $os == freebsd || ${MYSQL_HARDEN:-yes} == [Nn][Oo] || ${MYSQL_NETWORK:-no} == [Yy][Ee][Ss] ]] || dflt MYSQL_NETWORK yes MariaDB/MySQL 3306
+    [[ ${MEMCACHED_FIX:-yes} == [Nn][Oo] || ${MEMCACHED_REMOTE:-no} == [Yy][Ee][Ss] ]] || dflt MEMCACHED_REMOTE yes memcached 11211
+    lo "${APCUPSD_NISIP:-127.0.0.1}" && dflt APCUPSD_NISIP 0.0.0.0 "apcupsd's status port" 3551
+    [[ ${RABBITMQ_MGMT_REMOTE:-no} == [Yy][Ee][Ss] ]] || dflt RABBITMQ_MGMT_REMOTE yes "RabbitMQ's management page" 15672
+    [[ ${SNAPSERVER_CONTROL_ANY:-no} == [Yy][Ee][Ss] ]] || dflt SNAPSERVER_CONTROL_ANY yes "Snapcast's control port" 1705
+    [[ ${BIND_REMOTE_CONTROL:-no} == [Yy][Ee][Ss] ]] || dflt BIND_REMOTE_CONTROL yes "BIND's rndc" 953
+    [[ ${OPENHAB_CONSOLE_REMOTE:-no} == [Yy][Ee][Ss] ]] || dflt OPENHAB_CONSOLE_REMOTE yes "openHAB's console" 8101
+    return 0
+  ) 2>/dev/null
+}
+
 cc_main() {
   local cfg="" readme="${CP_README:-}" os="" ex text out tmp line n=0 m=0 g pg x
   CC_OFF=0
@@ -247,7 +295,12 @@ cc_main() {
   local p3=(); mapfile -t p3 < <(cc_rset "$cfg" "$text" "$os" </dev/null)
   for x in "${p3[@]}"; do echo "  ${CC_RED}- $x${CC_R}"; done
   (( ${#p3[@]} )) || echo "  none"
-  m=$(( ${#p2[@]} + ${#p3[@]} ))
+  # ---------- 4 ----------
+  echo "${CC_B}4. Ports the config opens while it, or its default, closes the program behind them:${CC_R}"
+  local p4=(); mapfile -t p4 < <(cc_ports "$cfg" "$os" </dev/null)
+  for x in "${p4[@]}"; do echo "  ${CC_RED}- $x${CC_R}"; done
+  (( ${#p4[@]} )) || echo "  none"
+  m=$(( ${#p2[@]} + ${#p3[@]} + ${#p4[@]} ))
   line="config check: $n README sentences not covered, $m problems"
   if (( n || m )); then echo "${CC_RED}${CC_B}$line${CC_R}"; else echo "${CC_B}$line${CC_R}"; fi
   rm -rf "$tmp"

@@ -85,6 +85,6 @@ pkg_repo_keys() { if [[ ${1,,}$2 == *base* ]]; then echo '/usr/share/keys/pkgbas
 pkg_repo_sig_fix() { # file tag keys
   undo_save "$1" && edit_file_with "$1" pkg_repo_sig_stream "$1" "$2" "$3" || return 1
   pkg -vv >/dev/null 2>&1 || { echo "pkg cannot read its configuration with the edited $1; restored"; undo_back "$1"; return 1; }
-  env ASSUME_ALWAYS_YES=yes pkg update -f -r "$2" >/dev/null 2>&1 || { echo "pkg update of $2 fails with signature checks on (no network, or the wrong keys); $1 restored - check it by hand"; undo_back "$1"; return 1; }
+  ASSUME_ALWAYS_YES=yes pkg_net update -f -r "$2" >/dev/null 2>&1 || { echo "pkg update of $2 fails with signature checks on (no network, or the wrong keys); $1 restored - check it by hand"; undo_back "$1"; return 1; }
   undo_drop
 }

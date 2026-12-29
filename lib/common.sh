@@ -45,7 +45,7 @@ REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
 README_FILE=(); APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
-APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
+APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"; UPDATE_MAX_MIN=12; UPDATE_SECOND_MIRRORS=()
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); SUDO_NOPASSWD_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
 GRUB_FIX="yes"; MODULES_OFF=(cramfs freevxfs hfs hfsplus jffs2 dccp sctp rds tipc); RTRUST_FIX="yes"; WEB_USER_FIX="yes"; NFS_FIX="yes"; WEBSHELL_FIX="yes"
 # lists of the server programs in lib/apps; their other options get their defaults there (app_opt)
@@ -85,6 +85,8 @@ err()     { N_ERR=$((N_ERR+1)); _log "ERROR" "$C_RED" "$@"; }
 end_warn() { report "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
 # report_red MSG: a REPORT in red that also goes in the end summary: something bad the toolkit leaves alone on purpose.
 report_red() { N_REPORT=$((N_REPORT+1)); _log "REPORT - human decision" "$C_RED$C_BLD" "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
+# end_red MSG: the same, for work a step had to leave undone (updates cut off by their time limit).
+end_red() { report_red "$@"; }
 section() { printf '\n%s== %s ==%s\n' "$C_BLD" "$*" "$C_RST"; [[ -w "$CP_LOG" ]] && printf '\n== %s ==\n' "$*" >>"$CP_LOG"; return 0; }
 
 is_apply() { [[ $MODE == apply ]]; }
@@ -1025,13 +1027,19 @@ milter_by_others() {
 # browser's session), load_definitions of a file in $3 commented out (users, permissions and policies loaded at
 # every start), and log.connection.level none -> info (connections are logged again).
 rabbitmq_stream() {
-  RQ_BAD=$3 awk -v remote="$2" '
+  # a management port the config opens keeps its address (listen_stays): management.tcp.port (15672), management.ssl.port (15671)
+  local kt=$2 ks=$2 p
+  if [[ $2 != yes ]]; then
+    p=$(awk -F= '/^[ \t]*management\.tcp\.port[ \t]*=/ { v = $2; gsub(/[ \t]/, "", v) } END { print v }' "$1"); STDERR=1 listen_stays "RabbitMQ management" "${p:-15672}" management.tcp.ip "$1" && kt=yes
+    p=$(awk -F= '/^[ \t]*management\.ssl\.port[ \t]*=/ { v = $2; gsub(/[ \t]/, "", v) } END { print v }' "$1"); STDERR=1 listen_stays "RabbitMQ management" "${p:-15671}" management.ssl.ip "$1" && ks=yes
+  fi
+  RQ_BAD=$3 awk -v kt="$kt" -v ks="$ks" '
     BEGIN { n = split(ENVIRON["RQ_BAD"], B, "\n"); for (i = 1; i <= n; i++) if (B[i] != "") BAD[B[i]] = 1 }
     /^[ \t]*#/ || !/=/ { print; next }
     { k = $0; sub(/[ \t]*=.*/, "", k); sub(/^[ \t]+/, "", k); v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+$/, "", v) }
     k == "loopback_users.guest" && tolower(v) ~ /^(false|no)$/ { print "loopback_users.guest = true"; next }
     k == "loopback_users" && tolower(v) == "none" { print "# " $0; next }
-    (k == "management.tcp.ip" || k == "management.ssl.ip") && remote != "yes" && v ~ /^(0\.0\.0\.0|::|\[::\])$/ { print k " = 127.0.0.1"; next }
+    ((k == "management.tcp.ip" && kt != "yes") || (k == "management.ssl.ip" && ks != "yes")) && v ~ /^(0\.0\.0\.0|::|\[::\])$/ { print k " = 127.0.0.1"; next }
     k ~ /^management\.cors\.allow_origins(\.|$)/ { print "# " $0; next }
     k == "load_definitions" && (v in BAD) { print "# " $0; next }
     k == "log.connection.level" && tolower(v) == "none" { print "log.connection.level = info"; next }
@@ -1235,8 +1243,15 @@ _mc_cap() { # OPTION VALUE -> the value, lowered to the README's for that option
   elif [[ -n $m && $2 =~ ^[0-9]+$ && $m =~ ^[0-9]+$ ]]; then (( 10#$2 > 10#$m )) && hi=1; fi
   if [[ -n $hi ]]; then echo "$m"; else echo "$2"; fi
 }
+# _mc_remote ARGS REMOTE: "yes" when REMOTE is, or when the config opens memcached's port (-p, default 11211; listen_stays)
+_mc_remote() {
+  local p=11211 x; [[ $2 == yes ]] && { echo yes; return; }
+  x=$(grep -oE '(^|[[:space:]])(-p[[:space:]]*|--port=)[0-9]+' <<<"$1" | tail -1 | grep -oE '[0-9]+$'); [[ -n $x ]] && p=$x
+  STDERR=1 listen_stays memcached "$p" && echo yes || echo no
+}
 memcached_args_fix() {
   local remote=$2 out=() a v e l i seen_l="" args=() o
+  [[ $remote == yes || ${3:-} == part ]] || remote=$(_mc_remote "$1" "$remote")
   read -r -a args <<<"$1"
   for ((i = 0; i < ${#args[@]}; i++)); do
     a=${args[i]}
@@ -1248,8 +1263,9 @@ memcached_args_fix() {
         case ${a%%=*} in --memory-limit) o=-m ;; --conn-limit) o=-c ;; --max-item-size) o=-I ;; --threads) o=-t ;; --max-reqs-per-event) o=-R ;; *) o=-u ;; esac
         out+=("${a%%=*}=$(_mc_cap "$o" "${a#*=}")"); continue ;;
       -A|--enable-shutdown) continue ;;
-      -U|--udp-port) out+=("-U" "0"); i=$((i+1)); continue ;;
-      -U*|--udp-port=*) out+=("-U" "0"); continue ;;
+      # a UDP port the config opens stays (listen_stays)
+      -U|--udp-port) v=${args[i+1]:-}; i=$((i+1)); if [[ $v != 0 ]] && STDERR=1 listen_stays memcached "$v/udp"; then out+=("$a" "$v"); else out+=("-U" "0"); fi; continue ;;
+      -U*|--udp-port=*) v=${a#-U}; v=${v#--udp-port=}; if [[ $v != 0 ]] && STDERR=1 listen_stays memcached "$v/udp"; then out+=("$a"); else out+=("-U" "0"); fi; continue ;;
       -s|-s*|--unix-socket*) seen_l=1 ;;
       -l|--listen|-l*|--listen=*) seen_l=1
         if [[ $a == -l || $a == --listen ]]; then v=${args[i+1]:-}; i=$((i+1)); else v=${a#-l}; v=${v#--listen=}; fi
@@ -1317,7 +1333,11 @@ UWSGI_AWK='
     function port(v) { sub(/^.*:/, "", v); return v }
     function isprog() { return K ~ /attach.*daemon2?$|cron2?$|^mule$|^(exec|hook)-/ }'
 uwsgi_ini_stream() {
-  UW_BAD="$3" awk -v runas="$2" -v badd=" $4 " -v keepp=" ${5:-} " "$UWSGI_AWK"'
+  # a socket or stats port the config opens stays where it is (listen_stays)
+  local kp=${5:-} p
+  for p in $(grep -E '^[[:space:]]*(socket|uwsgi-socket|stats|stats-server)[[:space:]]*=' "$1" | grep -oE ':[0-9]+[[:space:]]*$' | tr -dc '0-9\n' | sort -u); do
+    STDERR=1 listen_stays uWSGI "$p" "" "$1" && kp+=" $p"; done
+  UW_BAD="$3" awk -v runas="$2" -v badd=" $4 " -v keepp=" $kp " "$UWSGI_AWK"'
     { L[NR] = $0 }
     END {
       for (i = 1; i <= NR; i++) if (kv(L[i]) && K ~ /^(http|https|http11)(-socket)?$/ && (V !~ /^(127\.|localhost:|\[::1\]:)/)) serve = 1
@@ -1326,7 +1346,7 @@ uwsgi_ini_stream() {
         l = L[i]
         if (!kv(l)) { print l; continue }
         if (K ~ /^(uid|gid)$/ && V ~ /^(root|0)$/ && runas != "") { print "# cp scripts: was " l; print K " = " runas; continue }
-        if ((raw() && serve && !index(keepp, " " port(V) " ")) || (K ~ /^stats(-server)?$/ && !here(V))) { print "# cp scripts: was " l; print K " = 127.0.0.1:" port(V); continue }
+        if ((raw() && serve && !index(keepp, " " port(V) " ")) || (K ~ /^stats(-server)?$/ && !here(V) && !index(keepp, " " port(V) " "))) { print "# cp scripts: was " l; print K " = 127.0.0.1:" port(V); continue }
         if (K == "disable-logging" && tolower(V) ~ /^(true|1|yes|on)$/) { print "# cp scripts: was " l; print "disable-logging = false"; continue }
         if (K ~ /^(pythonpath|python-path|pp)$/ && index(badd, " " V " ")) { print "# disabled by cp scripts: " l; continue }
         if (isprog() && V != "" && index(bad, "\n" V "\n")) { print "# disabled by cp scripts: " l; continue }
@@ -1405,16 +1425,17 @@ spamd_default_stream() {
 # $2 as above. Comment and blank lines stay where they are; changed options replace their own line, a missing -l is
 # added at the end.
 memcached_conf_stream() {
-  local l r w all=""
+  local l r w all="" rem
+  rem=$(_mc_remote "$(grep -vE '^[[:space:]]*#' "$1" | tr '\n' ' ')" "$2")
   while IFS= read -r l || [[ -n $l ]]; do
     if [[ $l =~ ^[[:space:]]*(#|$) ]]; then echo "$l"; continue; fi
-    read -r -a w <<<"$l"; r=$(memcached_args_fix "$l" "$2" part)
+    read -r -a w <<<"$l"; r=$(memcached_args_fix "$l" "$rem" part)
     if [[ $r == "${w[*]}" ]]; then echo "$l"
     elif [[ -z $r ]]; then echo "# $l   # disabled by cp scripts: $([[ $l =~ -vv ]] && echo 'it logs every client command' || echo 'anyone could stop memcached')"
     else echo "$r"; fi
     all+=" $l"
   done <"$1"
-  [[ $2 == yes ]] || grep -qE '(^|[[:space:]])(-l|--listen|-s|--unix-socket)' <<<"$all" || echo "-l 127.0.0.1"
+  [[ $rem == yes ]] || grep -qE '(^|[[:space:]])(-l|--listen|-s|--unix-socket)' <<<"$all" || echo "-l 127.0.0.1"
 }
 
 # rsyslog settings (rsyslog.conf(5)): files it creates not readable by others ($FileCreateMode / fileCreateMode 0640),
@@ -1971,16 +1992,19 @@ prosody_stream() {
           k = K[j]
           if (match(l, "^[ \t]*" k "[ \t]*=[ \t]*")) {
             seen[k] = 1
-            v = substr(l, RLENGTH + 1); sub(/[ \t]*;?[ \t]*(--.*)?$/, "", v)
-            if (v != want(k)) { ind = l; sub(/[^ \t].*$/, "", ind); l = ind k " = " want(k) "; -- was " v " (cp scripts)" }
+            v = substr(l, RLENGTH + 1); sem = v; sub(/[ \t]*(--.*)?$/, "", sem); sem = (sem ~ /;$/) ? ";" : ""; sub(/[ \t]*;?[ \t]*(--.*)?$/, "", v)
+            # the note on a line of its own: a reader that takes the rest of the line as the value sees the value alone
+            if (v != want(k)) { ind = l; sub(/[^ \t].*$/, "", ind); l = ind "-- cp scripts: was " v "\n" ind k " = " want(k) sem }
           }
         }
+        if (l !~ /^[ \t]*(--|$)/ && l ~ /=/) { if (l ~ /;[ \t]*(--.*)?$/) semi++; else bare++ }
         out[i] = l
         if (first == 0 && l ~ /^[ \t]*(VirtualHost|Component)[ \t]/) first = i
       }
       if (main == "main") {
         add = ""
-        for (j = 1; j <= n; j++) if (!(K[j] in seen)) add = add K[j] " = " want(K[j]) "; -- added by cp scripts\n"
+        for (j = 1; j <= n; j++) if (!(K[j] in seen)) add = add K[j] " = " want(K[j]) (bare > semi ? "" : ";") "\n"
+        if (add != "") add = "-- cp scripts: added\n" add
       }
       for (i = 1; i <= NR; i++) {
         if (i == first && add != "") { printf "%s", add; add = "" }
@@ -1988,6 +2012,22 @@ prosody_stream() {
       }
       if (add != "") printf "%s", add
     }' "$f"
+}
+# prosody_anon FILE: the active lines that let guests in without an account (authentication = "anonymous"), as
+# "LINE<tab>HOST": HOST is the name of the VirtualHost or Component line above it, empty in the global part.
+prosody_anon() {
+  awk '{ l = $0 } blk { if (l !~ /\]\]/) next; sub(/^.*\]\]/, "", l); blk = 0 }
+    l ~ /^[ \t]*--\[\[/ && l !~ /\]\]/ { blk = 1; next }
+    l ~ /^[ \t]*(VirtualHost|Component)[ \t(]/ { h = l; sub(/^[ \t]*(VirtualHost|Component)[ \t(]*["\047]/, "", h); sub(/["\047].*$/, "", h); next }
+    l ~ /^[ \t]*authentication[ \t]*=[ \t]*["\047]anonymous["\047]/ { print NR "\t" h }' "$1"
+}
+# prosody_anon_stream FILE "LINE ...": those lines commented out, the note on a line of its own above each. A host
+# without its own authentication line falls back to the global one (internal_hashed when there is none).
+prosody_anon_stream() {
+  awk -v cut=" $2 " 'index(cut, " " NR " ") && /^[ \t]*authentication[ \t]*=/ { ind = $0; sub(/[^ \t].*$/, "", ind)
+      print ind "-- cp scripts: guests without an account are off here (the README does not name this host or anonymous login)"
+      t = $0; sub(/^[ \t]+/, "", t); print ind "-- " t; next }
+    { print }' "$1"
 }
 # snapserver.conf (Snapcast), to stdout. $1 the file.
 #  - [tcp] (the JSON-RPC control port, 1705) answers only this machine: bind_to_address 127.0.0.1 (SNAPSERVER_CONTROL_ANY
@@ -2001,7 +2041,13 @@ snapserver_conf_stream() {
   local web=/usr/share/snapserver/snapweb ctl=tcp; [[ ! -d $web && -d /usr/share/snapserver ]] && web=/usr/share/snapserver
   [[ -n ${CP_BSD_LIB_LOADED:-} ]] && web=/usr/local/share/snapserver/snapweb
   { [[ ${2:-} == yes ]] || grep -qE '^[[:space:]]*\[tcp-control\]' "$1"; } && ctl=tcp-control
-  awk -v ctlany="${SNAPSERVER_CONTROL_ANY:-no}" -v web="$web" -v ctl="$ctl" '
+  # the control port (port in that section, 1705) stays open when the config opens it (listen_stays)
+  local any=${SNAPSERVER_CONTROL_ANY:-no} cp
+  if [[ ${any,,} != yes ]]; then
+    cp=$(awk -v c="$ctl" '/^[ \t]*\[/ { s = $0; gsub(/[ \t\[\]]/, "", s); s = tolower(s); next } s == c && /^[ \t]*port[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]/, "", v) } END { print v }' "$1")
+    STDERR=1 listen_stays "Snapcast control" "${cp:-1705}" bind_to_address "$1" && any=yes
+  fi
+  awk -v ctlany="$any" -v web="$web" -v ctl="$ctl" '
     function tcp_end() { if (sec == ctl && !bound && !tcpoff && tolower(ctlany) != "yes") print "bind_to_address = 127.0.0.1"; bound = tcpoff = 0 }
     /^[ \t]*\[/ { tcp_end(); sec = tolower($0); gsub(/[ \t\[\]]/, "", sec); if (sec == ctl) hadtcp = 1; print; next }
     /^[ \t]*#/ || !/=/ { print; next }
@@ -2775,7 +2821,10 @@ recursor_yml() {
 #    PDNS_SPOOF_NEARMISS): a higher value, 0 or no number becomes it; PDNS_DNSSEC (validate or log-fail) replaces a weaker
 #    dnssec. With $2 "main" (recursor.conf itself) a missing one is added at the end; the include-dir files are only corrected.
 pdns_recursor_stream() {
-  PR_LIM="max-tcp-clients=${PDNS_MAX_TCP_CLIENTS:-} max-cache-ttl=${PDNS_MAX_CACHE_TTL:-} max-negative-ttl=${PDNS_MAX_NEGATIVE_TTL:-} udp-truncation-threshold=${PDNS_UDP_TRUNCATION:-} spoof-nearmiss-max=${PDNS_SPOOF_NEARMISS:-}" \
+  # the web server's port (webserver-port, 8082) open in the config: the web server stays on, on its address (listen_stays)
+  local wk=no wp; wp=$(awk -F= '/^[ \t]*webserver-port[ \t]*=/ { v = $2; gsub(/[ \t]/, "", v) } END { print v }' "$1")
+  grep -qE '^[[:space:]]*webserver(-address)?[[:space:]]*=' "$1" && STDERR=1 listen_stays "PowerDNS Recursor web server" "${wp:-8082}" "webserver-address|webserver" "$1" && wk=yes
+  PR_WK=$wk PR_LIM="max-tcp-clients=${PDNS_MAX_TCP_CLIENTS:-} max-cache-ttl=${PDNS_MAX_CACHE_TTL:-} max-negative-ttl=${PDNS_MAX_NEGATIVE_TTL:-} udp-truncation-threshold=${PDNS_UDP_TRUNCATION:-} spoof-nearmiss-max=${PDNS_SPOOF_NEARMISS:-}" \
   PR_SEC=${PDNS_DNSSEC:-} PR_MAIN=${2:-} awk -v allow="${PDNS_ALLOW_FROM:-127.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 192.168.0.0/16, 172.16.0.0/12, ::1/128, fc00::/7, fe80::/10}" \
       -v own="${PDNS_ALLOW_FROM:-}" -v web="${PDNS_WEBSERVER:-no}" -v more="$(sed -E '/^[[:space:]]*#/d; s/(0\.0\.0\.0|::0?)\/0//g' "$1" | grep -cE '^[[:space:]]*(allow-from-file[[:space:]]*=[[:space:]]*[^[:space:]]|\+?allow-from[[:space:]]*\+=.*[0-9])')" -v keep=" ${PDNS_FORWARD_KEEP[*]} " '
     function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
@@ -2803,8 +2852,8 @@ pdns_recursor_stream() {
     kk == "dnssec" && v == "off" { print "# changed by cp scripts (DNSSEC was not checked): " $0; print "dnssec=process"; next }
     kk == "quiet" && v ~ /^(no|off|false)$/ { print "quiet=yes"; next }
     kk == "version-string" && v ~ /[0-9]/ { print "# changed by cp scripts (told everyone the version): " $0; print "version-string=anonymous"; next }
-    kk == "webserver" && v ~ /^(yes|on|true)$/ && tolower(web) != "yes" { print "webserver=no"; next }
-    kk == "webserver-address" && v !~ /^(127\.0\.0\.1|::1|localhost)$/ { print "webserver-address=127.0.0.1"; next }
+    kk == "webserver" && v ~ /^(yes|on|true)$/ && tolower(web) != "yes" && ENVIRON["PR_WK"] != "yes" { print "webserver=no"; next }
+    kk == "webserver-address" && v !~ /^(127\.0\.0\.1|::1|localhost)$/ && ENVIRON["PR_WK"] != "yes" { print "webserver-address=127.0.0.1"; next }
     kk == "webserver-allow-from" && v ~ /(^|[ ,])(0\.0\.0\.0\/0|::\/0)([ ,]|$)/ { print "webserver-allow-from=127.0.0.1, ::1"; next }
     kk ~ /^forward-zones(-recurse)?$/ {
       n = split(v, e, /,/); out = ""; drop = 0
@@ -3390,7 +3439,10 @@ motion_stream() {
 #    Murmur's defaults 10, 120 and 300.
 # port, serverpassword and everything else stay.
 murmur_stream() {
-  awk -v secret="$2" -v maxusers="${MURMUR_USERS:-100}" -v reg="${MURMUR_REGISTER:-no}" '
+  # the Ice port (-p in the ice= line) open in the config: its address stays (listen_stays)
+  local ik=no ip; ip=$(grep -iE '^[[:space:]]*ice[[:space:]]*=' "$1" | tail -1 | grep -oE -- '-p[[:space:]]+[0-9]+' | grep -oE '[0-9]+$')
+  [[ -n $ip ]] && STDERR=1 listen_stays "Mumble server Ice" "$ip" ice "$1" && ik=yes
+  awk -v secret="$2" -v maxusers="${MURMUR_USERS:-100}" -v reg="${MURMUR_REGISTER:-no}" -v ik="$ik" '
     function key(l,   k) { k = l; sub(/=.*/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", k); return tolower(k) }
     function val(l,   v) { v = l; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); gsub(/^"|"$/, "", v); return v }
     function tail_add() {
@@ -3406,6 +3458,7 @@ murmur_stream() {
       if (k == "users" && v ~ /^[0-9]+$/ && v + 0 > maxusers + 0) { print "users=" maxusers; next }
       if (k == "messageburst" && v ~ /^[0-9]+$/ && v + 0 > 5) { print "messageburst=5"; next }
       if (k == "messagelimit" && v ~ /^[0-9]+$/ && v + 0 > 1) { print "messagelimit=1"; next }
+      if (k == "ice" && ik == "yes") { ice = 1; print; next }
       if (k == "ice") {
         ice = 1; l = $0
         if (l ~ /-h[ \t]+[^ \t"]+/) gsub(/-h[ \t]+[^ \t"]+/, "-h 127.0.0.1", l)
@@ -3738,13 +3791,16 @@ pg_conf_files() {
   return 0
 }
 # pg_conf_todo FILE...: "key='value'" for each setting that some file weakens (or, for log_connections, that none sets).
+# listen_addresses stays when PG_NETWORK="yes" or listen_stays keeps it (the config opens the server's port, for one).
 pg_conf_todo() {
-  local f v la="" pe="" lc=""
+  local f v la="" pe="" lc="" port=5432
+  for f in "$@"; do v=$(pg_conf_get "$f" port); [[ $v =~ ^[0-9]+$ ]] && port=$v; done
   for f in "$@"; do
     v=$(pg_conf_get "$f" listen_addresses); [[ ${PG_NETWORK:-no} == [Yy][Ee][Ss] || $v == localhost || $v == 127.0.0.1 || -z $v ]] || la="listen_addresses='localhost'"
     v=$(pg_conf_get "$f" password_encryption); [[ ${v,,} == scram-sha-256 || -z $v ]] || pe="password_encryption='scram-sha-256'"
     v=$(pg_conf_get "$f" log_connections); [[ -z $v ]] || { [[ ${v,,} =~ ^(on|true|yes|1)$ ]] && [[ $lc != bad ]] && lc=on || lc=bad; }
   done
+  [[ -n $la ]] && STDERR=1 listen_stays PostgreSQL "$port" listen_addresses "$1" && la=""
   [[ -n $la ]] && echo "$la"; [[ -n $pe ]] && echo "$pe"; [[ $lc == on ]] || echo "log_connections=on"
 }
 # pg_cmd_program LINE: the program an archive_command/restore_command line runs ("" for an empty or shell-only one).
@@ -4292,7 +4348,9 @@ redis_conf_set_stream() {
 redis_todo() {
   local f=$1 min=$2 v
   v=$(redis_conf_get "$f" bind)
-  if [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); then
+  local p; p=$(redis_conf_get "$f" port); [[ $p =~ ^[0-9]+$ ]] || p=6379
+  # the config opens its port, or the README names bind: the address stays (listen_stays)
+  if { [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); } && ! STDERR=1 listen_stays Redis "$p" bind "$f"; then
     printf 'bind\t127.0.0.1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
   fi
   [[ $(redis_conf_get "$f" protected-mode) == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
@@ -4384,7 +4442,7 @@ is_protected_pkg() {
 # Kept is "from no package" only: what a kept file holds still counts (readme_kept_check, through readme_kept_say).
 # Worked out once per set of values and kept in _RK_*. readme_kept_say PATH does the same and notes the kept file once.
 declare -A _RK_FILE=() _RK_SAID=()
-_RK_DIRS=(); _RK_DSRC=(); _RK_SIG=unset; _RK_ANY=0
+_RK_DIRS=(); _RK_DSRC=(); _RK_SIG=unset; _RK_ANY=0; _RK_RF=()
 _RK_BROAD='^/(usr|usr/local|etc|bin|sbin|lib|lib32|lib64|libexec|boot|var|var/tmp|var/lib|var/www|var/www/html|var/ftp|var/spool|tmp|dev|dev/shm|run|home|usr/home|home/ftp|root|opt|srv|srv/ftp|srv/www|mnt|media|usr/bin|usr/sbin|usr/local/bin|usr/local/sbin|usr/lib|usr/local/lib|usr/libexec|usr/local/libexec|usr/share|usr/local/share|usr/local/etc|usr/local/www|etc/systemd|etc/systemd/system|etc/cron.d|etc/init.d|etc/rc.d|usr/local/etc/rc.d)$'
 _rk_list() { # NAME: the words of a list or string option, when it is set
   [[ -v $1 ]] || return 0
@@ -4464,7 +4522,7 @@ _readme_kept_load() {
   # no command substitution here: this runs for every file from no package a step asks about
   sig="${README_SETTINGS[*]-}|${README_FILE[*]-}|${HOOK_KEEP[*]-}|${MAIL_KEEP_PROGRAMS[*]-}|${LOGGING_PROGRAMS_KEEP[*]-}|${MEDIA_PROGRAMS_KEEP[*]-}|${RSYNC_EXEC_KEEP[*]-}|${GIT_HOOKS_KEEP[*]-}|${IMMUTABLE_KEEP[*]-}|${APP_CONF_FILES[*]-}|${HAPROXY_EXTRA_CONF[*]-}|${WEB_BACKUP_KEEP[*]-}|${MEDIA_KEEP_PATHS[*]-}"
   [[ $sig == "$_RK_SIG" ]] && return 0
-  _RK_SIG=$sig; unset _RK_SVC_UIDS; _RK_FILE=(); _RK_DIRS=(); _RK_DSRC=(); _RK_ANY=0
+  _RK_SIG=$sig; unset _RK_SVC_UIDS; _RK_FILE=(); _RK_DIRS=(); _RK_DSRC=(); _RK_ANY=0; _RK_RF=()
   if [[ -v README_SETTINGS ]]; then
     for e in "${README_SETTINGS[@]}"; do
       IFS='|' read -ra x <<<"${e//\\|/$'\x01'}|"; f=${x[1]:-}; f=${f#"${f%%[![:space:]]*}"}; f=${f%"${f##*[![:space:]]}"}
@@ -4495,10 +4553,33 @@ _readme_kept_load() {
     [[ -n $out ]] && info "README files left out of what the README keeps (another account's, or others can write to them):$out" >&2
   fi
   for f in "${rf[@]}"; do [[ -f $f && -r $f ]] || continue
+    _RK_RF+=("$f")
     while IFS= read -r e; do _rk_add "the README ($f)" "$e"; done < <(readme_text_paths "$f")
   done
   [[ -v HOOK_KEEP ]] && (( ${#HOOK_KEEP[@]} )) && _RK_ANY=1
   return 0
+}
+# readme_says ERE [ERE2]: a line of the README text (the same README files readme_kept reads: README_FILE, else a desktop README
+# root or the player's own account owns) matches ERE, case ignored, and does not call it unauthorized, forbid it or say to
+# take it out; with ERE2 the same line matches that too. Tags and entities are gone, a line is a line, paragraph or list item,
+# cut into sentences; a sentence that says no, never, nobody, none or nothing about it does not count.
+readme_says() {
+  local f
+  _readme_kept_load
+  for f in "${_RK_RF[@]}"; do
+    LC_ALL=C awk -v re="$1" -v re2="${2:-}" -v q="'" '
+      { s = $0; gsub(/\r/, "", s)
+        gsub(/<\/?([Bb][Rr]|[Pp]|[Ll][Ii]|[Dd][Ii][Vv]|[Tt][Rr]|[Hh][1-6])([ \/][^>]*)?>/, "\n", s); gsub(/<[^>]*>/, " ", s)
+        gsub(/&nbsp;/, " ", s); gsub(/&quot;/, "\"", s); gsub(/&#39;|&apos;/, q, s); gsub(/&amp;/, "\\&", s)
+        n = split(s, L, "\n")
+        for (i = 1; i <= n; i++) { m = split(tolower(L[i]), SN, /[.!?;]([ \t]|$)/)
+          for (j = 1; j <= m; j++) { l = SN[j]
+            if (l ~ /unauthori[sz]ed|malicious|prohibited|forbidden|not (be )?(allowed|permitted)|n.t (allow|permit)|must not|should not|disabl|turn(ed)? off|no longer|remov|delet/) continue
+            if (l ~ /(^|[^a-z])(no|never|nobody|none|nothing)([^a-z]|$)/) continue
+            if (l ~ tolower(re) && (re2 == "" || l ~ tolower(re2))) { found = 1; exit } } } }
+      END { exit !found }' "$f" 2>/dev/null && return 0
+  done
+  return 1
 }
 readme_kept() {
   local p=${1:-} c i d r=""
@@ -4530,6 +4611,95 @@ readme_kept_say() { # PATH: readme_kept, and an INFO line (on stderr: callers re
   info "$1 is from no package, but $src names it: it stays" >&2
   readme_kept_check "$1" >&2
   REPLY=$src
+  return 0
+}
+# ---------- never close a program the config opens ----------
+# listen_stays WHO PORT [KEYS] [FILE] [LOCAL]: every step asks this before it narrows where a program listens (listen_addresses,
+# bind-address, bindIp, bind_address, ListenAddress, inet_interfaces, http-address, a start option such as --bind_ip, or a
+# setting that switches the TCP port off, skip-networking and the like). PORT: the port the program really uses (from its
+# settings, else its default), "5432" (TCP), "53/udp", or several with blanks. 0: the address stays, and one INFO line says why:
+#  - the config's firewall list lets PORT in: UFW_ALLOW on Linux, FW_ALLOW on FreeBSD ("5432", "5432/tcp", "30000:30049/tcp",
+#    "80,443/tcp", a service or ufw application name, "from 10.0.0.0/8 to any port 5432");
+#  - a README_SETTINGS entry names one of KEYS ("listen_addresses", "bind-address|bind_address"): its KEY field without
+#    section or path, case, "-", "_" and "." not counted;
+#  - the README or a keep list keeps FILE (readme_kept), other than as the FILE of a README_SETTINGS entry of another key.
+# LOCAL: the config's own local-only setting that asks for this narrowing (e.g. "DATABASES_LOCAL_ONLY=(mongod)"). It wins:
+# 1, and when one of the reasons above holds as well, a red line says the config says both. 1: narrow it as before.
+# The line goes to stderr when stdout is captured (STDERR=1 in the caller's environment), once a run for each reason.
+declare -gA _LISTEN_SAID=()
+listen_rule_ports() { # one UFW_ALLOW or FW_ALLOW entry -> "LOW:HIGH/PROTO" a line (PROTO empty: tcp and udp)
+  local r=$1 pr="" ps="" x i lo hi; local -a w parts
+  r=${r%% comment *}; r=${r#ufw }; r=${r#allow }; r=${r#limit }; r=${r#in }; r=${r#"${r%%[![:space:]]*}"}; r=${r%"${r##*[![:space:]]}"}
+  [[ -n $r ]] || return 0
+  read -ra w <<<"$r"
+  for (( i = 0; i < ${#w[@]}; i++ )); do
+    [[ ${w[i]} == proto ]] && pr=${w[i+1]:-}
+    [[ ${w[i]} == port ]] && ps=${w[i+1]:-}
+  done
+  # "allow OpenSSH", "allow Apache Full": a ufw application profile
+  if [[ -z $ps && ( ${#w[@]} -gt 1 || ! ${w[0]} =~ ^[0-9] ) ]] && [[ -d /etc/ufw/applications.d ]]; then
+    x=$(awk -v n="[${r,,}]" 'tolower($0) == n { on = 1; next } /^\[/ { on = 0 } on && /^ports=/ { sub(/^ports=/, ""); print; exit }' /etc/ufw/applications.d/* 2>/dev/null)
+    if [[ -n $x ]]; then
+      for x in ${x//|/ }; do
+        [[ $x == */* ]] && pr=${x#*/} || pr=""; x=${x%/*}
+        IFS=, read -ra parts <<<"$x"; for i in "${parts[@]}"; do [[ $i =~ ^([0-9]+)([:-]([0-9]+))?$ ]] && echo "${BASH_REMATCH[1]}:${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}/$pr"; done
+      done
+      return 0
+    fi
+  fi
+  [[ -n $ps ]] || ps=${w[0]}
+  [[ $ps == */* ]] && { pr=${ps#*/}; ps=${ps%%/*}; }
+  IFS=, read -ra parts <<<"$ps"
+  for x in "${parts[@]}"; do
+    if [[ $x =~ ^([0-9]+)([:-]([0-9]+))?$ ]]; then lo=${BASH_REMATCH[1]}; hi=${BASH_REMATCH[3]:-$lo}; echo "$lo:$hi/$pr"
+    elif [[ $x =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+      getent services "$x${pr:+/$pr}" 2>/dev/null | awk -v p="$pr" '{ split($2, a, "/"); print a[1] ":" a[1] "/" p; exit }'
+    fi
+  done
+}
+# listen_port_allowed PORT[/PROTO]: the config's firewall list lets that port in; REPLY: 'UFW_ALLOW ("5432/tcp")'
+listen_port_allowed() {
+  local n=${1%%/*} q=tcp l e r lo hi pr
+  [[ $1 == */* ]] && q=${1#*/}
+  REPLY=""
+  [[ $n =~ ^[0-9]+$ ]] || return 1
+  for l in UFW_ALLOW FW_ALLOW; do
+    [[ -v $l ]] || continue
+    local -n _lpa=$l
+    for e in "${_lpa[@]}"; do
+      # FreeBSD: a bare number is a TCP port
+      while IFS= read -r r; do
+        [[ $r =~ ^([0-9]+):([0-9]+)/(.*)$ ]] || continue
+        lo=${BASH_REMATCH[1]}; hi=${BASH_REMATCH[2]}; pr=${BASH_REMATCH[3]}
+        [[ $l == FW_ALLOW && -z $pr ]] && pr=tcp
+        (( n >= lo && n <= hi )) && [[ -z $pr || $pr == "$q" ]] && { REPLY="$l (\"$e\")"; unset -n _lpa; return 0; }
+      done < <(listen_rule_ports "$e")
+    done
+    unset -n _lpa
+  done
+  return 1
+}
+_listen_key() { local k=${1##*/}; k=${k##*]}; k=${k,,}; k=${k//[-_.]/}; echo "$k"; }
+listen_stays() {
+  local who=$1 ports=${2:-} keys=${3:-} file=${4:-} loc=${5:-} why="" p e k x f
+  for p in $ports; do listen_port_allowed "$p" && { why="the config opens port $p in $REPLY"; break; }; done
+  if [[ -z $why && -n $keys && -v README_SETTINGS ]]; then
+    for e in "${README_SETTINGS[@]}"; do
+      IFS='|' read -r _ f k _ <<<"${e//\\|/$'\x01'}"; k=$(_listen_key "$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<<"$k")")
+      [[ -n $k ]] || continue
+      for x in ${keys//|/ }; do [[ $(_listen_key "$x") == "$k" ]] && { why="README_SETTINGS names $x"; break 2; }; done
+    done
+  fi
+  if [[ -z $why && -n $file ]] && readme_kept "$file" && [[ $REPLY != "README_SETTINGS (FILE)" ]]; then why="$REPLY keeps $file"; fi
+  [[ -n $why ]] || return 1
+  local line
+  if [[ -n $loc ]]; then
+    line="$who: the config says both: $loc, and $why - it is narrowed to this machine as $loc asks; one of the two is wrong"
+    [[ -n ${_LISTEN_SAID[$line]:-} ]] || { _LISTEN_SAID[$line]=1; grep -qsF -- "$line" "${CP_LOG:-/dev/null}" || { if [[ ${STDERR:-} == 1 ]]; then report_red "$line" >&2; else report_red "$line"; fi; }; }
+    return 1
+  fi
+  line="$who: where it listens stays as it is: $why"
+  [[ -n ${_LISTEN_SAID[$line]:-} || ${_APP_REPLAY:-0} == 1 ]] || { _LISTEN_SAID[$line]=1; grep -qsF -- "] $line" "${CP_LOG:-/dev/null}" || { if [[ ${STDERR:-} == 1 ]]; then info "$line" >&2; else info "$line"; fi; }; }
   return 0
 }
 # readme_kept_check FILE: the README keeps FILE from "no package installed it", not from what it holds. A line that opens a
@@ -4678,6 +4848,55 @@ apt_safe() {
     if is_protected_pkg "$p"; then err "refusing: 'apt-get $*' would also remove protected package $p"; bad=1; fi
   done < <(apt_would_remove "$@")
   return $bad
+}
+
+# ---------- network time limit of the updates step ----------
+# A package mirror that does not answer made every fetch wait the tools' long default timeouts (17 minutes on one image).
+# The network part of 120-updates.sh (package index, downloads) gets UPDATE_MAX_MIN minutes in all. Nothing that installs
+# runs under it: stopping dpkg or pkg half way breaks the package database.
+net_limit_start() { NET_END=$(( $(date +%s) + $(awk -v m="${UPDATE_MAX_MIN:-12}" 'BEGIN { m += 0; printf "%d", (m > 0 ? m : 12) * 60 }') )); NET_LATE=0; }
+net_run() { # CMD ARGS...: CMD in the time that is left; 124 and NET_LATE=1 when the limit cuts it (no limit before net_limit_start)
+  [[ -n ${NET_END:-} ]] || { "$@"; return; }
+  local s=$(( NET_END - $(date +%s) )) rc
+  (( s > 0 )) || { NET_LATE=1; return 124; }
+  timeout -k 10 "$s" "$@"; rc=$?
+  (( rc == 124 || rc == 137 )) && { NET_LATE=1; rc=124; }
+  return $rc
+}
+# net_why OUTPUT RC HOST: why a test download failed, in a few words, from what curl, wget, apt-helper or fetch printed.
+net_why() {
+  local o=${1,,} c
+  if (( $2 == 124 || $2 == 137 )); then
+    local h=${3%:*}
+    # An address needs no lookup; for a name, the lookup alone tells a dead DNS server from a dead mirror.
+    if [[ $h =~ ^[0-9.]+$ || $h == *:* ]] || timeout 2 getent hosts "$h" >/dev/null 2>&1; then echo "no answer"; else echo "no answer to the name lookup"; fi
+    return
+  fi
+  case $o in
+    *resolv*|*"no address record"*|*"name or service not known"*|*"host not found"*|*"nodename nor servname"*) echo "name lookup failed" ;;
+    *"timed out"*|*timeout*) echo "connection timed out" ;;
+    *refused*|*unreachable*|*"could not connect"*|*"failed to connect"*|*"connection failed"*) echo "no connection" ;;
+    *)
+      c=$(grep -oE '(^|[^0-9.])[45][0-9]{2}([^0-9.]|$)' <<<"$o" | grep -oE '[45][0-9]{2}' | head -1)
+      [[ -n $c ]] && echo "answered HTTP $c" || echo "download failed (exit $2)" ;;
+  esac
+}
+# second_mirror HOST: the mirror to use for HOST when it does not answer: the last UPDATE_SECOND_MIRRORS entry
+# "host=other" for it, else the built-in one (MIRRORS_BUILTIN of the module). "other" may carry a path, or a scheme.
+second_mirror() {
+  local e h=${1,,} m="" found=0
+  for e in "${MIRRORS_BUILTIN[@]}" "${UPDATE_SECOND_MIRRORS[@]}"; do
+    [[ $e == *=* && ${e%%=*} == "$h" ]] || continue
+    m=${e#*=}; found=1
+  done
+  # A country mirror of the Ubuntu archive (us.archive.ubuntu.com) takes the archive's second mirror.
+  (( found )) || { [[ $h == *.archive.ubuntu.com ]] && m=$(second_mirror archive.ubuntu.com); }
+  echo "$m"
+}
+# url_swap URL HOST NEW: URL with its scheme://HOST replaced: NEW with a scheme replaces both, else only the host.
+url_swap() {
+  local sch=${1%%://*} rest=${1#*://}; rest=${rest:${#2}}
+  if [[ $3 == *://* ]]; then echo "${3%/}$rest"; else echo "$sch://${3%/}$rest"; fi
 }
 
 # ---------- Linux Mint package sources ----------

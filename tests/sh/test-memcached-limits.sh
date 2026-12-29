@@ -6,7 +6,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
-eval "$(sed -n '/^_mc_bytes() {/,/^}$/p; /^_mc_cap() {/,/^}$/p; /^memcached_args_fix() {/,/^}$/p; /^memcached_conf_stream() {/,/^}$/p' "$REPO/lib/common.sh")"
+listen_stays() { return 1; }   # no port in a config here (lib/common.sh has the real one)
+eval "$(sed -n '/^_mc_bytes() {/,/^}$/p; /^_mc_cap() {/,/^}$/p; /^_mc_remote() {/,/^}$/p; /^memcached_args_fix() {/,/^}$/p; /^memcached_conf_stream() {/,/^}$/p' "$REPO/lib/common.sh")"
 getent() { [[ $1 == passwd && $2 == memcache ]] && echo "memcache:x:110:110::/nonexistent:/usr/sbin/nologin"; }
 eq "no README values: only -u root and -vv change" "-l 127.0.0.1 -m 4096 -c 50000 -u memcache" "$(memcached_args_fix "-l 127.0.0.1 -m 4096 -c 50000 -u root -vv" no)"
 eq "a single -v stays" "-l 127.0.0.1 -v" "$(memcached_args_fix "-l 127.0.0.1 -v" no)"

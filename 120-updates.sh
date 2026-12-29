@@ -391,8 +391,103 @@ up_safe() { # apt_safe, and no package that provides a required service may go e
   while read -r p; do [[ -n $p ]] && readme_pkg "$p" && { err "refusing: the upgrade would also remove $p, which a required service needs"; return 1; }; done < <(apt_would_remove "$@")
   return 0
 }
+# ---------- mirrors that do not answer, and the time limit ----------
+# One image's mirror name went to a DNS server that never answered: apt printed "Ign" for every file and waited its long
+# default timeouts for each, 17 minutes. So every apt call that goes on the network has short timeouts and one retry
+# (NETO), the network part of this step gets UPDATE_MAX_MIN minutes in all (net_run), and before apt-get update each mirror
+# host of the active sources gets a test download of its Release file, 10 seconds at most. One that fails is replaced for
+# this run by its second mirror (when that answers the same test), or its lines are left out: through a temporary copy of
+# the sources that apt is pointed at. The system's own source files stay as they are.
+MIRRORS_BUILTIN=(archive.ubuntu.com=mirrors.edge.kernel.org security.ubuntu.com=mirrors.edge.kernel.org
+                 deb.debian.org=mirrors.edge.kernel.org security.debian.org=mirror.csclub.uwaterloo.ca
+                 packages.linuxmint.com=mirrors.edge.kernel.org/linuxmint-packages)
+NETO=(-o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1)
+APT_CONFIG_SYS=${APT_CONFIG:-}
+MT=""; NET_LATE=0
+net_apt() { net_run env DEBIAN_FRONTEND="${DEBIAN_FRONTEND:-noninteractive}" apt-get -o DPkg::Lock::Timeout=300 "${NETO[@]}" "$@"; }
+mirror_get() { # SECONDS URL: the file into $MT/p, with what the system has
+  local h=/usr/lib/apt/apt-helper
+  rm -f "$MT/p/f"
+  if [[ -x $h ]]; then timeout -k 2 "$1" "$h" -o Acquire::http::Timeout="$1" -o Acquire::https::Timeout="$1" -o Acquire::Retries=0 download-file "$2" "$MT/p/f"
+  elif command -v curl >/dev/null; then timeout -k 2 "$1" curl -fsS -m "$1" -o "$MT/p/f" "$2"
+  else timeout -k 2 "$1" wget -q -T "$1" -t 1 -O "$MT/p/f" "$2"; fi
+}
+mirror_test() { # URL SUITE: 0 when the Release file (InRelease, else Release) comes within 10 s; else the reason on stdout
+  local b=${1%/} t0 o rc f left
+  [[ $2 == */ ]] && b+="/${2%/}" || b+="/dists/$2"
+  t0=$(date +%s)
+  for f in InRelease Release; do
+    left=$(( 10 - ($(date +%s) - t0) )); (( left > 0 )) || { rc=124; break; }
+    o=$(mirror_get "$left" "$b/$f" 2>&1); rc=$?
+    (( rc == 0 )) && return 0
+    (( rc == 124 || rc == 137 )) && break
+  done
+  local h=${1#*://}; net_why "$o" "$rc" "${h%%/*}"; return 1
+}
+src_rewrite() { # FILE MAP-FILE: FILE with the mirror hosts of MAP ("host new" lines; new "-" = left out) changed
+  awk -v mapf="$2" -v deb822="$([[ $1 == *.sources ]] && echo 1 || echo 0)" '
+    BEGIN { while ((getline l < mapf) > 0) { split(l, a, " "); M[tolower(a[1])] = a[2] } }
+    function swap(u,   p, h, r) {
+      p = index(u, "://"); if (!p) return u
+      r = substr(u, p + 3); h = r; sub(/\/.*/, "", h)
+      if (!(tolower(h) in M)) return u
+      if (M[tolower(h)] == "-") return ""
+      r = substr(r, length(h) + 1)
+      return (M[tolower(h)] ~ /:\/\//) ? M[tolower(h)] r : substr(u, 1, p + 2) M[tolower(h)] r }
+    function uris(l,   n, a, i, o, w) { o = ""; n = split(l, a, /[ \t]+/)
+      for (i = 1; i <= n; i++) if (a[i] != "") { w = swap(a[i]); if (w == "") { gone++; continue } o = o " " w; kept++ }
+      return o }
+    function flush(   i) { if (!(gone && !kept)) for (i = 1; i <= n; i++) print L[i]; else print "# left out for this run (no mirror answered): " n " line(s)"; n = gone = kept = 0 }
+    !deb822 && /^[ \t]*deb(-src)?[ \t]/ && match($0, /[A-Za-z0-9+.-]+:\/\/[^ \t\]]+/) {
+      w = swap(substr($0, RSTART, RLENGTH))
+      if (w == "") print "# left out for this run (no mirror answered): " $0
+      else print substr($0, 1, RSTART - 1) w substr($0, RSTART + RLENGTH)
+      next }
+    !deb822 { print; next }
+    /^[ \t\r]*$/ { flush(); print; next }
+    tolower($0) ~ /^uris[ \t]*:/ { inu = 1; i = index($0, ":"); L[++n] = substr($0, 1, i) uris(substr($0, i + 1)); next }
+    inu && /^[ \t]/ { L[++n] = " " uris($0); next }
+    { inu = 0; L[++n] = $0 }
+    END { flush() }' "$1"
+}
+mirrors_check() { # the test downloads; with a host to change, apt is pointed at a temporary copy of the sources
+  local u suite h sec why why2 seen=" " f
+  [[ -x /usr/lib/apt/apt-helper ]] || command -v curl >/dev/null || command -v wget >/dev/null || { info "no apt-helper, curl or wget: the mirrors are not tested before apt-get update"; return 0; }
+  MT=$(mktemp -d) || return 0; chmod 755 "$MT"; mkdir -p "$MT/p" "$MT/parts"; chown _apt "$MT/p" 2>/dev/null
+  : >"$MT/map"
+  while IFS=$'\t' read -r u suite f; do      # read again: the fixes above may have switched sources off
+    [[ $u =~ ^https?:// ]] || continue
+    h=${u#*://}; h=${h%%/*}; h=${h,,}
+    [[ $seen == *" $h "* ]] && continue; seen+="$h "
+    why=$(mirror_test "$u" "$suite") && continue
+    sec=$(second_mirror "$h")
+    if [[ -n $sec ]] && why2=$(mirror_test "$(url_swap "$u" "$h" "$sec")" "$suite"); then
+      info "mirror $h did not answer in 10 s ($why); using $sec for this run"
+      echo "$h $sec" >>"$MT/map"
+    else
+      report "mirror $h did not answer in 10 s ($why)$([[ -n $sec ]] && echo "; nor did $sec ($why2)" || echo "; no second mirror is known (UPDATE_SECOND_MIRRORS)"): its sources are left out of this run"
+      echo "$h -" >>"$MT/map"
+      DEAD_MIRRORS+="$h "
+    fi
+  done < <(src_active)
+  [[ -s $MT/map ]] || return 0
+  if [[ -f /etc/apt/sources.list ]]; then src_rewrite /etc/apt/sources.list "$MT/map" >"$MT/sources.list"; else : >"$MT/sources.list"; fi
+  for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do [[ -f $f ]] && src_rewrite "$f" "$MT/map" >"$MT/parts/${f##*/}"; done
+  chmod -R a+rX "$MT"
+  NETO+=(-o "Dir::Etc::sourcelist=$MT/sources.list" -o "Dir::Etc::sourceparts=$MT/parts")
+  # The other apt and apt-cache calls of this step read the same sources, or they would see the dead mirror's old index.
+  { [[ -n $APT_CONFIG_SYS && -r $APT_CONFIG_SYS ]] && cat "$APT_CONFIG_SYS"
+    printf 'Dir::Etc::sourcelist "%s";\nDir::Etc::sourceparts "%s";\n' "$MT/sources.list" "$MT/parts"; } >"$MT/apt.conf"
+  export APT_CONFIG=$MT/apt.conf
+}
+DEAD_MIRRORS=""   # mirrors left out of this run: their package lists are not new, so nothing can be called up to date
 mode=${UPGRADE_MODE:-targeted}
-if is_apply; then apt-get update >>"$CP_LOG" 2>&1 || report "apt-get update reported errors (see log) - fix the sources first"; fi
+if is_apply; then
+  net_limit_start; mirrors_check
+  net_apt update >>"$CP_LOG" 2>&1; rc=$?
+  if (( NET_LATE )); then end_red "NOT UPDATED: apt-get update did not finish within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes and was stopped; the package lists are old and no update is downloaded"
+  elif (( rc )); then report "apt-get update reported errors (see log) - fix the sources first"; fi
+fi
 UT=$(mktemp -d); chmod 755 "$UT"
 # Ubuntu's firefox, thunderbird and chromium debs are stand-ins that install the snap: they never replace a real program.
 APTO=()
@@ -406,6 +501,21 @@ for p in firefox thunderbird chromium-browser chromium; do
 done
 if [[ -s $UT/pref ]]; then [[ -f /etc/apt/preferences ]] && cat /etc/apt/preferences >>"$UT/pref"; chmod 644 "$UT/pref"; APTO=(-o "Dir::Etc::preferences=$UT/pref"); fi
 apt_why() { grep '^E:' "$1" | tail -1; }
+# Installing in two steps: the downloads under the time limit (apt-get --download-only), then dpkg from the downloaded files,
+# without a limit. After a full download there is nothing left to fetch; after one that was cut short apt installs only what
+# came (--no-download --fix-missing; not used otherwise, as it fails for local file: sources) and the rest is named in red.
+apt_fetch() { # apt-get ARGS: download what they would install. A mirror that moved on since apt-get update answers 404:
+  (( NET_LATE )) && return 124                # the index is refreshed and the download tried once more.
+  net_apt -y -d "${APTO[@]}" "$@" >>"$CP_LOG" 2>&1 && return 0
+  (( NET_LATE )) && return 124
+  net_apt update >>"$CP_LOG" 2>&1; (( NET_LATE )) && return 124
+  net_apt -y -d "${APTO[@]}" "$@" >>"$CP_LOG" 2>&1
+}
+apt_inst() { # FETCH-STATUS apt-get ARGS
+  local o=(); (( $1 )) && o=(--no-download --fix-missing); shift
+  apt-get -y "${o[@]}" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${APTO[@]}" "$@" 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'; return "${PIPESTATUS[0]}"
+}
+late_why() { echo "the network part (package lists, downloads) did not finish within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes (slow or dead mirror; see the log)"; }
 apt-get "${APTO[@]}" -s full-upgrade >"$UT/full" 2>&1; full_rc=$?
 nall=$(grep -c '^Inst ' "$UT/full")
 base_foreign() { # suites the loaded indexes show to be another release of the base system, whatever they are called ("stable")
@@ -427,10 +537,13 @@ case ${mode,,} in
     elif ! is_apply; then would "install $nall pending package update(s) with apt-get full-upgrade (UPGRADE_MODE=full; can take an hour)"
     elif ! up_safe "${APTO[@]}" full-upgrade; then err "full-upgrade would remove a required package - not run; upgrade packages one at a time by hand"
     elif confirm "Install $nall package update(s) now? It can take an hour on an old image; do it last."; then
-      info "running apt-get full-upgrade, keeping your current config files (--force-confold)..."
-      apt_upf() { apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${APTO[@]}" full-upgrade 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'; return "${PIPESTATUS[0]}"; }
-      apt_upf || { apt-get update >>"$CP_LOG" 2>&1; apt_upf; }
-      if (( $? == 0 )); then changed "installed $nall package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
+      info "downloading the updates, then apt-get full-upgrade from them, keeping your current config files (--force-confold)..."
+      apt_fetch full-upgrade; apt_inst $? full-upgrade; rc=$?
+      left=$(apt-get "${APTO[@]}" -s full-upgrade 2>/dev/null | grep -c '^Inst ')
+      if (( NET_LATE && left )); then
+        (( left < nall )) && changed "installed $((nall - left)) of $nall package update(s)"
+        end_red "NOT UPDATED: $left of $nall package update(s): $(late_why); run apt-get full-upgrade again when the mirror answers"
+      elif (( rc == 0 )); then changed "installed $nall package update(s)"; else err "apt-get full-upgrade failed (see log)"; fi
     fi ;;
   none)
     if (( full_rc )); then report "apt cannot work out the updates: $(apt_why "$UT/full")"; else
@@ -442,15 +555,20 @@ case ${mode,,} in
       held=$(apt-mark showhold 2>/dev/null | tr '\n' ' ')
       report "apt cannot check or upgrade ${bad[*]}: $(apt_why "$UT/why")${held:+ (on hold: ${held% })} - see apt-get check, and apt-get --fix-broken install"
     fi
-    if (( ${#cand[@]} == 0 )); then [[ -s $UT/bad ]] || ok "the security-sensitive and README packages are up to date ($nall other update(s) pending; UPGRADE_MODE=full installs everything)"
+    if (( ${#cand[@]} == 0 )) && [[ -n $DEAD_MIRRORS ]]; then [[ -s $UT/bad ]] || end_red "NOT UPDATED: the package lists of ${DEAD_MIRRORS% } could not be read (the mirror did not answer), so whether the security-sensitive and README packages are up to date is not known; run 120-updates.sh again when the mirror answers"
+    elif (( ${#cand[@]} == 0 )); then [[ -s $UT/bad ]] || ok "the security-sensitive and README packages are up to date ($nall other update(s) pending; UPGRADE_MODE=full installs everything)"
     elif ! is_apply; then would "upgrade ${#cand[@]} package(s): ${cand[*]}"
     elif ! up_safe "${APTO[@]}" install --only-upgrade "${cand[@]}"; then err "upgrading ${cand[*]} was refused (line above) - not run"
     else
       info "upgrading ${#cand[@]} package(s) and their dependencies: ${cand[*]}"
-      apt_up() { apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${APTO[@]}" "$@" 2>&1 | tee -a "$CP_LOG" | grep -E '^(Setting up|E:|W:)'; return "${PIPESTATUS[0]}"; }
-      # A mirror that moved on since the last apt-get update answers 404: refresh the index and try once more.
-      apt_up install --only-upgrade "${cand[@]}" || { apt-get update >>"$CP_LOG" 2>&1; apt_up install --only-upgrade "${cand[@]}"; }
-      if (( $? == 0 )); then changed "upgraded ${cand[*]}"; else err "apt-get install --only-upgrade failed (see log)"; fi
+      apt_fetch install --only-upgrade "${cand[@]}"; apt_inst $? install --only-upgrade "${cand[@]}"; rc=$?
+      # Still upgradable afterwards: what did not come in.
+      mapfile -t rest < <(apt-get "${APTO[@]}" -s install --only-upgrade "${cand[@]}" 2>/dev/null | awk '/^Inst /{print $2}' | grep -xF -f <(printf '%s\n' "${cand[@]}"))
+      if (( NET_LATE && ${#rest[@]} )); then
+        done_=(); for p in "${cand[@]}"; do in_list "$p" "${rest[@]}" || done_+=("$p"); done
+        (( ${#done_[@]} )) && changed "upgraded ${done_[*]}"
+        end_red "NOT UPDATED: ${rest[*]}: $(late_why); run 120-updates.sh again when the mirror answers"
+      elif (( rc == 0 )); then changed "upgraded ${cand[*]}"; else err "apt-get install --only-upgrade failed (see log)"; fi
       left=$(apt-get "${APTO[@]}" -s full-upgrade 2>/dev/null | grep -c '^Inst ')
       (( left )) && report "$left other package update(s) left for later (UPGRADE_MODE=full, or apt-get full-upgrade after the round's fixes)"
     fi ;;
@@ -463,7 +581,12 @@ elif (( IS_MINT )); then report "unattended-upgrades is not installed; on Mint t
 elif [[ ${AUTO_UPDATES_INSTALL,,} == no ]]; then report "unattended-upgrades is not installed, so updates are checked but not installed automatically (AUTO_UPDATES_INSTALL=no)"
 elif [[ -n $foreign ]]; then report "unattended-upgrades is not installed; not installed now, because the source for ${foreign}would bring another release's packages with it"
 elif ! is_apply; then would "install unattended-upgrades (security updates install by themselves)"
-elif apt_safe install unattended-upgrades; then fix "install unattended-upgrades (security updates install by themselves)" apt-get install -y unattended-upgrades; fi
+elif (( NET_LATE )); then end_red "NOT UPDATED: unattended-upgrades is not installed: $(late_why)"
+elif apt_safe install unattended-upgrades; then
+  uu_install() { apt_fetch install unattended-upgrades || return 1; apt-get install -y unattended-upgrades; }
+  fix "install unattended-upgrades (security updates install by themselves)" uu_install
+  (( NET_LATE )) && ! pkg_installed unattended-upgrades && end_red "NOT UPDATED: unattended-upgrades is not installed: $(late_why)"
+fi
 if pkg_installed unattended-upgrades; then
   UX=/etc/apt/apt.conf.d/52cp-security-updates
   # Blacklist (packages that get no automatic updates) and whitelist (the only ones that get them), as apt reads all files.
@@ -563,5 +686,6 @@ if command -v snap >/dev/null; then
   pend=$(snap refresh --list 2>/dev/null | tail -n +2 | awk '{print $1}' | tr '\n' ' ')
   [[ -n $pend ]] && report "snap packages with updates: $pend- update with: snap refresh"
 fi
+[[ -n $MT ]] && rm -rf -- "$MT"
 [[ -f /var/run/reboot-required ]] && report "a reboot is required to finish updates - reboot only when the team agrees (scoring continues after reboot)"
 cp_done
