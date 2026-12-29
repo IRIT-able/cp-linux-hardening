@@ -3,12 +3,14 @@
 # Run: powershell -ExecutionPolicy Bypass -File .\tests\Test-ExtrasMozillaMixedContent.ps1
 param([string]$Extras = (Join-Path (Split-Path $PSScriptRoot) 'CP-Extras.ps1'))
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Extras, [ref]$null, [ref]$null)
-foreach ($v in '$MozillaSafePrefs', '$MozPrefLine') {
+foreach ($v in '$MozillaSafePrefs', '$MozPrefLine', '$MozRunLine') {
     $a = $ast.Find({ $args[0] -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($args[0].Left)" -eq $v }, $true)
     if (-not $a) { throw "$v not found" }; . ([scriptblock]::Create($a.Extent.Text))
 }
-$f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-ExtraMozillaPrefs' }, $true)
-if (-not $f) { throw 'Get-ExtraMozillaPrefs not found' }; . ([scriptblock]::Create($f.Extent.Text))
+foreach ($n in 'Get-ExtraMozillaPrefs', 'Get-ExtraMozillaRunLines') {
+    $f = $ast.Find({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true)
+    if (-not $f) { throw "$n not found" }; . ([scriptblock]::Create($f.Extent.Text))
+}
 $cfg = Join-Path ([IO.Path]::GetTempPath()) "cp-mozmixed-$PID.cfg"
 function Get-ExtraMozillaPrefFiles { Get-Item -LiteralPath $cfg }
 try {

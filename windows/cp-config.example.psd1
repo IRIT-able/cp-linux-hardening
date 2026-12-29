@@ -89,6 +89,11 @@
     # there (also on its files) become read and run. Example: @('C:\Program Files\ExampleApp')
     AdminOnlyFolders = @()
 
+    # $true when the README says only administrators may change the business's own scripts: on every .cmd, .bat, .ps1, .vbs and
+    # .js file under a KeepPaths folder, write rights of Everyone, Authenticated Users and Users become read and run (data files
+    # and the folders keep theirs).
+    AdminOnlyScripts = $false
+
     # SMB server values the README asks for: idle disconnect in minutes (otherwise 15; look for an idle-session sentence), encryption, refusing unencrypted
     # clients, auditing SMB1 access (the last three are on unless set to $false here). Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }
     # Write EncryptData = $false; RejectUnencryptedAccess = $false when the README names an old device or program that uses a share
@@ -232,6 +237,7 @@
     #   AdminSshKey      SSH keys in administrators_authorized_keys whose comment names nobody here
     #   PsPolicy         a policy sets PowerShell's execution policy to Bypass / Unrestricted -> RemoteSigned
     #   AeDebug          the debugger started when a program crashes is not Windows' own (the main review does this too)
+    #   WerHelpers       error reporting loads a helper DLL from outside Windows and Program Files into crashing programs
     #   TermServiceDll   the Remote Desktop service loads another DLL than termsrv.dll
     #   BootExecute      something other than the disk check starts before Windows
     #   Shims            application compatibility databases installed by hand. NOT when the README names an old program that needs one

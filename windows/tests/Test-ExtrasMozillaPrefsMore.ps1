@@ -23,7 +23,7 @@ $cfg = Join-Path ([IO.Path]::GetTempPath()) "cp-mozmore-$PID.cfg"
 function Get-ExtraMozillaPrefFiles { Get-Item -LiteralPath $cfg }
 $weak = [ordered]@{
     'network.stricttransportsecurity.preloadlist' = @('false', 'true'); 'browser.safebrowsing.blockedURIs.enabled' = @('false', 'true')
-    'extensions.blocklist.enabled' = @('false', 'true'); 'security.sandbox.content.level' = @('2', '6'); 'security.cert_pinning.enforcement_level' = @('0', '2')
+    'extensions.blocklist.enabled' = @('false', 'true'); 'security.sandbox.content.level' = @('2', '6'); 'security.cert_pinning.enforcement_level' = @('0', '1')
     'security.ssl.enable_ocsp_stapling' = @('false', 'true'); 'security.data_uri.block_toplevel_data_uri_navigations' = @('false', 'true')
     'browser.safebrowsing.downloads.remote.block_potentially_unwanted' = @('false', 'true'); 'extensions.autoDisableScopes' = @('0', '15')
     'signon.management.page.breach-alerts.enabled' = @('false', 'true'); 'mail.phishing.detection.ipaddresses' = @('false', 'true')

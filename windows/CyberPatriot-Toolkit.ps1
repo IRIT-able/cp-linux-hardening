@@ -1383,6 +1383,39 @@ function Set-TimeService {
 # ==============================================================================
 # 6. Remote access
 # ==============================================================================
+# TightVNC kept by the README: it must still ask for a password (connections and the control interface). When the config keeps it
+# (RequiredApps, or CriticalServices tvnserver), its other weak settings get the safe value too; only a weak value is written.
+# A README sentence about remote viewing (VNC, remote control or screen sharing) that allows one viewer or connection at a time.
+function Test-TightVncOneViewer([string]$Text) {
+    foreach ($x in @("$Text" -split '(?<=[.!?])\s+|\r?\n')) {
+        if ($x -notmatch '(?i)\b(VNC|remote (control|support|viewing|screen)|screen shar\w*|viewers?|connect\w*)\b') { continue }
+        if ($x -match '(?i)\b(one|a single|only one)\s+(viewer|person|connection|session|technician|user)\s+at\s+a\s+time\b|\bno\s+(second|other|more than one)\s+(viewer|person|connection)\b|\bnever\s+shared\b|\bnot\s+(be\s+)?shared\s+(with|by)\s+(a\s+)?(second|other|another)\b') { return $true }
+    }
+    $false
+}
+function Set-TightVncSettings {
+    $tv = 'HKLM:\SOFTWARE\TightVNC\Server'
+    if (-not (Test-Path $tv)) { return }
+    $p0 = Get-ItemProperty $tv -ErrorAction SilentlyContinue
+    $kept = (Test-Required 'TightVNC Server') -or [bool](@($Cfg.CriticalServices) -match '(?i)^\s*(tvnserver|(Tight)?VNC( Server)?)\s*$')
+    # name, safe value, TightVNC's own value when the setting is missing (null: missing counts as weak), what the safe value does
+    $set = @(@('UseVncAuthentication', 1, $null, 'TightVNC asks for a password before anyone connects'), @('UseControlAuthentication', 1, $null, 'TightVNC control interface asks for a password'))
+    if ($kept) { $set += @(@('QueryAcceptOnTimeout', 0, 0, 'TightVNC refuses a viewer when nobody answers its question in time'), @('AllowLoopback', 0, 0, 'TightVNC takes no connections from this PC itself'),
+            @('AlwaysShared', 0, 0, 'TightVNC does not let every viewer join a session already open'))
+        # NeverShared = 1 goes beyond TightVNC's own default (0): only when the README says one viewer at a time.
+        if (Test-TightVncOneViewer (Get-ReadmeText)) { $set += , @('NeverShared', 1, 0, 'TightVNC lets no second viewer join an open session (the README: one viewer at a time)') }
+        else { Info 'TightVNC: a second viewer may join an open session only when it asks to share (its default); the README asks for no more' } }
+    $changed = 0
+    foreach ($x in $set) {
+        $v = $p0.($x[0]); $now = if ($null -ne $v) { $v } else { $x[2] }
+        if ($null -ne $now -and "$now" -eq "$($x[1])") { continue }
+        Set-Reg $tv $x[0] $x[1] "$($x[3]) ($($x[0]) = $($x[1]), was $(if ($null -ne $v) { $v } else { 'not set' }))" 'DWord'; $changed++
+        if ($x[0] -eq 'UseVncAuthentication' -and -not $p0.Password) {
+            Say '  [!] TightVNC now asks for a password but has none set: set the one the README gives in the TightVNC Server configuration' Red
+            Add-Content $Log '[!] TightVNC now asks for a password but has none set: set the one the README gives in the TightVNC Server configuration' -ErrorAction SilentlyContinue }
+    }
+    if ($changed) { Restart-Service tvnserver -Force -ErrorAction SilentlyContinue }
+}
 function Set-RemoteAccess($Rdp) {
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance' fAllowToGetHelp 0 'Remote Assistance connections disabled'
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance' fAllowFullControl 0 'Remote Assistance control disabled'
@@ -1409,17 +1442,7 @@ function Set-RemoteAccess($Rdp) {
             }
         }
     }
-    # TightVNC kept by the README: it must still ask for a password (connections and the control interface)
-    $tv = 'HKLM:\SOFTWARE\TightVNC\Server'
-    if (Test-Path $tv) {
-        $p0 = Get-ItemProperty $tv -ErrorAction SilentlyContinue
-        if ($p0.UseVncAuthentication -ne 1 -or $p0.UseControlAuthentication -ne 1) {
-            Set-Reg $tv UseVncAuthentication 1 'TightVNC asks for a password before anyone connects'
-            Set-Reg $tv UseControlAuthentication 1 'TightVNC control interface asks for a password'
-            if (-not $p0.Password) { Warn 'TightVNC has no connection password set: set one in the TightVNC Server configuration (the README must give it)' }
-            Restart-Service tvnserver -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Set-TightVncSettings
     Set-Reg $ts AllowRemoteRPC 0 'Remote Desktop sessions cannot be controlled over remote RPC'
     # Every RDP session starts what rdpwd StartupPrograms lists; Windows lists only the clipboard helper (rdpclip).
     $wds = "$ts\Wds\rdpwd"
@@ -2000,11 +2023,27 @@ function Use-UserHive($File, [scriptblock]$Do) {
 }
 function Remove-RunEntry($r) {
     $who = if ($r.User) { " of user $($r.User)" }
+    # A RunOnceEx subkey is saved first; once none of its commands is left (only its title), the subkey goes too.
+    $ex = -not $r.Hive -and "$($r.Key)" -match '(?i)\\RunOnceEx\\[^\\]+$'; $copy = if ($ex) { Save-RegKeyCopy $r.Key }
     try {
         if ($r.Hive) { Use-UserHive $r.Hive { param($root) Remove-ItemProperty -LiteralPath "$root\$($r.Sub)" -Name $r.Name -ErrorAction Stop } }
         else { Remove-ItemProperty -LiteralPath $r.Key -Name $r.Name -ErrorAction Stop }
         Ok "Removed autorun $($r.Name)$who"
-    } catch { Warn "Could not remove autorun $($r.Name)${who}: $($_.Exception.Message.Trim())" }
+    } catch { Warn "Could not remove autorun $($r.Name)${who}: $($_.Exception.Message.Trim())"; return }
+    if (-not $copy) { return }
+    $sub = "$($r.Key)"
+    if (@(Get-RunOnceExEntries | Where-Object { "$($_.Key)" -eq $sub -or "$($_.Key)".StartsWith("$sub\", 'OrdinalIgnoreCase') }).Count) { return }   # a command that stays
+    try { Remove-Item -LiteralPath $sub -Recurse -Force -ErrorAction Stop; Ok "Removed RunOnceEx subkey $($sub -replace '^.*\\') (copy: $copy)" }
+    catch { Warn "Could not remove RunOnceEx subkey $($sub -replace '^.*\\'): $($_.Exception.Message.Trim())" }
+}
+# A registry key goes to C:\cp-quarantine as a .reg file (reg.exe import puts it back). Gives the file, or nothing when no copy was made.
+function Save-RegKeyCopy([string]$Key) {
+    $k = $Key -replace '^Microsoft\.PowerShell\.Core\\', '' -replace '^Registry::', '' -replace '^HKLM:', 'HKEY_LOCAL_MACHINE' -replace '^HKCU:', 'HKEY_CURRENT_USER'
+    if (-not (Test-Path -LiteralPath 'C:\cp-quarantine')) { Protect-Quarantine }
+    $f = 'C:\cp-quarantine\' + "reg_$($k -replace '[:\\/*?"<>|{} ]', '_').$(Get-Date -Format 'yyyyMMdd-HHmmss-fff').reg"
+    $o = & reg.exe export $k $f /y 2>&1
+    if ($LASTEXITCODE) { Warn "No copy of $k could be saved ($o): the key stays"; return }
+    $f
 }
 function Test-SuspectRun($r) { "$($r.Cmd)" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and (Test-Suspect "$($r.Cmd)" '') -and -not (Test-KeptCommand $r.Name $r.Cmd) -and -not (Test-ReadmeNamesItem 'autorun' $r.Name "$($r.Cmd)") }
 # Each action is judged on its own: a second one behind a harmless Windows program counts too. Windows' own tasks lie under
@@ -3343,7 +3382,7 @@ function Use-CpConfig($Path) {
         Fix = @(); RemoveRootCerts = @(); LegalNoticeText = ''
         SkipSteps = @(); PasswordPolicy = @{}; KeepLogonScripts = @(); KeepHosts = @(); SmbServer = @{}; RdpSettings = @{}; DcSettings = @(); TimeService = @{}; KeepWebOpen = @(); KeepTasks = @(); IisLogonMethod = @{}
         Baseline = $true; BaselineSkip = @(); DefenderExtras = $true; AdministratorLockout = $true
-        AppSettings = @(); AdminOnlyFolders = @(); ChromeSupervised = $false; ReadmePath = ''
+        AppSettings = @(); AdminOnlyFolders = @(); AdminOnlyScripts = $false; ChromeSupervised = $false; ReadmePath = ''
         KeepProtocols = @(); KeepLogonScriptPaths = $false; IisMaxContentLength = 0; HttpSysLimits = @{}; RobocopyKeep = @()
         FtpUsers = @(); FtpFolders = @{}; FtpReadOnly = @(); FtpNetworks = @{}; FtpMaxSessions = 0; FtpDisabled = @(); IisStaffOnly = @(); SnmpKeep = @{}
     }
@@ -4991,6 +5030,40 @@ function Repair-AdminOnlyFolder([string]$Root, [switch]$Check) {
         foreach ($x in $g.Group) { [void]$acl.RemoveAccessRuleSpecific($x.Ace); $acl.AddAccessRule((New-AdminOnlyReadRule $x.Ace)) }
         try { Set-Acl -LiteralPath $g.Name $acl -ErrorAction Stop; foreach ($x in $g.Group) { Ok "$($g.Name): $($x.Who) may only read and run it now (was $($x.Rights)); the README lets only administrators change the program" } }
         catch { Warn "$($g.Name): $($_.Exception.Message)" }
+    }
+}
+
+# Config AdminOnlyScripts = $true (the README: only administrators may change our scripts): on each script (.cmd .bat .ps1 .vbs .js)
+# under a KeepPaths folder, write rights of Everyone, Authenticated Users, Users or INTERACTIVE, set or inherited, become read and
+# run. A file that inherits them gets its own copy of the inherited entries first, so the folder and the data files keep theirs.
+$AdminOnlyScriptExt = '(?i)\.(cmd|bat|ps1|vbs|js)$'
+function Get-AdminOnlyScriptAces([string]$Root) {
+    $files = if (Test-Path -LiteralPath $Root -PathType Leaf) { @(Get-Item -LiteralPath $Root -Force) } else { @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force -ErrorAction SilentlyContinue) }
+    foreach ($f in @($files | Where-Object { $_.Name -match $AdminOnlyScriptExt -and $_.FullName -notmatch 'CyberPatriot|CCSClient|Bluefire' })) {
+        $acl = try { Get-Acl -LiteralPath $f.FullName -ErrorAction Stop } catch { $null }; if (-not $acl) { continue }
+        foreach ($a in @($acl.Access | Where-Object { $_ -and "$($_.AccessControlType)" -eq 'Allow' -and ([int64]$_.FileSystemRights -band $AdminOnlyWriteMask) })) {
+            $sid = try { "$($a.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value)" } catch { "$($a.IdentityReference)" }
+            if ($AdminOnlyBroad.ContainsKey($sid)) { [pscustomobject]@{ Path = $f.FullName; Who = $AdminOnlyBroad[$sid]; Sid = $sid; Rights = "$($a.FileSystemRights)"; Inherited = [bool]$a.IsInherited } }
+        }
+    }
+}
+function Repair-AdminOnlyScripts([string]$Root, [switch]$Check) {
+    $Root = [Environment]::ExpandEnvironmentVariables("$Root").TrimEnd('\')
+    if (-not $Root -or -not (Test-Path -LiteralPath $Root)) { return }
+    $found = @(Get-AdminOnlyScriptAces $Root)
+    if (-not $found) { Say "  [=] $Root : only administrators may change its scripts" DarkGreen; return }
+    if ($Check) { foreach ($x in $found) { Warn "WOULD CHANGE: $($x.Path): $($x.Who) has $($x.Rights)$(if ($x.Inherited) { ' (inherited)' }) (the README lets only administrators change the scripts)" }; return }
+    $q = Split-Path $AppSettingsBackup; New-Item -ItemType Directory -Force $q | Out-Null
+    $f = Join-Path $q ("permissions-scripts-$($Root -replace '[:\\/]+', '_').txt")
+    if (-not (Test-Path -LiteralPath $f)) { icacls $Root /save $f /T /C /Q | Out-Null; if (Test-Path -LiteralPath $f) { Info "Old permissions of $Root saved: icacls `"$(Split-Path $Root)`" /restore `"$f`" puts them back" } }
+    foreach ($g in @($found | Group-Object Path)) {
+        $p = $g.Name; $err = $null
+        if (@($g.Group | Where-Object { $_.Inherited }).Count) { $o = icacls $p /inheritance:d /Q 2>&1; if ($LASTEXITCODE) { $err = "$o" } }
+        if (-not $err) { foreach ($sid in @($g.Group | ForEach-Object { $_.Sid } | Sort-Object -Unique)) {
+            $o = icacls $p /remove:g "*$sid" /Q 2>&1; if ($LASTEXITCODE) { $err = "$o"; break }
+            $o = icacls $p /grant "*${sid}:(RX)" /Q 2>&1; if ($LASTEXITCODE) { $err = "$o"; break } } }
+        if ($err) { Warn "${p}: the write rights could not be taken away ($err)"; continue }
+        foreach ($x in $g.Group) { Ok "${p}: $($x.Who) may only read and run it now (was $($x.Rights)$(if ($x.Inherited) { ', inherited' })); the README lets only administrators change the scripts" }
     }
 }
 

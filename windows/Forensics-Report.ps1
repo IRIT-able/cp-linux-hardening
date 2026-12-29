@@ -393,8 +393,31 @@ function Show-StartedScript([string]$CommandLine, [int]$Depth = 0, [hashtable]$S
         $body = @(Read-Lines $f)
         Show-Lines $body 40 "$pad  "
         if ($Depth -ge 2) { continue }
-        foreach ($l in $body) { if ("$l" -notmatch '^\s*(@?rem\b|::|#|'')') { Show-StartedScript "$l" ($Depth + 1) $Seen (Split-Path -Parent $i.FullName) } }
+        # %~dp0 is the script's own folder: the name after it is found beside the script
+        foreach ($l in $body) { if ("$l" -notmatch '^\s*(@?rem\b|::|#|'')') { Show-StartedScript ([Environment]::ExpandEnvironmentVariables(("$l" -replace '(?i)%~dp0\\?', ''))) ($Depth + 1) $Seen (Split-Path -Parent $i.FullName) } }
     }
+}
+# Group Policy startup, shutdown, logon and logoff scripts (scripts.ini and psscripts.ini, hidden files): each entry, then the script
+# with its first lines and the scripts it calls in turn (call, start, powershell -File, cscript ...). A script named without a folder
+# lies in the Scripts\<Startup|Logon|...> folder beside the file. Dirs: objects with Dir (the Scripts folder) and Scope.
+function Show-GpScripts([object[]]$Dirs) {
+    $n = 0
+    foreach ($d in $Dirs) { foreach ($ini in 'scripts.ini', 'psscripts.ini') {
+        $f = Join-Path $d.Dir $ini; if (-not (Test-Path -LiteralPath $f)) { continue }
+        $sec = ''; $cmd = [ordered]@{}; $par = @{}
+        foreach ($l in @(Read-Lines $f)) {
+            $t = "$l".Trim([char]0xFEFF, ' ', "`t")
+            if ($t -match '^\[(.+)\]$') { $sec = $Matches[1] } elseif ($t -match '^(\d+)CmdLine=(.*)$') { $cmd["$sec|$($Matches[1])"] = $Matches[2].Trim() } elseif ($t -match '^(\d+)Parameters=(.*)$') { $par["$sec|$($Matches[1])"] = $Matches[2].Trim() }
+        }
+        foreach ($k in @($cmd.Keys)) {
+            $kind = ($k -split '\|')[0]; $c = "$($cmd[$k])".Trim('"'); if (-not $c) { continue }; $n++
+            W "  $($d.Scope) $kind ($ini): $c $($par[$k])"
+            $dir = Join-Path $d.Dir $kind
+            if ($c -match '^(.+)\\([^\\]+)$') { $dir = $Matches[1]; $c = $Matches[2] }   # a full path: its own folder (Windows' folders too)
+            Show-StartedScript ([Environment]::ExpandEnvironmentVariables("`"$c`" $($par[$k])")) 0 @{} $dir
+        }
+    } }
+    if (-not $n) { W '  (none)' }
 }
 # An IIS application pool can start a program when a worker fails (failure orphanActionExe, autoShutdownExe): each such
 # command, the pool's rapid-fail protection, and the scripts the command starts.
@@ -596,6 +619,21 @@ function Show-UrlDecoded([string]$Url, [string]$Indent = '    ') {
 function Get-HistoryEntries([string]$Text) {
     [regex]::Matches($Text, 'https?://[A-Za-z0-9._~:/?#\[\]@!$&''()*+,;=%-]{4,180}[ -~]{0,160}') | ForEach-Object { $_.Value.TrimEnd() }
 }
+# The columns of moz_places, by name from the table's definition in the file: a places.sqlite made by another program can have fewer
+# columns than Firefox's own (url, title, visit_count, last_visit_date in other places).
+function Get-MozPlacesColumns([byte[]]$b) {
+    $t = [Text.Encoding]::ASCII.GetString($b, 0, [Math]::Min($b.Length, 262144))
+    $m = [regex]::Match($t, '(?i)CREATE TABLE\s+["`\[]?moz_places["`\]]?\s*\('); if (-not $m.Success) { return }
+    $d = 1; $i = $m.Index + $m.Length; $s = $i
+    while ($i -lt $t.Length -and $d -gt 0) { if ($t[$i] -eq '(') { $d++ } elseif ($t[$i] -eq ')') { $d-- } elseif ([int]$t[$i] -lt 9) { return }; $i++ }
+    if ($d) { return }
+    $cols = @(); $d = 0; $part = ''
+    foreach ($ch in $t.Substring($s, $i - 1 - $s).ToCharArray()) { if ($ch -eq '(') { $d++ } elseif ($ch -eq ')') { $d-- }; if ($ch -eq ',' -and -not $d) { $cols += $part; $part = '' } else { $part += $ch } }
+    $cols += $part
+    $names = @($cols | ForEach-Object { ($_.Trim() -split '\s+')[0].Trim('"', '`', '[', ']') } | Where-Object { $_ -notmatch '(?i)^(PRIMARY|UNIQUE|CHECK|FOREIGN|CONSTRAINT)$' })
+    $url = [array]::IndexOf([string[]]$names, 'url'); $last = [array]::IndexOf([string[]]$names, 'last_visit_date'); if ($url -lt 0 -or $last -lt 0) { return }
+    @{ Count = $names.Count; Url = $url; Last = $last; Title = [array]::IndexOf([string[]]$names, 'title'); Visits = [array]::IndexOf([string[]]$names, 'visit_count') }
+}
 # Rows of the tables that matter in a History (Chrome, Edge) or places.sqlite (Firefox) file or its -wal, found by their shape on the
 # database's leaf pages. Rows go into $Found; their bytes are cleared, so the raw search afterwards finds only what is not in a row.
 function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
@@ -605,6 +643,8 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
     elseif ([Text.Encoding]::ASCII.GetString($b, 0, 15) -eq 'SQLite format 3') { $size = $b[16] * 256 + $b[17]; if ($size -eq 1) { $size = 65536 }; $first = 0; $step = $size }
     else { return }
     if ($size -lt 512 -or $size -gt 65536) { return }
+    if (-not $wal -and -not $Found.Moz) { $Found.Moz = Get-MozPlacesColumns $b }
+    $moz = $Found.Moz
     $clock = [Diagnostics.Stopwatch]::StartNew()
     for ($pg = $first; $pg + $size -le $b.Length; $pg += $step) {
         if ($b[$pg] -ne 13) { continue }   # only leaf pages of tables hold rows
@@ -626,16 +666,21 @@ function Read-BrowserRows([byte[]]$b, [hashtable]$Found) {
             $n = $types.Count
             # a visit row (Firefox moz_historyvisits, Chrome visits) holds numbers only where the others hold text
             $visit = $n -ge 6 -and $types[0] -eq 0 -and -not @($types[1..3] | Where-Object { $_ -ge 12 }).Count
-            if (-not ($n -eq 3 -and $types[2] -ge 13) -and -not ($n -ge 7 -and ($types[1] -ge 13 -or $types[3] -ge 13)) -and -not $visit) { continue }
+            $place = $moz -and $moz.Count -lt 10 -and $n -le $moz.Count -and $n -gt $moz.Last -and $types[$moz.Url] -ge 13
+            if (-not ($n -eq 3 -and $types[2] -ge 13) -and -not ($n -ge 7 -and ($types[1] -ge 13 -or $types[3] -ge 13)) -and -not $visit -and -not $place) { continue }
             $v = @(foreach ($t in $types) {
                 $w = if ($t -ge 12) { [Math]::Floor(($t - 12) / 2) } else { (0, 1, 2, 3, 4, 6, 8, 8, 0, 0, 0, 0)[$t] }
                 if ($t -ge 13 -and $t % 2) { if ($p -lt $end) { [Text.Encoding]::UTF8.GetString($b, $p, [Math]::Min($w, $end - $p)) } else { '' } }
                 elseif ($t -ge 1 -and $t -le 6) { [long]$num = 0; for ($j = $p; $j -lt $p + $w; $j++) { $num = ($num -shl 8) -bor $b[$j] }; $num }
+                elseif ($t -eq 7) { $d8 = [byte[]]$b[$p..($p + 7)]; [Array]::Reverse($d8); [long][BitConverter]::ToDouble($d8, 0) }
                 elseif ($t -eq 9) { 1 } elseif ($t -eq 8) { 0 } else { $null }
                 $p += $w
             })
             $url = '^(https?|ftp|file)://'
             if ($old -and ($Found.Visits["$row $($v[1])"] -or $Found.Downloads["$row $($v[1])"] -or $Found.Saved["$row"] -or ($visit -and $Found.Times["$row"]))) { }
+            # a moz_places row of a file whose table is not Firefox's own: its columns by name (last_visit_date counts from 1970)
+            elseif ($place -and "$($v[$moz.Url])" -match '^(https?|ftp|file)://.') {
+                $lv = $v[$moz.Last]; $Found.Visits["$row $($v[$moz.Url])"] = @{ Url = $v[$moz.Url]; Title = $(if ($moz.Title -ge 0) { $v[$moz.Title] }); Count = $(if ($moz.Visits -ge 0) { $v[$moz.Visits] }); Time = if ($lv -gt 0) { $lv + 11644473600000000 } }; $Found.Places["$row"] = $v[$moz.Url] }
             elseif ($n -in 7, 8 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[3]; Time = $v[5] }; $Found.Places["$row"] = $v[1] }
             elseif ($n -ge 10 -and "$($v[1])" -match $url) { $Found.Visits["$row $($v[1])"] = @{ Url = $v[1]; Title = $v[2]; Count = $v[4]; Time = if ($v[8]) { $v[8] + 11644473600000000 } }; $Found.Places["$row"] = $v[1] }
             elseif ($n -ge 15 -and "$($v[2])|$($v[3])" -match '(^|\|)([A-Za-z]:\\|\\\\)') {
@@ -1171,6 +1216,12 @@ foreach ($sk in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnceEx', '
 W 'Startup folders (all users and each user):'
 Get-ChildItem "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\*", 'C:\Users\*\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\*' -Force |
     Where-Object { $_.Name -ne 'desktop.ini' } | ForEach-Object { Show-StartupFile $_ }
+W 'Group Policy startup, shutdown, logon and logoff scripts (scripts.ini / psscripts.ini of the local policy, per-user policies and SYSVOL; Windows sets none):'
+$gpDirs = @(foreach ($s in 'Machine', 'User') { [pscustomobject]@{ Dir = "$env:windir\System32\GroupPolicy\$s\Scripts"; Scope = "local policy $s" } }) +
+    @(Get-ChildItem "$env:windir\System32\GroupPolicyUsers" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { [pscustomobject]@{ Dir = "$($_.FullName)\User\Scripts"; Scope = "policy of $($_.Name)" } })
+$sysvol = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters' -ErrorAction SilentlyContinue).SysVol
+if ($sysvol) { $gpDirs += @(Get-ChildItem "$sysvol\*\Policies\{*}" -Directory -ErrorAction SilentlyContinue | ForEach-Object { $g = $_; foreach ($s in 'Machine', 'User') { [pscustomobject]@{ Dir = "$($g.FullName)\$s\Scripts"; Scope = "domain policy $($g.Name) $s" } } }) }
+Show-GpScripts $gpDirs
 W 'WMI event subscriptions (root\subscription; "SCM Event Log" is a Windows default):'
 Get-CimInstance -Namespace root/subscription -ClassName __EventFilter | ForEach-Object { W "  filter   $($_.Name)   [$($_.Query)]" }
 Get-CimInstance -Namespace root/subscription -ClassName __EventConsumer | ForEach-Object { W "  consumer $($_.Name)   [$($_.CommandLineTemplate)$($_.ScriptText)]" }

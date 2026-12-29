@@ -874,16 +874,20 @@ $Extras = [ordered]@{
                 } } }
     }
     MozillaPrefs = @{
-        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles): TLS, OCSP, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes, sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection, external GnuPG'
+        Label  = 'Firefox / Thunderbird preference files that weaken a security setting (mozilla.cfg and defaults\pref in the program folder, Thunderbird profiles): TLS, OCSP, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes, sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection, external GnuPG; or an AutoConfig file (mozilla.cfg) that starts a program'
         Detect = { Get-ExtraMozillaPrefs | ForEach-Object { "$($_.File) line $($_.Line): $($_.Key) = $($_.Value)" } }
         Fix    = { Get-Process firefox, thunderbird -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
             foreach ($g in @(Get-ExtraMozillaPrefs | Group-Object File)) {
                 $p = $g.Name; $t = [IO.File]::ReadAllText($p); $nl = if ($t -match "`r`n") { "`r`n" } else { "`n" }; $ls = $t -split "`r?`n"
+                $drop = @{}
                 foreach ($b in $g.Group) {
+                    if ($b.Run) { if ($b.Manual) { Warn "$p line $($b.Line) starts a program but is part of a statement over several lines: take it out by hand ($($b.Value))" } else { $drop[$b.Line - 1] = $true; Ok "$p : removed line $($b.Line), it starts a program ($($b.Value))" }; continue }
                     $want = Get-ExtraMozSafeValue $MozillaSafePrefs[$b.Key]
                     $ls[$b.Line - 1] = $ls[$b.Line - 1] -replace $MozPrefLine, ('${1}' + $want + '${4}')
                     Ok "$p : $($b.Key) = $want (was $($b.Value))"
                 }
+                if (-not @($g.Group | Where-Object { -not $_.Manual }).Count) { continue }   # only lines to take out by hand
+                if ($drop.Count) { $ls = @(for ($i = 0; $i -lt $ls.Count; $i++) { if (-not $drop[$i]) { $ls[$i] } }) }
                 if (-not (Test-Path -LiteralPath "$p.cp-backup")) { Copy-Item -LiteralPath $p "$p.cp-backup" -Force }
                 [IO.File]::WriteAllText($p, ($ls -join $nl), (New-Object Text.UTF8Encoding($false)))
             } }
@@ -1011,6 +1015,11 @@ $Extras = [ordered]@{
         Detect = { Get-ExtraAeDebug | ForEach-Object { "$($_.Key) = $($_.Value)" } }
         Fix    = { foreach ($x in @(Get-ExtraAeDebug)) { Remove-ItemProperty $x.Key -Name Debugger -Force; Set-ItemProperty $x.Key -Name Auto -Value '0' -Type String -ErrorAction SilentlyContinue; Ok "Removed AeDebug Debugger at $($x.Key) (was: $($x.Value))" } }
     }
+    WerHelpers = @{
+        Label  = 'Windows Error Reporting loads a helper DLL from outside Windows and Program Files into every program that crashes (RuntimeExceptionHelperModules: the value name is the DLL)'
+        Detect = { Get-ExtraWerHelpers | ForEach-Object { "$($_.Key) : $($_.Dll)" } }
+        Fix    = { foreach ($x in @(Get-ExtraWerHelpers)) { Remove-ItemProperty -LiteralPath $x.Key -Name $x.Dll -Force; Ok "Removed the error reporting helper module $($x.Dll)"; Move-ExtraFile ([Environment]::ExpandEnvironmentVariables($x.Dll).Trim('"')) } }
+    }
     PrintProcessors = @{
         Label  = 'A print processor whose driver is not winprint.dll'
         Detect = { Get-ExtraPrintProcessors | ForEach-Object { "$($_.Name) -> $($_.Dll)$(if ($_.Ask) { ' (signed by another vendor)' })" } }
@@ -1053,7 +1062,7 @@ $Extras = [ordered]@{
     StartupFolder = @{
         Label  = 'The Startup folder of a user or of all users points somewhere else (programs there start at every sign-in, unseen)'
         Detect = { Get-ExtraStartupFolders | ForEach-Object { "$($_.Key)\$($_.Name) = $($_.Value)" } }
-        Fix    = { foreach ($x in @(Get-ExtraStartupFolders)) { Set-ItemProperty -LiteralPath $x.Key -Name $x.Name -Value $x.Default -Type ExpandString; Ok "$($x.Name) folder back to the Windows default (was: $($x.Value))" } }
+        Fix    = { foreach ($x in @(Get-ExtraStartupFolders)) { Set-ItemProperty -LiteralPath $x.Key -Name $x.Name -Value $x.Default -Type $x.Type; Ok "$($x.Name) folder back to the Windows default in $($x.Key -replace '^.*\\') (was: $($x.Value))" } }
     }
     OfficeTest = @{
         Label  = 'The "Office test" registry key names a DLL that every Office program loads (Windows and Office never set it)'
@@ -2491,7 +2500,7 @@ $MozillaSafePrefs = @{
     'xpinstall.signatures.required' = 'true'; 'dom.disable_open_during_load' = 'true'; 'app.update.auto' = 'true'
     'mailnews.message_display.disable_remote_image' = 'true'; 'mail.phishing.detection.enabled' = 'true'; 'mailnews.display.html_as' = '>=1'
     'network.stricttransportsecurity.preloadlist' = 'true'; 'browser.safebrowsing.blockedURIs.enabled' = 'true'; 'extensions.blocklist.enabled' = 'true'
-    'security.sandbox.content.level' = '>=6'; 'security.cert_pinning.enforcement_level' = '>=1:2'; 'security.ssl.enable_ocsp_stapling' = 'true'
+    'security.sandbox.content.level' = '>=6'; 'security.cert_pinning.enforcement_level' = '>=1'; 'security.ssl.enable_ocsp_stapling' = 'true'
     'security.data_uri.block_toplevel_data_uri_navigations' = 'true'; 'browser.safebrowsing.downloads.remote.block_potentially_unwanted' = 'true'
     'extensions.autoDisableScopes' = 'bits=14:15'; 'signon.management.page.breach-alerts.enabled' = 'true'
     'mail.phishing.detection.ipaddresses' = 'true'; 'mail.phishing.detection.mismatched_hosts' = 'true'; 'mail.phishing.detection.disallow_form_actions' = 'true'
@@ -2519,7 +2528,32 @@ function Get-ExtraMozillaPrefs {
             $bad = if ($want -match '^>=(\d+)(:\d+)?$') { -not ($num -and $n -ge [int]$Matches[1]) } elseif ($want -match '^bits=(\d+):') { -not ($num -and ($n -band [int]$Matches[1]) -eq [int]$Matches[1]) } else { $val -ne $want }
             if ($bad) { [pscustomobject]@{ File = $f.FullName; Line = $i; Key = $k; Value = $v } }
         }
+        if ($f.Extension -eq '.cfg') { Get-ExtraMozillaRunLines $f.FullName }
     }
+}
+# An AutoConfig file (mozilla.cfg) is JavaScript that Firefox or Thunderbird runs at every start. A line that starts a program
+# (nsIProcess, process/util, .run() / .runw(), launch(), the external protocol service) goes, and so does every line that uses a
+# variable such a line made (proc.init(file)) or that makes a variable only those lines use. The first line is never touched
+# (AutoConfig skips it). A line among them with an open bracket (a statement over several lines) leaves them all for a hand look.
+$MozRunLine = '@mozilla\.org/process/util;1|\bnsIProcess\b|\.runw?(Async)?\s*\(|\.launch\s*\(|\bnsIExternalProtocolService\b|@mozilla\.org/uriloader/external-protocol-service;1|\bServices\.\w+\.(launch\w*|openURI)\s*\('
+function Get-ExtraMozillaRunLines([string]$File) {
+    $ls = [IO.File]::ReadAllLines($File); if ($ls.Count -lt 2) { return }
+    $mark = @{}; for ($i = 1; $i -lt $ls.Count; $i++) { if ($ls[$i] -match $MozRunLine -and $ls[$i] -notmatch '^\s*//') { $mark[$i] = $true } }
+    if (-not $mark.Count) { return }
+    $decl = '^\s*(?:var|let|const)?\s*([A-Za-z_$][\w$]*)\s*=(?!=)'
+    do { $n = $mark.Count
+        $names = @($mark.Keys | ForEach-Object { if ($ls[$_] -match $decl) { $Matches[1] } })
+        for ($i = 1; $i -lt $ls.Count; $i++) {
+            if ($mark[$i] -or $ls[$i] -match '^\s*//') { continue }
+            foreach ($v in $names) { if ($ls[$i] -match "(?<![\w$.])$([regex]::Escape($v))(?![\w$])") { $mark[$i] = $true; break } }
+            if ($mark[$i] -or $ls[$i] -notmatch $decl) { continue }
+            $v = $Matches[1]; $rx = "(?<![\w$.])$([regex]::Escape($v))(?![\w$])"; $users = @(for ($j = 1; $j -lt $ls.Count; $j++) { if ($j -ne $i -and $ls[$j] -match $rx) { $j } })
+            if ($users.Count -and -not @($users | Where-Object { -not $mark[$_] }).Count) { $mark[$i] = $true }
+        }
+    } while ($mark.Count -ne $n)
+    $open = @($mark.Keys | Where-Object { $t = $ls[$_] -replace '"(\\.|[^"\\])*"|''(\\.|[^''\\])*''', ''
+        ($t.Split('(').Count -ne $t.Split(')').Count) -or ($t.Split('{').Count -ne $t.Split('}').Count) -or ($t.Split('[').Count -ne $t.Split(']').Count) }).Count
+    foreach ($i in @($mark.Keys | Sort-Object)) { [pscustomobject]@{ File = $File; Line = $i + 1; Key = 'AutoConfig starts a program'; Value = $ls[$i].Trim(); Run = $true; Manual = [bool]$open } }
 }
 
 # ---- LibreOffice ----
@@ -2565,6 +2599,15 @@ function Get-ExtraActiveSetup {
     }
 }
 # The post-mortem debugger. A stock name counts only as the file in the Windows folder, or as Visual Studio's signed one.
+# RuntimeExceptionHelperModules: each value's NAME is a DLL that WerFault loads into a crashing program (Windows' and Office's own
+# lie under Windows or Program Files).
+function Get-ExtraWerHelpers {
+    foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\RuntimeExceptionHelperModules', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\Windows Error Reporting\RuntimeExceptionHelperModules') {
+        $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        foreach ($n in @($p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and $_.Name -ne '(default)' } | ForEach-Object { $_.Name })) {
+            if ((Test-ExtraOutsideTrusted $n) -and -not (Test-ExtraReadmeKeeps 'error reporting helper' $null $n)) { [pscustomobject]@{ Key = $k; Dll = $n } } }
+    }
+}
 function Get-ExtraAeDebug {
     foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AeDebug', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\AeDebug') {
         $d = "$((Get-ItemProperty $k -Name Debugger -ErrorAction SilentlyContinue).Debugger)"; if (-not $d) { continue }
@@ -2678,8 +2721,12 @@ function Get-ExtraStartupFolders {
     $list = @(, @("HKLM:\$w", 'Common Startup', '%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup')) + @(Get-ExtraUserHives | ForEach-Object { , @("$_\$w", 'Startup', '%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup') })
     foreach ($x in $list) {
         $v = "$((Get-ItemProperty -LiteralPath "$($x[0])\User Shell Folders" -ErrorAction SilentlyContinue).($x[1]))"
-        if ($v -and $v -notmatch '(?i)\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\?$') { [pscustomobject]@{ Key = "$($x[0])\User Shell Folders"; Name = $x[1]; Value = $v; Default = $x[2] } }
+        if ($v -and $v -notmatch '(?i)\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\?$') { [pscustomobject]@{ Key = "$($x[0])\User Shell Folders"; Name = $x[1]; Value = $v; Default = $x[2]; Type = 'ExpandString' } }
     }
+    # Shell Folders holds the same path once more, expanded (REG_SZ); programs that read it start what lies there too.
+    $k = "HKLM:\$w\Shell Folders"; $v = "$((Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue).'Common Startup')"
+    if ($v -and $v -notmatch '(?i)\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\?$') {
+        [pscustomobject]@{ Key = $k; Name = 'Common Startup'; Value = $v; Default = [Environment]::ExpandEnvironmentVariables('%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup'); Type = 'String' } }
 }
 function Get-ExtraOfficeTest {
     foreach ($h in @('HKLM:') + @(Get-ExtraUserHives)) {

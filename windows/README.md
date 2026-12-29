@@ -90,7 +90,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `NetProviders` | Network providers that are not Windows' own in NetworkProvider\Order (they get every sign-in password): an unsigned one is removed from the order, a swapped Windows entry gets its own DLL back, a vendor's signed one is reported |
 | `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts, per-user ones included (the lists and the scripts they name are quarantined; on a domain controller a domain policy's computer start-up or shutdown list goes too when the config keeps none of its scripts, with the policy's version raised; domain user logon scripts are only reported) |
 | `AccessibilityAT` | Accessibility tools under Accessibility\ATs that are not Windows' own or run a program outside the Windows folder (registration and Configuration entry removed) |
-| `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, OCSP, certificate pinning, HSTS preload, safe browsing, add-on signatures, the add-on blocklist and scopes, the content sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection or external GnuPG |
+| `MozillaPrefs` | Firefox / Thunderbird pref files (`mozilla.cfg`, `defaults\pref`, Thunderbird profiles) that weaken TLS, OCSP, certificate pinning, HSTS preload, safe browsing, add-on signatures, the add-on blocklist and scopes, the content sandbox, data: URLs, breach alerts, DNS prefetch, remote content, scam detection or external GnuPG; lines of an AutoConfig file (`mozilla.cfg`) that start a program are deleted (a copy of the file is kept) |
 | `LibreOfficeMacros` | LibreOffice macro security Low or Medium for a user (set to Very high) |
 | `AdDescription` | A domain account description that contains a password (the description is cleared) |
 | `AdProfilePath` | A domain account whose roaming profile or home folder is a share on another computer (an IP address, or a server outside the domain): the path is cleared and the old value logged |
@@ -108,6 +108,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `AdminSshKey` | An SSH key in the administrators authorized-keys file names somebody without an account here (removed, a copy of the file is kept); keys that name nobody are reported |
 | `PsPolicy` | Group Policy sets the PowerShell execution policy to Bypass or Unrestricted (set to RemoteSigned) |
 | `AeDebug` | AeDebug Debugger is not vsjitdebugger, drwtsn32 or WerFault (the value is removed). The main review removes it too |
+| `WerHelpers` | A Windows Error Reporting RuntimeExceptionHelperModules value (its name is a DLL) outside Windows and Program Files (the value is removed, the DLL quarantined) |
 | `PrintProcessors` | A print processor whose driver is not winprint.dll (Windows' own entry is put back, a signed one is reported, any other is removed). The main review does this too |
 | `VerifierDlls` | An Image File Execution Options VerifierDlls value (removed). The main review removes it too |
 | `DomainScripts` | Domain controller: a script in a domain policy's scripts.ini or psscripts.ini that the README (or KeepLogonScripts) does not name: entry removed, script quarantined, the policy's version raised |
@@ -172,6 +173,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
 | A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')`; VALUE `<delete>` takes a key out |
 | Only administrators may change a program | `AdminOnlyFolders = @('C:\Program Files\ExampleApp')` |
+| Only administrators may change the business's own scripts (in a KeepPaths folder) | `AdminOnlyScripts = $true` |
 | SMB server idle disconnect, encryption, refusing unencrypted clients, SMB1 access auditing | `SmbServer = @{ AutoDisconnect = 60; EncryptData = $true }` |
 | Domain controller values the run sets on every DC (LDAP bind logging, Kerberos certificate mapping and PAC signature, Schannel mapping, Netlogon seal, strict replication, DNS server settings): one the README keeps as it is | `DcSettings = @('-DnsSec')` |
 | Windows Time sources, polling, serving, logging, no time policy | `TimeService = @{ NtpServers = @('192.0.2.1'); Serve = $true }` |
