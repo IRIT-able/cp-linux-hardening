@@ -1260,7 +1260,8 @@ pkla_who() {
   [[ -n $who ]] && echo "${who% }"
 }
 for f in /etc/polkit-1/localauthority/*/*.pkla /var/lib/polkit-1/localauthority/*/*.pkla; do
-  [[ -f $f ]] || continue; is_pkg_file "$f" && continue
+  # one HOOK_KEEP names is still said below ("kept, the README names it"), though is_pkg_file counts it as kept
+  [[ -f $f ]] || continue; pkg_listed "$f" && continue; hook_kept "$f" || { is_pkg_file "$f" && continue; }
   grep -qE '^[[:space:]]*Result(Any|Inactive|Active)[[:space:]]*=[[:space:]]*yes' "$f" || continue
   pkw=$(pkla_who "$f") || continue
   if hook_kept "$f"; then report "polkit rule $f lets $pkw do $(grep -m1 -E '^[[:space:]]*Action' "$f") without a password - kept, the README names it"; continue; fi
@@ -1480,7 +1481,7 @@ done
 
 section "System programs that differ from their package (trojans)"
 # A replaced ss/last/ps/netstat hides the attacker's port or login. dpkg's md5sums are checked for every packaged file
-# in /usr/bin /usr/sbin /bin /sbin; a mismatch is fixed by reinstalling the package (apt-get install --reinstall).
+# in /usr/bin /usr/sbin /bin /sbin; a mismatch gets only that file back from the package (the installed version, its dpkg checksum); a reinstall is the fallback and is never made when it would replace libc, PAM or systemd under the running programs.
 # Option TROJAN_FIX. Needs working package sources.
 declare -A TROJ=()
 # diverted_ok MD5SUMS FILE PACKAGE: another package put its own FILE there (perl-doc's perldoc over perl's) and PACKAGE's copy
@@ -1523,7 +1524,22 @@ else
         if local_divert "$b" >/dev/null && fix "$b: undo the local diversion that put another program there (the package's own comes back; the other is in the backup folder)" undivert "$b"; then :; else left=1; fi
       done
       (( left )) || continue
-      fix "reinstall $pk (restores the real program; the replaced one is in the backup folder)" apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$pk"
+      # Only the replaced files come back, each taken out of the package; the whole package is reinstalled only when that
+      # does not work, and never one whose reinstall replaces libc, PAM or systemd under every running program.
+      snap=$(mktemp); svc_snap "$snap"; left=0
+      for b in "${!TROJ[@]}"; do
+        [[ ${TROJ[$b]} == "$pk" ]] && ! local_divert "$b" >/dev/null || continue
+        REPLY=""
+        if deb_file_restore "$pk" "$b" >>"$CP_LOG" 2>&1; then changed "$b: the package's own copy put back from $pk alone (checked against dpkg's checksum; the replaced one is in the backup folder)"
+        else info "$b: ${REPLY:-could not be taken out of the package} - $pk is reinstalled instead"; left=1; fi
+      done
+      if (( left )); then
+        REPLY=""
+        if deb_reinstall_safe "$pk" >>"$CP_LOG" 2>&1; then changed "reinstall $pk (restores the real program; the replaced one is in the backup folder)"
+        elif [[ -n $REPLY ]]; then end_warn "$pk is not reinstalled: $REPLY - put the replaced program back by hand from the package"
+        else err "FAILED: reinstall $pk (details in $CP_LOG)"; fi
+      fi
+      svc_back "$snap" "$pk was put back"; rm -f "$snap"
     done
   fi
 fi

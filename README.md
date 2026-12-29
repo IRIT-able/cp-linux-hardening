@@ -60,7 +60,8 @@ Before a real competition round, check the current CyberPatriot rules with your 
 | `configs/` | Filled-in examples for two practice images: `mint21-cp19-tr2.conf`, `debian12-cp19-tr2.conf` (no passwords). |
 | `docs/config-from-readme-linux.md` | Procedure for turning a README into `config.conf` (Linux and FreeBSD). A person can follow it; with an AI agent, give it this file, the example config, the README text and the audit output, and check what it returns against the README. |
 | `.claude/skills/cp-config/SKILL.md` | Pointer to the file above for Claude Code. Nothing else depends on it. |
-| `run-all.sh` | Menu, or `--audit` / `--apply` for all or selected modules. |
+| `run-all.sh` | Menu, or `--audit` / `--apply` for all or selected modules. `--apply` starts with the config check. |
+| `lib/config-check.sh` | The config check: README sentences no config line covers, account mistakes, README_SETTINGS lines that cannot be read. Read-only, a few seconds; Linux and FreeBSD (`docs/config-from-readme-linux.md`, "Config check"). |
 | `10-users.sh` … `120-updates.sh` | One module per category. Each takes `--audit` (default) or `--apply`, and `--config FILE`. |
 | `recon.sh` | Read-only reconnaissance before hardening: what the image author changed (files, packages, listeners, cron, accounts), ending in a prioritised list. `--deep` also diffs conffiles against freshly downloaded `.deb`s. Log: `/root/cp-recon-<time>.txt`. |
 | `forensics-helpers.sh` | Read-only search and decode tools for forensics questions. Answers nothing. |

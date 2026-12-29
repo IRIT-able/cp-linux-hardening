@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; PAM_GRANTS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=(); THUNDERBIRD_FIX="yes"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
+README_FILE=(); APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); SUDO_NOPASSWD_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
@@ -83,6 +83,8 @@ skip()    { _log "SKIPPED" "$C_YEL" "$@"; }
 err()     { N_ERR=$((N_ERR+1)); _log "ERROR" "$C_RED" "$@"; }
 # end_warn MSG: a REPORT that also goes in the end summary (a choice a player must check against the README).
 end_warn() { report "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
+# report_red MSG: a REPORT in red that also goes in the end summary: something bad the toolkit leaves alone on purpose.
+report_red() { N_REPORT=$((N_REPORT+1)); _log "REPORT - human decision" "$C_RED$C_BLD" "$@"; is_apply && printf '[%s] %s\n' "$CP_CAT" "$*" >>"$CP_WARN" 2>/dev/null; return 0; }
 section() { printf '\n%s== %s ==%s\n' "$C_BLD" "$*" "$C_RST"; [[ -w "$CP_LOG" ]] && printf '\n== %s ==\n' "$*" >>"$CP_LOG"; return 0; }
 
 is_apply() { [[ $MODE == apply ]]; }
@@ -1277,15 +1279,18 @@ files_back() {
   for f in "$@"; do s=$b/$(tr / _ <<<"$f"); [[ -f $s ]] || continue; if [[ -e $f ]]; then cat "$s" >"$f"; else cp -p "$s" "$f"; fi; done
 }
 # prog_bad_why PROGRAM [COMMAND]: why a program from no package looks like a backdoor; nothing when it may be the
-# business's own (then it is only reported).
+# business's own (then it is only reported). A program the README keeps (readme_kept): where it lives and that no package
+# brought it no longer count, what it holds still does, but as a red REPORT of the file and the line (readme_kept_check),
+# never as a reason the caller would take the program out or switch it off.
+# The shell after the pipe must end there (a blank, a sign such as ; or >, the quote of sh -c "..."): "| sha256sum" or
+# "| sh-report" is no shell
+_PBW_DL='(curl|wget)[[:space:]][^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([][:space:];|&()<>"`}'"'"']|$)'
 prog_bad_why() {
-  local p=$1 l=${2:-} m
-  # the shell after the pipe must end there (a blank, a sign such as ; or >, the quote of sh -c "..."): "| sha256sum" or
-  # "| sh-report" is no shell
-  local dl='(curl|wget)[[:space:]][^|]*[|][[:space:]]*(/usr)?(/bin/)?(ba|da|z|k)?sh([][:space:];|&()<>"`}'"'"']|$)'
+  local p=$1 l=${2:-} m dl=$_PBW_DL
   is_protected_path "$p" && return 0
   if grep -Eq "$LISTEN_RE|$DECSH_RE|$dl" <<<"$l"; then echo "it opens a listener or a shell, or downloads and runs something"; return 0; fi
   [[ -e $p ]] || return 0
+  readme_kept_say "$p" && return 0   # the place and the package: kept; the content: readme_kept_check said it (stderr)
   case $p in /tmp/*|/var/tmp/*|/dev/shm/*) echo "it lives in ${p%/*}"; return 0 ;; esac
   # only the program's own name: a dot folder on the way (.venv, .local) is a normal place for a business script
   [[ ${p##*/} == .* ]] && { echo "it has a hidden name"; return 0; }
@@ -4347,13 +4352,219 @@ is_protected_pkg() {
     # shellcheck disable=SC2053
     [[ $p == $e || $p == "$e":* ]] && return 0
   done
+  local -a pats
   for e in "${REQUIRED_SERVICES[@]}"; do
-    for pat in $(svc_packages "$e"); do
+    read -ra pats <<<"$(svc_packages "$e")"      # read -a: the globs are not expanded against the cwd
+    for pat in "${pats[@]}"; do
       # shellcheck disable=SC2053
-      [[ $p == $pat ]] && return 0
+      [[ $p == $pat ]] || continue
+      # a family pattern (dovecot-*) does not shield a package REMOVE_PACKAGES names by its exact name (dovecot-pop3d):
+      # that is the README asking for one part to go; a package the service needs is still kept by purge_takes_kept
+      [[ $pat == *[*?[]* ]] && in_list "$p" "${REMOVE_PACKAGES[@]}" && continue
+      return 0
     done
   done
   return 1
+}
+
+# ---------- what the README keeps ----------
+# readme_kept PATH: the README or a keep list of the config names PATH (or the file a link at PATH ends at), so a step that
+# would take a file, plug-in, job or hook out because no package installed it leaves it. REPLY says which source. Sources:
+#  - the FILE field of README_SETTINGS entries ("/etc/default/x:ARGS" counts as /etc/default/x);
+#  - the path keep lists: HOOK_KEEP (also its patterns, through hook_kept), MAIL_KEEP_PROGRAMS, LOGGING_PROGRAMS_KEEP,
+#    MEDIA_PROGRAMS_KEEP, RSYNC_EXEC_KEEP, GIT_HOOKS_KEEP, IMMUTABLE_KEEP, APP_CONF_FILES, HAPROXY_EXTRA_CONF,
+#    WEB_BACKUP_KEEP and MEDIA_KEEP_PATHS (without its stock folders). An entry is a file, or a folder whose files are all
+#    kept, unless it is a folder of the whole system or of everybody's files (/usr/local/bin, /etc, /var/www, /home ...);
+#  - full paths in the README text itself: README_FILE (the README saved as text or HTML), else a README file on a
+#    desktop (not a .desktop link) that the player's own account (SELF_USER, on its own desktop) or root owns and that
+#    neither its group nor others can write to: an intruder's account can leave a README that names its own backdoor.
+#    Only the path itself, and not from a line that calls it unauthorized or says to remove it.
+# What is read from the machine and not from the config passes the same test (_rk_trusted): a file in a kept folder or
+# matched by a HOOK_KEEP pattern, and a link the config names or a link to a kept file.
+# Kept is "from no package" only: what a kept file holds still counts (readme_kept_check, through readme_kept_say).
+# Worked out once per set of values and kept in _RK_*. readme_kept_say PATH does the same and notes the kept file once.
+declare -A _RK_FILE=() _RK_SAID=()
+_RK_DIRS=(); _RK_DSRC=(); _RK_SIG=unset; _RK_ANY=0
+_RK_BROAD='^/(usr|usr/local|etc|bin|sbin|lib|lib32|lib64|libexec|boot|var|var/tmp|var/lib|var/www|var/www/html|var/ftp|var/spool|tmp|dev|dev/shm|run|home|usr/home|home/ftp|root|opt|srv|srv/ftp|srv/www|mnt|media|usr/bin|usr/sbin|usr/local/bin|usr/local/sbin|usr/lib|usr/local/lib|usr/libexec|usr/local/libexec|usr/share|usr/local/share|usr/local/etc|usr/local/www|etc/systemd|etc/systemd/system|etc/cron.d|etc/init.d|etc/rc.d|usr/local/etc/rc.d)$'
+_rk_list() { # NAME: the words of a list or string option, when it is set
+  [[ -v $1 ]] || return 0
+  local -n _rk_a=$1; local -a _rk_w
+  if [[ $(declare -p "$1" 2>/dev/null) == "declare -a"* ]]; then printf '%s\n' "${_rk_a[@]}"
+  else read -ra _rk_w <<<"$_rk_a"; (( ${#_rk_w[@]} )) && printf '%s\n' "${_rk_w[@]}"; fi   # GIT_HOOKS_KEEP: blanks between paths
+  return 0
+}
+# _rk_trusted FILE [FOLDER]: FILE (a link: the link itself) belongs to root, to the player's own account (SELF_USER) or
+# to the owner of FOLDER (a folder of the config the file is in) when _rk_owner_ok takes that owner, and neither its group nor others can write to it (the
+# mode of a link is not asked). For what is read from the machine: an account other than those could have put it there.
+_rk_trusted() {
+  local m o fo su
+  read -r m _ o _ < <(LC_ALL=C ls -nd -- "$1" 2>/dev/null) || return 1
+  [[ $m == l* || ( ${m:5:1} != w && ${m:8:1} != w ) ]] || return 1
+  [[ $o == 0 ]] && return 0
+  [[ -n ${SELF_USER:-} ]] && su=$(id -u "$SELF_USER" 2>/dev/null) && [[ $o == "$su" ]] && return 0
+  [[ -n ${2:-} ]] && read -r _ _ fo _ < <(LC_ALL=C ls -nd -- "$2" 2>/dev/null) && [[ $fo == "$o" ]] || return 1
+  # the kept folder's own owner: only an account the README lists, or a service account a required service runs as
+  _rk_owner_ok "$o" && return 0
+  [[ -n ${_RK_SAID_OWNER[$o]:-} ]] || { _RK_SAID_OWNER[$o]=1
+    printf '%s\n' "[INFO] the files of $2 that belong to its owner (uid $o) are not taken as kept: that account is neither listed in the README nor one a required service runs as" >&2; }
+  return 1
+}
+declare -gA _RK_SAID_OWNER=()
+# _rk_owner_ok UID: an account of AUTHORIZED_ADMINS/AUTHORIZED_USERS, or a system account (below UID_MIN, not a second
+# uid 0) that one of REQUIRED_SERVICES runs as (its configured user or the owner of one of its running processes).
+_rk_owner_ok() {
+  local o=$1 n u min=1000 s pid x
+  n=$(getent passwd "$o" 2>/dev/null | cut -d: -f1); [[ -n $n ]] || return 1
+  for u in "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; do [[ $u == "$n" ]] && return 0; done
+  x=$(awk '$1 == "UID_MIN" { print $2 }' /etc/login.defs 2>/dev/null); [[ $x =~ ^[0-9]+$ ]] && min=$x
+  (( o > 0 && o < min )) || return 1
+  [[ -n ${_RK_SVC_UIDS+x} ]] || {
+    _RK_SVC_UIDS=" "
+    for s in "${REQUIRED_SERVICES[@]}"; do
+      if command -v systemctl >/dev/null 2>&1; then
+        x=$(systemctl show -p User --value "$s" 2>/dev/null); [[ -n $x ]] && _RK_SVC_UIDS+="$(id -u "$x" 2>/dev/null) "
+        x=$(systemctl show -p ControlGroup --value "$s" 2>/dev/null)
+        [[ -n $x && -r /sys/fs/cgroup$x/cgroup.procs ]] && for pid in $(cat "/sys/fs/cgroup$x/cgroup.procs" 2>/dev/null); do
+          _RK_SVC_UIDS+="$(awk '/^Uid:/ { print $2 }' "/proc/$pid/status" 2>/dev/null) "; done
+      else
+        x=$(sysrc -n "${s}_user" 2>/dev/null); [[ -n $x ]] && _RK_SVC_UIDS+="$(id -u "$x" 2>/dev/null) "
+        pid=$(service "$s" status 2>/dev/null | grep -oE 'pid [0-9]+' | grep -oE '[0-9]+' | head -1)
+        [[ -n $pid ]] && for pid in $pid $(pgrep -P "$pid" 2>/dev/null); do _RK_SVC_UIDS+="$(ps -o uid= -p "$pid" 2>/dev/null | tr -d ' ') "; done
+      fi
+    done; }
+  [[ $_RK_SVC_UIDS == *" $o "* ]]
+}
+_rk_add() { # SOURCE PATH [dir]: PATH and the file it ends at; with "dir" a folder whose files are kept too
+  local p=${2%/} r q
+  [[ $p == /?* && $p != *$'\n'* ]] || return 0
+  local -a qs=("$p")
+  # a link the config names: the file it ends at only when root or the player made the link
+  r=$(readlink -f "$p" 2>/dev/null); [[ -n $r && $r != "$p" ]] && { [[ ! -L $p ]] || _rk_trusted "$p"; } && qs+=("$r")
+  for q in "${qs[@]}"; do
+    [[ -n ${_RK_FILE[$q]:-} ]] || _RK_FILE[$q]=$1
+    [[ ${3:-} == dir && ! $q =~ $_RK_BROAD ]] && { _RK_DIRS+=("$q"); _RK_DSRC+=("$1"); }
+  done
+  _RK_ANY=1
+}
+readme_text_paths() { # FILE...: the full paths a README names, one a line
+  LC_ALL=C awk -v q="'" '
+    { s = $0; gsub(/\r/, "", s)
+      gsub(/<\/?([Bb][Rr]|[Pp]|[Ll][Ii]|[Dd][Ii][Vv]|[Tt][Rr]|[Hh][1-6])([ \/][^>]*)?>/, "\n", s); gsub(/<[^>]*>/, " ", s)
+      gsub(/&nbsp;/, " ", s); gsub(/&quot;/, "\"", s); gsub(/&#39;|&apos;/, q, s)
+      gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t"<>]*/, " ", s)
+      n = split(s, L, "\n")
+      for (i = 1; i <= n; i++) { l = tolower(L[i])
+        if (l ~ /unauthori[sz]ed|malicious|backdoor|prohibited|forbidden|not (be )?(allowed|permitted)|illegal|hacking tool/) continue
+        if (l ~ /remov|delet|uninstall/ && l !~ /(not|n.t|never)[^.]*(remov|delet|uninstall)/) continue
+        t = " " L[i]; re = "[ \t\"(`=" q "]/[A-Za-z0-9._+@%~-]+(/[A-Za-z0-9._+@%~-]+)*"
+        while (match(t, re)) { p = substr(t, RSTART + 1, RLENGTH - 1); t = substr(t, RSTART + RLENGTH); sub(/[.]+$/, "", p); if (p ~ /^\/./) print p } } }' "$@" 2>/dev/null
+}
+_readme_kept_load() {
+  local sig e f k x
+  # no command substitution here: this runs for every file from no package a step asks about
+  sig="${README_SETTINGS[*]-}|${README_FILE[*]-}|${HOOK_KEEP[*]-}|${MAIL_KEEP_PROGRAMS[*]-}|${LOGGING_PROGRAMS_KEEP[*]-}|${MEDIA_PROGRAMS_KEEP[*]-}|${RSYNC_EXEC_KEEP[*]-}|${GIT_HOOKS_KEEP[*]-}|${IMMUTABLE_KEEP[*]-}|${APP_CONF_FILES[*]-}|${HAPROXY_EXTRA_CONF[*]-}|${WEB_BACKUP_KEEP[*]-}|${MEDIA_KEEP_PATHS[*]-}"
+  [[ $sig == "$_RK_SIG" ]] && return 0
+  _RK_SIG=$sig; unset _RK_SVC_UIDS; _RK_FILE=(); _RK_DIRS=(); _RK_DSRC=(); _RK_ANY=0
+  if [[ -v README_SETTINGS ]]; then
+    for e in "${README_SETTINGS[@]}"; do
+      IFS='|' read -ra x <<<"${e//\\|/$'\x01'}|"; f=${x[1]:-}; f=${f#"${f%%[![:space:]]*}"}; f=${f%"${f##*[![:space:]]}"}
+      [[ $f =~ ^(/[^:]*):[A-Za-z_][A-Za-z0-9_]*$ ]] && f=${BASH_REMATCH[1]}
+      _rk_add "README_SETTINGS (FILE)" "$f"
+    done
+  fi
+  for k in HOOK_KEEP MAIL_KEEP_PROGRAMS LOGGING_PROGRAMS_KEEP MEDIA_PROGRAMS_KEEP RSYNC_EXEC_KEEP GIT_HOOKS_KEEP IMMUTABLE_KEEP APP_CONF_FILES HAPROXY_EXTRA_CONF WEB_BACKUP_KEEP MEDIA_KEEP_PATHS; do
+    while IFS= read -r e; do
+      [[ $k == MEDIA_KEEP_PATHS && ${e%/} =~ ^/(srv|var/www|usr/local/www|var/ftp|home/ftp)$ ]] && continue   # the example's stock folders
+      [[ $k == HOOK_KEEP && $e == *[*?[]* ]] && continue                                                      # a pattern: hook_kept
+      _rk_add "$k" "$e" dir
+    done < <(_rk_list $k)
+  done
+  local -a rf=()
+  [[ -v README_FILE ]] && rf=("${README_FILE[@]}")
+  if (( ! ${#rf[@]} )); then
+    local m o su="" own="" out=""
+    [[ -n ${SELF_USER:-} ]] && su=$(id -u "$SELF_USER" 2>/dev/null)
+    if [[ ${SELF_USER:-} == root ]]; then own=/root/Desktop/; elif [[ -n ${SELF_USER:-} ]]; then own="/home/$SELF_USER/Desktop/ /usr/home/$SELF_USER/Desktop/"; fi
+    for f in /root/Desktop/README* /home/*/Desktop/README* /usr/home/*/Desktop/README*; do
+      [[ -f $f && ! -L $f && $f != *.desktop ]] && (( $(wc -c <"$f") < 4194304 )) || continue
+      # root's, or the player's own on the player's own desktop; never another account's, never one others can write to
+      read -r m _ o _ < <(LC_ALL=C ls -nd -- "$f" 2>/dev/null)
+      if [[ ${m:5:1} != w && ${m:8:1} != w ]] && { [[ $o == 0 ]] || { [[ -n $su && $o == "$su" ]] && [[ " $own " == *" ${f%/*}/ "* ]]; }; }; then rf+=("$f")
+      else out+=" $f"; fi
+    done
+    [[ -n $out ]] && info "README files left out of what the README keeps (another account's, or others can write to them):$out" >&2
+  fi
+  for f in "${rf[@]}"; do [[ -f $f && -r $f ]] || continue
+    while IFS= read -r e; do _rk_add "the README ($f)" "$e"; done < <(readme_text_paths "$f")
+  done
+  [[ -v HOOK_KEEP ]] && (( ${#HOOK_KEEP[@]} )) && _RK_ANY=1
+  return 0
+}
+readme_kept() {
+  local p=${1:-} c i d r=""
+  REPLY=""
+  [[ $p == /?* ]] || return 1
+  _readme_kept_load
+  (( _RK_ANY )) || return 1
+  local -a cs=("$p")
+  # through a link only when root or the player made it: a link anywhere to a kept file would make its own place kept
+  if [[ -L $p ]]; then _rk_trusted "$p" && r=$(readlink -f "$p" 2>/dev/null)
+  elif [[ -L ${p%/*} ]]; then _rk_trusted "${p%/*}" && r=$(readlink -f "$p" 2>/dev/null); fi
+  [[ -n $r && $r != "$p" ]] && cs+=("$r")
+  for c in "${cs[@]}"; do
+    [[ -n ${_RK_FILE[$c]:-} ]] && { REPLY=${_RK_FILE[$c]}; return 0; }
+    # a file in a kept folder or one a HOOK_KEEP pattern matches: the machine says it is there, so it passes _rk_trusted
+    for i in "${!_RK_DIRS[@]}"; do d=${_RK_DIRS[i]}; [[ $c == "$d"/* ]] && _rk_trusted "$c" "$d" && { REPLY="${_RK_DSRC[i]}, folder $d"; return 0; }; done
+    hook_kept "$c" && _rk_trusted "$c" && { REPLY=HOOK_KEEP; return 0; }
+  done
+  return 1
+}
+readme_kept_say() { # PATH: readme_kept, and an INFO line (on stderr: callers read stdout) the first time for each path;
+  # then readme_kept_check: what the kept file holds still counts
+  readme_kept "${1:-}" || return 1
+  [[ -n ${_RK_SAID[$1]:-} ]] && return 0
+  _RK_SAID[$1]=1
+  # a step that asked inside $(...) does not keep _RK_SAID: once a run, by the log
+  grep -qsF "] $1 is from no package, but " "${CP_LOG:-/dev/null}" && return 0
+  local src=$REPLY
+  info "$1 is from no package, but $src names it: it stays" >&2
+  readme_kept_check "$1" >&2
+  REPLY=$src
+  return 0
+}
+# readme_kept_check FILE: the README keeps FILE from "no package installed it", not from what it holds. A line that opens a
+# listener or a shell or downloads and runs something, and a line that calls a program no package installed and the README
+# does not name, are named in a red REPORT with the file, the line and the program. Nothing is taken out or switched off:
+# the README keeps the file, so the line goes by hand.
+readme_kept_check() {
+  local f=$1 kind n t q r seen=" "
+  [[ -f $f && -r $f ]] && (( $(wc -c <"$f") < 1048576 )) && LC_ALL=C grep -Iq . "$f" || return 0
+  case $f in
+    */systemd/*|*.service|*.timer|*.socket|*.path|*.mount) kind="the unit $f" ;;
+    */cron*|*/crontabs/*|*/anacrontab|*/periodic/*) kind="the cron job $f" ;;
+    */hooks/*|*hook*) kind="the hook $f" ;;
+    *) kind=$f ;;
+  esac
+  # comment lines become empty, so the numbers stay those of the file
+  local strip='{ t = $0; sub(/\r$/, "", t); s = t; sub(/^[ \t]+/, "", s); if (s ~ /^[#;]/) print ""; else print t }'
+  while IFS=: read -r n t; do
+    t=${t#"${t%%[![:space:]]*}"}; (( ${#t} > 200 )) && t="${t:0:200}..."
+    seen+="$n "
+    report_red "$kind, line $n: $t - it opens a listener or a shell, or downloads and runs something; the README keeps this file: take the line out by hand"
+  done < <(awk "$strip" "$f" | grep -nE -- "$LISTEN_RE|$DECSH_SURE_RE|$_PBW_DL")
+  while IFS=: read -r n q; do
+    [[ $seen == *" $n "* ]] && continue
+    [[ $q == /* ]] || q=${q#?}
+    [[ $q != "$f" && -f $q && -x $q ]] || continue
+    pkg_listed "$q" && continue
+    r=$(readlink -f "$q" 2>/dev/null); [[ -n $r && $r != "$q" ]] && pkg_listed "$r" && continue
+    is_protected_path "$q" && continue
+    readme_kept "$q" && continue
+    seen+="$n "
+    t=$(awk "$strip" "$f" | sed -n "${n}p"); t=${t#"${t%%[![:space:]]*}"}; (( ${#t} > 200 )) && t="${t:0:200}..."
+    report_red "$kind, line $n, calls $q, which no package installed and the README does not name: $t - nothing is switched off; the README keeps this file: take the line out by hand"
+  done < <(awk "$strip" "$f" | grep -noE -- '(^|[][:space:]"'"'"'=;|&(`:@+!-])/[A-Za-z0-9._+@%~/-]+')
+  return 0
 }
 
 # Package ownership. "dpkg -S" per file is slow, so the list of every packaged file is loaded once.
@@ -4399,7 +4610,14 @@ pkg_cache_load() {
   rm -f "$t"
   _DPKG_LOADED=1
 }
-is_pkg_file() { # call directly, not inside $(...), so the cache is kept
+# is_pkg_file PATH: a package installed PATH, or the README keeps it (readme_kept: the steps that take out what no package
+# brought ask this). pkg_listed PATH: only the package list, for the steps that judge a packaged file in some other way.
+is_pkg_file() { # REPLY of the caller stays as it is: many steps hold the path they judge in it
+  pkg_listed "$@" && return 0
+  local REPLY
+  readme_kept_say "${1:-}"
+}
+pkg_listed() { # call directly, not inside $(...), so the cache is kept
   local c
   [[ -n ${1:-} ]] || return 1
   pkg_cache_load
@@ -4535,6 +4753,54 @@ fix_debian_sources() {
 }
 fix_os_sources() { fix_mint_sources; fix_debian_sources; }
 
+# svc_snap FILE: the services that run now and the ports they listen on, for svc_back after a step that replaces
+# programs or libraries. svc_back FILE WHAT: a service that ran before and does not now is started again and named,
+# whether or not the README names it (a scoring program or a remote helper counts too); a listener that went away is named.
+svc_snap() {
+  { systemctl list-units --type=service --state=running --no-legend --plain 2>/dev/null | awk '{ print "svc " $1 }'
+    ss -Hltnu 2>/dev/null | awk '{ print "port " $1 " " $5 }'; } | sort -u >"$1"
+}
+svc_back() {
+  local f=$1 what=$2 now u p; now=$(mktemp) || return 0
+  svc_snap "$now"
+  while read -r u; do
+    if systemctl start "$u" >/dev/null 2>&1 && systemctl is-active --quiet "$u"; then end_warn "$u stopped while $what; started again"
+    else err "$u stopped while $what and does not start again - look at it: systemctl status $u"; fi
+  done < <(comm -23 <(sed -n 's/^svc //p' "$f") <(sed -n 's/^svc //p' "$now"))
+  sleep 2; svc_snap "$now"
+  while read -r p; do report "after $what nothing listens on $p any more (it did before)"; done < <(comm -23 <(sed -n 's/^port //p' "$f") <(sed -n 's/^port //p' "$now"))
+  rm -f "$now"
+}
+# deb_file_restore PACKAGE PATH: only PATH comes back as the package has it. The .deb is fetched into a folder of its own,
+# that one file is taken out of it and checked against dpkg's md5sum, then put in place in one move, with the package's
+# owner and mode. No other file and no other package is touched. 1, and REPLY says why, when that cannot be done.
+deb_file_restore() {
+  local pk=$1 rel=${2#/} t d ms want got dir tgt
+  t=$(mktemp -d) || { REPLY="no temporary folder"; return 1; }
+  # the version that is installed: dpkg's checksums are of that one, a newer one in the sources has others
+  local v; v=$(dpkg-query -W -f='${Version}' "$pk" 2>/dev/null | head -n 1)
+  if ! ( cd "$t" && apt-get download -q -o APT::Sandbox::User=root "$pk${v:+=$v}" ) >/dev/null 2>&1; then REPLY="apt-get download of $pk${v:+ $v} failed (package sources, or that version is no longer in them)"; rm -rf "$t"; return 1; fi
+  d=$(ls "$t"/*.deb 2>/dev/null | head -n 1); mkdir -p "$t/x"
+  if [[ -z $d ]] || ! dpkg-deb --fsys-tarfile "$d" 2>/dev/null | tar -xpf - -C "$t/x" "./$rel" 2>/dev/null || [[ ! -f $t/x/$rel ]]; then
+    REPLY="the package $pk has no file $rel"; rm -rf "$t"; return 1; fi
+  ms=$(ls "/var/lib/dpkg/info/$pk.md5sums" "/var/lib/dpkg/info/$pk":*.md5sums 2>/dev/null | head -n 1)
+  want=$(awk -v f="$rel" 'substr($0, 35) == f { print $1 }' "$ms" 2>/dev/null); got=$(md5sum <"$t/x/$rel"); got=${got%% *}
+  if [[ -z $want || $got != "$want" ]]; then REPLY="the copy in the downloaded package does not match dpkg's checksum"; rm -rf "$t"; return 1; fi
+  dir=$(readlink -f "$(dirname "/$rel")"); tgt=$dir/${rel##*/}
+  chattr -i -a "$tgt" 2>/dev/null
+  if ! cp -p -- "$t/x/$rel" "$dir/.cp-restore.$$" || ! mv -f -- "$dir/.cp-restore.$$" "$tgt"; then rm -f -- "$dir/.cp-restore.$$"; REPLY="the copy into $dir failed"; rm -rf "$t"; return 1; fi
+  rm -rf "$t"; return 0
+}
+# REINSTALL_CORE: packages whose reinstall replaces libraries under every running program; never reinstalled by a step
+REINSTALL_CORE_RE='^(libc6|libc-bin|libc6-[a-z0-9]+|libpam[a-z0-9-]*|systemd|systemd-[a-z-]+|libsystemd[0-9]*|libudev[0-9]*|udev)$'
+# deb_reinstall_safe PACKAGE: apt-get install --reinstall of that one package, after a dry run; 1 when it would replace
+# a core package (REPLY names them) or fails
+deb_reinstall_safe() {
+  local core
+  core=$(apt-get install --reinstall -s -y "$1" 2>/dev/null | awk '$1 == "Inst" || $1 == "Reinst" { print $2 }' | grep -E "$REINSTALL_CORE_RE" | sort -u | tr '\n' ' ')
+  [[ -z $core ]] || { REPLY="it would replace ${core% } under every running program"; return 1; }
+  apt-get install --reinstall -y -o Dpkg::Options::=--force-confold "$1"
+}
 # ---------- file editing ----------
 # backup_file FILE: a copy in the backup folder, as FILE was before the first change of this run. For a link to a file
 # (sites and apps are linked in from an "available" folder) it is the content that is kept, under the link's name and under

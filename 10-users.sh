@@ -595,7 +595,7 @@ fi
 for f in "${SUDO_FILES[@]}"; do
   is_protected_path "$f" && continue
   # /etc/sudoers and the README belong to package sudo too, but sudo ships no rule there besides the stock lines
-  pkgf=0; [[ $f != /etc/sudoers && $f != */README ]] && is_pkg_file "$f" && pkgf=1
+  pkgf=0; [[ $f != /etc/sudoers && $f != */README ]] && pkg_listed "$f" && pkgf=1
   mapfile -t SUDO_LINES < <(sudoers_lines "$f")   # all of them before the file is edited
   for line in "${SUDO_LINES[@]}"; do
     # line: as it is in the file (continued lines joined); rule: what is judged

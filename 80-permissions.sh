@@ -267,7 +267,7 @@ while IFS= read -r -d '' f; do
   is_protected_path "$f" && continue
   nown=$((nown+1)); o=$(stat -c '%U %a' "$f")
   [[ -f $f ]] && sudo_file "$f" && continue
-  if { root_path "$f" || is_pkg_file "$f"; } && [[ ${SYSDIR_PERM_FIX,,} != no ]]; then fix "chown root $f (was owned by ${o% *}, who could change it)" own_root "$f"; cron_note "$f"
+  if { root_path "$f" || pkg_listed "$f"; } && [[ ${SYSDIR_PERM_FIX,,} != no ]]; then fix "chown root $f (was owned by ${o% *}, who could change it)" own_root "$f"; cron_note "$f"
   else report "$f is owned by ${o% *} (mode ${o#* }) - chown root it unless a program of the README needs that"; fi
 done < <(find /etc /usr /boot -xdev \( -type f -o -type d \) -uid +$((UID_MIN-1)) -print0 2>/dev/null)
 # The same for a service's account (www-data) where root runs things from. Packages own a few programs that way (at, uucp).

@@ -47,6 +47,7 @@ monitoring_foreign() {
   local w words; REPLY=""; read -ra words <<<"$(tr '"'"'"';|&()<>=,[]' ' ' <<<"$1")"
   for w in "${words[@]}"; do
     [[ $w == /* && -f $w ]] || continue
+    readme_kept_say "$w" && continue
     case $w in /tmp/*|/var/tmp/*|/dev/shm/*|/home/*|/usr/home/*) REPLY=$w; return 0 ;; esac
     [[ -x $w ]] && ! is_pkg_file "$w" && { REPLY=$w; return 0; }
   done

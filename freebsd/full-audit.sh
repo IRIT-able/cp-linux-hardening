@@ -106,14 +106,14 @@ done >"$TMPD/inv"
 info "$(wc -l <"$TMPD/inv" | tr -d ' ') files and directories read"
 [[ -s $TMPD/inv ]] || failed "find listed no files: the whole-disk pass found nothing to check"
 inventory_classify <"$TMPD/inv" >"$TMPD/cls"
-is_pkg_file / >/dev/null 2>&1   # reads the package file list once, in this shell
+pkg_listed / >/dev/null 2>&1   # reads the package file list once, in this shell
 (( _PKG_LOADED == 2 )) && failed "the package file list could not be read: files from no package are not named"
-pkg_or_base() { is_pkg_file "$1"; }   # base files count too when base came from distribution sets (lib/common.sh)
+pkg_or_base() { pkg_listed "$1"; }   # base files count too when base came from distribution sets (lib/common.sh)
 # Jails and other systems kept in a folder: their files are in no package of this one, thousands of them. Only what stands
 # out there is judged: temp and hidden places, and a SUID bit this system's own copy does not have.
 # A Linux base a package brought (/compat/linux) is none of them: its files are in the package list.
 TREES=()
-while IFS= read -r p; do is_pkg_file "$p" || TREES+=("${p%/*/*}"); done < <(cut -f10- "$TMPD/inv" | grep -E '^/.+/(bin/freebsd-version|etc/debian_version|etc/redhat-release)$' | grep -vx /usr/bin/freebsd-version | sort -u)
+while IFS= read -r p; do pkg_listed "$p" || TREES+=("${p%/*/*}"); done < <(cut -f10- "$TMPD/inv" | grep -E '^/.+/(bin/freebsd-version|etc/debian_version|etc/redhat-release)$' | grep -vx /usr/bin/freebsd-version | sort -u)
 in_tree() { local t; for t in "${TREES[@]}"; do [[ $1 == "$t"/* ]] && { INNER=${1#"$t"}; return 0; }; done; return 1; }   # sets INNER, the path inside
 for t in "${TREES[@]}"; do flag 3 "another system (a jail?) is kept in $t: its programs are not judged one by one - look inside if the README does not name it"; done
 
@@ -192,19 +192,19 @@ while IFS=$'\t' read -r m p; do
   case $p in
     /bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/libexec/*|/libexec/*|/rescue/*|/lib/*|/usr/lib/*|/usr/lib32/*)
       [[ -n ${_PKG_FILES[$p]:-} ]] && continue
-      if (( PKGBASE )); then is_pkg_file "$p" || flag 1 "program in a base directory that no package (pkgbase) installed: $p ($(fdate "$m"))"
+      if (( PKGBASE )); then pkg_listed "$p" || flag 1 "program in a base directory that no package (pkgbase) installed: $p ($(fdate "$m"))"
       elif (( m > ${BREF:-0} + 86400 )); then flag 2 "program in a base directory newer than the base system ($(fdate "$m")): $p - replaced or planted? (freebsd-update also does this)"
       elif late_inode "$p"; then flag 2 "program in a base directory with an old date that was put there or changed after the install ($(fdate "${CT[$p]}")): $p"; fi ;;
     /usr/local/*|/opt/*)
-      is_pkg_file "$p" && continue
+      pkg_listed "$p" && continue
       flag 2 "program from no package: $p ($(fdate "$m"))" ;;
     /tmp/*|/var/tmp/*|/dev/*|/var/run/*|/var/spool/*|/var/mail/*) flag 1 "executable in a temp/spool directory: $p ($(fdate "$m"))" ;;
     /home/*|/usr/home/*|/root/*)
       case $p in */.cache/*) flag 2 "executable in a cache folder: $p ($(fdate "$m"))"; continue ;; */.mozilla/*|*.desktop) continue ;; esac
       flag 3 "executable in a home directory: $p ($(fdate "$m"))" ;;
-    /usr/games/*|/usr/local/games/*) is_pkg_file "$p" || flag 2 "game or program from no package: $p" ;;
+    /usr/games/*|/usr/local/games/*) pkg_listed "$p" || flag 2 "game or program from no package: $p" ;;
     *) # everywhere else: /etc, /boot, /usr/share, /var/db ... An edited file of the stock /etc is named in A3 and A7.
-      is_pkg_file "$p" && continue
+      pkg_listed "$p" && continue
       [[ -f $ETC_STOCK$p ]] && continue
       (( ! PKGBASE && m <= ${BREF:-0} + 86400 )) && ! late_inode "$p" && continue
       case $p in */.*|/var/*|/usr/share/*|/etc/*|/boot/*) flag 1 "program from no package where no program belongs: $p ($(fdate "$m"))" ;;
@@ -275,7 +275,7 @@ awk -F'\t' 'FILENAME==ARGV[1] { own[$0]=1; next } $9=="Regular File" { p=$10; fo
   grep -Ev $'\t(/home/|/usr/home/|/root/|/tmp/|/var/tmp/|/srv/|/opt/|/usr/local/www/|/var/ftp/|/var/www/|/usr/games/|/usr/local/games/|/mnt/|/media/)' |
   grep -iE "$MEDIA_RE" | while IFS=$'\t' read -r sz p; do
     is_protected_path "$p" && continue
-    is_pkg_file "$p" && continue      # the list above can be empty when pkg is busy
+    pkg_listed "$p" && continue      # the list above can be empty when pkg is busy
     if under_folder "$p" "${MEDIA_KEEP_PATHS[@]}"; then flag 3 "media in a kept path ($sz bytes): $p"; else flag 1 "media file ($sz bytes): $p"; fi
   done
 info "-- disguised files (content says audio/video/archive/executable, the name does not)"
@@ -318,7 +318,7 @@ if [[ -d /var/db/etcupdate/current/etc ]]; then
   # files in /etc that the stock tree does not have and no package installed
   find /etc -type f 2>/dev/null | sort | comm -13 "$TMPD/stocketc" - | while IFS= read -r f; do
     case $f in /etc/pwd.db|/etc/spwd.db|/etc/passwd|/etc/login.conf.db|/etc/rc.conf|/etc/rc.conf.local|/etc/fstab|/etc/hostid|/etc/resolv.conf|/etc/resolvconf.conf|/etc/ssh/ssh_host_*|/etc/localtime|/etc/wall_cmos_clock|/etc/mail/*.db|/etc/mail/*.cf|/etc/aliases.db|/etc/zfs/*|/etc/dumpdates|/etc/machine-id|/etc/.pwd.lock|/etc/periodic.conf|/etc/sysctl.conf|/etc/motd*|/etc/random-seed|/etc/entropy|/etc/installed_*|/etc/X11/*|/etc/pkg/*|/etc/rc.conf.d/*) ;;
-      *) is_pkg_file "$f" && continue; is_protected_path "$f" && continue
+      *) pkg_listed "$f" && continue; is_protected_path "$f" && continue
          if [[ $f =~ $KEYETC ]]; then flag 1 "file in /etc that is not stock and from no package: $f"; else flag 3 "file in /etc that is not stock: $f"; fi ;;
     esac
   done
@@ -590,9 +590,9 @@ while IFS= read -r f; do
   grep -Ev '^[[:space:]]*(#|$)' "$f" | sed "s|^|$f: |" | show
   grep -Ev '^[[:space:]]*#' "$f" | grep -E "$SUSP" | while IFS= read -r l; do flag 1 "$f runs: $l"; done
   case $f in
-    /etc/crontab) is_pkg_file "$f" || { [[ -f /var/db/etcupdate/current/etc/crontab ]] && ! cmp -s "$f" /var/db/etcupdate/current/etc/crontab && flag 2 "/etc/crontab differs from stock: $(diff /var/db/etcupdate/current/etc/crontab "$f" | grep '^>' | tr '\n' ' ')"; } ;;
+    /etc/crontab) pkg_listed "$f" || { [[ -f /var/db/etcupdate/current/etc/crontab ]] && ! cmp -s "$f" /var/db/etcupdate/current/etc/crontab && flag 2 "/etc/crontab differs from stock: $(diff /var/db/etcupdate/current/etc/crontab "$f" | grep '^>' | tr '\n' ' ')"; } ;;
     "$CRON_TABS"/*) grep -Ev '^[[:space:]]*(#|$|[A-Z_]+=)' "$f" | while IFS= read -r l; do flag 2 "crontab of $(basename "$f"): $l"; done ;;
-    *) is_pkg_file "$f" || flag 2 "cron file from no package: $f" ;;
+    *) pkg_listed "$f" || flag 2 "cron file from no package: $f" ;;
   esac
 done <"$TMPD/cronfiles"
 cut -d: -f1 /etc/passwd | while read -r u; do
@@ -607,9 +607,9 @@ for d in /etc/periodic/daily /etc/periodic/weekly /etc/periodic/monthly /etc/per
   for f in "$d"/*; do
     [[ -f $f ]] || continue
     is_protected_path "$f" && continue
-    if [[ $f == /usr/local/* ]]; then is_pkg_file "$f" || flag 1 "periodic script from no package: $f"
+    if [[ $f == /usr/local/* ]]; then pkg_listed "$f" || flag 1 "periodic script from no package: $f"
     elif [[ -f /var/db/etcupdate/current$f ]]; then cmp -s "$f" "/var/db/etcupdate/current$f" || flag 1 "periodic script differs from stock: $f"
-    elif (( PKGBASE )); then is_pkg_file "$f" || flag 1 "periodic script not from base: $f"; pkg_changed "$f" && flag 1 "periodic script differs from its package: $f"
+    elif (( PKGBASE )); then pkg_listed "$f" || flag 1 "periodic script not from base: $f"; pkg_changed "$f" && flag 1 "periodic script differs from its package: $f"
     elif is_base_file "$f"; then :
     else flag 1 "periodic script not in the stock tree: $f"; fi
     grep -Eq "$SUSP" "$f" && flag 1 "$f contains: $(grep -E "$SUSP" "$f" | head -2 | tr '\n' ' ')"
@@ -637,7 +637,7 @@ for f in /etc/rc.conf /etc/rc.conf.local "${RCD[@]}"; do
   not_assignments "$f" | while IFS= read -r l; do flag 1 "$f runs a command as root whenever a start script reads it: $l"; done
 done
 [[ -s /etc/rc.conf.local ]] && flag 3 "/etc/rc.conf.local exists and overrides rc.conf: $(grep -Ev '^[[:space:]]*(#|$)' /etc/rc.conf.local | tr '\n' ' ')"
-for f in "${RCD[@]}"; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 2 "rc.conf.d override file: $f: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"; done
+for f in "${RCD[@]}"; do [[ -f $f ]] && ! pkg_listed "$f" && flag 2 "rc.conf.d override file: $f: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | tr '\n' ' ')"; done
 for kv in "syslogd_flags=~-ss" "sendmail_enable=NONE|NO" "sendmail_submit_enable=NO" "sendmail_outbound_enable=NO" "sendmail_msp_queue_enable=NO" \
           "clear_tmp_enable=YES" "icmp_drop_redirect=YES" "icmp_log_redirect=any" "inetd_enable=NO" "rpcbind_enable=NO" "nfs_server_enable=NO" \
           "nfs_client_enable=any" "telnetd_enable=NO" "ftpd_enable=NO" "tftpd_enable=NO" "linux_enable=NO" "dumpdev=any" "update_motd=any" "pf_enable=YES" \
@@ -666,9 +666,9 @@ for f in /etc/rc.d/* /usr/local/etc/rc.d/*; do
   [[ -f $f ]] || continue
   is_protected_path "$f" && { line "protected: $f"; continue; }
   bad=0
-  if [[ $f == /usr/local/* ]]; then is_pkg_file "$f" || bad=1
+  if [[ $f == /usr/local/* ]]; then pkg_listed "$f" || bad=1
   elif [[ -f /var/db/etcupdate/current$f ]]; then cmp -s "$f" "/var/db/etcupdate/current$f" || bad=2
-  elif (( PKGBASE )); then is_pkg_file "$f" || bad=1; pkg_changed "$f" && bad=2
+  elif (( PKGBASE )); then pkg_listed "$f" || bad=1; pkg_changed "$f" && bad=2
   elif is_base_file "$f"; then grep -Eq "$SUSP" "$f" || continue; bad=2
   else bad=1; fi
   (( bad )) || continue
@@ -684,7 +684,7 @@ for f in /etc/rc.local /etc/rc.shutdown.local /etc/rc.resume /etc/rc.suspend /et
 done
 info "-- programs started by devd, syslogd, newsyslog and jail settings"
 # foreign_prog LINE: the first program the line names that no package brought and that is not base
-foreign_prog() { local p; while read -r p; do [[ -f $p && -x $p ]] && ! is_pkg_file "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
+foreign_prog() { local p; while read -r p; do [[ -f $p && -x $p ]] && ! pkg_listed "$p" && ! is_protected_path "$p" && { echo "$p"; return 0; }; done < <(progs_in "$1"); return 1; }
 for f in /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf /etc/newsyslog.conf /etc/newsyslog.conf.d/* /usr/local/etc/newsyslog.conf.d/* /etc/jail.conf /etc/jail.conf.d/*.conf /etc/syslog.conf /etc/syslog.d/*.conf /usr/local/etc/syslog.d/*.conf; do
   [[ -f $f ]] && ! is_protected_path "$f" || continue
   case $f in
@@ -692,7 +692,7 @@ for f in /etc/devd.conf /etc/devd/*.conf /usr/local/etc/devd/*.conf /etc/newsysl
     *) lre='^[^#]*(action|exec)[^#]*/|^[[:space:]]*/[^#]*[[:space:]][A-Z]*R[A-Z]*([[:space:]]|$)' ;;
   esac
   [[ $f == */newsyslog.conf ]] && lre='^[[:space:]]*/[^#]*[[:space:]][A-Z]*R[A-Z]*([[:space:]]|$)'
-  is_pkg_file "$f" || grep -E "$lre" "$f" | sed "s|^|$f: |" | show
+  pkg_listed "$f" || grep -E "$lre" "$f" | sed "s|^|$f: |" | show
   while IFS= read -r l; do
     if grep -Eq "$SUSP" <<<"$l"; then flag 1 "$f starts: $l"
     elif x=$(foreign_prog "$l"); then flag 1 "$f starts $x, from no package: $l"; fi
@@ -716,7 +716,7 @@ while IFS=$'\t' read -r proto addr cmd pid user; do
   if [[ $pid =~ ^[0-9]+$ ]]; then
     args=$(proc_args "$pid"); exe=$(proc_exe "$pid"); pp=$(proc_ppid "$pid"); pargs=$(proc_args "$pp"); jid=$(proc_jail "$pid")
   else args=""; exe=""; pp=""; pargs=""; jid=""; fi
-  owner="no package"; [[ -n $exe ]] && { is_pkg_file "$exe" && owner="pkg $(pkg_owner "$exe")"; (( ! PKGBASE )) && in_base_tree "$exe" && owner=base; }
+  owner="no package"; [[ -n $exe ]] && { pkg_listed "$exe" && owner="pkg $(pkg_owner "$exe")"; (( ! PKGBASE )) && in_base_tree "$exe" && owner=base; }
   line "$proto $addr  $cmd pid $pid user $user  exe ${exe:-?} ($owner)  jail ${jid:-0}  args: ${args:0:100}  parent($pp): ${pargs:0:80}"
   is_protected_path "$exe $args" && continue
   if [[ $cmd =~ $SHELLY ]]; then flag 1 "listener $cmd on $proto $addr: $args (parent: ${pargs:-$pp})"; continue; fi
@@ -755,7 +755,7 @@ while IFS=$'\t' read -r pid pp jid user t args; do
   fi
   x=$exe; [[ ${exe##*/} =~ $SHELLY ]] && x=$(proc_script "$args")   # a shell or interpreter: the script it runs
   [[ $x == /* && -f $x && $x != "$CP_ROOT"/* ]] || continue
-  is_pkg_file "$x" && continue
+  pkg_listed "$x" && continue
   in_tree "$x" && x=$INNER
   case $x in /tmp/*|/var/tmp/*|/dev/*|/var/run/*|*/.*) flag 1 "process runs $x, from a temp or hidden place: pid $pid $args ($user, since $t)" ;;
              *) [[ $jid == 0 ]] && flag 2 "process runs $x, from no package: pid $pid $args ($user, since $t)" ;; esac   # a jail has its own packages
@@ -838,8 +838,8 @@ awk '$1 ~ /^[0-9]+$/ && $3 ~ /^0x/ { if ($NF ~ /^\(\//) print $(NF-1); else prin
   [[ $m == kernel ]] && continue
   where=""; for d in /boot/kernel /boot/modules "${MPATH[@]}"; do [[ -f $d/$m ]] && { where=$d/$m; break; }; done
   if [[ -z $where ]]; then flag 1 "kernel module $m is loaded but is not in the module path (loaded from elsewhere?)"
-  elif [[ $where != /boot/kernel/* ]]; then is_pkg_file "$where" && line "$m from package $(pkg_owner "$where")" || flag 1 "kernel module $m loaded from outside /boot/kernel and from no package: $where"
-  elif (( PKGBASE )) && ! is_pkg_file "$where"; then flag 1 "kernel module $where is not from base"
+  elif [[ $where != /boot/kernel/* ]]; then pkg_listed "$where" && line "$m from package $(pkg_owner "$where")" || flag 1 "kernel module $m loaded from outside /boot/kernel and from no package: $where"
+  elif (( PKGBASE )) && ! pkg_listed "$where"; then flag 1 "kernel module $where is not from base"
   elif (( ! PKGBASE )) && (( $(file_mtime "$where") > ${BREF:-0} + 86400 )); then flag 2 "kernel module $where is newer than the base system"; fi
   case ${m%.ko} in linux|linux64|linux_common|if_tap|if_tuntap|if_bridge|if_gre|if_gif|if_wg|dtraceall|dtrace|fbt|systrace*|profile|mac_portacl|netgraph) flag 2 "kernel module ${m%.ko} is loaded (needed?)" ;; esac
 done
@@ -862,7 +862,7 @@ grep -Eq '^[^#]*pam_passwdqc\.so' /etc/pam.d/passwd 2>/dev/null && line "pam_pas
 grep -Eq '^[[:space:]]*auth[^#]*pam_group\.so' /etc/pam.d/su 2>/dev/null || flag 2 "/etc/pam.d/su: pam_group (only wheel may su) is not active"
 for f in /usr/lib/pam_*.so* /usr/local/lib/pam_*.so* /usr/lib/security/*.so* /usr/local/lib/security/*.so*; do
   [[ -f $f ]] || continue
-  if [[ $f == /usr/local/* ]] || (( PKGBASE )); then is_pkg_file "$f" || flag 1 "PAM module from no package: $f"
+  if [[ $f == /usr/local/* ]] || (( PKGBASE )); then pkg_listed "$f" || flag 1 "PAM module from no package: $f"
   elif (( $(file_mtime "$f") > ${BREF:-0} + 86400 )); then flag 2 "PAM module newer than the base system: $f"; fi
 done
 info "-- login.conf default class"
@@ -974,7 +974,7 @@ for f in /usr/local/etc/xdg/autostart/*.desktop /home/*/.config/autostart/*.desk
   [[ -f $f ]] || continue
   is_protected_path "$f" && continue
   ex=$(grep -m1 '^Exec=' "$f")
-  if [[ $f == /usr/local/* ]]; then is_pkg_file "$f" || flag 2 "autostart entry from no package: $f: $ex"
+  if [[ $f == /usr/local/* ]]; then pkg_listed "$f" || flag 2 "autostart entry from no package: $f: $ex"
   else flag 2 "user autostart entry: $f: $ex"; fi
   grep -Eq "$SUSP" <<<"$ex" && flag 1 "autostart runs: $f: $ex"
 done

@@ -169,6 +169,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `HOOK_FIX` | `"yes"` | keep it on: a job, hook or start-up script the README names goes into HOOK_KEEP (its program or folder; for a polkit .pkla or a tmpfiles.d rule, the file itself), and every other one is still switched off. `"no"` only when the README says a service needs a preloaded library (`LD_PRELOAD` in its unit) or scripts from no package that cannot be named |
 | `PROG_WRITE_FIX` | `"yes"` | README lets a group or other accounts change a script that root runs from cron, a unit or a hook: `"no"` (it is then only reported) |
 | `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file (a `.pth` file with an import line, `sitecustomize.py`) that no package installed: `"no"` |
+| `README_FILE` | `()` | the README saved as a file (`"/root/README.html"`); empty reads a README file on a desktop. A full path it names, a README_SETTINGS FILE and the path keep lists (HOOK_KEEP, MAIL_KEEP_PROGRAMS, LOGGING_PROGRAMS_KEEP, MEDIA_PROGRAMS_KEEP, RSYNC_EXEC_KEEP, GIT_HOOKS_KEEP, IMMUTABLE_KEEP, APP_CONF_FILES, WEB_BACKUP_KEEP, MEDIA_KEEP_PATHS) keep a file any step would take out as from no package; a line that calls a path unauthorized or says to remove it keeps nothing |
 | `HOOK_KEEP` | `()` | README names a job of the business that runs its own program (a nightly script in `/srv/shop/bin`): the program or its folder, so HOOK_FIX leaves the cron line, unit or hook that runs it |
 | `CHAIN_FIX` | `"yes"` | the README names a program that a planted job also ran: put it in HOOK_KEEP, or `"no"` to leave every program a removed job ran |
 | `PG_HARDEN` / `PG_NETWORK` | `"yes"` / `"no"` | `PG_NETWORK="yes"` when the README says other machines connect to PostgreSQL |
@@ -300,6 +301,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PROG_WRITE_FIX` | `"yes"` | README lets other accounts change a script that root's cron jobs run |
 | `PY_HOOK_FIX` | `"yes"` | README names a Python start-up file that no package installed |
 | `HOOK_FIX` | `"yes"` | keep it on: a cron job, rc hook or start-up file the README needs goes into HOOK_KEEP; `"no"` leaves every planted one only reported |
+| `README_FILE` | `()` | the README saved as a file (`"/root/README.html"`); empty reads a README file on a desktop. A full path it names, a README_SETTINGS FILE and the path keep lists (HOOK_KEEP, MAIL_KEEP_PROGRAMS, LOGGING_PROGRAMS_KEEP, MEDIA_PROGRAMS_KEEP, RSYNC_EXEC_KEEP, GIT_HOOKS_KEEP, IMMUTABLE_KEEP, APP_CONF_FILES, WEB_BACKUP_KEEP, MEDIA_KEEP_PATHS) keep a file any step would take out as from no package; a line that calls a path unauthorized or says to remove it keeps nothing |
 | `HOOK_KEEP` | `()` | the programs (or folders, or patterns) a README names for its own jobs; `/`, `/usr/local/bin`, `/tmp` and the like keep nothing |
 | `CHAIN_FIX` | `"yes"` | a program a removed cron line, unit or hook ran goes too (and what it starts), when no package installed it, HOOK_KEEP does not name it and no other setting file names it; `"no"`: only the first stage goes, the rest is left |
 | `KLD_FIX` / `KLD_REMOVE` | `"yes"` / `(linux linux64 linux_common if_tap if_tuntap if_bridge if_gre if_gif if_wg dtraceall dtrace fbt systrace ng_ubt ng_netflow ng_ipfw ng_ksocket dummynet mac_do)` | README requires Linux binaries (drop `linux*`), bridging/VMs (drop `if_tap`, `if_tuntap`, `if_bridge`), a VPN or tunnel (drop `if_wg` for WireGuard, `if_gre`, `if_gif`, and `if_tuntap` for OpenVPN or tinc), traffic shaping (drop `dummynet`), or DTrace |
@@ -624,6 +626,42 @@ the audit names the option where a decision is left to the README. (L): only in 
 3. Count the names against the README. A dropped or misspelled authorized user gets that account deleted.
 4. Reply briefly: admins and users count, required services and packages, the README tasks you encoded, weak passwords replaced, switches you set to "no" and why, and what the config cannot express (to be done by hand): display manager must stay, browser must come from a particular source, time zone must not change, a firewall other than pf/ipfw/UFW.
 5. Give the next command from the platform table above.
+
+## Config check
+
+Before paste 2, and by itself at the start of every `run-all.sh --apply` (Linux and FreeBSD), `lib/config-check.sh`
+compares the README with the config. It only reads, takes a few seconds, and stops nothing; the run's last lines repeat
+its result line.
+
+```bash
+sudo bash lib/config-check.sh --readme /home/student/Desktop/README.html     # Linux, from the toolkit folder
+sudo bash ../lib/config-check.sh --readme FILE                              # FreeBSD, from freebsd/
+bash lib/config-check.sh --offline --config my.conf --readme README.html    # a config written on another machine
+```
+
+Without `--readme` it uses `CP_README`, else a README on a desktop of the machine (a saved page, or a `.desktop` link to a
+file or a page, fetched once). It prints three parts and one line, `config check: N README sentences not covered, M problems`
+(red when N or M is not 0):
+
+1. **README sentences no config line covers**, word for word, grouped by program, each with what is missing (a setting name,
+   a value, a path, an account, a port, a mode) and the key that could carry it (`README_SETTINGS('prog | FILE | KEY | VALUE')`,
+   `UFW_ALLOW`, `MEDIA_KEEP_PATHS`, ...). A sentence counts when it says must, only, at most, keep ... or names a value.
+   It is covered when every setting name, path, address and account it names stands in a config line, and every number
+   in a line about the same program or topic (also lines left as in the example: `PASS_MAX_DAYS=90` covers "at most 90
+   days"). The same things said twice are printed once, with the repeat below. Then **"taken as done by the scripts
+   anyway, read them once:"** with what took each out: a value the modules set themselves that meets the README
+   (`MaxAuthTries 3` for "at most 4 tries") or a name or path the modules handle. A sentence that says must stay, keep,
+   only, except or do not is never taken out by such a name, only by a value that meets it.
+2. **Accounts**: CURRENT_USER against the README's "(you)" or "logged in as" and `lib/self-user.sh`; names still from
+   the example config that the README does not name (and, on the image, no such account); README administrators not in
+   AUTHORIZED_ADMINS, README users in no list or in AUTHORIZED_ADMINS, names in the lists the README does not have.
+3. **README_SETTINGS lines that cannot be read** as `lib/readme-set.sh` reads them (in a subshell, nothing written):
+   every entry error, a `[section]` the file does not have (`section/key` in an ini file is read as `[section]key`), a key the
+   file has nowhere, not even in a comment, and a setting that closes the port the program has now without a
+   `SERVICE | - | closes PORT` entry (the run would put the change back), or opens one no `UFW_ALLOW`/`FW_ALLOW` lets in.
+   With `--offline` only what can be told without the image's files.
+
+Read part 1 once: the README is long, and a sentence it prints may need nothing. Part 2's own account stops `--apply` as before (lib/self-user.sh).
 
 ## Things README text often hides
 

@@ -282,6 +282,7 @@ HOOK_FIX="yes"
 PROG_WRITE_FIX="yes"             # a program root's cron jobs run loses group and other write
 PY_HOOK_FIX="yes"                # a .pth file with an import line, sitecustomize or usercustomize from no package (pkg or pip) is moved away
 CHAIN_FIX="yes"                  # the programs a removed cron line or hook ran (from no package, named nowhere else) go too, two levels
+README_FILE=()                   # the README saved as a text or HTML file, e.g. ("/root/README.html"); () reads a README file on a desktop. A full path it names (not on a line that calls it unauthorized or says to remove it), a README_SETTINGS FILE and every path keep list (HOOK_KEEP, MAIL_KEEP_PROGRAMS, ...) keep a file that a step would take out as from no package
 HOOK_KEEP=()                     # programs (or a folder of the business's own programs) the README names: a cron line or hook running one stays
 # Move aside authorized_keys files (root's included) of users not in SSH_KEYS_KEEP (copy kept in the backup).
 SSH_KEYS_FIX="yes"

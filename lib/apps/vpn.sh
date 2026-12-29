@@ -51,6 +51,7 @@ vpn_hook() {
       w=${a[i]//[\"\'\`\(\)]/}; case ${w##*/} in ''|-*|sh|bash|dash|exec|env|sudo|nohup|setsid|python*|perl|*=*) continue ;; esac; break; done
     (( i < ${#a[@]} )) || continue
     case $w in /*) p=$w ;; */*) p=$d/${w#./} ;; *) p=$d/$w; [[ -f $p ]] || continue ;; esac
+    readme_kept_say "$p" && continue
     case $p in /tmp/*|/var/tmp/*|/dev/shm/*|*/.[!./]*) REPLY=bad; VPN_PROG=$p; return ;; esac
     [[ -f $p ]] || continue
     is_pkg_file "$p" && continue

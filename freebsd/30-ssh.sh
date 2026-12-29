@@ -35,6 +35,25 @@ ssh_edit() {
   undo_drop; RELOAD=1
 }
 set_stream() { ssh_set_in "$1" "$SET_K" "$SET_V"; }
+# akf_dead FILE...: "file:line" of every AuthorizedKeysFile line outside a Match block, after the first one in read order,
+# that names a store outside the users' .ssh (the first is the live one and is handled by want above)
+akf_dead() {
+  local f seen=0 out
+  for f in "$@"; do
+    out=$(awk -v seen="$seen" -v f="$f" '{ t = $0; sub(/^[ \t]+/, "", t); gsub(/"/, "", t); sub(/[ \t\r]+$/, "", t); n = split(t, a, /[ \t=]+/); k = tolower(a[1]) }
+      k == "match" { exit } k == "authorizedkeysfile" { if (seen) { for (i = 2; i <= n; i++) if (a[i] !~ /^(%h\/)?\.ssh\/authorized_keys2?$/ && a[i] != "none") { print f ":" NR; break } } seen = 1 }
+      END { print "seen=" seen }' "$f")
+    grep -v '^seen=' <<<"$out"; [[ $out == *seen=1* ]] && seen=1
+  done
+}
+akf_dead_stream() { awk -v ln=" $AKF_LINES " 'index(ln, " " NR " ") { print "# disabled by cp scripts: " $0; next } { print }' "$1"; }
+akf_dead_fix() {
+  local f; for f in $(printf '%s\n' "${dead[@]}" | sed 's/:[0-9]*$//' | sort -u); do
+    AKF_LINES=$(printf '%s\n' "${dead[@]}" | awk -v f="$f" '{ l = $0; sub(/^.*:/, "", l); p = $0; sub(/:[0-9]+$/, "", p); if (p == f) printf "%s ", l }')
+    ssh_edit akf_dead_stream "$f" || return 1
+  done
+}
+
 apply_setting() { # Key value: the main file, and every file it reads that sets another value (the first one read wins)
   local f fv ev; local files=("$CFG"); SET_K=$1; SET_V=$2
   for f in "${SSHF[@]:1}"; do fv=$(file_value "$1" "$f"); [[ -n $fv && $fv != "${2,,}" ]] && files+=("$f"); done
@@ -145,6 +164,12 @@ if on SSH_EXTRA; then
     want AuthorizedKeysFile ".ssh/authorized_keys .ssh/authorized_keys2" "sshd_config(5) default: keys only in the user's own .ssh (was: $akf)"
     end_warn "sshd took login keys from '$akf': only the ones in ~/.ssh/authorized_keys count now. If someone the README names logs in with a key kept elsewhere, copy it there"
   else ok "AuthorizedKeysFile ${akf:-default}"; fi
+  # Only the first AuthorizedKeysFile line counts (sshd_config(5)); a later one naming a store outside .ssh is dead today
+  # but comes alive the moment the first line goes, and it is a planted key store either way: it is commented out.
+  mapfile -t dead < <(akf_dead "${SSHF[@]}")
+  if ((${#dead[@]})); then
+    fix "AuthorizedKeysFile line(s) sshd skips today but that name a key store outside .ssh, commented out: ${dead[*]}" akf_dead_fix
+  fi
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
 fi
 # SSH_FORWARDING="no" (default): nobody tunnels traffic through this machine (a practice README said so and scored

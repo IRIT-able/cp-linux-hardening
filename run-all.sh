@@ -69,10 +69,27 @@ self_gate() {
   return 0
 }
 
+# config_check: the README against the config (lib/config-check.sh: read-only, a few seconds) at the start of every
+# --apply. Nothing stops for it; CHECK_LINE, its result line, is said again at the end.
+CHECK_LINE=""
+config_check() {
+  local cfg=${CP_CONFIG:-$HERE/config.conf} out
+  [[ -f $cfg ]] || return 0
+  case $(stat -c %U "$cfg" 2>/dev/null || stat -f %Su "$cfg" 2>/dev/null) in root|"${SUDO_USER:-root}"|"${DOAS_USER:-root}") ;; *) return 0 ;; esac   # the modules refuse it
+  out=$(timeout 120 bash "$HERE/lib/config-check.sh" --config "$cfg" </dev/null 2>&1)
+  printf '%s\n' "$out"
+  CHECK_LINE=$(printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep '^config check:' | tail -1)
+}
+say_check() {
+  [[ -n $CHECK_LINE ]] || return 0
+  if [[ $CHECK_LINE == *" 0 README sentences not covered, 0 problems" ]]; then echo "${B}${CHECK_LINE}${R}"; else echo "${RED}${B}${CHECK_LINE} - see the start of the run (or run lib/config-check.sh)${R}"; fi
+}
+
 run_modules() { # mode, module numbers... (none = all)
   local mode=$1 m num; shift
   pick_modules "$@" || { echo "nothing was run"; return 2; }
   set -- "${PICK[@]}"
+  CHECK_LINE=""; [[ $mode == apply ]] && config_check
   self_gate "$mode" || return
   local fwa="${CP_STATE_DIR:-/root}/cp-state/firewall-again"; rm -f "$fwa"
   if [[ $mode == apply ]]; then
@@ -114,6 +131,7 @@ EOF
   [[ -d /root/cp-backup/$CP_TS ]] && echo "${B}Backups: /root/cp-backup/$CP_TS${R}"
   [[ -s ${CP_STATE_DIR:-/root}/cp-state/generated-passwords.txt ]] && echo "${B}Passwords this run or an earlier one made (hand them out): ${CP_STATE_DIR:-/root}/cp-state/generated-passwords.txt${R}"
   [[ -n $SELF_GATE_NOTE ]] && echo "${RED}${B}${SELF_GATE_NOTE}${R}"
+  say_check
   echo "Findings marked REPORT need a person:  grep REPORT /root/cp-log-$CP_TS.txt"
   if [[ -s /root/cp-warn-$CP_TS.txt ]]; then
     echo "${YEL}${B}Check these against the README (a service it needs may be affected):${R}"
@@ -151,6 +169,7 @@ while true; do
    4) Apply selected modules
    5) Forensics helper list
    6) Show findings that need a person (from this session's log)
+   7) Config check: the README against the config (changes nothing)
    q) Quit
 EOF
   read -r -p "Choice: " c
@@ -161,6 +180,7 @@ EOF
     4) read -r -p "Module numbers, space separated (e.g. 10 30 40): " -a sel; (( ${#sel[@]} )) && run_modules apply "${sel[@]}" ;;
     5) bash "$HERE/forensics-helpers.sh" help ;;
     6) grep -E 'REPORT|ERROR' "/root/cp-log-$CP_TS.txt" 2>/dev/null || echo "nothing logged yet" ;;
+    7) read -r -p "README file (empty: look for one on a desktop): " rf; bash "$HERE/lib/config-check.sh" --config "${CP_CONFIG:-$HERE/config.conf}" ${rf:+--readme "$rf"} ;;
     q|Q) exit 0 ;;
   esac
 done

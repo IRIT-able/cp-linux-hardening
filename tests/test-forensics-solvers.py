@@ -650,7 +650,7 @@ con.executemany("insert into moz_places (url, title) values (?, ?)", [
 con.commit(); con.close()
 fa.home_dirs = lambda: [d + "/home/tegwen"]
 eq("history address tail", ("s_browser_value", ["Xr4Kq9"]), solve(
-    "tegwen's old Firefox profile still holds its history. What is the ID of the paste that held the rota dump (the last part of its address)? ( EXAMPLE: Ab12Cd )"))
+    "A paste page turns up in the history of tegwen's unused Firefox profile. Which ID did the rota dump get (the last part of its address)? ( EXAMPLE: Ab12Cd )"))
 fa.home_dirs = real_homes
 
 

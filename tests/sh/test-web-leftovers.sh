@@ -9,6 +9,8 @@ eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "
 W=$(mktemp -d /opt/qa.XXXXXX); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nWEB_BACKUP_KEEP=(/var/www/html/archive/)\n' >>"$W/config.conf"
 A=/var/www/app; H=/var/www/html; I=/srv/intranet; B=/home/qa1/site; L=/srv/realroot; D=/usr/share/doc/bash
+# the README names two sites' folders outside /var/www: they stay web roots, and what lies in them is still judged
+printf 'The intranet lives in %s and the club page in %s; both must stay online.\n' "$I" "$B" >"$W/readme.txt"; printf 'README_FILE=(%s)\n' "$W/readme.txt" >>"$W/config.conf"
 STAY=($A/.env $A/database/app.sqlite $A/data.db $A/tls/site.pem $A/tls/site.key $A/public/client-setup.zip $A/database/migrations/001_users.sql
       $A/seed-data.sql $A/public/style.css.gz $H/archive/2025.sql $H/wp-config.php.txt $H/.env.local $H/id_rsa $H/notes.tar.gz $I/uploads/report.zip /srv/other/x.sql)
 GO=($H/site-backup.sql.bak $H/dump.sql $H/index.php~ $H/config.php.save $H/config.php.bak1 $H/.config.php.swo $H/site.tar.bz2 $H/site-2025.tar $H/db/dump-1.sql

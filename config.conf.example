@@ -325,6 +325,7 @@ PY_HOOK_FIX="yes"
 # When a step takes out a cron line, unit, hook or start-up line, the programs it called (from no package, not in HOOK_KEEP,
 # named nowhere else) go too, and what those start: two levels. "no": only the first stage goes.
 CHAIN_FIX="yes"
+README_FILE=()                   # the README saved as a text or HTML file, e.g. ("/root/README.html"); () reads a README file on a desktop. A full path it names (not on a line that calls it unauthorized or says to remove it), a README_SETTINGS FILE and every path keep list (HOOK_KEEP, MAIL_KEEP_PROGRAMS, ...) keep a file that a step would take out as from no package
 HOOK_KEEP=()                     # programs (or a folder of the business's own programs, or a polkit .pkla or tmpfiles.d file) the README names: a cron line, unit or hook
                                  # that runs one stays, though no package installed it. Example: HOOK_KEEP=("/srv/shop/bin")
 # login.defs UMASK (and the default umask) back to 027 when it lets others write (e.g. a planted 000).

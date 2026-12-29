@@ -205,7 +205,7 @@ for r in /var/www /srv/www /srv/http /usr/share/nginx/html; do [[ -d $r ]] && we
 while IFS= read -r r; do
   case $r in /home/*/*|/srv/*|/opt/*|/usr/local/*/*|/usr/share/*|/var/*/*|/data/*) ;; *) continue ;; esac
   case $r in /var/log/*|/var/cache/*|/var/spool/*|/var/backups/*|/var/mail/*|/var/tmp/*|/var/lib/dpkg*|/var/lib/apt*) continue ;; esac
-  is_pkg_file "$r" || web_root_add "$r"
+  pkg_listed "$r" || web_root_add "$r"   # a site the README names is a web root like any other
 done < <({ conf_web_roots; find /var/www -maxdepth 3 -type l -exec readlink -f {} + 2>/dev/null | while IFS= read -r r; do [[ -d $r ]] && echo "$r"; done; } | sort -u)
 web_vcs_remove() { # only ever a .git/.svn/.hg/.bzr folder under a web root, and only with a good copy
   local r in=0
@@ -267,7 +267,7 @@ section "Database dumps and backups in the web roots"
 nwb=0; narch=0
 while IFS= read -r -d '' f; do
   is_protected_path "$f" || own_file "$f" && continue
-  is_pkg_file "$f" && continue
+  pkg_listed "$f" && continue; web_keep "$f" || { is_pkg_file "$f" && continue; }   # a kept one is said below
   case $f in *.gz|*.xz|*.bz2|*.zst|*.br) web_leftover "$f" || { [[ -e ${f%.*} ]] && continue; } ;; esac   # style.css.gz beside style.css: served compressed
   nwb=$((nwb+1))
   if ! web_leftover "$f"; then

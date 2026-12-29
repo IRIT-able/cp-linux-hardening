@@ -497,7 +497,7 @@ PY
   }
   # Firefox reads only the file in /etc when there are two, so a first one there starts from the packaged one.
   FD=/usr/lib/firefox/distribution/policies.json; [[ -f $FD ]] || FD=/usr/lib/firefox-esr/distribution/policies.json; SRC=$P; [[ -f $P || ! -f $FD ]] || SRC=$FD
-  fp=""; [[ -f $FD ]] && is_pkg_file "$FD" && fp=$FD
+  fp=""; [[ -f $FD ]] && pkg_listed "$FD" && fp=$FD
   t=$(mktemp); ff=$(ff_merge "$SRC" "$t" "$fp")
   while read -r l; do
     k=${l#* }

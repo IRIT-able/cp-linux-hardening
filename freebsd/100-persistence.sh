@@ -507,7 +507,8 @@ keep_why() {
 # pkg runs the Lua or shell of every trigger file (pkg-triggers(5)) as root after each install, upgrade or removal that touches
 # the folders it names. A trigger file from no package is moved away (copy in the backup folder). HOOK_FIX.
 for f in /usr/local/share/pkg/triggers/* /usr/share/pkg/triggers/*; do
-  [[ -f $f ]] && foreign "$f" || continue
+  # one HOOK_KEEP names is still said below ("stays: ..."), though foreign no longer counts it
+  [[ -f $f ]] && { foreign "$f" || { hook_kept "$f" && ! pkg_listed "$f"; }; } || continue
   nhk=$((nhk+1)); report "pkg trigger $f belongs to no package: pkg runs it as root after installs"
   [[ ${HOOK_FIX,,} == no ]] && continue
   k=$(keep_why "$f"); [[ -n $k ]] && { report "pkg trigger $f stays: $k"; continue; }
@@ -517,7 +518,8 @@ done
 # sshd runs sshrc with /bin/sh at every SSH sign-in of every account (sshd(8), SSHRC); stock FreeBSD has none. One that is
 # no system file and from no package is moved away (copy in the backup folder). HOOK_FIX.
 for f in /etc/ssh/sshrc /usr/local/etc/ssh/sshrc; do
-  [[ -f $f ]] && foreign "$f" || continue
+  # one HOOK_KEEP names is still said below ("stays: ..."), though foreign no longer counts it
+  [[ -f $f ]] && { foreign "$f" || { hook_kept "$f" && ! pkg_listed "$f"; }; } || continue
   nhk=$((nhk+1)); report "$f (from no package) runs at every SSH sign-in: $(grep -Ev '^[[:space:]]*(#|$)' "$f" | head -2 | tr '\n' ' ')"
   [[ ${HOOK_FIX,,} == no ]] && continue
   k=$(keep_why "$f"); [[ -n $k ]] && { report "$f stays: $k"; continue; }
@@ -567,7 +569,7 @@ section "Hidden programs in the system's program folders"
 # beside it is moved away (copy in the backup folder; HOOK_FIX), its twin named.
 nhid=0
 while IFS= read -r -d '' f; do
-  foreign "$f" || continue
+  foreign "$f" || { hook_kept "$f" && ! pkg_listed "$f"; } || continue   # a kept one is said below
   twin=""; for g in "${f%/*}"/*; do [[ -f $g && ! -L $g ]] && cmp -s "$f" "$g" && { twin=$g; break; }; done
   [[ -x $f || -n $twin ]] || continue
   nhid=$((nhid+1)); report "$f: a hidden program from no package in a system folder${twin:+ (the same file as $twin - compare that one with the package: pkg check -s)}"
@@ -591,7 +593,7 @@ fi
 
 section "Base programs that differ from their package (trojans; pkgbase)"
 # On a pkgbase system every base program has a recorded checksum: pkg check -s finds a replaced sockstat/ps/w,
-# and pkg install -f puts the real one back. Option TROJAN_FIX.
+# and only that file comes back from the fetched package (checked against pkg's checksum, flags kept); pkg install -f is the fallback, never for FreeBSD-clibs or FreeBSD-runtime. Option TROJAN_FIX.
 if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 2>/dev/null; then
   declare -A TROJ=()
   while IFS= read -r l; do
@@ -605,10 +607,26 @@ if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 
     if [[ ${TROJAN_FIX,,} == no ]]; then :
     elif ! is_apply; then would "reinstall $(printf '%s\n' "${TROJ[@]}" | sort -u | tr '\n' ' ')(pkg install -f)"
     else
+      # Only the replaced files come back, each taken out of the package: pkg install -f of a base package takes
+      # FreeBSD-clibs and FreeBSD-runtime along and replaces libc under every running program (the guest agent and the
+      # scoring program among them). The whole package only when that does not work, and never with libc in it.
       for pk in $(printf '%s\n' "${TROJ[@]}" | sort -u); do
         forensics_gate "reinstall $pk" || continue
         for b in "${!TROJ[@]}"; do [[ ${TROJ[$b]} == "$pk" ]] && { chflags noschg,nouchg "$b" 2>/dev/null; backup_file "$b"; }; done
-        fix "reinstall $pk (pkg install -f; restores the real programs, the replaced ones are in the backup folder)" env ASSUME_ALWAYS_YES=yes pkg install -f -y "$pk"
+        snap=$(mktemp); svc_snap "$snap"; left=0
+        for b in "${!TROJ[@]}"; do
+          [[ ${TROJ[$b]} == "$pk" ]] || continue
+          REPLY=""
+          if pkg_file_restore "$pk" "$b" >>"$CP_LOG" 2>&1; then changed "$b: the package's own copy put back from $pk alone (checked against pkg's checksum; the replaced one is in the backup folder)"
+          else info "$b: ${REPLY:-could not be taken out of the package} - $pk is reinstalled instead"; left=1; fi
+        done
+        if (( left )); then
+          REPLY=""
+          if pkg_reinstall_safe "$pk" >>"$CP_LOG" 2>&1; then changed "reinstall $pk (pkg install -f; restores the real programs, the replaced ones are in the backup folder)"
+          elif [[ -n $REPLY ]]; then end_warn "$pk is not reinstalled: $REPLY - put the replaced program back by hand from the package"
+          else err "FAILED: reinstall $pk (details in $CP_LOG)"; fi
+        fi
+        svc_back "$snap" "$pk was put back"; rm -f "$snap"
       done
     fi
   fi

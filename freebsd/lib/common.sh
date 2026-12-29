@@ -300,7 +300,10 @@ is_protected_pkg() {
     read -ra pats <<<"$(svc_packages "$e")"      # read -a: the globs are not expanded against the cwd
     for pat in "${pats[@]}"; do
       # shellcheck disable=SC2053
-      [[ ${p,,} == $pat ]] && return 0
+      [[ ${p,,} == $pat ]] || continue
+      # a family pattern does not shield a package REMOVE_PACKAGES names by its exact name (one part of it is to go)
+      if [[ $pat == *[*?[]* ]]; then local r named=0; for r in "${REMOVE_PACKAGES[@]}"; do [[ ${r,,} == "${p,,}" ]] && named=1; done; ((named)) && continue; fi
+      return 0
     done
   done
   return 1
@@ -707,8 +710,9 @@ _pkg_load() {
 }
 # 0 for a file an installed package registered (pkgbase FreeBSD-* packages included), or one of the base system on a
 # machine installed from distribution sets, where no package lists it. Call directly, not in $(...).
+# This is pkg_listed; is_pkg_file (lib/common.sh) asks it and then whether the README keeps the file (readme_kept).
 _BASE_PKG=0
-is_pkg_file() {
+pkg_listed() {
   local c
   [[ -n ${1:-} ]] || return 1
   (( _PKG_LOADED )) || _pkg_load
@@ -971,4 +975,52 @@ backup_file() {
     fi
   fi
   _cp_backup_file_portable "$1"
+}
+
+# svc_snap FILE / svc_back FILE WHAT (FreeBSD): the enabled rc.d services that run now and the ports that are listened on;
+# after a step that replaces programs or libraries, a service that ran before and does not now is started again and named,
+# whether or not the README names it; a listener that went away is named.
+svc_snap() {
+  local s
+  { for s in $(service -e 2>/dev/null); do "$s" status >/dev/null 2>&1 && echo "svc ${s##*/}"; done
+    sockstat -46lq 2>/dev/null | awk '{ print "port " $5 " " $6 }'; } | sort -u >"$1"
+}
+svc_back() {
+  local f=$1 what=$2 now u p; now=$(mktemp) || return 0
+  svc_snap "$now"
+  while read -r u; do
+    if service "$u" start >/dev/null 2>&1 && service "$u" status >/dev/null 2>&1; then end_warn "$u stopped while $what; started again"
+    else err "$u stopped while $what and does not start again - look at it: service $u status"; fi
+  done < <(comm -23 <(sed -n 's/^svc //p' "$f") <(sed -n 's/^svc //p' "$now"))
+  sleep 2; svc_snap "$now"
+  while read -r p; do report "after $what nothing listens on $p any more (it did before)"; done < <(comm -23 <(sed -n 's/^port //p' "$f") <(sed -n 's/^port //p' "$now"))
+  rm -f "$now"
+}
+# pkg_file_restore PACKAGE PATH: only PATH comes back as the package has it. The package is fetched into a folder of its
+# own, that one file is taken out of it and checked against the checksum pkg recorded, then put in place in one move with
+# the package's owner, mode and flags. No other file and no other package is touched: a reinstall of a base package
+# pulls FreeBSD-clibs and FreeBSD-runtime along and replaces libc under every running program. 1 and REPLY when it fails.
+pkg_file_restore() {
+  local pk=$1 b=$2 t a want got dir tgt fl
+  t=$(mktemp -d) || { REPLY="no temporary folder"; return 1; }
+  if ! pkg fetch -q -y -o "$t" "$pk" >/dev/null 2>&1; then REPLY="pkg fetch $pk failed (repository?)"; rm -rf "$t"; return 1; fi
+  a=$(find "$t" -type f \( -name "$pk-[0-9]*.pkg" -o -name "$pk-[0-9]*.txz" -o -name "$pk-[0-9]*.tzst" \) | head -n 1); mkdir -p "$t/x"
+  [[ -n $a ]] && { tar -xpf "$a" -C "$t/x" "$b" 2>/dev/null || tar -xpf "$a" -C "$t/x" "${b#/}" 2>/dev/null; }
+  if [[ ! -f $t/x$b ]]; then REPLY="the package $pk has no file $b"; rm -rf "$t"; return 1; fi
+  want=$(pkg query '%Fp %Fs' "$pk" 2>/dev/null | awk -v f="$b" '$1 == f { print $2 }'); want=${want#*\$}
+  got=$(sha256 -q "$t/x$b" 2>/dev/null)
+  if [[ -z $want || $got != "$want" ]]; then REPLY="the copy in the fetched package does not match pkg's checksum"; rm -rf "$t"; return 1; fi
+  dir=$(realpath "${b%/*}"); tgt=$dir/${b##*/}; fl=$(file_flags "$t/x$b")
+  chflags 0 "$t/x$b" 2>/dev/null; chflags noschg,nouchg,nosappnd,nouappnd "$tgt" 2>/dev/null
+  if ! cp -p "$t/x$b" "$dir/.cp-restore.$$" || ! mv -f "$dir/.cp-restore.$$" "$tgt"; then rm -f "$dir/.cp-restore.$$"; REPLY="the copy into $dir failed"; rm -rf "$t"; return 1; fi
+  [[ -n $fl && $fl != - ]] && chflags "$fl" "$tgt" 2>/dev/null
+  rm -rf "$t"; return 0
+}
+# pkg_reinstall_safe PACKAGE: pkg install -f of that one package, after a dry run shows what it would take along; 1 with
+# REPLY when FreeBSD-clibs or FreeBSD-runtime are among them (libc under every running program), or when it fails.
+pkg_reinstall_safe() {
+  local core
+  core=$(pkg install -n -f -y "$1" 2>/dev/null | awk '/to be (REINSTALLED|INSTALLED|UPGRADED)/ { on = 1; next } on && NF == 0 { on = 0 } on { print $1 }' | sed -E 's/-[0-9][^-]*$//' | grep -xE 'FreeBSD-(clibs|runtime)(-lib32)?' | sort -u | tr '\n' ' ')
+  [[ -z $core ]] || { REPLY="it would replace ${core% } (libc) under every running program"; return 1; }
+  env ASSUME_ALWAYS_YES=yes pkg install -f -y "$1"
 }

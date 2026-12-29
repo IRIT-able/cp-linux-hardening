@@ -137,7 +137,7 @@ find /etc /usr /var /opt /home /root /srv /boot -xdev \
   -type f -newermt "@$((inst + 3600))" -printf '%T@ %p\n' 2>/dev/null | sort -n >"$TMPD/changed"
 info "$(wc -l <"$TMPD/changed") files changed after the install (list in the log); the last 60 that no package owns:"
 # The package lists are compared in one go: after an upgrade there are a hundred thousand packaged files with a new date,
-# and is_pkg_file starts a program for each. The moved-aside copy of a packaged file (dpkg-divert) counts as packaged.
+# and pkg_listed starts a program for each. The moved-aside copy of a packaged file (dpkg-divert) counts as packaged.
 inv_pkgset >"$TMPD/pkgset"
 { cat "$TMPD/pkgset"; awk 'FILENAME == ARGV[1] { own[$0] = 1; next }
     FNR % 3 == 1 { f = $0 } FNR % 3 == 2 && (f in own) { print; if (/^\/(bin|sbin|lib)/) print "/usr" $0 }' "$TMPD/pkgset" /var/lib/dpkg/diversions; } >"$TMPD/owned-names" 2>/dev/null
@@ -266,7 +266,7 @@ n=$(wc -l <"$TMPD/apt-history")
 (( n > 40 )) && line "... $((n - 40)) older entries not shown here (they are in the log)"
 sed 's/^/      /' "$TMPD/apt-history" >>"$CP_LOG"; tail -n 40 "$TMPD/apt-history" | sed 's/^/      /'
 for d in /usr/local/bin /usr/local/sbin /usr/local/games /opt /usr/games; do
-  find "$d" -xdev -type f -perm -u+x 2>/dev/null | while read -r f; do is_protected_path "$f" || is_pkg_file "$f" || flag 2 "program outside the package manager: $f"; done
+  find "$d" -xdev -type f -perm -u+x 2>/dev/null | while read -r f; do is_protected_path "$f" || pkg_listed "$f" || flag 2 "program outside the package manager: $f"; done
 done
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -329,7 +329,7 @@ CRONTAB_STOCK='^[0-9*[:space:]]+root[[:space:]]+(test -x /usr/sbin/anacron \|\| 
 for f in /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /etc/anacrontab; do
   [[ -f $f ]] || continue
   grep -Eq "$SUSP" "$f" && flag 1 "$f: $(grep -E "$SUSP" "$f" | head -2 | tr '\n' ' ')"
-  is_pkg_file "$f" || [[ $(basename "$f") == .placeholder ]] || flag 2 "cron file from no package: $f"
+  pkg_listed "$f" || [[ $(basename "$f") == .placeholder ]] || flag 2 "cron file from no package: $f"
   # Every active line of the tables; in /etc/crontab a job that is not exactly a stock run-parts line is a finding.
   case $f in /etc/crontab|/etc/cron.d/*|/etc/anacrontab)
     while IFS= read -r l; do
@@ -346,7 +346,7 @@ for u in $(systemctl list-unit-files --type=service,timer --no-legend 2>/dev/nul
   # Transient units (systemd-run: this audit's own job runner among them) live in /run and vanish at reboot.
   if [[ $p == /run/systemd/transient/* ]]; then line "transient unit: $u ($p)"; continue; fi
   unit_seen[$(readlink -f "$p")]=1
-  is_pkg_file "$p" || flag 2 "systemd unit from no package: $u ($p): $(grep -m1 '^ExecStart' "$p")"
+  pkg_listed "$p" || flag 2 "systemd unit from no package: $u ($p): $(grep -m1 '^ExecStart' "$p")"
 done
 # The unit folders themselves: sockets, paths, mounts, templates (name@.service) and users' own units are not in the list
 # above, and neither are drop-ins (NAME.d/*.conf), which add a command to a unit that is itself unchanged.
@@ -358,7 +358,7 @@ udirs=(); for d in /etc/systemd/{system,user} /usr/lib/systemd/{system,user} /us
     r=$(readlink -f "$p"); [[ -f $r && $r != /run/* ]] || continue
   else r=$(readlink -f "$p"); fi
   [[ -n ${unit_seen[$r]:-} ]] && continue
-  unit_seen[$r]=1; is_pkg_file "$r" && continue
+  unit_seen[$r]=1; pkg_listed "$r" && continue
   if [[ $p == *.d/*.conf ]]; then
     x=$(grep -E '^[[:space:]]*(Exec[A-Za-z]*|Environment(File)?|User|Listen[A-Za-z]*)[[:space:]]*=' "$r" | tr '\n' ' ')
     pr=2; grep -Eq '^[[:space:]]*(Exec[A-Za-z]*[[:space:]]*=[[:space:]]*[^[:space:]]|Environment.*LD_)' "$r" && pr=1
@@ -462,7 +462,7 @@ for f in /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.d/*.conf; do
   # every path of the line: behind /bin/sh stands the script that counts
   snmp_prog_lines "$f" | while IFS=$'\t' read -r n _; do
     for prog in $(sed -n "${n}p" "$f" | grep -oE "(^|[[:space:]\"'=;|&(])/[A-Za-z0-9._/-]+" | sed 's,^[^/]*,,' | sort -u); do
-      [[ -d $prog ]] || is_pkg_file "$prog" || flag 1 "snmpd runs $prog (from no package) for anyone who queries it ($f line $n)"; done; done
+      [[ -d $prog ]] || pkg_listed "$prog" || flag 1 "snmpd runs $prog (from no package) for anyone who queries it ($f line $n)"; done; done
   (( 8#$(stat -c %a "$f") & 8#077 )) && flag 2 "$f is open to other users (mode $(stat -c %a "$f"); it holds the community strings)"
 done
 if [[ -f /etc/redis/redis.conf ]]; then
@@ -553,7 +553,7 @@ if [[ -f /etc/ssh/sshd_config ]]; then
   [[ $(sv authorizedkeysfile) =~ (^|[[:space:]])/(tmp|var/tmp|dev/shm)/ ]] && flag 1 "sshd (effective): AuthorizedKeysFile in a temp directory: $(sv authorizedkeysfile)"
   for k in AuthorizedKeysCommand AuthorizedPrincipalsCommand; do
     v=$(sv "${k,,}"); [[ -z $v || $v == none ]] && continue
-    if is_pkg_file "$v"; then flag 2 "sshd (effective): $k $v (this program says which keys may log in)"
+    if pkg_listed "$v"; then flag 2 "sshd (effective): $k $v (this program says which keys may log in)"
     else flag 1 "sshd (effective): $k $v (this program, from no package, says which keys may log in)"; fi
   done
   v=$(sv trustedusercakeys); [[ -z $v || $v == none ]] || flag 2 "sshd (effective): TrustedUserCAKeys $v (whoever holds that key can log in as anyone)"
@@ -779,7 +779,7 @@ mapfile -t fss < <({ echo /; findmnt -rn -o TARGET -t ext4,ext3,ext2,xfs,btrfs,f
 find "${fss[@]}" -xdev -path "$TMPD" -prune -o -type f -perm /6000 -printf '%m %p\n' 2>/dev/null | sort -u | while read -r m f; do
   is_protected_path "$f" && continue
   what=SGID; (( 8#$m & 8#4000 )) && what=SUID
-  if ! is_pkg_file "$f"; then flag 1 "$what file from no package: $f"
+  if ! pkg_listed "$f"; then flag 1 "$what file from no package: $f"
   elif [[ $usual != *" /usr/bin/passwd "* || $usual == *" $f "* || $usual == *" /usr$f "* ]]; then :
   elif [[ $(basename "$f") =~ ^($SUDO_ESCAPE_BINS|stdbuf|chroot|unshare|nsenter|setpriv|start-stop-daemon|capsh)$ ]]; then flag 1 "$what on a program that starts other programs or writes files: $f (mode $m) - root for anyone"
   else flag 2 "$what on a packaged program outside the usual set: $f (mode $m, $(pkg_owner "$f"))"; fi
@@ -788,7 +788,7 @@ done
 find /etc /usr /boot /bin /sbin /lib* -xdev ! -type l \( -uid "+$((UID_MIN - 1))" -uid -60000 -o -gid "+$((UID_MIN - 1))" -gid -60000 -perm -020 \) -printf '%u:%g %m %p\n' 2>/dev/null | sort -u >"$TMPD/owned"
 head -n 500 "$TMPD/owned" | while read -r o m f; do
   is_protected_path "$f" && continue
-  if is_pkg_file "$f"; then flag 1 "system file in the hands of a normal account: $f ($o, mode $m)"
+  if pkg_listed "$f"; then flag 1 "system file in the hands of a normal account: $f ($o, mode $m)"
   elif [[ $f != /usr/local/* ]]; then flag 2 "file in a system directory belongs to a normal account: $f ($o, mode $m)"; fi
 done
 (( $(wc -l <"$TMPD/owned") > 500 )) && skipped "$(( $(wc -l <"$TMPD/owned") - 500 )) more system files owned by normal accounts are not listed"
@@ -839,7 +839,7 @@ grep -E '::(Pre-Invoke|Post-Invoke|Pre-Install-Pkgs|Post-Invoke-(Success|Failure
   for f in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
     [[ -f $f ]] && tr -d '\\' <"$f" | grep -qF -- "${v//\\/}" || continue
     from+=" $f"
-    is_pkg_file "$f" && ! awk -v f="$f" '$NF == f {x = 1} END {exit !x}' "$TMPD/verify.raw" && stock=1
+    pkg_listed "$f" && ! awk -v f="$f" '$NF == f {x = 1} END {exit !x}' "$TMPD/verify.raw" && stock=1
   done
   (( stock )) || flag 1 "apt runs this as root (${l%% \"*}, in${from:- a file outside /etc/apt}): $v"
 done
@@ -862,14 +862,14 @@ for f in /etc/profile /etc/bash.bashrc /etc/environment /etc/profile.d/* /root/.
   [[ -f $f ]] || continue
   # PROMPT_COMMAND in a packaged script (vte-2.91.sh sets it on every system) is stock; an edited packaged file shows
   # up in R2 as an edited config, and a hand-made one keeps the check.
-  pc='|PROMPT_COMMAND='; is_pkg_file "$f" && pc=''
+  pc='|PROMPT_COMMAND='; pkg_listed "$f" && pc=''
   grep -nE "$SUSP|alias (sudo|cd|su|ls)=${pc}|trap .* DEBUG" "$f" | grep -vE "^[0-9]+:[[:space:]]*#|alias ls='ls --color=auto'|^[0-9]+:[[:space:]]*if \[\[ .*PROMPT_COMMAND" | while IFS= read -r l; do flag 1 "$f: $l"; done
-  [[ $f == /etc/profile.d/* ]] && ! is_pkg_file "$f" && flag 2 "profile.d script from no package: $f"
+  [[ $f == /etc/profile.d/* ]] && ! pkg_listed "$f" && flag 2 "profile.d script from no package: $f"
   # What a user's own file has more than the one every new account gets.
   s=/etc/skel/$(basename "$f"); [[ $f == /root/* ]] && s=/usr/share/base-files/dot${f##*/}
   [[ $f == */.* && -f $s ]] && diff "$s" "$f" | grep -E '^> [[:space:]]*[^#[:space:]]' | head -n 40 | while IFS= read -r l; do line "$f, not in $s: ${l#> }"; done
 done
-for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
+for f in /etc/update-motd.d/*; do [[ -f $f ]] && ! pkg_listed "$f" && flag 1 "MOTD script from no package (runs as root at login): $f"; done
 # pam_exec anywhere; pam_permit only where it would let an auth through (stock files use it as a no-op filler).
 for f in /etc/pam.d/*; do
   grep -nE '^[^#]*pam_exec\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done
@@ -877,7 +877,7 @@ for f in /etc/pam.d/*; do
     grep -nE '^[[:space:]]*auth[[:space:]]+sufficient[[:space:]]+pam_permit\.so' "$f" 2>/dev/null | while IFS= read -r l; do flag 1 "$f: $l"; done ;;
   esac
 done
-for f in /etc/rc.local /etc/init.d/*; do [[ -f $f ]] && ! is_pkg_file "$f" && flag 2 "init script from no package: $f"; done
+for f in /etc/rc.local /etc/init.d/*; do [[ -f $f ]] && ! pkg_listed "$f" && flag 2 "init script from no package: $f"; done
 find /home /root -maxdepth 4 -path '*/.config/autostart/*.desktop' 2>/dev/null | while read -r f; do flag 2 "autostart entry: $f: $(grep -m1 '^Exec' "$f")"; done
 
 # ---------------------------------------------------------------------------------------------------------------

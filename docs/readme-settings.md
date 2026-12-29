@@ -34,7 +34,7 @@ line with the value now, the wanted value and `ok` or `WOULD CHANGE`. When a lin
 
 | Instead of KEY | Does |
 |---|---|
-| `- KEY` | comments the key out. With a VALUE only the line with that value: `- Listen \| 80` (written `'apache2 \| FILE \| - Listen \| 80'`) |
+| `- KEY` | comments the key out. With a VALUE only the line with that value: `- Listen \| 80` (written `'apache2 \| FILE \| - Listen \| 80'`). `'svc \| FILE \| - KEY \| sp'` (four fields, the last a shape name) is read as `- KEY \| \| sp`: the line in that shape, whatever its value |
 | `+ KEY` | one more line of a key that may stand several times (`Listen`, `server`, `bind`), or one more entry of a list in braces |
 | `mode 640`, `mode <=750` | mode of the file or folder; no VALUE. `<=`: only takes rights away |
 | `owner root:proxy` | owner and group; no VALUE |

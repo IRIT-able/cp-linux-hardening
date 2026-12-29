@@ -105,7 +105,7 @@ _app_awk_tree() {
         r = (l == EL[s]) ? substr(L[l], 1, EC[s] - 1) : L[l]; r = substr(r, c)
         if (r ~ /^[ \t\r]*\\?[ \t\r]*$/) { if (l >= EL[s]) { VL = EL[s]; VC = EC[s]; return } l++; c = 1; continue }
         while (substr(r, 1, 1) ~ /[ \t]/) { r = substr(r, 2); c++ }
-        if (!ASG && ((r ~ /^=/ && (r ~ /^=([ \t]|$)/ || (l == KL && c == KC))) || (FORM == "nest" && r ~ /^:([ \t]|$)/)) && FORM !~ /^(sp|tag)$/ && STYLE != "hap") { ASG = 1; c++; continue }
+        if (!ASG && ((r ~ /^=/ && (r ~ /^=([ \t]|$)/ || (l == KL && c == KC))) || (FORM == "nest" && r ~ /^:([ \t]|$)/)) && FORM != "sp" && (FORM != "tag" || TEQ) && STYLE != "hap") { ASG = 1; c++; continue }
         VL = l; VC = c; return } }
     # several(p): this key stands in the block p more than once, with more than one word: such lines (errorfile 400 x, LogFormat "..." y,
     # refresh_pattern ...) mostly belong side by side, and one of them must not take the place of all others
@@ -129,11 +129,16 @@ _app_awk_tree() {
     function whole(s) { return substr(L[SL[s]], 1, SC[s] - 1) ~ /^[ \t]*$/ && rest(TL[s], TC[s]) }
     function off(s,   k) { if (!whole(s)) { splice(SL[s], SC[s], TL[s], TC[s], ""); return } for (k = SL[s]; k <= TL[s]; k++) if (trim(L[k]) != "") CUTL[k] = 1 }
     # equals(): this file writes "key = value"; a file whose settings are all comments still (dovecot) shows it there
+    # tag_eq(): a <Name x> file whose lines are mostly "key = value" or key=value (Yaws), not "Key value" (Apache)
+    function tag_eq(   i, t, e, w) { e = w = 0
+      for (i = 1; i <= n; i++) { t = L[i]; sub(/^[ \t]+/, "", t); if (t ~ /^(#|<|$)/) continue
+        if (t ~ /^[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/) e++; else if (t ~ /^[A-Za-z_][A-Za-z0-9_.-]*[ \t]+[^ \t=]/) w++ }
+      return e > 0 && e * 2 > e + w }
     function equals(   i) { if (LEAFS > 2) return EQ * 2 > LEAFS
       if (EQ < LEAFS) return 0
       for (i = 1; i <= n; i++) if (L[i] ~ /^[ \t]*#[ \t]*[A-Za-z_][A-Za-z0-9_.-]*[ \t]+=[ \t]/) return 1; return EQ > 0 }
     function stmt(key, v, inner,   sep) {
-      sep = (FORM == "lua") ? " = " : (STYLE == "colon") ? ": " : (FORM ~ /^(nest|brace)$/ && equals()) ? " = " : (FORM == "nest" && COL * 2 > LEAFS) ? ": " : " "
+      sep = (FORM == "lua" || TEQ) ? " = " : (STYLE == "colon") ? ": " : (FORM ~ /^(nest|brace)$/ && equals()) ? " = " : (FORM == "nest" && COL * 2 > LEAFS) ? ": " : " "
       if (FORM == "sect" && STYLE == "indent" && EQ * 2 > LEAFS) sep = " = "
       return key (v == "" ? "" : sep dress("", v)) ((FORM == "nest" || (FORM == "lua" && inner)) ? ";" : "") }
     # put_in(b, t): the statement t as the last one of the block b (0: outside of all blocks)
@@ -243,7 +248,8 @@ _app_awk_tree() {
 
     END {
       d = 0; ns = 0; ST[0] = 0; LEAFS = EQ = COL = 0; CR = (L[1] ~ /\r$/) ? "\r" : ""; OFF = (FORM == "lua" ? "--" : "#") " disabled by cp scripts: "
-      STYLE = style(); WSTOP = (FORM == "nest") ? "={;" : (FORM == "brace") ? "={" : (FORM == "lua") ? "={;," : (STYLE == "indent") ? "=" : ""
+      STYLE = style(); TEQ = (FORM == "tag") ? tag_eq() : 0
+      WSTOP = (FORM == "nest") ? "={;" : (FORM == "brace") ? "={" : (FORM == "lua") ? "={;," : (STYLE == "indent" || TEQ) ? "=" : ""
       path(KEY); if (!nseg || !SEGC[nseg]) stop(3)
       if (FORM ~ /^(nest|brace|lua)$/) braces(); else lines()
       STEP = ""; for (s = 1; s <= ns && STEP == ""; s++) if (PA[s] && SL[s] > BL[PA[s]]) { STEP = indent(SL[s]); k = indent(SL[PA[s]]); if (length(STEP) > length(k)) STEP = substr(STEP, length(k) + 1); else STEP = "" }
@@ -419,6 +425,12 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
   IFS='|' read -ra f <<<"${e//\\|/$'\x01'}|"
   for x in "${!f[@]}"; do rset_trim "${f[x]}"; f[x]=${REPLY//$'\x01'/|}; done
   svc=${f[0]:-}; file=${f[1]:-}; key=${f[2]:-}; (( ${#f[@]} > 3 )) && { have=1; val=${f[3]}; }; shape=${f[4]:-}
+  # "- KEY | sp": four fields, the last one a shape name. Meant is "- KEY | | sp" (the line in that shape, whatever its
+  # value); read as a VALUE it would take out only a line whose value is "sp", find none and say ok.
+  if (( ${#f[@]} == 4 )) && [[ $key =~ ^-[[:space:]] ]] && in_list "$val" $RSET_SHAPES; then
+    info "README_SETTINGS \"$svc | $file | $key | $val\": $val is read as the shape of the file (that is \"$key | | $val\"; a VALUE named $val needs all five fields)"
+    shape=$val; val=""
+  fi
   RSET_SVC[i]=$svc; RSET_FILE[i]=$file; RSET_KEY[i]=$key
   (( ${#f[@]} > 2 )) && [[ -n $svc && -n $file && -n $key ]] || { REPLY="write it as: SERVICE | FILE | KEY | VALUE"; return 1; }
   (( ${#f[@]} > 5 )) && { REPLY="it has more than five fields; write \\| for a bar inside a value"; return 1; }

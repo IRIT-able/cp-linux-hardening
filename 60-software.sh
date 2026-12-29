@@ -187,7 +187,7 @@ for p in "${REMOVE_PACKAGES[@]}"; do [[ -n $(pkgs_matching "$p") ]] && extra+=("
 section "Files listed in REMOVE_FILES"
 for f in "${REMOVE_FILES[@]}"; do
   [[ $f == /* ]] || { err "REMOVE_FILES: '$f' is not an absolute path"; continue; }
-  if is_protected_path "$f" || is_pkg_file "$f"; then err "REMOVE_FILES: $f is protected or belongs to a package - not removed"; continue; fi
+  if is_protected_path "$f" || pkg_listed "$f"; then err "REMOVE_FILES: $f is protected or belongs to a package - not removed"; continue; fi
   for k in "${MEDIA_KEEP_PATHS[@]}"; do k=${k%/}; [[ -n $k && ( $f == "$k" || $f == "$k"/* ) ]] && { err "REMOVE_FILES: $f is under $k (kept path) - not removed"; continue 2; }; done
   if [[ ! -e $f ]]; then ok "$f is already gone"; continue; fi
   [[ -f $f ]] || { err "REMOVE_FILES: $f is not a regular file - remove it by hand"; continue; }

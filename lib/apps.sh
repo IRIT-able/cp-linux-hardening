@@ -52,8 +52,21 @@ _app_resolve() { # the registered names -> APP_UNITS: those this machine has ("n
 _app_running() { if [[ $APP_OS == freebsd ]]; then svc_running "$1"; else systemctl is-active --quiet "$1"; fi; }
 # --foreground: without it FreeBSD's timeout waits for everything the command started, the server too, and ends it at the limit.
 _app_limit() { timeout --foreground $((APP_START_MAX + _APP_WAIT)) "$@" </dev/null; }
+# _app_stale_stop unit (FreeBSD): the unit's program still runs, but not as the process in rc's pid file (started by hand or
+# before its pid file was made), so rc's stop leaves it and every new start dies on its busy port. Those processes are stopped.
+_app_stale_stop() {
+  local rc cmd pids p
+  for rc in "/usr/local/etc/rc.d/$1" "/etc/rc.d/$1"; do [[ -f $rc ]] && break; done; [[ -f $rc ]] || return 1
+  cmd=$(sed -nE 's/^[[:space:]]*command=["'\'']?([^"'\'' ;]+).*/\1/p' "$rc" | head -n 1); cmd=${cmd//\$\{name\}/$1}; cmd=${cmd//\$name/$1}
+  [[ $cmd == /* && $cmd != *'$'* ]] || return 1
+  pids=$(pgrep -f "^$cmd( |\$)" 2>/dev/null | tr '\n' ' '); pids=${pids% }
+  [[ -n $pids ]] || return 1
+  echo "$1: $cmd still ran as process $pids, which rc's pid file does not name, so the service could not start: stopped"
+  kill $pids 2>/dev/null; sleep 2; for p in $pids; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done; return 0
+}
 _app_restart() { # unit
   if [[ $APP_OS == freebsd ]]; then _app_limit service "$1" "one$_APP_HOW"
+    if ! service "$1" onestatus >/dev/null 2>&1 && _app_stale_stop "$1"; then _app_limit service "$1" onestart; fi
   else
     systemctl reset-failed "$1" 2>/dev/null   # several restarts in a row must not hit systemd's start limit
     if [[ $_APP_HOW == reload ]]; then _app_limit systemctl reload-or-restart "$1"; else _app_limit systemctl restart "$1"; fi

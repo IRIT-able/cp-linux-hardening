@@ -111,6 +111,7 @@ bsdnet_munin() {
   done
   for f in "$d"/plugins/*; do   # what is there is run, as root when its settings say so, each time the server asks
     [[ -e $f || -L $f ]] || continue
+    readme_kept_say "$f" && continue   # the README names the plug-in (a README_SETTINGS FILE, a keep list): it stays
     t=$(readlink -f "$f" 2>/dev/null); [[ -n $t && -e $t ]] && is_pkg_file "$t" && continue
     bsdnet_gone "$f" "a plugin from no package$([[ -L $f ]] && echo ", a link to $(readlink "$f")")"
   done
