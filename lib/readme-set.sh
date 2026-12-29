@@ -485,6 +485,13 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
           # MySQL takes "-" and "_" in a name for the same
           if [[ $shape == ini && $r == *.cnf ]] && ! _app_x ini get "$r" "$key" >/dev/null 2>&1; then x=${key##*]}; for x in "${x//-/_}" "${x//_/-}"; do
             [[ $key == \[*\]* ]] && x=${key%%]*}]$x; _app_x ini get "$r" "$x" >/dev/null 2>&1 && { key=$x; RSET_KEY[i]=$key; }; done; fi
+          # "settings/User": the block/key spelling of other shapes. An ini file names its section in brackets, [settings]User;
+          # written as it was, the key was not found, a new line "settings/User = ..." went in, the program did not start
+          # with it and every line of the entry was put back.
+          if [[ $shape == ini && $key != \[* && $key == ?*/?* ]] && ! _app_x ini get "$r" "$key" >/dev/null 2>&1; then
+            x=$(LC_ALL=C grep -oiE "^[[:space:]]*\[[[:space:]]*$(rset_regex "${key%%/*}")[[:space:]]*\]" "$r" 2>/dev/null | head -1 | tr -d '[:space:][]')
+            [[ -n $x ]] && { info "README_SETTINGS: $file: ${key} is read as [$x]${key#*/} (an ini file names its section in brackets)"; key="[$x]${key#*/}"; RSET_KEY[i]=$key; }
+          fi
           if [[ $shape =~ ^(ini|unit)$ && $key != \[*\]* && $r != */rsyncd.conf ]] && ! _app_x "$shape" get "$r" "$key" >/dev/null 2>&1; then
             x=$(rset_sections "$r" "$key"); [[ -z $x ]] || { REPLY="$key stands in a section here; write the KEY as $x$key"; return 1; }; fi
           if [[ $act == set && ( $key == mode && $val =~ ^[0-7]?[0-7][0-7][0-7]$ || $key == owner && $val =~ ^[a-z_][a-z0-9_-]*:[a-z_][a-z0-9_-]*$ ) ]] && ! _app_x "$(rset_editor "$shape" "$r")" get "$r" "$key" >/dev/null 2>&1; then

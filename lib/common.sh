@@ -411,7 +411,7 @@ cp_init() { # category "$@"
   (( um >= 1000 )) || UID_MIN=1000
   section "$(basename "$0")  mode=$MODE  os=$OS_NAME  log=$CP_LOG"
   load_config
-  SELF_USER="${CURRENT_USER:-$INVOKER}"
+  self_pick "${CURRENT_USER:-}" "$INVOKER"; self_say
   [[ $CP_CAT == USERS && $UID_MIN != "$um" ]] && report "/etc/login.defs sets UID_MIN $um: accounts of people start at 1000 on this system (set it back); 1000 is used here"
   (( OS_SUPPORTED )) || report "this OS ($OS_NAME) is not one the scripts were written for (Ubuntu 22.04/24.04, Mint 21/22, Debian 12)"
   if is_apply; then
@@ -421,6 +421,7 @@ cp_init() { # category "$@"
 
 cp_done() {
   section "summary for $(basename "$0"): would-change=$N_WOULD changed=$N_CHANGED reports=$N_REPORT errors=$N_ERR"
+  [[ -n ${SELF_NOTE:-} && ${CP_RUNALL:-} != 1 ]] && printf '%s%s%s\n' "$C_RED$C_BLD" "$SELF_NOTE" "$C_RST"   # said at the start too (self_say)
   is_apply && [[ -d $CP_BACKUP ]] && info "backups of edited files: $CP_BACKUP"
   return 0
 }
@@ -434,6 +435,8 @@ forensics_gate() { # destructive steps wait until the forensics questions are an
 
 # ---------- lists and protection ----------
 in_list() { local x=$1 e; shift; for e in "$@"; do [[ $e == "$x" ]] && return 0; done; return 1; }
+# shellcheck source=self-user.sh
+. "$(dirname "${BASH_SOURCE[0]}")/self-user.sh"
 
 have_userlists() { (( ${#AUTHORIZED_ADMINS[@]} + ${#AUTHORIZED_USERS[@]} > 0 )); }
 is_authorized()  { in_list "$1" "${AUTHORIZED_ADMINS[@]}" "${AUTHORIZED_USERS[@]}"; }

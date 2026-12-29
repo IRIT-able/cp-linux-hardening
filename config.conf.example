@@ -10,7 +10,9 @@ AUTHORIZED_ADMINS=(perry carlos kan alice josefina)
 AUTHORIZED_USERS=(jaimie adalbern amayas fabienne mariya cornelius harold taran felix angela rais
                   miriam aldo timothy leilani viktor linda jeanne martin josef roger stacy suzy liz)
 
-# The account marked "(you)". It is never deleted, never loses sudo, and its password is never changed.
+# The account marked "(you)". It is never deleted, never loses sudo, and its password is never changed. Left at this
+# example's name (or empty), the account that started the scripts with sudo stands in when it is a README administrator;
+# otherwise --apply stops at the start and says why.
 CURRENT_USER="perry"
 
 # ---- README: "Critical Services" (systemd names; sshd and ssh are treated as the same) ----

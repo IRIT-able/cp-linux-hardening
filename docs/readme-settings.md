@@ -21,7 +21,7 @@ line with the value now, the wanted value and `ok` or `WOULD CHANGE`. When a lin
 |---|---|
 | SERVICE | The systemd unit or, on FreeBSD, the rc.d script (`systemctl list-units`, `service -l`). `-` when nothing has to be restarted. Two that read one file: `smbd nmbd` |
 | FILE | The full path. When a program reads several files, the one that sets the key now (`grep -r KEY /etc/NAME`); when none does, the main one |
-| KEY | As it stands in the file. Inside a block: the block, `/`, the key: `http/keepalive_timeout`. Inside an `[ini]` section: `[mysqld]max_connections` |
+| KEY | As it stands in the file. Inside a block: the block, `/`, the key: `http/keepalive_timeout`. Inside an `[ini]` section: `[mysqld]max_connections` (`mysqld/max_connections` is read the same way when the file has a `[mysqld]` section) |
 | VALUE | As the program wants it. A bar inside a value is written `\|` |
 | fifth field | Only when the audit asks for it: the shape of the file (first column of the table below) |
 

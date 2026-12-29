@@ -155,7 +155,7 @@ cp_init() { # category "$@"
   (( UID_MIN >= 1000 )) || UID_MIN=1000
   section "$(basename "$0")  mode=$MODE  os=$OS_NAME  log=$CP_LOG"
   load_config
-  SELF_USER="${CURRENT_USER:-$INVOKER}"
+  self_pick "${CURRENT_USER:-}" "$INVOKER"; self_say
   (( OS_SUPPORTED )) || report "this OS ($OS_NAME) is not one the FreeBSD scripts were written for (FreeBSD 14/15)"
   if is_apply; then
     printf '%s%s%s\n' "$C_RED$C_BLD" "APPLY MODE. Keep a second root shell open (sudo -i in another terminal) until you have tested login and sudo." "$C_RST"

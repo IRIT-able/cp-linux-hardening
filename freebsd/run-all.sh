@@ -16,6 +16,7 @@ export CP_TS="${CP_TS:-$(date +%Y%m%d-%H%M%S)}"   # one log file and one backup 
 B=$'\e[1m'; RED=$'\e[31m'; YEL=$'\e[33m'; R=$'\e[0m'; [[ -t 1 ]] || { B=""; RED=""; YEL=""; R=""; }
 
 if (( EUID != 0 )); then echo "Run as root:  sudo $0 $*"; exit 1; fi
+export CP_RUNALL=1   # the modules leave the CURRENT_USER line to 10-users.sh and to this runner
 if [[ $(uname -s) != FreeBSD && ${CP_ALLOW_NON_FREEBSD:-0} != 1 ]]; then echo "This is the FreeBSD runner; use ../run-all.sh on Linux."; exit 1; fi
 
 MODULES=()
@@ -55,10 +56,33 @@ pick_modules() {
   done
   return $bad
 }
+# self_gate MODE: is CURRENT_USER the player's account (lib/self-user.sh)? SELF_GATE_NOTE is said again at the end.
+# A wrong one made 10-users.sh refuse every account change for a whole hour; --apply now stops at once and says why
+# (status 3), unless the account that started the scripts is an administrator of the README and can stand in.
+SELF_GATE_NOTE=""
+self_gate() {
+  local mode=$1 cfg=${CP_CONFIG:-$HERE/config.conf} out line note="" bad="" left=""
+  [[ -f $cfg ]] || return 0
+  case $(stat -c %U "$cfg" 2>/dev/null || stat -f %Su "$cfg" 2>/dev/null) in root|"${SUDO_USER:-root}"|"${DOAS_USER:-root}") ;; *) return 0 ;; esac   # the modules refuse it
+  out=$(LC_ALL=C bash -c 'set +u; . "$2" || exit 0; . "$1" >/dev/null 2>&1; self_pick "$CURRENT_USER" "$3"
+    printf "N%s\nB%s\n" "$SELF_NOTE" "$SELF_BAD"; self_example_left "$4" | sed "s/^/E/"' _ "$cfg" "$HERE/../lib/self-user.sh" "${SUDO_USER:-${DOAS_USER:-$(logname 2>/dev/null || echo root)}}" "$HERE/config.conf.example" 2>/dev/null </dev/null)
+  while IFS= read -r line; do
+    case $line in N?*) note=${line#N} ;; B?*) bad=${line#B} ;; E?*) left+=" ${line#E}" ;; esac
+  done <<<"$out"
+  [[ -n $left ]] && echo "${YEL}${B}still the example's, not this README's (no such account here):${left} - check the config${R}"
+  [[ -n $note ]] && { SELF_GATE_NOTE=$note; echo "${RED}${B}${note}${R}"; }
+  if [[ -n $bad ]]; then
+    echo "${RED}${B}${bad}${R}"
+    [[ $mode == apply ]] && { echo "${RED}${B}nothing was changed: with this the account steps would refuse every change${R}"; return 3; }
+  fi
+  return 0
+}
+
 run_modules() { # mode, module numbers... (none = all)
   local mode=$1 m num rc; shift
   pick_modules "$@" || { echo "nothing was run"; return 2; }
   set -- "${PICK[@]}"
+  self_gate "$mode" || return
   local fwa="${CP_STATE_DIR:-/root}/cp-state/firewall-again"; rm -f "$fwa"
   if [[ $mode == apply ]]; then
     cat <<EOF
@@ -97,6 +121,7 @@ EOF
   echo "${B}Log: $STATE_DIR/cp-log-$CP_TS.txt${R}"
   [[ -d $STATE_DIR/cp-backup/$CP_TS ]] && echo "${B}Backups: $STATE_DIR/cp-backup/$CP_TS${R}"
   [[ -s $STATE_DIR/cp-state/generated-passwords.txt ]] && echo "${B}Generated passwords: $STATE_DIR/cp-state/generated-passwords.txt${R}"
+  [[ -n $SELF_GATE_NOTE ]] && echo "${RED}${B}${SELF_GATE_NOTE}${R}"
   echo "Findings marked REPORT need a person:  grep REPORT $STATE_DIR/cp-log-$CP_TS.txt"
   if [[ -s $STATE_DIR/cp-warn-$CP_TS.txt ]]; then
     echo "${YEL}${B}Check these against the README (a service it needs may be affected):${R}"

@@ -12,7 +12,8 @@ AUTHORIZED_ADMINS=(wren corin)
 # ---- "Authorized Users" ----
 AUTHORIZED_USERS=(dagny ferris ottilie)
 # The account marked "(you)" (on the practice images: student, auto-logged-in under LightDM). Never deleted, never
-# loses wheel, its password is never changed.
+# loses wheel, its password is never changed. Left at this example's name (or empty), the account that started the scripts
+# with sudo or doas stands in when it is a README administrator; otherwise --apply stops at the start and says why.
 CURRENT_USER="wren"
 
 # ---- "Critical Services": rc.d script names; the README's word or the package's name is understood too (ssh, apache, mariadb,
