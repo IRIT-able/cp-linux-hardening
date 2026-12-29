@@ -164,7 +164,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Default browser | `DefaultBrowser = 'Chrome'` (or `'Firefox'`, `'Edge'`) |
 | "Create a group X and add a, b" | `Groups = @{ 'X' = @('a', 'b') }` |
 | A folder that must stay shared | `Shares = @( @{ Name = 'Handbook'; Path = 'C:\Shares\Handbook' } )` |
-| Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` |
+| Any other share that must stay (its path is not in the README) | `KeepShares = @('Scans$')` - if its share permissions let Everyone, Anonymous or Guests change it, it stays but they go; the README's accounts for it (read-only: Read; none named: Admins and Users) get Change |
 | Business files that must not be removed | `KeepPaths = @('D:\Projects')` |
 | Hosts file entries the README keeps, and every host or device it names | `KeepHosts = @('server1.example')` |
 | The README as a file when the desktop has no readable copy (for the hosts check, and the start-up items, shares, processes, debuggers, script files, program folders and firewall rules the README names, which stay) | `ReadmePath = 'C:\Users\Public\README.html'` |

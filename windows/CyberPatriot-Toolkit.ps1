@@ -2337,6 +2337,188 @@ function Test-KeptProcess([string]$Name, [string]$File) {
     if (Test-KeptFile $File) { Warn "Kept, check it: process $Name ($File) belongs to a kept path or a required program (config)"; return $true }
     Test-ReadmeNamesItem 'process' $Name $File
 }
+# Everyone, Anonymous, Authenticated Users, Guests and the Guest account: on a kept share none of them may change anything.
+$OpenShareSids = '^(S-1-1-0|S-1-5-7|S-1-5-11|S-1-5-32-546|S-1-5-21-.*-501)$'
+$OpenShareNames = '(?i)^(.*\\)?(Everyone|ANONYMOUS LOGON|Authenticated Users|Guests|Guest)$'
+# Everyone and Authenticated Users: a Deny for them locks the share's own users out. A Deny for Anonymous or Guests protects it.
+$LockOutSids = '^(S-1-1-0|S-1-5-11)$'
+$LockOutNames = '(?i)^(.*\\)?(Everyone|Authenticated Users)$'
+# The SID of an account (a name or an IdentityReference), or the name itself when it cannot be translated.
+function Get-ShareAccountSid($Ref) {
+    try { $(if ($Ref -is [string]) { [Security.Principal.NTAccount]$Ref } else { $Ref }).Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$Ref" }
+}
+function Test-OpenShareAccount($Ref) { (Get-ShareAccountSid $Ref) -match $OpenShareSids -or "$Ref" -match $OpenShareNames }
+function Test-LockOutAccount($Ref) { (Get-ShareAccountSid $Ref) -match $LockOutSids -or "$Ref" -match $LockOutNames }
+# What the README says about who uses the share: the config's accounts and groups (and this computer's own groups) that a README
+# sentence naming the share, or its folder, names too. A read-only sentence ("read-only", "only read", "read access") gives them
+# Read, and Everyone keeps Read when it says everyone or all users; another sentence gives them Change ("alice and bob work in the
+# Projects share"), unless it keeps them out ("bob must not have access"); "must not lose access" or "do not stop alice" keeps them in,
+# and a sentence with except, but or only beside the names takes nobody out and is shown as an error for a person to decide.
+function Get-ShareReadmeAccounts($Share) {
+    $r = [pscustomobject]@{ Change = @(); Read = @(); Denied = @(); EveryoneRead = $false; ReadOnly = $false }
+    $t = "$(if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { Get-ReadmeText })"; if (-not $t.Trim()) { return $r }
+    $names = @(@($Cfg.Admins) + @($Cfg.Users) + @(if ($Cfg.Groups -is [Collections.IDictionary]) { $Cfg.Groups.Keys }) +
+        @(try { Get-LocalGroup -ErrorAction Stop | Where-Object { "$($_.SID)" -match '^S-1-5-21-' } | ForEach-Object { $_.Name } } catch { }) | Where-Object { "$_".Trim() } | Select-Object -Unique)
+    $rx = '(?i)(?<![\w$\\-])' + [regex]::Escape("$($Share.Name)") + '(?![\w$-])'; $path = "$($Share.Path)".TrimEnd('\')
+    $neg = '(?i)\b(not|never|no\s+longer)\s+(\w+\s+){0,2}?(have|get|need|use|access|allowed|permitted|given)\b'
+    $ro = '(?i)\bread[\s-]?only\b|\bonly\s+(be\s+)?read\b|\bread\s+access\b'
+    $keepNeg = '(?i)(\bnot|\bnever|n''t)\s+(\w+\s+){0,2}?(los(e|es|ing|t)|stop\w*|block\w*|prevent\w*|remov\w*|revok\w*)\b'
+    foreach ($s in "$t" -split '(?<=[.!?])\s+|\r?\n') {
+        if ($s -notmatch $rx -and -not ($path -and $s.IndexOf($path, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { continue }
+        $in = @($names | Where-Object { $s -match ('(?i)(?<![\w.\\-])' + [regex]::Escape("$_") + '(?![\w-])') })
+        $isRo = $s -match $ro; $bare = $s -replace $ro, ' '   # "read-only" and "only read" are no "only" beside a name
+        $near = @($in | Where-Object { $e = [regex]::Escape("$_"); $bare -match "(?i)\b(except|but|only)\s+(\w+\s+){0,2}?$e(?![\w-])|(?<![\w.\\-])$e\s+(\w+\s+){0,2}?(except|but|only)\b" })
+        if ($in.Count -and $near.Count) {
+            # "nobody except alice", "alice but not bob": who is in and who is out is for a person to decide; nobody is taken out
+            Show-ShareError "Share $($Share.Name): a README sentence names $($in -join ', ') with except, but or only - nobody taken out, $(if ($isRo) { 'Read' } else { 'Change' }) for them; decide by hand: $($s.Trim())"
+            if ($isRo) { $r.ReadOnly = $true; $r.Read += $in } else { $r.Change += $in }
+        }
+        elseif ($s -match $keepNeg) { if ($isRo) { $r.ReadOnly = $true; $r.Read += $in } else { $r.Change += $in } }   # "must not lose access": they keep it
+        elseif ($s -match $neg) { $r.Denied += $in }
+        elseif ($isRo) { $r.ReadOnly = $true; $r.Read += $in; if ($s -match '(?i)\b(everyone|everybody|all\s+(the\s+)?(users|staff|employees))\b') { $r.EveryoneRead = $true } }
+        else { $r.Change += $in }
+    }
+    $r.Denied = @($r.Denied | Select-Object -Unique)
+    $r.Change = @($r.Change | Where-Object { $_ -notin $r.Denied } | Select-Object -Unique); $r.Read = @($r.Read | Where-Object { $_ -notin $r.Change -and $_ -notin $r.Denied } | Select-Object -Unique); $r
+}
+# The accounts a README sentence keeps out of a share ("bob must not have access to it") lose their own Allow entries on the share
+# and on its folder and the files in it (inherited ones go with the folder's).
+function Remove-ShareDeniedAccounts($Name, $Path, $Access, $Items, [string[]]$Denied) {
+    $is = { param($ref) ("$ref" -replace '^.*\\') -in $Denied }
+    Warn "Share ${Name}: the README keeps $($Denied -join ', ') out of it - no Change or Read for them, their own entries taken out"
+    foreach ($a in @($Access | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and (& $is $_.AccountName) })) {
+        Revoke-SmbShareAccess -Name $Name -AccountName $a.AccountName -Force | Out-Null; Ok "Share ${Name}: removed Allow $($a.AccessRight) for $($a.AccountName) (the README keeps them out)"
+    }
+    foreach ($i in @($Items | Where-Object { $_ })) {
+        foreach ($ref in @(@((Get-Acl -LiteralPath $i.FullName -ErrorAction SilentlyContinue).Access) | Where-Object { $_ -and "$($_.AccessControlType)" -eq 'Allow' -and -not $_.IsInherited -and (& $is $_.IdentityReference) } | ForEach-Object { "$($_.IdentityReference)" } | Select-Object -Unique)) {
+            icacls $i.FullName /remove:g $ref /Q | Out-Null
+            if ($LASTEXITCODE -eq 0) { Ok "$($i.FullName): removed the entries of $ref (the README keeps them out)" } else { Warn "$($i.FullName): icacls /remove:g $ref failed ($LASTEXITCODE)" }
+        }
+    }
+}
+# The files and folders of a share, without following a junction or symbolic link out of it (a reparse point is skipped).
+function Get-ShareTreeItems($Root) {
+    $top = Get-Item -LiteralPath $Root -Force -ErrorAction SilentlyContinue; if (-not $top) { return }
+    $top; $stack = [Collections.Generic.Stack[string]]::new(); $stack.Push($top.FullName)
+    while ($stack.Count) {
+        foreach ($c in @(Get-ChildItem -LiteralPath $stack.Pop() -Force -ErrorAction SilentlyContinue)) {
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { Info "$($c.FullName): a link (junction or symbolic link) - not followed, its rights not changed"; continue }
+            $c; if ($c.PSIsContainer) { $stack.Push($c.FullName) }
+        }
+    }
+}
+# The accounts that a required service uses a folder with: the app pool (IIS AppPool\<name>) of each IIS site or application whose
+# physical path is in it, the FTP service for an FTP site's root in it, and the account (StartName) of each service that is not
+# disabled whose program or command line is in it. They may be able to write there only through Authenticated Users or Everyone.
+function Get-FolderServiceAccounts([string]$Folder) {
+    $f = $Folder.TrimEnd('\'); $in = { param($p) $p = [Environment]::ExpandEnvironmentVariables("$p").TrimEnd('\'); $p -and ($p -eq $f -or $p.StartsWith("$f\", [StringComparison]::OrdinalIgnoreCase)) }
+    $acc = @()
+    if (Get-Command $AppCmd -ErrorAction SilentlyContinue) {
+        $apps = @(& $AppCmd list app | ForEach-Object { if ("$_" -match '^APP "([^"]+)" \(applicationPool:([^)]+)\)') { [pscustomobject]@{ Name = $matches[1].TrimEnd('/'); Pool = $matches[2] } } })
+        $ftp = @(& $AppCmd list site | ForEach-Object { if ("$_" -match '^SITE "([^"]+)".*bindings:[^)]*\bftp/') { $matches[1] } })
+        foreach ($l in @(& $AppCmd list vdir)) {
+            if ("$l" -notmatch '^VDIR "([^"]+)" \(physicalPath:([^)]+)\)' -or -not (& $in $matches[2])) { continue }
+            $v = $matches[1].TrimEnd('/')
+            if ($ftp -contains ($v -split '/')[0]) { $acc += 'NT SERVICE\ftpsvc'; continue }
+            $app = @($apps | Where-Object { $v -eq $_.Name -or $v.StartsWith("$($_.Name)/") } | Sort-Object { $_.Name.Length } -Descending)[0]
+            if ($app) { $acc += "IIS AppPool\$($app.Pool)" }
+        }
+    }
+    foreach ($s in @(@(try { Get-CimInstance Win32_Service -ErrorAction Stop } catch { }) | Where-Object { "$($_.StartMode)" -ne 'Disabled' -and "$($_.StartName)" -and "$($_.StartName)" -notmatch '^(LocalSystem|NT AUTHORITY\\SYSTEM)$' })) {
+        $e = [Environment]::ExpandEnvironmentVariables("$($s.PathName)")
+        if ($e.IndexOf("$f\", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $e -match ('(?i)(^|[\s"=])' + [regex]::Escape($f) + '("|\s|$)')) { $acc += "$($s.StartName)" }
+    }
+    @($acc | Select-Object -Unique)
+}
+# An error the person has to see: red on screen, [!] in the log and the error report.
+function Show-ShareError($m) { Say "  [!] $m" Red; Add-Content $Log "[!] $m" -ErrorAction SilentlyContinue }
+# Takes out the Allow entries in $Write (objects with Path, Ace, Sid). A required service's accounts get Modify by name first; when
+# that fails, the Everyone and Authenticated Users entries stay.
+function Remove-ShareWriteEntries($Root, $Write) {
+    $keepBroad = $false
+    if (@($Write | Where-Object { Test-LockOutAccount $_.Ace.IdentityReference }).Count) {
+        foreach ($u in @(Get-FolderServiceAccounts $Root)) {
+            icacls $Root /grant "${u}:(OI)(CI)M" /Q | Out-Null
+            if ($LASTEXITCODE -eq 0) { Ok "${Root}: $u = Modify (a required service uses this folder)" } else { $keepBroad = $true; Warn "${Root}: could not give $u Modify (icacls $LASTEXITCODE) - the Everyone and Authenticated Users entries stay; the service may write only through them" }
+        }
+    }
+    if (@($Write | Where-Object { $_.Ace.IsInherited -and -not ($keepBroad -and (Test-LockOutAccount $_.Ace.IdentityReference)) }).Count) {
+        icacls $Root /inheritance:d /Q | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "${Root}: inheritance off (the rest copied), the parent folder let Everyone, Anonymous or Guests write" } else { Warn "${Root}: icacls /inheritance:d failed ($LASTEXITCODE)" }
+    }
+    foreach ($g in @($Write | Group-Object Path, Sid)) {
+        $w = $g.Group[0]; $id = if ($w.Sid -match '^S-1-') { "*$($w.Sid)" } else { "$($w.Ace.IdentityReference)" }
+        if ($keepBroad -and (Test-LockOutAccount $w.Ace.IdentityReference)) { Warn "$($w.Path): $($w.Ace.IdentityReference) keeps $($w.Ace.FileSystemRights) (a required service may need it)"; continue }
+        icacls $w.Path /remove:g $id /Q | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "$($w.Path): removed $(@($g.Group | ForEach-Object { "$($_.Ace.FileSystemRights)" }) -join ', ') for $($w.Ace.IdentityReference)" } else { Warn "$($w.Path): icacls /remove:g $id failed ($LASTEXITCODE)" }
+    }
+}
+# A share that stays (the README names it, or KeepShares keeps it) whose SHARE permissions give Everyone, Anonymous, Authenticated
+# Users or Guests Change or Full stays shared, closed: those accounts go from its share permissions (a Deny only for Everyone or
+# Authenticated Users, which locks users out; one for Anonymous or Guests protects and stays) and their write entries from the
+# folder (an inherited one: inheritance is turned off first, copying the rest); the accounts or groups the README names for the share
+# get Change (Modify on the folder), those a read-only sentence names Read, Everyone keeps Read when that sentence says everyone,
+# else the config's Admins and Users get Change (never after a read-only sentence); Administrators keep Full. When only the folder
+# lets them write (the share gives them Read or nothing), the share permissions stay and only the folder's own (not inherited)
+# write entries of Everyone, Anonymous and Guests go: the smaller of the two rights is what a share user gets. A drive root and
+# Windows' own folders keep their rights (only the share's change). Nothing is deleted; the old share permissions go to the log.
+# Windows' own shares and printers are left alone, and a share in config Shares is set by Set-ReadmeShare (step 30).
+function Repair-OpenKeptShares {
+    $readme = @($Cfg.Shares | ForEach-Object { $_.Name } | Where-Object { $_ }); $admins = if ($AdminGrp) { $AdminGrp } else { 'Administrators' }
+    $everyone = try { ([Security.Principal.SecurityIdentifier]'S-1-1-0').Translate([Security.Principal.NTAccount]).Value } catch { 'Everyone' }
+    $sys = '(?i)^[A-Za-z]:\\((Windows|Program Files|Program Files \(x86\)|ProgramData|Users)\\?)?$'
+    $kept = @(@(try { Get-SmbShare -ErrorAction Stop } catch { }) | Where-Object { $_.Path -and "$($_.ShareType)" -notmatch 'Print' -and "$($_.Name)" -notmatch '^([A-Z]\$|ADMIN\$|IPC\$|print\$|NETLOGON|SYSVOL)$' -and $_.Name -notin $readme -and (Test-KeptShare $_) })
+    if (-not $kept.Count) { return }
+    Head 'Kept shares: nobody but their users may change them'
+    foreach ($s in $kept) {
+        $name = $s.Name; $path = "$($s.Path)"; if ($path -notmatch '^[A-Za-z]:\\$') { $path = $path.TrimEnd('\') }   # "C:" is the drive's current folder, "C:\" its root
+        $own = $path -match $sys -or @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $(if ($env:SystemDrive) { "$env:SystemDrive\Users" }) | Where-Object { $_ -and $_.TrimEnd('\') -eq $path.TrimEnd('\') }).Count
+        $acc = @(Get-SmbShareAccess -Name $name -ErrorAction SilentlyContinue)
+        $open = @($acc | Where-Object { Test-OpenShareAccount "$($_.AccountName)" })
+        $shareOpen = @($open | Where-Object { "$($_.AccessControlType)" -eq 'Allow' -and "$($_.AccessRight)" -match 'Full|Change' }).Count
+        $items = if (-not $own -and (Test-Path -LiteralPath $path)) { @(Get-ShareTreeItems $path) }
+        $write = @(foreach ($i in @($items | Where-Object { $_ })) {
+            foreach ($ace in @((Get-Acl -LiteralPath $i.FullName -ErrorAction SilentlyContinue).Access)) {
+                if ($ace -and "$($ace.AccessControlType)" -eq 'Allow' -and ([int64]$ace.FileSystemRights -band 0x500D0156) -and (Test-OpenShareAccount $ace.IdentityReference) -and
+                    (-not $ace.IsInherited -or ($shareOpen -and $i.FullName -eq $items[0].FullName))) { [pscustomobject]@{ Path = $i.FullName; Ace = $ace; Sid = Get-ShareAccountSid $ace.IdentityReference } }
+            } })
+        $rd = Get-ShareReadmeAccounts $s
+        if ($rd.Denied.Count) { Remove-ShareDeniedAccounts $name $path $acc $(if (-not $own) { $items }) $rd.Denied }
+        if (-not $shareOpen) {
+            # only the folder: its own entries of Everyone, Anonymous and Guests; Authenticated Users writing is Windows' normal folder right
+            $write = @($write | Where-Object { -not $_.Ace.IsInherited -and $_.Sid -notmatch '^S-1-5-11$' -and "$($_.Ace.IdentityReference)" -notmatch '(?i)Authenticated Users$' })
+            if (-not $write.Count) { Say "  [=] Share $name -> $path : Everyone, Anonymous and Guests cannot change it" DarkGreen; continue }
+            Warn "Share $name -> $path : its share permissions give Everyone, Anonymous and Guests no Change, but the folder lets them write - share permissions left as they are, their own write entries in the folder taken out"
+            Remove-ShareWriteEntries $path $write; continue
+        }
+        $old = @($acc | ForEach-Object { "$($_.AccountName) $($_.AccessControlType) $($_.AccessRight)" }) -join ', '
+        $who = @($rd.Change); $read = @($rd.Read); $why = 'the README names them for this share'
+        if (-not $who.Count -and -not $rd.ReadOnly) { $who = @(@($Cfg.Admins) + @($Cfg.Users) | Where-Object { "$_".Trim() -and $_ -notin $rd.Denied } | Select-Object -Unique); $why = "the README names nobody for it: the config's Admins and Users$(if ($rd.Denied.Count) { " but $($rd.Denied -join ', ')" })" }
+        elseif (-not $who.Count) { $why = 'the README says read-only' }
+        Warn "Share $name -> $path is kept but Everyone, Anonymous or Guests could change it ($old): closed, Change for $(if ($who.Count) { $who -join ', ' } else { 'nobody' })$(if ($read.Count) { ", Read for $($read -join ', ')" })$(if ($rd.EveryoneRead) { ", Read for $everyone" }) ($why), $admins Full - check that its users can still work in it"
+        foreach ($a in $open) {
+            if ("$($a.AccessControlType)" -eq 'Deny') {
+                if (-not (Test-LockOutAccount "$($a.AccountName)")) { Say "  [=] Share ${name}: Deny $($a.AccessRight) for $($a.AccountName) stays (it protects the share)" DarkGreen; continue }
+                Unblock-SmbShareAccess -Name $name -AccountName $a.AccountName -Force | Out-Null
+            } else { Revoke-SmbShareAccess -Name $name -AccountName $a.AccountName -Force | Out-Null }
+            Ok "Share ${name}: removed $($a.AccessControlType) $($a.AccessRight) for $($a.AccountName)"
+        }
+        $grants = @($who | ForEach-Object { [pscustomobject]@{ Who = $_; Share = 'Change'; Folder = 'M'; Says = 'Modify' } }) + @($read | ForEach-Object { [pscustomobject]@{ Who = $_; Share = 'Read'; Folder = 'RX'; Says = 'Read' } }) +
+            @(if ($rd.EveryoneRead) { [pscustomobject]@{ Who = $everyone; Share = 'Read'; Folder = 'RX'; Says = 'Read'; Id = '*S-1-1-0' } })
+        foreach ($g in $grants) {
+            try { Grant-SmbShareAccess -Name $name -AccountName $g.Who -AccessRight $g.Share -Force -ErrorAction Stop | Out-Null; Ok "Share ${name}: $($g.Who) = $($g.Share)" } catch { Warn "Share ${name}: could not give $($g.Who) $($g.Share) ($($_.Exception.Message))" }
+        }
+        Grant-SmbShareAccess -Name $name -AccountName $admins -AccessRight Full -Force | Out-Null; Ok "Share ${name}: $admins = Full"
+        if ($own) { Show-ShareError "Share ${name}: its folder $path is a drive root or one of Windows' own folders - only the share permissions were changed, the folder's rights NOT: share a folder of its own instead"; continue }
+        if (-not $items) { Warn "Share ${name}: its folder $path is not there"; continue }
+        Remove-ShareWriteEntries $path $write
+        foreach ($g in $grants) {
+            $id = if ($g.Id) { $g.Id } else { $g.Who }
+            icacls $path /grant "${id}:(OI)(CI)$($g.Folder)" /Q | Out-Null; if ($LASTEXITCODE -eq 0) { Ok "${path}: $($g.Who) = $($g.Says)" } else { Warn "${path}: could not give $($g.Who) $($g.Says) (icacls $LASTEXITCODE)" }
+        }
+        icacls $path /grant '*S-1-5-32-544:(OI)(CI)F' /Q | Out-Null; if ($LASTEXITCODE -eq 0) { Ok "${path}: Administrators = Full" } else { Warn "${path}: could not give Administrators Full (icacls $LASTEXITCODE)" }
+    }
+}
 function Invoke-Review {
     Head 'Non-default SMB shares'
     # The Server service may be off (FileSharing = 'off'): no shares then, and the rest of the review still runs.
@@ -2345,6 +2527,7 @@ function Invoke-Review {
             $acc = @(Get-SmbShareAccess -Name $_.Name -ErrorAction SilentlyContinue | ForEach-Object { "$($_.AccountName) $($_.AccessControlType) $($_.AccessRight)" }) -join ', '
             Remove-SmbShare -Name $_.Name -Force; Ok "Removed share $($_.Name) -> $($_.Path) ($acc)"
         }
+    Repair-OpenKeptShares
 
     # !! = netcat by name, or an UNSIGNED program running from C:\Windows (renamed netcat, e.g. System32\mfc.exe).
     Head 'Processes: backdoors (!!) and everything outside C:\Windows'
