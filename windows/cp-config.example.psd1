@@ -216,6 +216,7 @@
     #   OfficeMacros     Office: macros disabled with notification, macros in internet files blocked (policy and per-user)
     #   BitsJobs         BITS jobs (any user) that run a command when they finish or fail (script quarantined)
     #   ChromeSettings  Chrome profiles with ad topics / ad measurement / unsafe privacy settings (written to the profile and as policy)
+    #   EdgeSettings     Edge policies that weaken Edge (SmartScreen, site isolation, certificate errors, mixed content): back to no policy
     #   PowerSettings    no password on wake, Automatic Maintenance disabled
     #   DcDirectory      domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation,
     #                    accounts without Kerberos pre-auth, users with SPNs (Kerberoasting), user entries on AdminSDHolder,

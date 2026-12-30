@@ -1163,6 +1163,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # WinRM hands credentials on (CredSSP), or the service also listens on the old compatibility port 80
         @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^AllowCredSSP$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\Service$', '^HttpCompatibilityListener$', 'ne', 0, 0),
+        # the same compatibility listeners (HTTP port 80, HTTPS port 443) by their service setting names; no policy is the default
+        @('\\Policies\\Microsoft\\Windows\\WinRM\\Service$', '^EnableCompatibilityHttps?Listener$', 'ne', 0, $null),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
         # each Remote Desktop session's temporary folder kept after sign-out, or shared between sessions
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^(DeleteTempDirsOnExit|PerSessionTempDir)$', 'eq', 0, 1),
@@ -2297,6 +2299,31 @@ function Get-IfeoDebuggers {
     Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options' -ErrorAction SilentlyContinue |
         ForEach-Object { $d = (Get-ItemProperty $_.PSPath).Debugger; if ($d -and "$d" -notmatch 'CyberPatriot|CCSClient|Bluefire' -and -not (Test-ReadmeNamesItem "IFEO debugger on $($_.PSChildName) ->" $null "$d")) { [pscustomobject]@{ Path = $_.PSPath; Exe = $_.PSChildName; Debugger = "$d" } } }
 }
+# What else starts this file: a service, task or Run entry (Get-Launchers; a RunOnceEx command only when it starts this very
+# file), an Image File Execution Options Debugger (64- and 32-bit view) or a SilentProcessExit MonitorProcess. Asked after the
+# value that named it is gone, so only the others count.
+function Get-OtherStartPoints($Path) {
+    foreach ($l in @(Get-Launchers $Path)) { if ($l.Kind -ne 'run' -or (Test-StartsFile $l.Detail $Path)) { "$($l.Kind) $($l.Name)" } }
+    foreach ($root in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options') {
+        foreach ($k in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
+            $d = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).Debugger; if ($d -and (Test-StartsFile "$d" $Path)) { "IFEO debugger on $($k.PSChildName)" } } }
+    foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue)) {
+        $m = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).MonitorProcess; if ($m -and (Test-StartsFile "$m" $Path)) { "SilentProcessExit monitor for $($k.PSChildName)" } }
+}
+# The program a removed IFEO Debugger or SilentProcessExit MonitorProcess named (and what its script calls): quarantined when it
+# lies outside Windows and Program Files and nothing else starts it. One another start point still names stays with a line; a
+# KeepPaths file, a required program's or one the README names stays (Remove-LaunchTarget).
+function Remove-DebuggerTarget($CmdLine) {
+    foreach ($f in @(Get-LaunchPaths $CmdLine)) {
+        $by = @(Get-OtherStartPoints $f)
+        if ($by.Count) { Warn "Kept, check it: $f (still started by $($by -join ', '))"; continue }
+        Remove-LaunchTarget $f
+    }
+}
+function Remove-IfeoDebugger($d) {
+    Remove-ItemProperty $d.Path -Name Debugger; Ok "Removed IFEO debugger on $($d.Exe) -> $($d.Debugger)"
+    Remove-DebuggerTarget $d.Debugger
+}
 # AeDebug Debugger is the post-mortem debugger. Windows uses vsjitdebugger, drwtsn32 or WerFault.
 # Anything else is a program registered to run when a process crashes.
 function Get-AeDebugHijacks {
@@ -2729,10 +2756,7 @@ function Invoke-Review {
     }
 
     Head 'Image File Execution Options debuggers (sticky-keys style backdoors)'
-    Select-Items (Get-IfeoDebuggers) { "$($_.Exe) -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
-        Remove-ItemProperty $_.Path -Name Debugger; Ok "Removed IFEO debugger on $($_.Exe) -> $($_.Debugger)"
-        Remove-LaunchTarget $_.Debugger -ScriptsOnly
-    }
+    Select-Items (Get-IfeoDebuggers) { "$($_.Exe) -> $($_.Debugger)" } { CanDestroy } | ForEach-Object { Remove-IfeoDebugger $_ }
     Head 'AeDebug debugger, print processors, and verifier DLLs'
     Select-Items (Get-AeDebugHijacks) { "AeDebug -> $($_.Debugger)" } { CanDestroy } | ForEach-Object {
         Remove-ItemProperty $_.Path -Name Debugger -ErrorAction SilentlyContinue
@@ -3883,7 +3907,7 @@ function Get-Launchers($Path) {
         $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
         if ($p) { $out += @($p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and (Test-StartsFile $_.Value $Path) } | ForEach-Object { [pscustomobject]@{ Kind = 'run'; Name = $_.Name; Detail = "$($_.Value)"; Key = $k } }) }
     }
-    $out += @(Get-RunOnceExEntries | Where-Object { "$($_.Cmd)" -match $leaf } | ForEach-Object { [pscustomobject]@{ Kind = 'run'; Name = $_.Name; Detail = $_.Cmd; Key = $_.Key } })
+    $out += @(Get-RunOnceExEntries | Where-Object { Test-StartsFile $_.Cmd $Path } | ForEach-Object { [pscustomobject]@{ Kind = 'run'; Name = $_.Name; Detail = $_.Cmd; Key = $_.Key } })
     $out
 }
 

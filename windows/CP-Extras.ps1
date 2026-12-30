@@ -446,15 +446,17 @@ $Extras = [ordered]@{
         Detect = { Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
                 $m = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).MonitorProcess; if ($m) { "$($_.PSChildName) -> $m" } }
             Get-ExtraSilentExitFlags | ForEach-Object { "$($_.Name) GlobalFlag = 0x$('{0:X}' -f $_.Flag)  (0x200 = monitor silent exit)" } }
-        Fix    = { $kept = @()   # a monitor the README names stays, and so does the flag that switches it on
+        Fix    = { $kept = @(); $gone = @()   # a monitor the README names stays, and so does the flag that switches it on
             Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SilentProcessExit' -ErrorAction SilentlyContinue | ForEach-Object {
                 $m = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).MonitorProcess
                 if ($m -and (Test-ExtraReadmeKeeps "SilentProcessExit monitor for $($_.PSChildName) ->" $null "$m")) { $kept += $_.PSChildName; return }
-                Remove-Item $_.PSPath -Recurse -Force; Ok "Removed SilentProcessExit monitor for $($_.PSChildName)" }
+                Remove-Item $_.PSPath -Recurse -Force; Ok "Removed SilentProcessExit monitor for $($_.PSChildName)"; if ($m) { $gone += "$m" } }
             foreach ($e in @(Get-ExtraSilentExitFlags | Where-Object { $_.Name -notin $kept })) {
                 $f = $e.Flag -band (-bnot 0x200)
                 if ($f) { Set-ItemProperty $e.Path GlobalFlag $f -Type DWord } else { Remove-ItemProperty $e.Path -Name GlobalFlag -ErrorAction SilentlyContinue }
-                Ok "Cleared the silent-exit monitoring flag for $($e.Name)" } }
+                Ok "Cleared the silent-exit monitoring flag for $($e.Name)" }
+            # the programs the removed monitors ran, once all are gone: outside Windows and Program Files and started by nothing else
+            if (Get-Command Remove-DebuggerTarget -ErrorAction SilentlyContinue) { foreach ($m in $gone) { Remove-DebuggerTarget $m } } }
     }
     ForcedExtensions = @{
         Label  = 'Browser policies that force-install extensions (Chrome, Edge, Brave; machine and per-user)'
@@ -685,6 +687,13 @@ $Extras = [ordered]@{
                 if (Set-ChromePrefs $f.FullName) { Ok "Chrome settings written to $($f.FullName)" } else { Warn "Chrome settings NOT written to $($f.FullName) - set them in chrome://settings by hand" } }
             foreach ($k in $ChromeSafePolicy.Keys) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $k $ChromeSafePolicy[$k] "Chrome policy: $k = $($ChromeSafePolicy[$k])" }
             foreach ($x in Get-ExtraChromeSupervised) { Set-Reg 'HKLM:\SOFTWARE\Policies\Google\Chrome' $x.Name $x.Want "Chrome policy: $($x.Name) = $($x.Want) (README: Chrome may not get round the filter)" $x.Type } }
+    }
+    EdgeSettings = @{
+        Label  = 'Microsoft Edge policies that weaken Edge (SmartScreen off, site isolation off, certificate errors or mixed content allowed; machine and per-user): fix takes each back to no policy'
+        Detect = { Get-ExtraEdgeUnsafe | ForEach-Object { "$($_.Scope): $($_.Name) = $($_.Value)" } }
+        Fix    = { foreach ($x in @(Get-ExtraEdgeUnsafe)) {
+                Remove-ItemProperty -LiteralPath $x.Key -Name $x.Name -ErrorAction SilentlyContinue; Set-ExtraPolFile $x.Key $x.Name
+                Ok "Edge policy $($x.Name) ($($x.Scope)) removed, Edge's own default applies again (was $($x.Value))" } }
     }
     PowerSettings = @{
         Label  = 'No password when the computer wakes, or Automatic Maintenance (scheduled scans and updates) disabled'
@@ -1705,6 +1714,20 @@ $ChromeSafePolicy = [ordered]@{ PrivacySandboxAdTopicsEnabled = 0; PrivacySandbo
 # Config ChromeSupervised: the README says Chrome may not get round a web filter or is used by a supervised group. No private
 # window, no guest profile, DNS lookups through the computer (not DNS over HTTPS, which a filter does not see), SafeSearch forced.
 $ChromeSupervisedPolicy = [ordered]@{ IncognitoModeAvailability = 1; BrowserGuestModeEnabled = 0; DnsOverHttpsMode = 'off'; ForceGoogleSafeSearch = 1 }
+# Microsoft Edge policy values that weaken Edge, each back to no policy (Edge's own default): SmartScreen or its unwanted-app check
+# off, site isolation off, requests from public sites to the private network allowed, clicking past certificate errors allowed,
+# mixed content allowed (DefaultInsecureContentSetting 3). PreventSmartScreenPromptOverride 0 counts only while SmartScreen is off.
+# Values a README may want (a home page, PasswordManagerEnabled 0, DefaultPopupsSetting 2) are not looked at.
+$EdgeUnsafePolicy = [ordered]@{ SmartScreenEnabled = 0; SmartScreenPuaEnabled = 0; SitePerProcess = 0; InsecurePrivateNetworkRequestsAllowed = 1; TyposquattingCheckerEnabled = 0; SSLErrorOverrideAllowed = 1; DefaultInsecureContentSetting = 3 }
+function Get-ExtraEdgeUnsafe {
+    foreach ($r in @('HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node') + @(Get-ExtraUserHives | ForEach-Object { "$_\Software" })) {
+        $k = "$r\Policies\Microsoft\Edge"; $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        $scope = if ($r -match 'WOW6432Node') { 'machine policy (32-bit view)' } elseif ($r -like 'HKLM*') { 'machine policy' } else { "user policy $(($r -split '\\')[-2])" }
+        $names = @($EdgeUnsafePolicy.Keys | Where-Object { $p.PSObject.Properties[$_] -and "$($p.$_)" -eq "$($EdgeUnsafePolicy[$_])" })
+        if ("$($p.SmartScreenEnabled)" -eq '0' -and $p.PSObject.Properties['PreventSmartScreenPromptOverride'] -and "$($p.PreventSmartScreenPromptOverride)" -eq '0') { $names += 'PreventSmartScreenPromptOverride' }
+        foreach ($n in $names) { [pscustomobject]@{ Scope = $scope; Key = $k; Name = $n; Value = "$($p.$n)" } }
+    }
+}
 function Get-ExtraChromeSupervised {
     if (-not $Cfg.ChromeSupervised) { return }
     $p = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Google\Chrome' -ErrorAction SilentlyContinue
