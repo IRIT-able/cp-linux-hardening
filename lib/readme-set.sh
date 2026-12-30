@@ -384,7 +384,7 @@ rset_shape_seen() { # FILE -> the shape its text shows; nothing when the lines d
 # ---------- reading README_SETTINGS ----------
 RSET_MODE_RE='^(<=)?[[:space:]]*([0-7]?[0-7][0-7][0-7])$'; RSET_BOUND_RE='^(<=|>=)[[:space:]]*(.*)$'   # in variables: "\<" is the start of a word to some regex libraries
 RSET_SELF=0; RSET_FOR=""; RSET_CUR=(); RSET_CLOSES=""; RSET_NEWPORT=""
-rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); RSET_SYS=(); }
+rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); RSET_MORE=(); RSET_SYS=(); }
 rset_clear
 rset_trim() { REPLY=${1#"${1%%[![:space:]]*}"}; REPLY=${REPLY%"${REPLY##*[![:space:]]}"}; }
 rset_secret() { # KEY VALUE: not to be shown. "password_min_length", "PasswordAuthentication" and the like hold no password
@@ -400,6 +400,16 @@ rset_load() { # README_SETTINGS -> RSET_*; once for the whole run
     n=$((n+1)); RSET_SVC[n]=""; RSET_FILE[n]=""; RSET_KEY[n]=""; RSET_VAL[n]=""; RSET_SHAPE[n]=""; RSET_ACT[n]=""; RSET_BOUND[n]=""; RSET_WHERE[n]=""; RSET_REAL[n]=""; RSET_ED[n]=""; RSET_ERR[n]=""; RSET_SYS[n]=""
     rset_parse "$n" "$e" || RSET_ERR[n]=${REPLY:-bad entry}
   done
+  # A logrotate KEY for every block of its file (rset_parse): one entry more for each block after the first.
+  local m=$n j b
+  for (( j = 1; j <= n; j++ )); do
+    [[ -n ${RSET_MORE[j]:-} && -z ${RSET_ERR[j]} ]] || continue
+    while IFS= read -r b; do
+      m=$((m+1)); RSET_SVC[m]=${RSET_SVC[j]}; RSET_FILE[m]=${RSET_FILE[j]}; RSET_KEY[m]=$b; RSET_VAL[m]=${RSET_VAL[j]}
+      RSET_SHAPE[m]=${RSET_SHAPE[j]}; RSET_ACT[m]=${RSET_ACT[j]}; RSET_BOUND[m]=${RSET_BOUND[j]}; RSET_WHERE[m]=${RSET_WHERE[j]}; RSET_REAL[m]=${RSET_REAL[j]}; RSET_ED[m]=${RSET_ED[j]}; RSET_ERR[m]=""; RSET_SYS[m]=${RSET_SYS[j]:-}
+    done < <(printf '%s' "${RSET_MORE[j]}")
+  done
+  n=$m
   # The same key twice would be written twice in every run.
   local -A seen=(); local k
   for (( i = n; i > 0; i-- )); do
@@ -531,6 +541,13 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
             rset_ini_section "$act" "$r" "$key" || return 1
             [[ -z $REPLY ]] || { info "README_SETTINGS: $file: $key is read as $REPLY$key (the section of this ini file that has it)"; key=$REPLY$key; RSET_KEY[i]=$key; }
             [[ $r == *.cnf ]] && { rset_cnf_name "$r" "$key"; key=$REPLY; RSET_KEY[i]=$key; }; fi
+          # A logrotate.d file holds one block a log path and nothing outside of them: a KEY without its block (rotate) is
+          # meant for the blocks. Written after the last closing brace it did nothing, and a "rotate 0" inside stayed. It is
+          # taken in each block ("/var/log/x.log"/rotate): the value there is replaced, a missing key goes before the "}".
+          if [[ $shape == brace && $r == */logrotate.d/* && $key != */* ]] && rset_lr_blocks "$r"; then
+            info "README_SETTINGS: $file: $key is read in each block of the file: $(paste -sd' ' <<<"$REPLY")"
+            RSET_MORE[i]=""; while IFS= read -r x; do RSET_MORE[i]+="$x/$key"$'\n'; done < <(tail -n +2 <<<"$REPLY")
+            key="$(head -1 <<<"$REPLY")/$key"; RSET_KEY[i]=$key; fi
           if [[ $act == set && ( $key == mode && $val =~ ^[0-7]?[0-7][0-7][0-7]$ || $key == owner && $val =~ ^[a-z_][a-z0-9_-]*:[a-z_][a-z0-9_-]*$ ) ]] && ! _app_x "$(rset_editor "$shape" "$r")" get "$r" "$key" >/dev/null 2>&1; then
             REPLY="for the $key of the file itself write \"$key $val\" as KEY, without a VALUE"; return 1; fi
           if [[ $act == add && $shape =~ ^(yaml|json|xml|php|sh)$ ]]; then REPLY="\"+ $key\" does not work in a $shape file; give the whole list as VALUE"; return 1; fi
@@ -549,6 +566,17 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
   # "- .include | FILE": when the file's own shape does not see that line, it is read line by line.
   if [[ $act == drop ]] && rset_inc_key "$key" && ! rset_seen "${RSET_ED[i]}" "$r" "$key" "$val" && rset_seen incl "$r" "$key" "$val"; then RSET_ED[i]=incl; fi
   return 0
+}
+rset_lr_blocks() { # logrotate file -> REPLY: its blocks as a KEY names them ("/var/log/x.log", "/var/log/x.log"[2]), one a line; 1: none
+  REPLY=$(awk '
+    /^[ \t]*(postrotate|prerotate|firstaction|lastaction|preremove)[ \t]*$/ { s = 1; next }
+    s { if ($0 ~ /^[ \t]*endscript[ \t]*$/) s = 0; next }
+    { l = $0; sub(/(^|[ \t])#.*$/, "", l) }
+    l ~ /^[ \t]*$/ { next }
+    { if (!d && l ~ /[{]/) { h = l; sub(/[{].*$/, "", h); if (h ~ /^[ \t]*$/) h = prev
+        split(h, w, " "); c[w[1]]++; if (w[1] != "" && w[1] !~ /["\047]/) print "\"" w[1] "\"" (c[w[1]] > 1 ? "[" c[w[1]] "]" : "") }
+      d += gsub(/[{]/, "{", l) - gsub(/[}]/, "}", l); prev = l }' "$1" 2>/dev/null)
+  [[ -n $REPLY ]]
 }
 rset_inc_key() { [[ ${1,,} =~ ^[.@!]?include(dir|_dir|optional)?$ || $1 == . || $1 == source ]]; }   # a line that reads more settings from somewhere
 rset_seen() { # editor file key value: the editor finds such a line (with that value, when one is given)
@@ -900,6 +928,140 @@ rset_sysctl_do() { # entry: after its file - later files that set the key otherw
   return 0
 }
 
+# ---------- other files of the program that win over the one the README names ----------
+# A program that reads a folder besides its main file takes the value it reads last (sshd: first). The README's value in the
+# named file is then not in effect when such a file sets the key otherwise: that file is corrected too (the same test of the
+# value: exact, <=, >=; "- KEY" takes the line out there as well). Only the programs below, whose read order is known; for
+# every other one rset_elsewhere names the other file and changes nothing.
+#   PROGRAM | MAIN FILE | FOLDERS | GLOB | ORDER | HOW | BLOCK
+#   ORDER  last: the value read last counts. first: the value read first (sshd)
+#   HOW    include: the main file reads the folder at its include line; what stands above that line is read before the folder
+#          names: the folder after the whole main file, when the main file names it (PowerDNS include-dir)
+#          always: every file of the folder by its name, the main file among them
+#   BLOCK  the block of the main file inside which the folder's files are read (nginx: http/server_tokens there is
+#          server_tokens in conf.d/x.conf); - for none
+#   %n     the name of a systemd unit (x.service); a drop-in of an earlier folder hides one of the same name in a later folder
+RSET_LATER=(
+  'sshd          | /etc/ssh/sshd_config            | /etc/ssh/sshd_config.d         | *.conf | first | include | -'
+  'nginx         | /etc/nginx/nginx.conf           | /etc/nginx/conf.d              | *.conf | last  | include | http'
+  'nginx         | /usr/local/etc/nginx/nginx.conf | /usr/local/etc/nginx/conf.d    | *.conf | last  | include | http'
+  'apt-cacher-ng | /etc/apt-cacher-ng/acng.conf    | /etc/apt-cacher-ng             | *.conf | last  | always  | -'
+  'pdns          | /etc/powerdns/pdns.conf         | /etc/powerdns/pdns.d           | *.conf | last  | names   | -'
+  'pdns          | /usr/local/etc/pdns/pdns.conf   | /usr/local/etc/pdns/pdns.d     | *.conf | last  | names   | -'
+  'systemd       | /etc/systemd/system/%n /run/systemd/system/%n /usr/lib/systemd/system/%n /lib/systemd/system/%n | /etc/systemd/system/%n.d /run/systemd/system/%n.d /usr/lib/systemd/system/%n.d /lib/systemd/system/%n.d | *.conf | last | always | -'
+)
+RSET_UNIT_NAME='^[A-Za-z0-9@_.:-]+[.](service|socket|timer)$'
+RL_MAIN=""; RL_DIRS=(); RL_GLOB=""; RL_ORDER=""; RL_HOW=""; RL_BLOCK=""
+rset_later_find() { # path -> RL_*: the program of the table that reads it; 1: none
+  local e f=() m d x n=""
+  for e in "${RSET_LATER[@]}"; do
+    IFS='|' read -ra f <<<"$e"; for x in "${!f[@]}"; do rset_trim "${f[x]}"; f[x]=$REPLY; done
+    RL_GLOB=${f[3]}; RL_ORDER=${f[4]}; RL_HOW=${f[5]}; RL_BLOCK=${f[6]}; [[ $RL_BLOCK == - ]] && RL_BLOCK=""; RL_MAIN=""; RL_DIRS=()
+    if [[ ${f[1]} == *%n* ]]; then   # a unit, or one of its drop-ins
+      n=""; for m in ${f[1]}; do [[ ${1%/*} == "${m%/*}" && ${1##*/} =~ $RSET_UNIT_NAME ]] && n=${1##*/}; done
+      for d in ${f[2]}; do x=${d%/*}; [[ ${1%/*} == "$x/"* && ${1%/*} =~ ^$x/([^/]+)[.]d$ && ${BASH_REMATCH[1]} =~ $RSET_UNIT_NAME ]] && n=${BASH_REMATCH[1]}; done
+      [[ -n $n ]] || continue
+      for m in ${f[1]}; do m=${m//%n/$n}; [[ -f $m ]] && { RL_MAIN=$m; break; }; done
+      for d in ${f[2]}; do RL_DIRS+=("${d//%n/$n}"); done
+    else
+      RL_MAIN=${f[1]}; RL_DIRS=("${f[2]}")
+      # shellcheck disable=SC2053
+      [[ $1 == "$RL_MAIN" ]] || { [[ ${1%/*} == "${f[2]}" ]] && [[ ${1##*/} == $RL_GLOB ]]; } || continue
+    fi
+    return 0
+  done
+  return 1
+}
+rset_later_line() { # file key first|last -> the number of the line that sets KEY there (the first or the last one); 1: none
+  local k=${2##*]}; k=${k##*/}
+  _RK=${k,,} _RW=$3 LC_ALL=C awk '{ t = $0; sub(/^[ \t]+/, "", t) } t ~ /^(#|;|\/\/)/ { next }
+    { w = tolower(t); sub(/[ \t=:;{].*$/, "", w); if (w == ENVIRON["_RK"]) { n = FNR; if (ENVIRON["_RW"] == "first") exit } } END { if (!n) exit 1; print n }' "$1"
+}
+rset_later_inc() { # -> the number of the main file's line that reads the folder (HOW include); 1: none, the folder is not read
+  local d=${RL_DIRS[0]}
+  _RD=$d _RB=${d##*/} LC_ALL=C awk '{ t = $0; sub(/^[ \t]+/, "", t) } tolower(t) ~ /^include[ \t]/ && (index(t, ENVIRON["_RD"] "/") || index(t, ENVIRON["_RB"] "/") == 9 || index(t, " " ENVIRON["_RB"] "/")) { print FNR; f = 1; exit } END { exit !f }' "$(_app_now "$RL_MAIN")"
+}
+rset_later_dir() { # -> the folder's files in the order the program reads them
+  local d f n; local -A seen=()
+  for d in "${RL_DIRS[@]}"; do for f in "$d"/$RL_GLOB; do
+    [[ -f $f ]] || continue; n=${f##*/}; [[ -n ${seen[$n]:-} ]] && continue; seen[$n]=1; printf '%s\t%s\n' "$n" "$f"; done; done | LC_ALL=C sort -t$'\t' -k1,1 -s | cut -f2-
+}
+rset_later() { # entry -> "FILE<tab>KEY" for each file that wins over the entry's own file (for "- KEY": every other file it reads)
+  local i=$1 r=${RSET_REAL[$1]} k=${RSET_KEY[$1]} km kd f inc=0 me x pos seq=() keys=() n j
+  rset_later_find "$r" || return 0
+  [[ -f $RL_MAIN ]] || return 0
+  # the key as the main file and as the folder's files have it
+  if [[ $r == "$RL_MAIN" ]]; then km=$k; kd=$k; [[ -n $RL_BLOCK ]] && { [[ $k == "$RL_BLOCK/"* ]] && kd=${k#"$RL_BLOCK/"} || kd=""; }
+  else kd=$k; km=$k; [[ -n $RL_BLOCK ]] && km=$RL_BLOCK/$k; fi
+  case $RL_HOW in
+    include) inc=$(rset_later_inc) || { [[ $r == "$RL_MAIN" ]] || return 0; inc=0; } ;;
+    names) grep -qE "^[^#;]*$(rset_regex "${RL_DIRS[0]}")" "$(_app_now "$RL_MAIN")" 2>/dev/null || { [[ $r == "$RL_MAIN" ]] || return 0; kd=""; } ;;
+  esac
+  # the files in the order they are read; the main file before and after its include line
+  if [[ $RL_HOW == always ]]; then
+    [[ ${RL_MAIN%/*} == "${RL_DIRS[0]}" ]] || { seq+=("$RL_MAIN"); keys+=("$km"); }
+    while IFS= read -r f; do seq+=("$f"); [[ $f == "$RL_MAIN" ]] && keys+=("$km") || keys+=("$kd"); done < <(rset_later_dir)
+  else
+    seq+=("$RL_MAIN"); keys+=("$km")
+    if [[ -n $kd ]] && { (( inc )) || [[ $RL_HOW == names ]]; }; then while IFS= read -r f; do seq+=("$f"); keys+=("$kd"); done < <(rset_later_dir); fi
+    (( inc )) && { seq+=("$RL_MAIN"); keys+=("$km"); }
+  fi
+  # where the entry's own value stands among them
+  pos=-1; for j in "${!seq[@]}"; do [[ $(_app_real "${seq[j]}") == "$r" ]] || continue
+    if (( inc )) && [[ $r == "$RL_MAIN" ]]; then x=$(rset_later_line "$(_app_now "$r")" "$k" "$RL_ORDER") || x=0; (( x > inc )) && { pos=$(( ${#seq[@]} - 1 )); break; }; fi
+    pos=$j; break; done
+  (( pos >= 0 )) || return 0
+  n=${#seq[@]}
+  for j in "${!seq[@]}"; do
+    (( j == pos )) && continue; f=${seq[j]}; [[ -n ${keys[j]} ]] || continue
+    if [[ ${RSET_ACT[i]} != drop ]]; then [[ $RL_ORDER == last ]] && (( j < pos )) && continue; [[ $RL_ORDER == first ]] && (( j > pos )) && continue; fi
+    [[ $(_app_real "$f") == "$r" ]] && continue   # the entry's own file
+    # the main file above or below its include line: only when its line stands in that part
+    if [[ $f == "$RL_MAIN" ]] && (( inc )); then x=$(rset_later_line "$(_app_now "$f")" "${keys[j]}" "$RL_ORDER") || continue
+      (( j == 0 && x < inc || j == n - 1 && x > inc )) || continue; fi
+    printf '%s\t%s\n' "$f" "${keys[j]}"
+  done | awk -F'\t' '!s[$1]++'
+}
+rset_later_ok() { # entry value: the value meets the entry
+  local i=$1 w=${RSET_VAL[$1]}; [[ $w == - ]] && w=""
+  if [[ -z ${RSET_BOUND[i]} ]]; then _app_good "$2" "$w"; elif rset_tls_list "$i"; then rset_tls_meets "${RSET_KEY[i]}" "$2" "$w"; else rset_meets "${RSET_BOUND[i]}" "$2" "$w"; fi
+}
+rset_later_do() { # entry: the files that win over its own one get the README's value too
+  local i=$1 f k x v w ed g j ln how first=() opt=() hit
+  [[ ${RSET_ACT[i]} == set || ${RSET_ACT[i]} == drop ]] || return 0
+  [[ ${RSET_ACT[i]} == set && ${RSET_VAL[i]} == - ]] && return 0   # a key without a value: nothing to compare
+  x=${RSET_KEY[i]##*]}; x=${x##*/}; [[ ${x,,} =~ $_APP_REPEAT || ( ${RSET_SHAPE[i]} == unit && $x =~ $RSET_UNIT_LISTS ) ]] && return 0   # lines that add up, no last one
+  rset_later_find "${RSET_REAL[i]}" || return 0
+  [[ $RL_ORDER == first ]] && { first=(first); how=before; } || how=after
+  while IFS=$'\t' read -r f k; do
+    [[ -n $f ]] || continue
+    g=$(_app_real "$f")
+    for j in "${!RSET_ACT[@]}"; do [[ $j != "$i" && -z ${RSET_ERR[j]} && ${RSET_REAL[j]} == "$g" && ${RSET_KEY[j],,} == "${k,,}" ]] && continue 2; done   # an entry of its own
+    ed=$(rset_editor "${RSET_SHAPE[i]}" "$f"); hit=""
+    while IFS= read -r v; do
+      if [[ ${RSET_ACT[i]} == drop ]]; then
+        x=${RSET_VAL[i]}; [[ -n $x && $x != '*' ]] && { [[ $x == \"*\" || $x == \'*\' ]] && x=${x:1:${#x}-2}; [[ ${v,,} =~ ^[\"\']?$(rset_regex "$x")[\"\']?$ ]] || continue; }
+      else rset_later_ok "$i" "$v" && continue; fi
+      hit=$v; break
+    done < <(APP_FIRST=$([[ $RL_ORDER == first ]] && echo 1 || echo 0) _app_x "$ed" all "$(_app_now "$f")" "$k" 2>/dev/null)
+    [[ -n $hit ]] || continue
+    ln=$(rset_later_line "$(_app_now "$f")" "$k" "$RL_ORDER") || ln="?"
+    rset_secret "$k" "$hit" && hit="(hidden)"
+    if [[ ${RSET_ACT[i]} == drop ]]; then
+      (( _APP_REPLAY )) || info "$APP_TITLE: $f, line $ln, has $k $hit - the program reads this file too, so the key would still count: it goes there as well (a copy is kept in the backup folder)"
+      x=${RSET_VAL[i]}; [[ -n $x && $x != '*' ]] && { [[ $x == \"*\" || $x == \'*\' ]] && x=${x:1:${#x}-2}; x="if=^$(rset_regex "$x")\$"; } || x=""
+      app_drop "$ed" "$f" "$k" "README_SETTINGS: read besides ${RSET_FILE[i]}" ${x:+"$x"}
+    else
+      w=${RSET_VAL[i]}
+      if [[ -n ${RSET_BOUND[i]} ]] && rset_tls_list "$i"; then w=$(rset_tls_want "$i"); elif [[ -z ${RSET_BOUND[i]} ]]; then w=$(rset_dress "${RSET_SHAPE[i]}" "$v" "$w" "$k"); fi
+      (( _APP_REPLAY )) || info "$APP_TITLE: $f, line $ln, has $k $hit - read $how ${RSET_FILE[i]}, so its value would count: it gets $(rset_secret "$k" "$w" && echo "(hidden)" || echo "$w") too (a copy is kept in the backup folder)"
+      opt=(${first[@]+"${first[@]}"}); rset_secret "$k" "$w" && opt+=(secret)
+      app_set "$ed" "$f" "$k" "$w" "README_SETTINGS: read $how ${RSET_FILE[i]}" ${opt[@]+"${opt[@]}"}
+    fi
+  done < <(rset_later "$i")
+  return 0
+}
+
 # ---------- carrying the entries out ----------
 rset_present() { # entry -> the value now, as a person reads it; "(not set)"
   local i=$1 f v="" sh=${RSET_ED[$1]}
@@ -1056,7 +1218,7 @@ rset_do() { # entry: collect its change, and say how things are
   RSET_BAD=0; now=$(rset_present "$i"); rset_secret "$k" "$v" && sec=(secret)
   if [[ $act =~ ^(arg|prop|rc)$ && -n ${RSET_BOUND[i]} ]] && rset_meets "${RSET_BOUND[i]}" "$now" "$v"; then act=none; fi
   case $act in
-    set|add|drop) if [[ -n ${RSET_SYS[i]} ]]; then app_together; rset_put "$i"; (( RSET_BAD )) || rset_sysctl_do "$i"; app_apart; else rset_put "$i"; fi ;;
+    set|add|drop) app_together; rset_put "$i"; (( RSET_BAD )) || if [[ -n ${RSET_SYS[i]} ]]; then rset_sysctl_do "$i"; else rset_later_do "$i"; fi; app_apart ;;
     arg) if [[ $v == *[[:space:]\"\'\`]* ]]; then v=$(rset_word "$w" "$v") || { RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - quotes inside an option cannot be written safely; do it by hand"; }; fi
       (( RSET_BAD )) || { app_arg "$w" "$k" "$v" README ${sec[@]+"${sec[@]}"}; rset_exec_dup "$w" "$k" "$v"; } ;;
     argdrop) if [[ -z $v && -n $now && $now != "(not set)" ]]; then RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - a word stands behind the option; when it belongs to it, write \"- $k | *\""

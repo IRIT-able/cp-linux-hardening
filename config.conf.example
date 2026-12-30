@@ -397,7 +397,7 @@ AUTO_UPDATES_INSTALL="yes"       # install unattended-upgrades when it is missin
 DESKTOP_LOCATION="no"            # "yes" when the README lets programs ask the desktop for its location (GNOME location services)
 DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
 DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recently used files are forgotten after that long (locked)
-MEDIA_AUTOMOUNT=""               # "no" when the README says USB drives must not be mounted by themselves (automount=false, locked)
+MEDIA_AUTOMOUNT=""               # "yes" when the README lets USB drives mount by themselves; otherwise automount=false, locked ("no" is the same)
 # LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
 LIBREOFFICE_FIX="yes"
 # Thunderbird, every user: mail does not load remote content (pictures that tell the sender a message was read).

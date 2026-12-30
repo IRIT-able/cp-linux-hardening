@@ -1454,6 +1454,61 @@ while IFS= read -r -d '' f; do
 done < <(unit_files service)
 (( nbad )) || ok "no cron job or unit starts a script that opens a listener or a shell"
 
+# A start-up entry that gives its program a kernel thread's name hides it in ps among the real ones ([kworker/0:1]): a
+# cron line with exec -a "[...]", or a unit whose ExecStart=@PROGRAM gives a name in square brackets or whose Exec line
+# runs a shell with exec -a "[...]" PROGRAM. When the program is
+# from no package, the cron line is commented out and the unit stopped, disabled and masked (a copy in the backup
+# folder); a packaged program is only reported. Entries of packages are never touched. PERSIST_FIX, PERSIST_UNIT_FIX.
+section "Start-up entries that disguise their program as a kernel worker"
+KQ="'"; KT_NAME="(\"\\[[^\"]*\\]\"|$KQ\\[[^$KQ]*\\]$KQ|\\[[^][:space:]]*\\])"
+KT_CRON_RE="(^|[^[:alnum:]_-])exec([[:space:]]+-[cl]+)*[[:space:]]+-a[[:space:]]*$KT_NAME([[:space:]]+-[cl]+)*[[:space:]]+[\"$KQ]?([^[:space:];&|()\"$KQ]+)"
+KT_UNIT_RE="^[[:space:]]*ExecStart[[:space:]]*=[[:space:]]*[-:+!|]*@[-:+!|]*[\"$KQ]?([^[:space:]\"$KQ]+)[\"$KQ]?[[:space:]]+$KT_NAME"
+kt_prog() { # PROGRAM REST-OF-LINE -> the program from no package that it starts; 1 when every one is from a package
+  local p=$1; [[ $p == /* ]] || p=$(command -v "$p" 2>/dev/null) || { echo "$1"; return 0; }
+  [[ -e $p ]] && owned "$p" || { echo "$p"; return 0; }
+  unowned_prog "$2"
+}
+kt_unit_off() { # unit file: stopped, disabled, removed (copy in the backup folder) and masked; a drop-in or a user unit only goes
+  case $2 in
+    *.d/*.conf|/home/*|/root/*) hook_remove "$2"; systemctl daemon-reload 2>/dev/null; return 0 ;;
+  esac
+  remove_unit "$1" "$2" && systemctl mask "$1"
+}
+nkt=0
+for f in /etc/crontab /etc/anacrontab /etc/cron.d/* /var/spool/cron/crontabs/*; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  if [[ $f == /etc/crontab ]]; then readme_kept "$f" && continue; else owned "$f" && ! pkg_edited "$f" && continue; fi
+  lns=(); hid=()
+  while IFS=$'\t' read -r n l; do
+    [[ $l =~ $KT_CRON_RE ]] || continue
+    nm=${BASH_REMATCH[3]}; p=${BASH_REMATCH[5]}; nkt=$((nkt+1))
+    if ! b=$(kt_prog "$p" "${l#*"$nm"}"); then report "$f: line ${n% *} runs the packaged $p under the kernel thread name $nm, so ps does not show it - read it: $l"; continue; fi
+    for ((k = ${n% *}; k <= ${n#* }; k++)); do lns+=("$k"); done; hid+=("$b as $nm")
+  done < <(logical_lines "$f")
+  (( ${#lns[@]} )) || continue
+  report_red "$f starts ${hid[*]} (from no package, disguised as a kernel worker so that ps hides it)"
+  [[ ${PERSIST_FIX,,} == no ]] && continue
+  if ! is_apply; then would "$f: comment out the line(s) that start ${hid[*]}"
+  elif forensics_gate "edit $f"; then fix "$f: comment out the line(s) that start ${hid[*]} (copy in the backup folder)" lines_off "$f" "# disabled by cp scripts: " "${lns[@]}"; fi
+done
+while IFS= read -r -d '' f; do
+  [[ -f $f ]] && ! is_protected_path "$f" || continue
+  owned "$f" && ! pkg_edited "$f" && continue
+  if l=$(grep -m1 -E "$KT_UNIT_RE" "$f") && [[ $l =~ $KT_UNIT_RE ]]; then p=${BASH_REMATCH[1]}; nm=${BASH_REMATCH[2]}
+  elif l=$(grep -E '^[[:space:]]*Exec[A-Za-z]*[[:space:]]*=' "$f" | grep -m1 -E "$KT_CRON_RE") && [[ $l =~ $KT_CRON_RE ]]; then
+    p=${BASH_REMATCH[5]}; nm=${BASH_REMATCH[3]} # ExecStart=/bin/sh -c 'exec -a "[name]" PROGRAM': the program after exec -a counts
+  else continue; fi
+  nkt=$((nkt+1))
+  u=$f; [[ $f == *.d/*.conf ]] && u=${f%.d/*}; u=$(basename "$u")
+  if ! b=$(kt_prog "$p" "${l#*"$nm"}"); then report "$f: $u runs the packaged $p under the kernel thread name $nm, so ps does not show it - read it: $l"; continue; fi
+  if is_required_unit "$u"; then report "$f: $u runs $b under the kernel thread name $nm, and it is a required service of the README - read it by hand"; continue; fi
+  report_red "$f: $u starts $b as $nm (from no package, disguised as a kernel worker so that ps hides it)"
+  [[ ${PERSIST_UNIT_FIX,,} == no ]] && continue
+  if ! is_apply; then would "stop, disable and mask $u ($f; copy in the backup folder)"
+  elif forensics_gate "remove unit $u"; then fix "stop, disable and mask $u ($f starts $b as $nm; copy in the backup folder)" kt_unit_off "$u" "$f"; fi
+done < <(unit_files service; find /etc/systemd/system /usr/local/lib/systemd/system /home/*/.config/systemd/user /root/.config/systemd/user -xdev -path '*.service.d/*.conf' -type f -print0 2>/dev/null)
+(( nkt )) || ok "no cron job or unit disguises its program as a kernel worker"
+
 # hosts.equiv and .rhosts let the machines and users they name log in without a password; .netrc keeps passwords in the
 # clear; .forward can start a program for every mail. Option RTRUST_FIX.
 section "Trust files: hosts.equiv, .rhosts, .shosts, .netrc, .forward (RTRUST_FIX)"

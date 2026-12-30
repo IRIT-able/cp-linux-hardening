@@ -421,6 +421,7 @@ cp_init() { # category "$@"
   if is_apply; then
     printf '%s%s%s\n' "$C_RED$C_BLD" "APPLY MODE. Keep a second root shell open (sudo -i in another terminal) until you have tested login and sudo." "$C_RST"
   fi
+  base_tools_first   # lib/base-tools.sh: ps, ss, systemctl and the others against their package, before any step
 }
 
 cp_done() {
@@ -4360,6 +4361,74 @@ redis_todo() {
   done
   return 0
 }
+# redis_conf_files FILE: FILE, then the files its include lines name (those that exist).
+redis_conf_files() {
+  local v f; echo "$1"
+  while read -r _ v; do for f in $v; do [[ -f $f ]] && echo "$f"; done; done < <(grep -Ei '^[[:space:]]*include[[:space:]]' "$1" 2>/dev/null)
+}
+# redis_aclfile FILE: the aclfile in effect (the last one of FILE and its includes), or nothing.
+redis_aclfile() { local f v a=""; while read -r f; do v=$(redis_conf_get "$f" aclfile); [[ -n $v ]] && a=$v; done < <(redis_conf_files "$1"); echo "$a"; }
+# redis_acl_users FILE: the ACL user lines in effect - the aclfile's, or else the user lines of FILE and its includes. A
+# "user default ... nopass" line of FILE itself is left out: the step comments it out (the acl change).
+redis_acl_users() {
+  local a f; a=$(redis_aclfile "$1")
+  if [[ -n $a ]]; then grep -Ei '^[[:space:]]*user[[:space:]]' "$a" 2>/dev/null; return 0; fi
+  while read -r f; do
+    if [[ $f == "$1" ]]; then grep -Ei '^[[:space:]]*user[[:space:]]' "$f" | grep -Eiv '^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass'
+    else grep -Ei '^[[:space:]]*user[[:space:]]' "$f"; fi
+  done < <(redis_conf_files "$1")
+  return 0
+}
+# redis_acl_in_use FILE: an aclfile or user lines decide the logins. Redis then does not take requirepass for them, so a
+# requirepass added would only lock the checks out.
+redis_acl_in_use() { [[ -n $(redis_aclfile "$1") || -n $(redis_acl_users "$1") ]]; }
+# redis_acl_weak FILE: "NAME: why" for each ACL user that is on with no password, with nopass, or with every command;
+# and the default user when the ACL users leave it out and requirepass is unset (Redis keeps it on, with no password).
+redis_acl_weak() {
+  redis_acl_users "$1" | awk -v rp="$(redis_conf_get "$1" requirepass)" '
+    { n = $2; on = 0; pw = 0; np = 0; all = 0
+      for (i = 3; i <= NF; i++) { t = tolower($i)
+        if (t == "on") on = 1; else if (t == "off") on = 0
+        else if (t == "nopass") { np = 1; pw = 0 } else if (t == "resetpass") { np = 0; pw = 0 }
+        else if (t ~ /^[>#]/) { pw = 1; np = 0 }
+        else if (t == "allcommands" || t == "+@all") all = 1; else if (t == "nocommands" || t == "-@all") all = 0
+        else if (t == "reset") { on = 0; pw = 0; np = 0; all = 0 } }
+      if (n == "default") seen = 1
+      if (!on) next
+      if (np) print n ": nopass (no password asked)"; else if (!pw) print n ": no password"
+      if (all) print n ": every command (allcommands or +@all)" }
+    END { if (!seen && rp == "") print "default: not among the ACL users and requirepass is unset, so on with no password" }'
+}
+# redis_answers PORT PASSWORD: Redis answers a PING - PONG, or a refused login (NOAUTH, WRONGPASS, NOPERM: the ACL users
+# decide who gets in, and it runs). No answer or a refused connection: it is down. True when there is no redis-cli.
+redis_answers() {
+  command -v redis-cli >/dev/null || return 0
+  local p=$1; [[ $p =~ ^[0-9]+$ ]] || p=6379
+  REDISCLI_AUTH=$2 redis-cli -p "$p" ping 2>&1 | grep -Eq 'PONG|NOAUTH|WRONGPASS|NOPERM'
+}
+# redis_apply_each ITEM...: the changes ("key<TAB>value<TAB>why") with functions the step defines: redis_change ITEM (one
+# change), redis_save DIR and redis_restore DIR (the settings as they are, and back to them), redis_restart, redis_ok (it
+# runs). All changes and one restart first. When Redis then stops, the old settings come back and the changes go in one at
+# a time: one after which it stops is undone and named in REDIS_UNDONE, the others stay. False when one was undone.
+redis_apply_each() {
+  local d l k n=0; REDIS_UNDONE=""; d=$(mktemp -d) || return 1
+  redis_save "$d/0"
+  for l in "$@"; do redis_change "$l"; done
+  redis_restart; if redis_ok; then rm -rf "$d"; return 0; fi
+  echo "redis did not answer after the changes; the old settings come back and the changes go in one at a time"
+  redis_restore "$d/0"; redis_restart
+  if ! redis_ok; then
+    echo "redis does not answer with its old settings either; they stay"; REDIS_UNDONE=$(printf '%s\n' "$@" | cut -f1 | tr '\n' ' ')
+    rm -rf "$d"; return 1
+  fi
+  for l in "$@"; do
+    k=${l%%$'\t'*}; n=$((n+1)); redis_save "$d/$n"; redis_change "$l"; redis_restart
+    redis_ok && continue
+    echo "redis stops with the change $k (${l##*$'\t'}); only that change is undone"; REDIS_UNDONE+="$k "
+    redis_restore "$d/$n"; redis_restart
+  done
+  rm -rf "$d"; [[ -z $REDIS_UNDONE ]]
+}
 
 _REQ_UNITS=(); _REQ_FOR=""   # the units behind REQUIRED_SERVICES, looked up once per list
 is_protected_service() {
@@ -5651,3 +5720,5 @@ script_kind() {
   done
   (( n > 1 )) && echo backdoor; (( n == 1 )) && echo maybe; return 0
 }
+# shellcheck source=lib/base-tools.sh
+. "$CP_ROOT/lib/base-tools.sh"

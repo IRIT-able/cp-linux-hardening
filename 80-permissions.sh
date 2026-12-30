@@ -136,6 +136,32 @@ for d in /tmp /var/tmp /dev/shm; do
   [[ $(stat -c %u "$d") == 0 ]] || fix "chown root:root $d (was $(stat -c %U:%G "$d"))" chown root:root "$d"
 done
 
+# The folders root finds its commands in: the stock list, the run's own PATH and the one in /etc/environment, a link
+# taken as the folder it ends at. Each is mode 755 or stricter and owned by root; whoever else may write there can put in a
+# program that root starts by its name. Group write goes too, whatever the group (/usr/local/sbin 2775 root:staff).
+# A home or temporary folder in the list is no system folder: 10-users.sh names it (secure_path_bad). SYSDIR_PERM_FIX.
+section "Folders of root's search path"
+rp_dirs() {
+  { printf '%s\n' /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; tr ':' '\n' <<<"$PATH"
+    sed -nE 's/^[[:space:]]*PATH[[:space:]]*=[[:space:]]*"?([^"]*)"?.*/\1/p' /etc/environment 2>/dev/null | tr ':' '\n'; } |
+    while IFS= read -r d; do [[ $d == /* && -d $d ]] && readlink -f -- "$d"; done | awk '!s[$0]++'
+}
+nrp=0
+while IFS= read -r d; do
+  case $d in /home/*|/root|/root/*|/tmp|/tmp/*|/var/tmp*|/dev/shm*|/run/user/*) continue ;; esac
+  is_protected_path "$d" || ww_keep "$d" && continue
+  read -r m o g gi < <(stat -c '%a %U %G %g' "$d")
+  (( 8#$m & 8#7022 )) || [[ $o != root ]] || (( gi >= UID_MIN )) || continue
+  nrp=$((nrp+1))
+  if [[ ${SYSDIR_PERM_FIX,,} == no ]]; then report "$d (root's search path) is mode $m, owner $o:$g - others can put programs there (SYSDIR_PERM_FIX=no)"; continue; fi
+  (( 8#$m & 8#7022 )) && fix "chmod go-w,ug-s,-t $d (was $m; root looks up commands there: no write for others, no special bits)" chmod u-s,g-s,go-w,-t "$d"
+  if [[ $o != root ]] || (( gi >= UID_MIN )); then
+    if (( gi >= UID_MIN )); then fix "chown root:root $d (was $o:$g; root looks up commands there)" chown root:root "$d"
+    else fix "chown root $d (was owned by $o; root looks up commands there)" chown root "$d"; fi
+  fi
+done < <(rp_dirs)
+(( nrp )) || ok "the folders of root's search path are 755 or stricter and root's"
+
 section "Readable copies of the password hashes"
 # A copy of /etc/shadow left where any user can read it (a backup, a cache file), or that belongs to a user: every hash
 # can be cracked offline. The real /etc/shadow, gshadow and their - backups are handled above.

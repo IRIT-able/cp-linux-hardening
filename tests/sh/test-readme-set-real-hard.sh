@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # README_SETTINGS (lib/readme-set.sh) with real programs and files that are easy to get wrong: old names Samba still takes, Debian's
 # unbound.conf that only includes others, the configure file Exim ships, a site inside lighttpd.conf, TLS lists of nginx and Apache as
-# they read them, a Postfix value over several lines, an sshd drop-in that wins, a program whose settings were broken before.
+# they read them, a Postfix value over several lines, an sshd drop-in that wins (it gets the value too), a program whose settings were broken before.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib/apps-harness.sh"
 APPS_DIR=$HW/none; mkdir -p "$APPS_DIR"; export APPS_DIR; APPS_ERR_OK='^/etc/|configuration error|Syntax check|FATAL'
 export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/dev/null 2>&1
@@ -28,7 +28,8 @@ if want nginx nginx-light || want nginx nginx; then C=/etc/nginx/nginx.conf; sed
 if want apache2 apache2 && a2enmod ssl >/dev/null 2>&1; then C=/etc/apache2/mods-available/ssl.conf; sed -i 's/^\s*SSLProtocol .*/\tSSLProtocol all/' $C; go apache2 $C "apache2 | $C | SSLProtocol | >=TLSv1.2"
   eq "Apache: TLS 1.2 and newer" "1 0" "$(grep -c 'SSLProtocol -all +TLSv1.2 +TLSv1.3' $C) $(apache2ctl configtest >/dev/null 2>&1; echo $?)"; fi
 if want sshd openssh-server; then C=/etc/ssh/sshd_config; mkdir -p /run/sshd; ssh-keygen -A >/dev/null; echo 'MaxAuthTries 9' >/etc/ssh/sshd_config.d/10-x.conf; go ssh $C "ssh | $C | MaxAuthTries | <=3"
-  eq "sshd: the drop-in that wins is named" "maxauthtries 9 1" "$(sshd -T | grep -i ^maxauthtries) $(grep -c '10-x.conf sets MaxAuthTries too: now 9, wanted <=3' "$OUT")"
+  eq "sshd: the drop-in that wins gets the value too, and is named" "maxauthtries 3 1" "$(sshd -T | grep -i ^maxauthtries) $(grep -c '10-x.conf, line 1, has MaxAuthTries 9 - read before' "$OUT")"
+  echo 'MaxAuthTries 9' >/etc/ssh/sshd_config.d/10-x.conf
   go ssh $C "ssh | $C | MaxAuthTries | <=3" "ssh | /etc/ssh/sshd_config.d/10-x.conf | MaxAuthTries | <=3"; eq "sshd: both files" "maxauthtries 3 0" "$(sshd -T | grep -i ^maxauthtries) $(has 'too: now')"; fi
 echo 'postfix postfix/main_mailer_type select Local only' | debconf-set-selections 2>/dev/null
 if want postconf postfix; then C=/etc/postfix/main.cf; [[ -f $C ]] || cp /usr/share/postfix/main.cf.debian $C; sed -i '/^mynetworks /d; /^smtpd_banner /d' $C; printf 'mynetworks = 0.0.0.0/0,\n  192.0.2.0/24\nsmtpd_banner = $myhostname # x\n' >>$C

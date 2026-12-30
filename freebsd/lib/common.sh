@@ -160,6 +160,7 @@ cp_init() { # category "$@"
   if is_apply; then
     printf '%s%s%s\n' "$C_RED$C_BLD" "APPLY MODE. Keep a second root shell open (sudo -i in another terminal) until you have tested login and sudo." "$C_RST"
   fi
+  base_tools_first   # lib/base-tools.sh: ps, sockstat, service, rc.subr and the others against their package, before any step
 }
 
 # ---------- services (rc.d) ----------
@@ -355,8 +356,12 @@ svc_running() {
   # "onestatus" looks at every daemon of a script (samba_server: nmbd, smbd and winbindd) and fails when one that is not
   # turned on is not running. When it fails but a daemon runs: a script that is turned on runs when "status" (only the
   # daemons its switches turn on) says so; one that is not turned on counts as running.
-  local r out; r=$(_svc_rc "$1")
+  local r out c p; r=$(_svc_rc "$1")
   out=$(service "$r" onestatus 2>&1) && return 0
+  # rc asks ps; with a ps that is still replaced, the program's own process (procstat) counts
+  if tools_untrusted ps && c=$(_bt_svc_prog "$r"); then
+    for p in $(procstat -h -a 2>/dev/null | awk '{ print $1 }'); do [[ $(_bt_exe "$p") == "$c" ]] && return 0; done
+  fi
   grep -q ' is running as pid ' <<<"$out" || return 1
   svc_enabled "$1" || return 0
   service "$r" status >/dev/null 2>&1

@@ -131,7 +131,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `DESKTOP_RECENT_MAX_AGE` | `""` | README says recently used files are forgotten after N days, e.g. `"30"` |
-| `MEDIA_AUTOMOUNT` | `""` | README says USB drives must not be mounted by themselves (`"no"`) |
+| `MEDIA_AUTOMOUNT` | `""` | README lets USB drives mount by themselves (`"yes"`); otherwise they are not mounted by themselves (automount false, locked) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / another account must read a private key |
 | `IMMUTABLE_FIX` / `IMMUTABLE_KEEP` | `"yes"` / `()` | README says a file must stay unchangeable (chattr +i): list it |

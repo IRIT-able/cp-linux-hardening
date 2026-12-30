@@ -44,6 +44,21 @@ redis_ok; echo 'user default on nopass ~* &* +@all' >>$R; run q7 ''
 eq "Redis: the default user needs the password" 1 "$(grep -c '^# disabled by cp scripts: user default on nopass' $R)"
 redis_ok; printf 'bind 0.0.0.0\nrequirepass ""\n' >/etc/redis/site.conf; echo 'include /etc/redis/site.conf' >>$R; run q8 ''
 eq "an included file with its own rules is named, no OK is given" "1 0" "$(grep -c '/etc/redis/site.conf (include' "$W/st/cp-warn-q8.txt") $(grep -c 'OK\] redis: local' "$W/out")"
+# aclfile: the ACL users decide the logins - no requirepass, the weak users named, a refused login (NOAUTH) counts as running
+cat >"$W/stub/redis-cli" <<X
+#!/bin/sh
+[ -e $W/refuse ] && grep -q '^bind 127' $R && { echo "Could not connect to Redis at 127.0.0.1:6379: Connection refused"; exit 1; }
+grep -q '^aclfile' $R && { echo "NOAUTH Authentication required."; exit 0; }
+echo PONG
+X
+printf 'bind 127.0.0.1\nprotected-mode no\nport 6379\naclfile /etc/redis/users.acl\nenable-debug-command yes\n' >$R; chmod 644 $R
+printf 'user default on >Lantern-Tide-0042 ~* +@all\nuser shop on nopass ~cache:* +get\n' >/etc/redis/users.acl; run q9 ''
+eq "Redis aclfile: the fixes hold, no requirepass, nothing failed" "protected-mode yes|enable-debug-command no|0|0|640" "$(grep '^protected-mode' $R)|$(grep '^enable-debug-command' $R)|$(grep -c '^requirepass' $R)|$(grep -c 'FAILED: redis' "$W/out")|$(stat -c %a $R)"
+eq "Redis aclfile: the user with nopass is named" 1 "$(grep -c 'ACL user shop: nopass' "$W/st/cp-warn-q9.txt")"
+# Redis stops with one change: only that one is undone and named
+printf 'bind 0.0.0.0\nprotected-mode no\nport 6379\n' >$R; chmod 644 $R; touch "$W/refuse"; run q10 ''; rm -f "$W/refuse"
+eq "Redis stops with bind: only bind undone, the rest stays" "bind 0.0.0.0|protected-mode yes|1|640" "$(grep '^bind' $R)|$(grep '^protected-mode' $R)|$(grep -c '^requirepass' $R)|$(stat -c %a $R)"
+eq "... and named" 1 "$(grep -c 'redis stops with: bind - only that is undone' "$W/st/cp-warn-q10.txt")"
 rm -rf /etc/mosquitto /etc/snmp /etc/redis /usr/local/bin/qa-up
 (( fail )) && grep -E 'ERROR|command not found' "$W/out"
 echo "apps-daemons: $pass passed, $fail failed"; (( fail == 0 ))

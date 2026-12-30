@@ -232,7 +232,10 @@ SL_KEYS=(/org/gnome/desktop/screensaver/lock-enabled /org/gnome/desktop/screensa
          /org/cinnamon/settings-daemon/plugins/power/lock-on-suspend /org/gnome/desktop/screensaver/ubuntu-lock-on-suspend
          /org/cinnamon/desktop/screensaver/allow-keyboard-shortcuts
          /org/gnome/desktop/screensaver/idle-activation-enabled /org/cinnamon/desktop/screensaver/idle-activation-enabled
-         /org/gnome/desktop/privacy/usb-protection /org/gnome/desktop/privacy/usb-protection-level)
+         /org/gnome/desktop/privacy/usb-protection /org/gnome/desktop/privacy/usb-protection-level
+         /org/gnome/desktop/notifications/show-in-lock-screen)
+# show-in-lock-screen=false: message pop-ups (mail subjects, chat lines) are not shown on the locked screen to anyone
+# passing by.
 # usb-protection (GNOME's default, through usbguard where installed): new USB devices are refused while the screen is
 # locked, so a locked machine cannot be attacked through its USB ports.
 screen_lock() {
@@ -246,6 +249,7 @@ screen_lock() {
     '[org/cinnamon/desktop/session]' 'idle-delay=uint32 300' '' \
     '[org/gnome/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/gnome/desktop/privacy]' 'usb-protection=true' "usb-protection-level='lockscreen'" '' \
+    '[org/gnome/desktop/notifications]' 'show-in-lock-screen=false' '' \
     '[org/cinnamon/desktop/lockdown]' 'disable-lock-screen=false' '' \
     '[org/cinnamon/settings-daemon/plugins/power]' 'lock-on-suspend=true' >/etc/dconf/db/local.d/00-cp-screenlock
   printf '%s\n' "${SL_KEYS[@]}" >/etc/dconf/db/local.d/locks/00-cp-screenlock
@@ -261,7 +265,7 @@ else
     [[ $v == false ]] && report "$u has turned the screen lock off (lock-enabled=false)"
   done
   if [[ ${SCREEN_LOCK_FIX,,} == no ]]; then report "screen lock not enforced (SCREEN_LOCK_FIX=no)"
-  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, lock on suspend, locked in a system dconf db (dconf update)" screen_lock; fi
+  else fix "screen lock on for every user: lock-enabled=true, lock-delay 0, idle 5 min, lock on suspend, message pop-ups kept off the locked desktop, locked in a system dconf db (dconf update)" screen_lock; fi
 fi
 
 section "Location services (GNOME; DESKTOP_LOCATION)"
@@ -330,9 +334,10 @@ section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # mounts; CIS 1.8.x for GNOME).
 MA_KEYS=(/org/gnome/desktop/media-handling/autorun-never /org/gnome/desktop/media-handling/automount-open
          /org/cinnamon/desktop/media-handling/autorun-never /org/cinnamon/desktop/media-handling/automount-open)
-# MEDIA_AUTOMOUNT="no" (the README says USB drives must not be mounted by themselves): automount=false as well.
+# automount=false as well: an inserted drive is not mounted by itself (a person mounts it in the file manager).
+# MEDIA_AUTOMOUNT="yes" (the README lets USB drives mount by themselves) leaves automount out.
 MA_EXTRA=""; ma=${MEDIA_AUTOMOUNT:-}
-if [[ ${ma,,} == no ]]; then
+if [[ ${ma,,} != yes ]]; then
   MA_KEYS+=(/org/gnome/desktop/media-handling/automount /org/cinnamon/desktop/media-handling/automount); MA_EXTRA="automount=false"
 fi
 media_autorun_off() {
@@ -378,6 +383,22 @@ if [[ -d $DCL/locks ]]; then
   nl=(); for f in /etc/dconf /etc/dconf/profile /etc/dconf/profile/user /etc/dconf/db /etc/dconf/db/local "$DCL" "$DCL"/locks "$DCL"/00-cp-* "$DCL"/locks/00-cp-*; do
     [[ -e $f && -z $(find "$f" -maxdepth 0 -perm -o+r) || ( -d $f && -z $(find "$f" -maxdepth 0 -perm -o+x) ) ]] && nl+=("$f"); done
   (( ${#nl[@]} )) && fix "users can read the system dconf database (closed to them: ${nl[*]})" chmod o+rX "${nl[@]}"
+fi
+# The locks apply only when the user profile names the local database and that database was compiled after its files
+# changed: a local.d with no /etc/dconf/profile/user naming it, or files written without dconf update, change nothing.
+dconf_apply() {
+  local pf=/etc/dconf/profile/user
+  mkdir -p /etc/dconf/profile || return 1
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
+  chmod o+r "$pf" && touch "$DCL" "$DCL/locks" && dconf update   # dconf update rebuilds only a folder newer than the database
+}
+if command -v dconf >/dev/null && compgen -G "$DCL/locks/00-cp-*" >/dev/null; then
+  why=""
+  grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null || why="/etc/dconf/profile/user does not name the local database"
+  [[ -z $why && ( ! -f /etc/dconf/db/local || -n $(find "$DCL" "$DCL/locks" -maxdepth 1 -newer /etc/dconf/db/local -print -quit 2>/dev/null) ) ]] && why="the compiled database is older than its files"
+  if [[ -n $why ]]; then fix "the locked desktop settings apply to every user ($why): profile user-db:user and system-db:local, dconf update" dconf_apply
+  else ok "the user profile names the local dconf database, and it is compiled"; fi
 fi
 
 CP_CAT="BROWSER"
@@ -439,6 +460,14 @@ if command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1 
   # DisablePasswordReveal: the "show password" button in saved logins is gone, so a passer-by at an unlocked
   # session cannot read stored passwords off the screen.
   WANT_POL=${WANT_POL%\}}', "DisablePasswordReveal": true}'
+  # Preferences, locked: safety prefs one user's prefs.js or user.js turned off (add-on signatures and install prompts, Safe
+  # Browsing, the pop-up blocker, OCSP) are on again in every profile, and no profile can turn them off. The same lines in
+  # the profiles go too (below). FIREFOX_SITE_ADDONS="yes" leaves xpinstall.whitelist.required to the user.
+  ff_prefs=(xpinstall.signatures.required browser.safebrowsing.malware.enabled browser.safebrowsing.phishing.enabled
+            browser.safebrowsing.downloads.enabled dom.disable_open_during_load)
+  [[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || ff_prefs+=(xpinstall.whitelist.required)
+  x=""; for k in "${ff_prefs[@]}"; do x+="\"$k\": {\"Value\": true, \"Status\": \"locked\"}, "; done
+  WANT_POL=${WANT_POL%\}}", \"Preferences\": {$x\"security.OCSP.enabled\": {\"Value\": 1, \"Status\": \"locked\"}}}"
   # AutofillCreditCardEnabled false: Firefox neither offers to save card numbers nor fills them in (PCI DSS: card data is
   # not kept where any program running as the user can read it). FIREFOX_CARD_AUTOFILL="yes" leaves it on.
   [[ ${FIREFOX_CARD_AUTOFILL:-no} == [Yy][Ee][Ss] ]] || WANT_POL=${WANT_POL%\}}', "AutofillCreditCardEnabled": false}'
@@ -514,6 +543,31 @@ PY
   else fix "Firefox policy $P: pop-ups blocked, telemetry and studies off$( [[ ${FIREFOX_PASSWORD_MANAGER,,} == yes ]] || echo ", password saving off") ($( [[ -f $SRC ]] && echo "merged into $SRC" || echo new file))" ff_policy "$t" "$P"; fi
   rm -f "$t"
 fi
+section "Firefox profiles: safety prefs a user turned off (every user)"
+# A profile's user.js or prefs.js line that turns one of the prefs locked above off (false; OCSP 0 or 2) goes, so that no
+# file of the user says otherwise (a copy in the backup folder). Firefox writes prefs.js again when it closes, so a running
+# one is named. FIREFOX_POLICY="no" only reports them.
+FF_BAD='^[[:space:]]*user_pref\([[:space:]]*"(xpinstall\.signatures\.required|browser\.safebrowsing\.(malware|phishing|downloads)\.enabled|dom\.disable_open_during_load'
+[[ ${FIREFOX_SITE_ADDONS:-no} == [Yy][Ee][Ss] ]] || FF_BAD+='|xpinstall\.whitelist\.required'
+FF_BAD+=')"[[:space:]]*,[[:space:]]*false[[:space:]]*\)|^[[:space:]]*user_pref\([[:space:]]*"security\.OCSP\.enabled"[[:space:]]*,[[:space:]]*[02][[:space:]]*\)'
+ff_user_fix() { # FILE: without the lines that turn a safety pref off; a comment stays when nothing else was in it
+  local t; t=$(mktemp) || return 1
+  CP_RE=$FF_BAD awk '$0 ~ ENVIRON["CP_RE"] { n++; next } { print; o++ } END { if (!o) print "// cp scripts took out the prefs that turned safety settings off (copy in the backup folder)" }' "$1" >"$t" &&
+    backup_file "$1" && put_back "$t" "$1" || { rm -f "$t"; return 1; }
+}
+nff=0
+for x in /home/*/.mozilla/firefox/*/user.js /home/*/.mozilla/firefox/*/prefs.js /root/.mozilla/firefox/*/user.js /root/.mozilla/firefox/*/prefs.js \
+         /home/*/snap/firefox/common/.mozilla/firefox/*/user.js /home/*/snap/firefox/common/.mozilla/firefox/*/prefs.js; do
+  [[ -f $x ]] || continue
+  mapfile -t bl < <(grep -E "$FF_BAD" "$x" | sed -E 's/^[[:space:]]*user_pref\([[:space:]]*"([^"]+)".*/\1/' | sort -u)
+  (( ${#bl[@]} )) || continue
+  nff=$((nff+1)); o=$(stat -c %U "$x")
+  if [[ ${FIREFOX_POLICY,,} == no ]]; then report "$x turns ${bl[*]} off (FIREFOX_POLICY=no)"; continue; fi
+  pgrep -u "$o" -x firefox >/dev/null 2>&1 || pgrep -u "$o" -x firefox-esr >/dev/null 2>&1 || pgrep -u "$o" -f '/firefox(-esr)?(-bin)?( |$)' >/dev/null 2>&1 &&
+    end_warn "Firefox runs for $o: close it, or it writes the old values into $x again"
+  fix "$x: take out ${bl[*]} turned off (the policy locks them on; copy in the backup folder)" ff_user_fix "$x"
+done
+(( nff )) || ok "no Firefox profile turns add-on signatures, Safe Browsing, the pop-up blocker or OCSP off"
 report "Firefox settings are per user and are done in the browser: Settings > Privacy & Security (block pop-ups, warn on add-on installs, block dangerous downloads, HTTPS-only). No key has scored these yet."
 snap list firefox >/dev/null 2>&1 && report "Firefox is installed as a snap. The CP17 README required the Mozilla PPA version instead - read the README before changing anything"
 
@@ -2318,11 +2372,16 @@ fi
 section "Redis"
 # REDIS_HARDEN: listen on this machine alone, protected mode on, a password of REDIS_PW_MIN or more characters
 # (REDIS_PASSWORD, or a generated one written to the generated-passwords file for the README's program), no DEBUG
-# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. systemctl restart redis-server and a
-# PING with the password; the old config and rc.conf value come back on failure.
+# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. When an aclfile or
+# user lines decide the logins, no requirepass is added: the ACL users with no password or every command are named in
+# red, not changed. systemctl restart redis-server and a PING (PONG, or a refused login: it runs); when it stops, the
+# changes go in one at a time and only the one it stops with is undone (redis_apply_each).
 RC=/etc/redis/redis.conf
 if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
-  rtodo=(); while IFS= read -r l; do rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
+  racl=0; redis_acl_in_use "$RC" && racl=1
+  rtodo=(); while IFS= read -r l; do
+    [[ $l == requirepass$'\t'* ]] && (( racl )) && continue
+    rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
   # "user default on nopass" lets everyone in whatever requirepass says; a file that redis.conf includes, or an aclfile, can do
   # the same and is only named.
   grep -Eiq '^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass' "$RC" && { report "redis: the ACL line of the default user asks for no password"; rtodo+=($'acl\t\tdefault user without a password'); }
@@ -2337,29 +2396,37 @@ if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
   ru=$(systemctl show -p User --value redis-server 2>/dev/null)
   [[ -n $ru && $ru != redis ]] && report "redis-server runs as $ru (a systemd drop-in sets User=) - put it back to redis"
   (( 8#$(stat -c %a "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -c %a "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
-  redis_apply() {
-    local t nt pw="" l k v oldu; t=$(mktemp) || return 1; backup_file "$RC"; cp -p "$RC" "$t.bak"; oldu=""
-    for l in "$@"; do
-      IFS=$'\t' read -r k v _ <<<"$l"
-      case $k in
-        user) : ;;
-        perm) : ;;
-        acl) nt=$(mktemp) && sed -E 's/^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass/# disabled by cp scripts: &/I' "$RC" >"$nt" && put_back "$nt" "$RC" ;;
-        requirepass) pw=${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}
-                     nt=$(mktemp) && redis_conf_set_stream "$RC" requirepass "$pw" >"$nt" && put_back "$nt" "$RC"; ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$pw" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" ) ;;
-        *) nt=$(mktemp) && redis_conf_set_stream "$RC" "$k" "$v" >"$nt" && put_back "$nt" "$RC" ;;
-      esac
-    done
-    chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC"
-    svc_on redis-server || { rm -f "$t" "$t.bak"; return 0; }
-    systemctl restart redis-server; sleep 2
-    pw=${pw:-$(redis_conf_get "$RC" requirepass)}
-    if ! command -v redis-cli >/dev/null || REDISCLI_AUTH=$pw redis-cli -p "$(redis_conf_get "$RC" port)" ping 2>/dev/null | grep -q PONG; then rm -f "$t" "$t.bak"; return 0; fi
-    echo "redis did not answer PING after the change; restoring $RC"; cp -p "$t.bak" "$RC"
-    systemctl restart redis-server; rm -f "$t" "$t.bak"; return 1
+  if (( racl )); then
+    ra=$(redis_aclfile "$RC"); info "redis: ACL users (${ra:-user lines of $RC}) decide the logins - no requirepass is added"
+    while IFS= read -r w; do report_red "redis: ACL user $w - not changed: give it a password (>...) or switch it off, unless the README needs it so"; done < <(redis_acl_weak "$RC")
+  fi
+  redis_change() {
+    local k v nt; IFS=$'\t' read -r k v _ <<<"$1"
+    case $k in
+      user) : ;;
+      perm) chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC" ;;
+      acl) nt=$(mktemp) && sed -E 's/^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass/# disabled by cp scripts: &/I' "$RC" >"$nt" && put_back "$nt" "$RC" ;;
+      requirepass) RPW=${RPW:-${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}}
+                   nt=$(mktemp) && redis_conf_set_stream "$RC" requirepass "$RPW" >"$nt" && put_back "$nt" "$RC" ;;
+      *) nt=$(mktemp) && redis_conf_set_stream "$RC" "$k" "$v" >"$nt" && put_back "$nt" "$RC" ;;
+    esac
   }
-  if (( ${#rtodo[@]} == 0 )); then (( rleft )) || ok "redis: local only, protected, password set, no debug/module commands, runs as redis"
-  elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, rollback)" redis_apply "${rtodo[@]}"; fi
+  redis_save() { mkdir -p "$1"; cp -p "$RC" "$1/rc"; }
+  redis_restore() { cp -p "$1/rc" "$RC"; }
+  redis_restart() { systemctl restart redis-server; sleep 2; }
+  redis_ok() { redis_answers "$(redis_conf_get "$RC" port)" "$(redis_conf_get "$RC" requirepass)"; }
+  redis_apply() {
+    local rc=0 l; RPW=""; backup_file "$RC"
+    if svc_on redis-server; then redis_apply_each "$@" || rc=1; else for l in "$@"; do redis_change "$l"; done; fi
+    [[ -n $RPW && " $REDIS_UNDONE" != *" requirepass "* ]] && ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$RPW" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" )
+    return $rc
+  }
+  REDIS_UNDONE=""
+  if (( ${#rtodo[@]} == 0 )); then (( rleft )) || ok "redis: local only, protected, $( (( racl )) && echo "ACL users decide the logins" || echo "password set"), no debug/module commands, runs as redis"
+  elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then
+    fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, a change it stops with is undone)" redis_apply "${rtodo[@]}"
+    [[ -n $REDIS_UNDONE ]] && report_red "redis stops with: ${REDIS_UNDONE}- only that is undone, the other changes stay (details in $CP_LOG)"
+  fi
 fi
 
 section "squid proxy"

@@ -96,8 +96,21 @@ The shape is recognised from the name and the text of the file.
   without quotes) is not written: the audit says so, then put the quotes the format needs into VALUE.
 * A key that stands there several times with different values is not guessed: the audit says so. Use `- KEY | OLD` and `+ KEY | NEW`, or take
   the first word of the value into the KEY when that tells the lines apart: `defaults/errorfile 503 | /etc/haproxy/errors/503.http`.
-* `FILE sets KEY too` in the audit: another file beside yours has the key with another value, and the program may take that one (sshd takes the
-  first it reads, so a file in `sshd_config.d` wins; most others take the last). Write one more line with that file.
+* Another file of the same program sets the key otherwise, and the program reads it so that its value counts: for these programs that file
+  gets the README's value too (the same test: exact, `<=`, `>=`; with `- KEY` the line goes there as well). The output names the file and
+  its line; a copy goes to the backup folder. Only the key changes in that file. A file that agrees, or whose value does not count, stays.
+
+  | Program | Main file | Also reads | Which value counts |
+  |---|---|---|---|
+  | OpenSSH | `/etc/ssh/sshd_config` | `sshd_config.d/*.conf`, at its `Include` line | the first one: a drop-in above your line wins, and a drop-in before the one you name |
+  | nginx | `nginx.conf` (`/etc/nginx`, `/usr/local/etc/nginx`) | `conf.d/*.conf` inside `http`, at its `include` line | the last one: `http/KEY` is `KEY` in those files |
+  | apt-cacher-ng | `/etc/apt-cacher-ng/acng.conf` | every `*.conf` of that folder, by name | the last one |
+  | PowerDNS | `pdns.conf` (`/etc/powerdns`, `/usr/local/etc/pdns`) | `pdns.d/*.conf` after it, when `include-dir` names it | the last one |
+  | systemd | a unit, `x.service` | its drop-ins `x.service.d/*.conf` (`/etc`, `/run`, `/usr/lib`), by name | the last one |
+
+  Keys that stand several times (`Listen`, `ExecStart`, `Environment`) are not changed this way.
+* `FILE sets KEY too` in the audit: another file beside yours has the key with another value, for a program whose order of reading is not
+  known here; it may take that one. Write one more line with that file.
 * An option for `FILE:VAR` (`/etc/default/x:ARGS`) that a drop-in of the unit also writes on its own ExecStart line, beside `$VAR`:
   the drop-in's copy is taken out, or the program would get it twice and not start; the rest of that line stays.
 * A property of a unit that several lines add to (`Environment`, `ReadWritePaths`, `After`) is not set; use `systemctl edit`.
@@ -131,4 +144,5 @@ FreeBSD keeps everything below `/usr/local/etc`, except ssh, syslog and rc.conf.
 | Prosody | `prosody` | `/etc/prosody/prosody.cfg.lua`, `/usr/local/etc/prosody/prosody.cfg.lua` | `limits/c2s/rate`, `3kb/s` |
 
 Also tested: OpenDKIM, NSD, ISC dhcpd, Kea (`Dhcp4/valid-lifetime`), lighttpd (`server.max-connections`), conserver, keepalived, Mosquitto,
-memcached, Tor, Monit, ngIRCd, docker-registry, logrotate (`'- | /etc/logrotate.d/x | </var/log/x.log>/rotate | 12'`).
+memcached, Tor, Monit, ngIRCd, docker-registry, logrotate (`'- | /etc/logrotate.d/x | </var/log/x.log>/rotate | 12'`; in a logrotate.d file a KEY without its block, `rotate | >=7`, is
+taken in every block of the file: replaced where it stands, added before the closing brace where it is missing).

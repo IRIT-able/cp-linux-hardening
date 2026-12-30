@@ -37,10 +37,10 @@ eq "no write-back without the guard" "" "$(cd "$REPO" && grep -nE 'cat "\$(t|tmp
 eq "sed: a label or branch ends its line" "" "$(cd "$REPO" && grep -nE "sed (-[a-zA-Z]+ )*(-e )?'(:[a-z]+|[^']*[;}{ ][bt][a-z]?) *;" lib/*.sh lib/apps/*.sh freebsd/[0-9]*.sh freebsd/lib/*.sh)"
 # put_back removes its temporary file, so a loop has to make a new one: a reused name would be readable by everyone
 for f in 110-apps-desktop.sh freebsd/110-apps-desktop.sh; do
-  r=$( . "$REPO/lib/common.sh"; umask 022; RC=$T/redis.conf; printf 'port 6379\n' >"$RC"; eval "$(sed -n '/^  redis_apply() {/,/^  }/p' "$REPO/$f")"
+  r=$( . "$REPO/lib/common.sh"; umask 022; RC=$T/redis.conf; printf 'port 6379\n' >"$RC"; eval "$(sed -n '/^  redis_change() {/,/^  }/p' "$REPO/$f")"; RPW="" RUF=""
     for c in chown chmod systemctl sleep service sysrc; do eval "$c() { return 1; }"; done; is_apply() { return 1; }; record_password() { :; }
     redis_conf_set_stream() { stat -L -c %a "/proc/$BASHPID/fd/1" >&2; cat "$1"; echo "$2 $3"; }
-    redis_apply $'bind\t127.0.0.1\tx' $'protected-mode\tyes\tx' $'requirepass\t\tx' 2>&1 >/dev/null | grep -xE '[0-7]{3}' | sort -u | tr '\n' ' ')
+    for c in $'bind\t127.0.0.1\tx' $'protected-mode\tyes\tx' $'requirepass\t\tx'; do redis_change "$c"; done 2>&1 >/dev/null | grep -xE '[0-7]{3}' | sort -u | tr '\n' ' ')
   eq "$f: every step of the Redis edit uses a private file" "600 " "$r"
 done
 (( fail )) && cat "$T/out"

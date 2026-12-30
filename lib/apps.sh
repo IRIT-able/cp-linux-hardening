@@ -65,11 +65,12 @@ _app_stale_stop() {
   kill $pids 2>/dev/null; sleep 2; for p in $pids; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done; return 0
 }
 _app_restart() { # unit
-  if [[ $APP_OS == freebsd ]]; then _app_limit service "$1" "one$_APP_HOW"
-    if ! service "$1" onestatus >/dev/null 2>&1 && _app_stale_stop "$1"; then _app_limit service "$1" onestart; fi
+  # svc_start_checked (lib/base-tools.sh): an old copy of the program that holds the port the error names is stopped, and it starts again
+  if [[ $APP_OS == freebsd ]]; then svc_start_checked "$1" _app_limit service "$1" "one$_APP_HOW"
+    if ! _app_running "$1" >/dev/null 2>&1 && _app_stale_stop "$1"; then _app_limit service "$1" onestart; fi
   else
     systemctl reset-failed "$1" 2>/dev/null   # several restarts in a row must not hit systemd's start limit
-    if [[ $_APP_HOW == reload ]]; then _app_limit systemctl reload-or-restart "$1"; else _app_limit systemctl restart "$1"; fi
+    if [[ $_APP_HOW == reload ]]; then svc_start_checked "$1" _app_limit systemctl reload-or-restart "$1"; else svc_start_checked "$1" _app_limit systemctl restart "$1"; fi
   fi
 }
 _app_enabled() { if [[ $APP_OS == freebsd ]]; then svc_enabled "$1"; else systemctl is-enabled --quiet "$1"; fi; }
