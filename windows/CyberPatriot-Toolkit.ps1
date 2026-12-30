@@ -1239,19 +1239,42 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         @('\\Policies\\Microsoft\\Windows NT\\DiskQuota$', '^(Enable|Enforce|LogEventOverLimit|LogEventOverThreshold)$', 'eq', 0, $null))
     # Remote Desktop blocked by policy, only when the README requires it
     if ("$($Cfg.RemoteDesktop)" -match '^(y|req)') { $security += , @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fDenyTSConnections$', 'ne', 0, 0) }
+    # a machine that serves no time (config TimeService Serve = $false): a policy that switches its NTP server on goes back to off
+    if ($Cfg.TimeService -is [hashtable] -and $Cfg.TimeService.ContainsKey('Serve') -and $Cfg.TimeService.Serve -eq $false) { $security += , @('\\Policies\\Microsoft\\W32Time\\TimeProviders\\NtpServer$', '^Enabled$', 'ne', 0, 0) }
     $all = @(Read-PolFile $Path)
     $scrHome = "(?i)^(%SystemRoot%|%windir%$(if ($env:SystemRoot) { '|' + [regex]::Escape($env:SystemRoot) }))\\(System32|SysWOW64)\\[^\\/]+\.scr$"   # Windows' own screen savers
     # Windows' own event log folder, written with the variable or the full path (a file name with no folder below it)
     $logHome = "(?i)^(%SystemRoot%|%windir%$(if ($env:SystemRoot) { '|' + [regex]::Escape($env:SystemRoot) }))\\System32\\winevt\\Logs\\[^\\/]+$"
     # WinRM may send credentials to any computer: TrustedHosts on with a list that holds '*' (a narrower list stays)
+    # ('*' or '*.*', the list split at commas, semicolons or spaces); with config NoTrustedHosts (the README rules out any
+    # TrustedHosts list set by policy) every list goes, with TrustedHosts on
     $anyHost = [bool]@($all | Where-Object { $_.Type -in 1, 2 -and $_.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Client$' -and $_.Name -match '(?i)^TrustedHostsList$' -and
-        @([Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) -split ',' | Where-Object { $_.Trim() -eq '*' }).Count }).Count
+        ($Cfg.NoTrustedHosts -or @([Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) -split '[,;\s]+' | Where-Object { $_.Trim() -match '^\*(\.\*)*$' }).Count) }).Count
+    # CredSSP delegation server lists (AllowDefaultCredentials, AllowFreshCredentials, AllowSavedCredentials and their NTLM-only
+    # forms): an entry that ends in /* (TERMSRV/*, WSMAN/*, */*) hands the user's credentials to every machine. Such a list's
+    # wildcard entries and its switch go; an explicit host stays. With config NoCredentialDelegation (the README: credentials go
+    # to no other machine) every list entry and every switch goes.
+    $cdList = '(?i)^Allow(Def|Default|Fresh|Saved)Credentials(WhenNTLMOnly)?$'
+    $cdWild = @{}; foreach ($e in $all) {
+        if ($e.Type -in 1, 2 -and $e.Name -notmatch '^\*\*' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\CredentialsDelegation\\([^\\]+)$' -and $Matches[1] -match $cdList -and
+            ($Cfg.NoCredentialDelegation -or [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0).Trim() -match '(^|/)\*$')) { $cdWild[($e.Key -split '\\')[-1].ToLowerInvariant()] = $true } }
     foreach ($e in $all) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
         if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or ($e.Key -match '(?i)\\Exclusions(\\|$)' -and $e.Name -notmatch 'CyberPatriot|CCSClient|Bluefire'))) { $e }   # never the scoring engine's exclusion
         elseif ('Time' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\W32Time(\\|$)') { $e }   # any Windows Time policy (README: none)
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations|SetAutoRestartNotificationDisable)$' -and $dw -ne 0) { $e }
+        elseif ('Security' -in $Area -and $e.Type -in 1, 2 -and $e.Name -notmatch '^\*\*' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\CredentialsDelegation\\([^\\]+)$' -and $cdWild[$Matches[1].ToLowerInvariant()] -and
+                ($Cfg.NoCredentialDelegation -or [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0).Trim() -match '(^|/)\*$')) {
+            $e   # a delegation list entry for every machine (no safe value: no list is the default)
+        }
+        elseif ('Security' -in $Area -and $null -ne $dw -and $dw -ne 0 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\CredentialsDelegation$' -and $e.Name -match $cdList -and ($Cfg.NoCredentialDelegation -or $cdWild[$e.Name.ToLowerInvariant()])) {
+            $e   # the switch of such a list (no safe value: not configured is the default)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Service$' -and $e.Name -match '(?i)^IPv[46]Filter$' -and
+                @([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -split '[,\s]+' | Where-Object { $_ -eq '*' }).Count) {
+            $e   # the WinRM service listens on every address (no safe value: no policy is the default)
+        }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Associations$' -and $e.Name -match '(?i)^LowRiskFileTypes$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)\.(exe|bat|cmd|com|ps1|vbs|js|scr|msi|hta)\b') {
             $e   # programs and scripts treated as low-risk downloads: no warning before they run (no safe value: absent is the default)
@@ -1280,7 +1303,7 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
                 [Text.Encoding]::Unicode.GetString($e.Data) -match $(if ($matches[1] -eq 'Security') { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|BU|AU|IU|NU|S-1-1-0|S-1-5-7|S-1-5-32-545|S-1-5-11|S-1-5-4)\)' } else { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|S-1-1-0|S-1-5-7)\)' })) {
             $e   # who may read an event log: Everyone, anonymous or guests (and for Security any user) may (no safe value: Windows' own access then applies)
         }
-        elseif ('Security' -in $Area -and $anyHost -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Client$' -and $e.Name -match '(?i)^TrustedHosts(List)?$') {
+        elseif ('Security' -in $Area -and $anyHost -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Client$' -and $e.Name -match '(?i)^TrustedHosts(List)?$' -and -not ($e.Name -match '(?i)^TrustedHosts$' -and $dw -eq 0)) {
             $e   # both go (no safe value: no trusted hosts is the default)
         }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^SCRNSAVE\.EXE$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$' -and
@@ -1387,7 +1410,7 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
         foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type $(if ($e.Safe -is [string]) { 'String' } else { 'DWord' }) -ErrorAction SilentlyContinue } }
     }
     # ...and an entry with no safe value (absent is the Windows default): remove what the policy had applied.
-    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$|\\EventLog\\EventForwarding\\SubscriptionManager$|\\Policies\\Microsoft\\Windows\\EventLog\\[^\\]+$|\\Policies\\Microsoft\\Windows NT\\DNSClient$|\\Policies\\Microsoft\\Windows\\WinRM\\Client$|\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$' })) {
+    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$|\\EventLog\\EventForwarding\\SubscriptionManager$|\\Policies\\Microsoft\\Windows\\EventLog\\[^\\]+$|\\Policies\\Microsoft\\Windows NT\\DNSClient$|\\Policies\\Microsoft\\Windows\\WinRM\\(Client|Service)$|\\Policies\\Microsoft\\Windows\\CredentialsDelegation(\\[^\\]+)?$|\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$' })) {
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
         foreach ($r in $roots) { Remove-ItemProperty "$r\$($e.Key)" -Name $e.Name -ErrorAction SilentlyContinue }
     }
@@ -1399,6 +1422,7 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
 #   Type = 'NT5DS'               the domain hierarchy instead     SpecialPollInterval = 900 (seconds)
 #   OnlyListedSources = $true    no time from the Hyper-V host, from domain controllers in other sites, or from TLS connections
 #   Serve = $true                answer NTP requests and announce as a reliable time server (AnnounceFlags 5)
+#   Serve = $false               serve no time: the NTP server off, AnnounceFlags loses "always a (reliable) time server" (1, 4)
 #   RequireSecure = $true        refuse time requests that use the old authentication
 #   LogEvents = $true            clock jumps, source changes and unreachable sources go to the System log
 #   MaxPhaseCorrection = 3600    the clock is never moved by more than this many seconds at once
@@ -1420,6 +1444,11 @@ function Set-TimeService {
         Set-Reg "$b\Config" UtilizeSslTimeData 0 'Windows Time: no time from TLS connections'
     }
     if ($c.Serve) { Set-Reg "$b\TimeProviders\NtpServer" Enabled 1 'Windows Time: answers NTP requests'; Set-Reg "$b\Config" AnnounceFlags 5 'Windows Time: announced as a reliable time server' }
+    elseif ($c.ContainsKey('Serve') -and $c.Serve -eq $false) {   # serves no time: the NTP server off, and no "always a (reliable) time server" flags (1, 4)
+        Set-Reg "$b\TimeProviders\NtpServer" Enabled 0 'Windows Time: answers no NTP requests (the README: this machine serves no time)'
+        $af = (Get-ItemProperty -LiteralPath "$b\Config" -Name AnnounceFlags -ErrorAction SilentlyContinue).AnnounceFlags
+        if ($null -ne $af -and ([int]$af -band 5)) { Set-Reg "$b\Config" AnnounceFlags ([int]$af -band -bnot 5) "Windows Time: no longer announced as a time server (AnnounceFlags $af -> $([int]$af -band -bnot 5))" }
+    }
     if ($c.RequireSecure) { Set-Reg "$b\TimeProviders\NtpServer" RequireSecureTimeSyncRequests 1 'Windows Time: requests with the old authentication refused' }
     if ($c.LogEvents) { Set-Reg "$b\Config" EventLogFlags 3 'Windows Time: clock jumps and source changes logged'; Set-Reg "$b\TimeProviders\NtpClient" EventLogFlags 1 'Windows Time: unreachable sources logged' }
     if ("$($c.MaxPhaseCorrection)" -match '^\d+$') { foreach ($n in 'MaxPosPhaseCorrection', 'MaxNegPhaseCorrection') { Set-Reg "$b\Config" $n ([int64]$c.MaxPhaseCorrection) "Windows Time: $n $($c.MaxPhaseCorrection) seconds" } }
@@ -1793,7 +1822,31 @@ function Remove-BadSoftware {
     Remove-OldVersions
     Head 'Firewall rules left behind'
     Remove-StaleFirewallRules
+    Head 'Start-up entries of programs that are gone'
+    Remove-OrphanRunValues
     Info 'Also check Settings > Apps for Store apps.'
+}
+# A Run or RunOnce value (the machine's, 64- and 32-bit, and each signed-in account's) whose program lay under Program Files and is
+# gone together with its folder: the program was uninstalled and left its start-up entry behind. The value goes. A program that is
+# still there, or whose folder still exists, stays for the other checks; so does anything outside Program Files.
+function Remove-OrphanRunValues {
+    $pf = @(@($env:ProgramFiles, ${env:ProgramFiles(x86)}, 'C:\Program Files', 'C:\Program Files (x86)') | Where-Object { $_ } | ForEach-Object { "$_".TrimEnd('\') + '\' } | Select-Object -Unique)
+    $hives = @('HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') + @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::HKEY_USERS\$($_.PSChildName)\Software" })
+    $n = 0
+    foreach ($k in @(foreach ($h in $hives) { foreach ($r in 'Run', 'RunOnce') { "$h\Microsoft\Windows\CurrentVersion\$r" } })) {
+        $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; if (-not $p) { continue }
+        foreach ($v in @($p.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS(Path|ParentPath|ChildName|Drive|Provider)$' -and $_.Value -is [string] })) {
+            $cmd = [Environment]::ExpandEnvironmentVariables("$($v.Value)").Trim()
+            $exe = if ($cmd -match '^"([^"]+)"') { $Matches[1] } elseif ($cmd -match '(?i)^([A-Za-z]:\\.+?\.(exe|com|bat|cmd|scr))(?=\s|$)') { $Matches[1] } else { continue }
+            if ($exe -match 'CyberPatriot|CCSClient|Bluefire' -or -not @($pf | Where-Object { $exe.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
+            $dir = $exe -replace '\\[^\\]*$'
+            if (@($pf | Where-Object { "$dir\" -eq $_ }).Count) { continue }   # straight in Program Files: no folder of its own to tell
+            if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $dir)) { continue }
+            Remove-ItemProperty -LiteralPath $k -Name $v.Name -Force -ErrorAction SilentlyContinue
+            Ok "Start-up entry $($v.Name) removed from $($k -replace '^Registry::'): its program $exe and the folder $dir are gone"; $n++
+        }
+    }
+    if (-not $n) { Say '  [=] No start-up entry points at a removed program' DarkGreen }
 }
 
 function Uninstall-App($p) {
@@ -2769,6 +2822,18 @@ function Disable-BadFeatures {
 # ==============================================================================
 # 17. Network adapters
 # ==============================================================================
+# DNS servers and search suffixes set for the whole machine (Tcpip\Parameters NameServer, SearchList) win over each adapter's own.
+# Config DnsFromAdapter ($true when the README says the adapter's settings alone give the DNS servers): both are emptied, as on a
+# fresh Windows, and the run names what they held.
+function Clear-MachineDns {
+    $k = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters'
+    $p = Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; $n = 0
+    foreach ($v in 'NameServer', 'SearchList') {
+        $was = "$($p.$v)".Trim(); if (-not $was) { continue }
+        Set-Reg $k $v '' "Machine-wide DNS $v emptied (it held $was): the network adapters' own settings apply" String; $n++
+    }
+    if (-not $n) { Say '  [=] No DNS servers or search suffixes are set for the whole machine' DarkGreen }
+}
 function Set-NetworkAdapters([string[]]$Keep) {   # $Keep: component IDs auto mode must leave ticked
     # A domain controller serves Group Policy and logon scripts from SYSVOL / NETLOGON over file sharing, registers its
     # own records in DNS and uses IPv6 loopback. Unticking any of that broke the State round image (port 445 closed,
@@ -3450,6 +3515,7 @@ function Use-CpConfig($Path) {
         AppSettings = @(); AdminOnlyFolders = @(); AdminOnlyScripts = $false; ChromeSupervised = $false; ReadmePath = ''
         KeepProtocols = @(); KeepLogonScriptPaths = $false; IisMaxContentLength = 0; HttpSysLimits = @{}; RobocopyKeep = @()
         FtpUsers = @(); FtpFolders = @{}; FtpReadOnly = @(); FtpNetworks = @{}; FtpMaxSessions = 0; FtpDisabled = @(); IisStaffOnly = @(); SnmpKeep = @{}
+        NoCredentialDelegation = $false; NoTrustedHosts = $false; DnsFromAdapter = $false
     }
     foreach ($k in @($c.Keys)) {
         if (-not $d.ContainsKey($k)) { Warn "config: unknown setting '$k' - check the spelling against cp-config.example.psd1" }
@@ -4334,8 +4400,11 @@ function Repair-IisPoolEnvironment([xml]$Xml) {
     }
 }
 # Every site logs its requests, with the client's address and the user name: per-site logFile and per-folder httpLogging win
-# over the server level that appcmd sets.
+# over the server level that appcmd sets. A site's log folder inside any site's content folder goes back to IIS's own.
 function Repair-IisSiteLogging([xml]$Xml) {
+    $logHome = '%SystemDrive%\inetpub\logs\LogFiles'   # IIS's own
+    $norm = { param($p) [Environment]::ExpandEnvironmentVariables("$p").Trim().Trim('"').Replace('/', '\').TrimEnd('\').ToLowerInvariant() }
+    $content = @($Xml.SelectNodes('//system.applicationHost/sites/site/application/virtualDirectory[@physicalPath]') | ForEach-Object { & $norm $_.GetAttribute('physicalPath') } | Where-Object { $_ -match '^[a-z]:\\.|^\\\\' } | Select-Object -Unique)
     foreach ($l in @($Xml.SelectNodes('//system.applicationHost/sites/site/logFile | //system.applicationHost/sites/siteDefaults/logFile'))) {
         $site = $l.ParentNode.GetAttribute('name'); if (-not $site) { $site = 'defaults' }
         if ($l.GetAttribute('enabled') -eq 'false') { $l.SetAttribute('enabled', 'true'); "site ${site}: request logging on again" }
@@ -4343,6 +4412,10 @@ function Repair-IisSiteLogging([xml]$Xml) {
         if ($fl) { $want = @($fl -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
             $add = @('ClientIP', 'UserName' | Where-Object { $_ -notin $want })
             if ($add) { $l.SetAttribute('logExtFileFlags', (($want + $add) -join ',')); "site ${site}: the log records $($add -join ' and ') too" } }
+        # a log folder inside a site's content folder: anyone who can browse the site reads (or a page writes) the log
+        $dir = $l.GetAttribute('directory')
+        if ($dir -and (& $norm $dir) -ne (& $norm $logHome) -and @($content | Where-Object { $c = $_; $c -and ((& $norm $dir) -eq $c -or (& $norm $dir).StartsWith("$c\")) }).Count) {
+            $l.SetAttribute('directory', $logHome); "site ${site}: the log folder $dir lay inside a web site's files - it is $logHome again" }
     }
     foreach ($h in @($Xml.SelectNodes('//location/system.webServer/httpLogging[@dontLog="true"]'))) {
         $h.SetAttribute('dontLog', 'false'); "location '$($h.SelectSingleNode('ancestor::location').GetAttribute('path'))': request logging on again"
@@ -4402,6 +4475,33 @@ function Repair-IisFolderOverrides([xml]$Xml, [string[]]$Open = @($Cfg.KeepWebOp
         }
     }
 }
+# IIS's own server-level request filtering: the file types it refuses and the folder names it hides. Missing ones (or one allowed,
+# or taken away with <remove>) are put back in applicationHost.config; a file type the README wants served stays served.
+$IisDeniedExts = @('.asa', '.asax', '.ascx', '.master', '.skin', '.browser', '.sitemap', '.config', '.cs', '.csproj', '.vb', '.vbproj', '.webinfo', '.licx',
+    '.resx', '.resources', '.mdb', '.vjsproj', '.java', '.jsl', '.ldb', '.dsdgm', '.ssdgm', '.lsad', '.ssmap', '.cd', '.dsprototype', '.lsaprototype', '.sdm',
+    '.sdmDocument', '.mdf', '.ldf', '.ad', '.dd', '.ldd', '.sd', '.adprototype', '.lddprototype', '.exclude', '.refresh', '.compiled', '.msgx', '.vsdisco', '.rules')
+$IisHiddenSegments = @('web.config', 'bin', 'App_code', 'App_GlobalResources', 'App_LocalResources', 'App_WebReferences', 'App_Data', 'App_Browsers')
+function Repair-IisFilterDefaults([xml]$Xml) {
+    $readme = if (Get-Command Get-ReadmeText -ErrorAction SilentlyContinue) { "$(Get-ReadmeText)" } else { '' }
+    $serve = @(if (Get-Command Get-IisServedExts -ErrorAction SilentlyContinue) { Get-IisServedExts $readme @($IisDeniedExts | ForEach-Object { $_.TrimStart('.') }) })
+    $n = $Xml.DocumentElement
+    foreach ($e in 'system.webServer', 'security', 'requestFiltering') { $c = $n.SelectSingleNode($e); if (-not $c) { $c = $n.AppendChild($Xml.CreateElement($e)) }; $n = $c }
+    foreach ($l in @(@('fileExtensions', 'fileExtension', $IisDeniedExts), @('hiddenSegments', 'segment', $IisHiddenSegments))) {
+        $list = $n.SelectSingleNode($l[0]); if (-not $list) { $list = $n.AppendChild($Xml.CreateElement($l[0])) }
+        $back = @(); $ext = $l[0] -eq 'fileExtensions'
+        foreach ($v in $l[2]) {
+            if ($ext -and $v.TrimStart('.') -in $serve) { continue }
+            $was = $false
+            foreach ($r in @($list.SelectNodes('remove') | Where-Object { $_.GetAttribute($l[1]) -eq $v })) { [void]$list.RemoveChild($r); $was = $true }
+            $a = @($list.SelectNodes('add') | Where-Object { $_.GetAttribute($l[1]) -eq $v }) | Select-Object -First 1
+            if (-not $a) { $a = $Xml.CreateElement('add'); $a.SetAttribute($l[1], $v); if ($ext) { $a.SetAttribute('allowed', 'false') }; [void]$list.AppendChild($a); $was = $true }
+            elseif ($ext -and $a.GetAttribute('allowed') -ne 'false') { $a.SetAttribute('allowed', 'false'); $was = $true }
+            if ($was) { $back += $v }
+        }
+        if ($back) { "request filtering (server level): $(if ($ext) { 'file types refused again' } else { 'folders hidden again' }), as IIS has them: $($back -join ', ')" }
+    }
+    foreach ($x in $serve) { Warn "Request filtering: .$x files stay allowed, the README wants them served" }
+}
 $IisHostConfig = "$env:windir\System32\inetsrv\config\applicationHost.config"
 function Repair-IisHostConfig($Path = $IisHostConfig) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
@@ -4409,7 +4509,7 @@ function Repair-IisHostConfig($Path = $IisHostConfig) {
     $was = try { [IO.File]::ReadAllBytes($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
     $x = New-Object Xml.XmlDocument; $x.PreserveWhitespace = $true; $x.XmlResolver = $null
     try { $x.Load($Path) } catch { Warn "${Path}: $($_.Exception.Message) - not changed"; return }
-    $done = @(foreach ($fn in 'Repair-IisForeignHandlers', 'Repair-IisMediaHandlers', 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFolderOverrides', 'Set-IisReadmeLogonMethods') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
+    $done = @(foreach ($fn in 'Repair-IisForeignHandlers', 'Repair-IisMediaHandlers', 'Repair-IisPoolPrograms', 'Repair-IisPoolEnvironment', 'Repair-IisSiteLogging', 'Repair-IisFilterDefaults', 'Repair-IisFolderOverrides', 'Set-IisReadmeLogonMethods') { if (Get-Command $fn -ErrorAction SilentlyContinue) { & $fn $x } })
     foreach ($h in @(Get-IisForeignHandlers $x)) { Warn $h }
     if (-not $done) { return }
     New-Item 'C:\cp-quarantine' -ItemType Directory -Force | Out-Null

@@ -1549,7 +1549,7 @@ $profs = @{}; Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\
 $loaded = @(Get-ChildItem Registry::HKEY_USERS | ForEach-Object PSChildName)
 foreach ($s in $loaded | Where-Object { $_ -notmatch '_Classes$' -and $_ -ne 'S-1-5-18' }) {   # S-1-5-18 is .DEFAULT under another name
     $who = if ($s -eq '.DEFAULT') { 'the logon screen (.DEFAULT)' } else { SidName $s }
-    try { Show-UserHooks "Registry::HKEY_USERS\$s" $who; if ("${s}_Classes" -in $loaded) { Show-UserCom "Registry::HKEY_USERS\${s}_Classes" $who } } catch { Failed "the logon hooks of $who" $_ }
+    try { Show-UserHooks "Registry::HKEY_USERS\$s" $who; if ("${s}_Classes" -in $loaded) { Show-UserCom "Registry::HKEY_USERS\${s}_Classes" $who } elseif ($s -eq '.DEFAULT') { Show-UserCom 'Registry::HKEY_USERS\.DEFAULT\Software\Classes' $who } } catch { Failed "the logon hooks of $who" $_ }
 }
 $hn = 0
 foreach ($s in $profs.Keys | Where-Object { $_ -match '^S-1-(5-21|12-1)-[\d-]+$' -and $_ -notin $loaded } | Sort-Object) {

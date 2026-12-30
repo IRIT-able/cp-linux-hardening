@@ -94,6 +94,19 @@
     # and the folders keep theirs).
     AdminOnlyScripts = $false
 
+    # $true when the README says the user's credentials are handed to no other machine: every CredSSP delegation server list
+    # (AllowDefaultCredentials, AllowFreshCredentials, AllowSavedCredentials and their NTLM-only forms) and its switch go from the
+    # policy files. Without it only list entries for every machine (TERMSRV/*, */*) go, and their switch.
+    NoCredentialDelegation = $false
+
+    # $true when the README rules out any WinRM TrustedHosts list set by policy: a TrustedHosts policy with its list goes. Without it
+    # only a list that holds '*' goes.
+    NoTrustedHosts = $false
+
+    # $true when the README says the DNS servers come from the network adapter's own settings only: NameServer and SearchList
+    # set machine-wide (Tcpip\Parameters) are emptied, and the run names what they held.
+    DnsFromAdapter = $false
+
     # SMB server values the README asks for: idle disconnect in minutes (otherwise 15; look for an idle-session sentence), encryption, refusing unencrypted
     # clients, auditing SMB1 access (the last three are on unless set to $false here). Example: @{ AutoDisconnect = 60; EncryptData = $true; RejectUnencryptedAccess = $true; AuditSmb1Access = $true }
     # Write EncryptData = $false; RejectUnencryptedAccess = $false when the README names an old device or program that uses a share
@@ -106,7 +119,7 @@
     DcSettings = @()
 
     # Windows Time as the README describes it, only the keys it names: NtpServers = @('192.0.2.1'), Type = 'NT5DS',
-    # SpecialPollInterval = 900, OnlyListedSources = $true, Serve = $true, RequireSecure = $true, LogEvents = $true,
+    # SpecialPollInterval = 900, OnlyListedSources = $true, Serve = $true (or $false: this machine serves no time), RequireSecure = $true, LogEvents = $true,
     # MaxPhaseCorrection = 3600 (seconds), NoPolicy = $true ("no Group Policy sets the time": its entries go from every policy)
     TimeService = @{}
 
@@ -210,7 +223,8 @@
     #   DefaultProfile   Default user profile hive (copied into every new account) and the logon screen's profile (HKEY_USERS\.DEFAULT):
     #                    Run entries and screen savers outside Windows (program quarantined), SaveZoneInformation = 1,
     #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
-    #                    files in its Excel XLSTART and Word STARTUP folders (quarantined unless KeepPaths keeps them)
+    #                    files in its Excel XLSTART and Word STARTUP folders (quarantined unless KeepPaths keeps them), COM classes
+    #                    whose InprocServer32 or LocalServer32 lies outside Windows and Program Files (key saved and removed, file quarantined)
     #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files, missing, or unsigned (System32 too; task, class and DLL removed)
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
     #                    OCSP and stapling, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes,

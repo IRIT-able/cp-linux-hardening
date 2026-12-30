@@ -767,11 +767,15 @@ $Extras = [ordered]@{
                 } } }
     }
     DefaultProfile = @{
-        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings; files in the Default profile''s Word and Excel start-up folders'
+        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers, COM classes or weakened settings; files in the Default profile''s Word and Excel start-up folders'
         Detect = { Get-ExtraDefaultOfficeStartup | ForEach-Object { "Default profile Office start-up file: $_ (every new account's Word or Excel opens it; its macros run)" }
             Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
         Fix    = { foreach ($f in @(Get-ExtraDefaultOfficeStartup)) { Move-ExtraFile $f }
             Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
+                    if ($b.Kind -eq 'com') {   # the whole class goes (a .reg copy first), its server file to the quarantine
+                        if (-not (Export-ExtraRegKey "$r\$($b.Key)")) { Warn "${what}: COM class $($b.Key) kept, no copy of it could be saved - remove it by hand"; continue }
+                        Remove-Item -LiteralPath "$r\$($b.Key)" -Recurse -Force -ErrorAction SilentlyContinue; if ($b.File) { Move-ExtraFile $b.File }
+                        Ok "${what}: removed COM class $($b.Key -replace '^.*\\') ($($b.Name) = $($b.Value))"; continue }
                     $ty = @{}; if ($b.Type) { $ty.Type = $b.Type }   # without a type the planted value's own type stays
                     if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe @ty } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)') { Move-ExtraFile $f } }
@@ -1786,7 +1790,7 @@ function Invoke-ExtraProfileHives([scriptblock]$Each) {   # not $Do: inside Invo
     Invoke-ExtraDefaultHive { param($r) & $Each 'Default profile' $r }
     & $Each 'Logon screen (HKEY_USERS\.DEFAULT)' 'Registry::HKEY_USERS\.DEFAULT'
 }
-function Get-ExtraDefaultProfile($Root) { Get-ExtraProfileEntries $Root | Where-Object { "$($_.Name) $($_.Value)" -notmatch $ExtraScoring -and ($_.Kind -ne 'run' -or -not (Test-ExtraReadmeKeeps 'default profile Run entry' $_.Name $_.Value)) } }
+function Get-ExtraDefaultProfile($Root) { Get-ExtraProfileEntries $Root | Where-Object { "$($_.Name) $($_.Value)" -notmatch $ExtraScoring -and ($_.Kind -notin 'run', 'com' -or -not (Test-ExtraReadmeKeeps "default profile $(if ($_.Kind -eq 'com') { 'COM class' } else { 'Run entry' })" $_.Name $_.Value)) } }
 function Get-ExtraProfileEntries($Root) {
     # a screen saver outside Windows: the logon screen's runs as SYSTEM, the Default profile's in every new account
     $scr = (Get-ItemProperty "$Root\Control Panel\Desktop" -ErrorAction SilentlyContinue).'SCRNSAVE.EXE'
@@ -1823,6 +1827,15 @@ function Get-ExtraProfileEntries($Root) {
     }
     # the Startup folder moved out of the account's own profile: everything dropped in that folder starts in every new account
     foreach ($b in @(Get-ExtraStartupRedirect $Root)) { $b }
+    # a COM class the profile registers for itself wins over the machine's: the logon screen's (HKEY_USERS\.DEFAULT, the same hive
+    # as S-1-5-18) loads as SYSTEM, the Default profile's in every new account. One whose server lies outside Windows and Program Files.
+    foreach ($c in @(Get-ChildItem -LiteralPath "$Root\Software\Classes\CLSID" -ErrorAction SilentlyContinue)) {
+        foreach ($s in 'InprocServer32', 'LocalServer32') {
+            $v = "$((Get-ItemProperty -LiteralPath "$Root\Software\Classes\CLSID\$($c.PSChildName)\$s" -ErrorAction SilentlyContinue).'(default)')".Trim()
+            $file = if ($v) { Get-ExtraCommandFile $v }
+            if ($file -and (Test-ExtraOutsideTrusted $file)) { [pscustomobject]@{ Key = "Software\Classes\CLSID\$($c.PSChildName)"; Name = $s; Value = $v; Kind = 'com'; File = $file }; break }
+        }
+    }
 }
 # User Shell Folders\Startup (and the legacy Shell Folders\Startup) of a profile hive, read without expanding %USERPROFILE%.
 # Windows keeps it inside the profile; anywhere else (a shared folder under ProgramData, another user) is planted.

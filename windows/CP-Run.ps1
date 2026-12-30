@@ -303,6 +303,7 @@ Step 'Backdoors, autoruns, tasks, shares, hosts, listeners' { Invoke-Review }
 if (Get-Command Invoke-Extras -ErrorAction SilentlyContinue) { Step 'Extra findings (fixed only if named in the config''s Fix list)' { Invoke-Extras } }
 if ($global:DefenderScanPending) { Step 'Defender update + scan (new window, after the WMI cleanup)' { Start-DefenderScan } }
 Step 'Network adapters' { Set-NetworkAdapters $KeepBindings }
+if ($Cfg.DnsFromAdapter) { Step 'DNS servers from the network adapters only' { Clear-MachineDns } }
 if ($IisCritical) { Step 'IIS (critical): directory browsing off + hardening' { Set-IIS } }
 if ('ftpsvc' -in $GoodServices) { Step 'FTP (critical): named accounts only' { Set-FtpSecurity } }
 foreach ($sh in $Cfg.Shares) { Step "README share $($sh.Name)" { Set-ReadmeShare $sh } }

@@ -363,6 +363,10 @@ $Rules = @(
         $have = [double]$cfg.IisMaxContentLength; ($have -eq 0 -and $b -le 30000000) -or $have -eq $b -or ($u -eq 'mb' -and $have -eq $n * 1000000) } }
     @{ Rx = '(?i)(http\.sys|request headers?|header field|web server)\D{0,80}?(\d{5,})'; Key = 'HttpSysLimits'; Test = { param($m) $n = [int]$m.Groups[2].Value; $n -le 16384 -or @($cfg.HttpSysLimits.Values | Where-Object { "$_" -eq "$n" }).Count } }
     @{ Rx = '(?i)(time server|ntp server|take their time from this server|serves? time).{0,80}(must stay|stays? on|must keep)'; Key = 'TimeService Serve = $true'; Test = { $cfg.TimeService.Serve -eq $true } }
+    @{ Rx = '(?i)(serves?|gives?|hands? out) no time|(is not|is no|not a) (time|ntp) server|no (other )?(machine|computer|client)s? (takes?|gets?) (its |their )?time from (this|it)'; Key = 'TimeService Serve = $false'; Test = { $cfg.TimeService.Serve -eq $false } }
+    @{ Rx = '(?i)(credentials?|sign-?ins?|passwords?) (are|is) (handed|passed|delegated|sent) (on )?to no (other )?(machine|computer|server)|no (credential|credssp) delegation'; Key = 'NoCredentialDelegation'; Test = { $cfg.NoCredentialDelegation -eq $true } }
+    @{ Rx = '(?i)(winrm|remote management|powershell remoting).{0,80}trusts? no (other )?hosts?|no trusted hosts?'; Key = 'NoTrustedHosts'; Test = { $cfg.NoTrustedHosts -eq $true } }
+    @{ Rx = '(?i)dns servers?.{0,80}(from|of|in) the (network )?adapter|dns.{0,60}(set|given) (only )?(on|per|for) (each|the) (network )?adapter'; Key = 'DnsFromAdapter'; Test = { $cfg.DnsFromAdapter -eq $true } }
     @{ Rx = '(?i)\b(TLS 1\.[0-2]|SSL [23]\.0)\b.{0,60}(must stay|stays|switched on|needs?|still)|(nothing newer than|only speaks|needs|still uses) (TLS 1\.[01]|SSL 3\.0)'; Key = 'KeepProtocols'; Test = { param($m) $p = @($m.Groups[1].Value, $m.Groups[4].Value) | Where-Object { $_ }; @($p | Where-Object { $_ -in $cfg.KeepProtocols }).Count -gt 0 } }
     @{ Rx = '(?i)\b(3des|triple des|rc4)\b.{0,40}(must stay|keep|needs?)'; Not = '(?i)switched off|must be off|neither'; Key = 'KeepProtocols'; Test = { $cfg.KeepProtocols.Count -gt 0 } }
     # --- Fix names for findings the README describes
