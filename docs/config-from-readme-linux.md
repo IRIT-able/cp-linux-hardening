@@ -131,6 +131,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `SAMBA_ADMIN_USERS_KEEP` | `"no"` | README keeps an "admin users" line on a share |
 | `DESKTOP_RECENT_FILES` | `""` | README says the PC must not keep a list of recently used files (`"no"`) |
 | `DESKTOP_RECENT_MAX_AGE` | `""` | README says recently used files are forgotten after N days, e.g. `"30"` |
+| `DESKTOP_REMOVE_OLD_TRASH` | `""` | README says old files in the trash are deleted (`"yes"`) |
+| `DESKTOP_REMOVE_OLD_TEMP` | `""` | README says old temporary files are deleted (`"yes"`) |
+| `DESKTOP_USER_SWITCH` | `""` | README says users cannot switch accounts from the lock screen (`"no"`) |
 | `MEDIA_AUTOMOUNT` | `""` | README lets USB drives mount by themselves (`"yes"`); otherwise they are not mounted by themselves (automount false, locked) |
 | `HOME_PERM_FIX` | `"yes"` | README shares a home directory with others |
 | `SYSDIR_PERM_FIX`, `KEY_PERM_FIX` | `"yes"` | README lets users write to a system folder / another account must read a private key |
@@ -177,6 +180,7 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `PG_HARDEN` / `PG_NETWORK` | `"yes"` / `"no"` | `PG_NETWORK="yes"` when the README says other machines connect to PostgreSQL |
 | `MYSQL_HARDEN` / `MYSQL_NETWORK` | `"yes"` / `"no"` | `MYSQL_NETWORK="yes"` when the README says other machines connect to the database |
 | `HOSTS_FIX` | `"yes"` | the README says a hosts entry for an outside address is wanted |
+| `RESOLVED_DNS_KEEP` | `()` | the name servers the README names for this machine, e.g. `("10.0.0.53")`; empty when it says the resolver asks only the servers the network hands out |
 | `SYSLOG_PIPE_FIX` | `"yes"` | the README names a program that log messages must be fed to |
 | `TINYPROXY_FIX` | `"yes"` | README wants tinyproxy's settings left alone: `"no"` |
 | `TINYPROXY_ALLOW` | `()` | README gives the networks the proxy serves: `("10.0.0.0/22")` |
@@ -190,7 +194,9 @@ Set each switch to `"yes"` unless the README forbids what it does; a `"no"` turn
 | `MINIDLNA_FIX` | `"yes"` | minidlna.conf: wide_links off, never root, only the README's media folders; restarted and put back if it does not start |
 | `MINIDLNA_MEDIA_DIRS` | `()` | README names the folders MiniDLNA may serve, e.g. `(/srv/media)` |
 | `JOURNALD_FIX` | `"yes"` | journald.conf or a drop-in with `Storage=none` goes to `persistent`; `"no"` if the README wants the journal off |
-| `RADIUS_FIX` | `"yes"` | FreeRADIUS: auth_badpass and auth_goodpass no, auth yes, reject_delay 0 to 1, max_attributes 0 to 200, EAP tls_min_version at least 1.2, a DEFAULT Auth-Type := Accept entry commented out, clients.conf root:freerad 640; freeradius -C must accept the result. Accounts with a password in the users list are only reported: remove those the README does not give out |
+| `RADIUS_FIX` | `"yes"` | FreeRADIUS: auth_badpass and auth_goodpass no, auth yes, reject_delay 0 to 1, max_attributes 0 to 200, allow_core_dumps no, EAP tls_min_version at least 1.2, a DEFAULT Auth-Type := Accept entry commented out, a client for every address (0.0.0.0/0, ::/0, *) commented out, clients.conf root:freerad 640; freeradius -XC must accept the result. Accounts with a password in the users list are only reported unless RADIUS_USERS is set |
+| `RADIUS_CLIENTS_KEEP` | `()` | the README's RADIUS clients (client names or addresses in clients.conf) that may stand for every address; localhost and clients for one network always stay |
+| `RADIUS_USERS` | `()` | the README's RADIUS accounts, e.g. `("alice" "bob")`: any other users-file account with a password is commented out; empty: they are only reported |
 | `COCKPIT_FIX` | `"yes"` | Cockpit: AllowUnencrypted and LoginTo false, Origins, ProtocolHeader and ForwardedForHeader commented out (Origins only with `*`; the headers stay when a web server on this machine hands requests to Cockpit), IdleTimeout 0 or above COCKPIT_IDLE lowered, cockpit.socket drop-in ports other than COCKPIT_PORT commented out |
 | `COCKPIT_PORT` | `""` | the port the README gives Cockpit; empty: 9090, and with Cockpit required another port is only reported |
 | `COCKPIT_PROXY` | `"no"` | `"yes"` when the README says Cockpit sits behind a proxy that sets the forwarded headers |

@@ -42,6 +42,7 @@ FTP_MODE=""; FTP_ROOT="/srv/ftp"; FTP_ANON_ROOT="/var/ftp"
 APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN="yes"; ADMIN_ONLY_GROUPS=(adm lpadmin root shadow disk kmem)
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; PAM_GRANTS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=(); THUNDERBIRD_FIX="yes"
 REMOVE_FILES=()
+RESOLVED_DNS_KEEP=(); RADIUS_CLIENTS_KEEP=(); RADIUS_USERS=(); DESKTOP_REMOVE_OLD_TRASH=""; DESKTOP_REMOVE_OLD_TEMP=""; DESKTOP_USER_SWITCH=""
 # Added after many configs were written: an older config.conf without them must still run (set -u).
 README_FILE=(); REDIS_ACL_USERS=(); APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
@@ -3083,8 +3084,9 @@ nsd_zone_files() {
     END { out() }' "$@" "$@" </dev/null | sort -u
 }
 # FreeRADIUS radiusd.conf, to stdout: passwords never written to the log (auth_badpass, auth_goodpass no), every
-# login attempt logged (auth yes), a wrong password answered after at least 1 second (reject_delay 0 becomes 1) and
-# the attribute limit kept (max_attributes 0, no limit, becomes the stock 200). Other lines stay.
+# login attempt logged (auth yes), a wrong password answered after at least 1 second (reject_delay 0 becomes 1),
+# the attribute limit kept (max_attributes 0, no limit, becomes the stock 200) and no memory dumps (allow_core_dumps
+# no; a dump holds the secrets). Spaces around "=" do not count. Other lines stay.
 radiusd_conf_stream() {
   awk '
     function kv(line, k) { return line ~ ("^[ \t]*" k "[ \t]*=") }
@@ -3095,6 +3097,7 @@ radiusd_conf_stream() {
     kv($0, "auth") && val($0) != "yes" { print ind($0) "auth = yes"; next }
     kv($0, "reject_delay") && val($0) ~ /^0(\.0*)?$/ { print ind($0) "reject_delay = 1"; next }
     kv($0, "max_attributes") && val($0) == "0" { print ind($0) "max_attributes = 200"; next }
+    kv($0, "allow_core_dumps") && tolower(val($0)) ~ /^(yes|on|true|1)$/ { print ind($0) "allow_core_dumps = no"; next }
     { print }' "$1"
 }
 # FreeRADIUS eap module, to stdout: tls_min_version below 1.2 becomes "1.2".
@@ -3106,14 +3109,39 @@ radius_eap_stream() {
 }
 # FreeRADIUS users file, to stdout: a DEFAULT entry whose only check is Auth-Type Accept (anyone logs in, whatever the
 # password) is commented out together with its reply lines (the indented lines after it). One with another condition (a
-# device's address, a group) stays; radius_users_open lists it.
+# device's address, a group) stays; radius_users_open lists it. With RADIUS_USERS set (the README's accounts), an account
+# with a password (Cleartext-Password, NT-Password ...) that the list does not name goes the same way; empty: they stay.
 RADIUS_AWK='function check(l) { sub(/^[^ \t]+[ \t]*/, "", l); sub(/[ \t]*#.*$/, "", l); gsub(/[ \t"]/, "", l); sub(/,$/, "", l); return tolower(l) }
     function accept(c) { return c ~ /^auth-type(:=|=|\+=)accept$/ }'
 radius_users_stream() {
-  awk "$RADIUS_AWK"'
-    /^[^ \t#]/ { skip = 0; if ($1 == "DEFAULT" && accept(check($0))) skip = 1 }
-    skip && !/^[ \t]*#/ && !/^[ \t]*$/ { print "# disabled by cp scripts (lets anyone in): " $0; next }
+  RU=" ${RADIUS_USERS[*]-} " awk "$RADIUS_AWK"'
+    BEGIN { keep = ENVIRON["RU"]; some = keep ~ /[^ ]/ }
+    /^[^ \t#]/ { skip = 0; n = $1; gsub(/"/, "", n)
+      if ($1 == "DEFAULT" && accept(check($0))) skip = 1
+      else if (some && n != "DEFAULT" && check($0) ~ /-password(:=|==|=)/ && !index(keep, " " n " ")) skip = 2 }
+    skip == 1 && !/^[ \t]*#/ && !/^[ \t]*$/ { print "# disabled by cp scripts (lets anyone in): " $0; next }
+    skip == 2 && !/^[ \t]*#/ && !/^[ \t]*$/ { print "# disabled by cp scripts (an account RADIUS_USERS does not name): " $0; next }
     { print }' "$1"
+}
+# FreeRADIUS clients.conf, to stdout: a client block whose address stands for every address (ipaddr, ipv4addr or ipv6addr
+# *, 0.0.0.0/0, ::/0, 0/0) lets any machine that knows the secret use the server; it is commented out unless
+# RADIUS_CLIENTS_KEEP (the README's client names or networks) names it or its address. Other clients stay.
+radius_clients_stream() {
+  RK=" ${RADIUS_CLIENTS_KEEP[*]-} " awk '
+    function val(l) { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t\r]*([#}].*)?$/, "", l); gsub(/["\047]/, "", l); return l }
+    function flush(   i, open) { open = a ~ /^(\*|0\.0\.0\.0\/0|0\.0\.0\.0|::\/0|::|0\/0)$/ && !index(ENVIRON["RK"], " " n " ") && !index(ENVIRON["RK"], " " a " ")
+      for (i = 1; i <= m; i++) print (open && B[i] !~ /^[ \t]*(#|$)/ ? "# disabled by cp scripts (every address may use it): " : "") B[i]
+      c = m = 0 }
+    { t = $0; sub(/^[ \t]+/, "", t) }
+    !c && t ~ /^client[ \t]+[^ \t{]+/ { c = 1; d = 0; m = 0; n = t; sub(/^client[ \t]+/, "", n); sub(/[ \t{].*/, "", n); gsub(/"/, "", n); a = "" }
+    !c { print; next }
+    { B[++m] = $0; if (t ~ /^#/) next
+      u = t; lvl = d; if (m == 1) { lvl = 0; if (sub(/^[^{]*[{][ \t]*/, "", u)) lvl = 1 }
+      # one line may hold several settings: "client x { ipaddr = 0.0.0.0/0, secret = y }"
+      if (lvl == 1) { np = split(u, P, /[ \t]*,[ \t]*/); for (k = 1; k <= np; k++) if (P[k] ~ /^(ipaddr|ipv4addr|ipv6addr)[ \t]*=/) a = val(P[k]) }
+      o = t; if (o ~ /^secret[ \t]*=/) o = ""; x = gsub(/{/, "", o); y = gsub(/}/, "", o); d += x - y
+      if (y && d <= 0) flush() }
+    END { if (c) for (i = 1; i <= m; i++) print B[i] }' "$1"
 }
 # radius_users_open FILE...: the entries that let someone in without a password, but only on a condition.
 radius_users_open() {

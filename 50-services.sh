@@ -153,7 +153,7 @@ KNOWN=(nginx apache2 lighttpd tomcat9 vsftpd proftpd pure-ftpd tftpd-hpa atftpd 
 KNOWN+=(avahi-daemon autofs isc-dhcp-server kea-dhcp4-server ngircd tinyproxy privoxy haproxy varnish cockpit webmin rwhod distcc
         uftpd bftpd deluged qbittorrent-nox syncthing teamviewerd anydesk rustdesk radvd ser2net danted ntopng rsh rlogin talk finger)
 KNOWN+=(uhub aria2 i2pd 3proxy sniproxy mumble-server prosody radicale snapserver motion netdata bitlbee nbd-server mpd netatalk nsd
-        icecast2 inetutils-inetd saned.socket asterisk minetest-server openarena-server)
+        icecast2 inetutils-inetd saned.socket asterisk minetest-server openarena-server rinetd)
 # Other services often stand on these (a web app, the mail server, name look-ups, monitoring): reported, never asked.
 REPORT_ONLY=(uwsgi gitea rabbitmq-server freeradius unbound spamd munin-node nagios-nrpe-server bacula-fd winbind samba-ad-dc docker openvpn
              influxdb pdns-recursor apt-cacher-ng mosquitto)
@@ -585,8 +585,9 @@ if [[ -d /etc/sane.d ]]; then
 fi
 
 section "FreeRADIUS settings (RADIUS_FIX)"
-# radiusd_conf_stream, radius_eap_stream and radius_users_stream in lib/common.sh. clients.conf (the access points'
-# shared secrets) goes to root:freerad 640. freeradius -C must accept the result, or every file is put back.
+# radiusd_conf_stream, radius_eap_stream, radius_users_stream (RADIUS_USERS) and radius_clients_stream (a client for every
+# address, RADIUS_CLIENTS_KEEP) in lib/common.sh. clients.conf (the access points' shared secrets) goes to root:freerad
+# 640. freeradius -XC must accept the result and a running server must come back after the restart, or every file is put back.
 RD=; for d in /etc/freeradius/3.0 /etc/freeradius /etc/raddb; do [[ -f $d/radiusd.conf ]] && { RD=$d; break; }; done
 if [[ -n $RD ]]; then
   rd_files=(); rd_fn=(); rd_perm=()
@@ -599,14 +600,17 @@ if [[ -n $RD ]]; then
     cmp -s <(radius_users_stream "$f") "$f" || { rd_files+=("$f"); rd_fn+=(radius_users_stream); }
   done
   while IFS= read -r l; do report "FreeRADIUS lets these in without a password: $l - it stays; check the condition against the README"; done < <(radius_users_open "${rd_users[@]}")
-  [[ -f $RD/clients.conf ]] && (( 8#$(stat -Lc %a "$RD/clients.conf") & 8#027 )) && rd_perm+=("$RD/clients.conf")
+  if [[ -f $RD/clients.conf ]]; then
+    cmp -s <(radius_clients_stream "$RD/clients.conf") "$RD/clients.conf" || { rd_files+=("$RD/clients.conf"); rd_fn+=(radius_clients_stream); }
+    (( 8#$(stat -Lc %a "$RD/clients.conf") & 8#027 )) && rd_perm+=("$RD/clients.conf")
+  fi
   (( ${#rd_users[@]} )) && grep -sHE '^[^#[:space:]][^[:space:]]*[[:space:]].*Cleartext-Password' "${rd_users[@]}" | sed -E 's/(Password[[:space:]]*:?=[[:space:]]*).*/\1(hidden)/' |
-    while IFS= read -r l; do report "FreeRADIUS account with a password in the users list (check it against the README): $l"; done
+    while IFS= read -r l; do report "FreeRADIUS account with a password in the users list (check it against the README${RADIUS_USERS[*]:+; RADIUS_USERS keeps only its own}): $l"; done
   for i in "${!rd_files[@]}"; do f=${rd_files[i]}
-    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(${rd_fn[i]} "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //' |
+    diff <(grep -Ev '^[[:space:]]*(#|$)' "$f") <(${rd_fn[i]} "$f" | grep -Ev '^[[:space:]]*(#|$)') | grep -E '^<' | sed -E 's/^< //; s/((secret|password)[^=]*=[[:space:]]*).*/\1(hidden)/I' |
       while IFS= read -r l; do report "FreeRADIUS $f: $l"; done
   done
-  if (( ${#rd_files[@]} + ${#rd_perm[@]} == 0 )); then ok "FreeRADIUS: no passwords logged, attempts logged, reject delay, attribute limit, TLS 1.2, nobody let in by default, clients.conf 640"
+  if (( ${#rd_files[@]} + ${#rd_perm[@]} == 0 )); then ok "FreeRADIUS: no passwords logged, attempts logged, reject delay, attribute limit, no core dumps, TLS 1.2, nobody let in by default, no client for every address, clients.conf 640"
   elif [[ ${RADIUS_FIX:-yes} == [Nn][Oo] ]]; then report "FreeRADIUS settings left (RADIUS_FIX=no)"
   else
     rd_fix() {
@@ -614,10 +618,10 @@ if [[ -n $RD ]]; then
       for i in "${!rd_files[@]}"; do edit_file_with "${rd_files[i]}" "${rd_fn[i]}" "${rd_files[i]}" || { conf_back; return 1; }; done
       for f in "${rd_perm[@]}"; do chown root:freerad "$f" 2>/dev/null || true; chmod 640 "$f"; done
       bin=$(command -v freeradius || command -v radiusd)
-      if [[ -n $bin ]] && ! "$bin" -C >/dev/null 2>&1; then conf_back "freeradius -C did not accept the new settings - old files put back"; return 1; fi
+      if [[ -n $bin ]] && ! "$bin" -XC >/dev/null 2>&1; then conf_back "freeradius -XC did not accept the new settings - old files put back"; return 1; fi
       conf_end 2
     }
-    if forensics_gate "edit the FreeRADIUS settings"; then fix "FreeRADIUS: ${rd_files[*]}${rd_perm[*]:+ 640 ${rd_perm[*]}} (freeradius -C must accept them)" rd_fix; fi
+    if forensics_gate "edit the FreeRADIUS settings"; then fix "FreeRADIUS: ${rd_files[*]}${rd_perm[*]:+ 640 ${rd_perm[*]}} (freeradius -XC must accept them; restarted, put back when it does not come up)" rd_fix; fi
   fi
 fi
 

@@ -695,6 +695,63 @@ while IFS= read -r l; do report "/etc/crontab entry (stock Ubuntu has only run-p
 [[ -n $(ls -A /var/spool/cron/atjobs 2>/dev/null | grep -v '^\.SEQ$') ]] && report "there are queued 'at' jobs: list with atq, read with at -c N"
 
 # ---------- systemd ----------
+# path_exec_prog UNIT-FILE: the program of the first ExecStart= line (prefix characters -@:+! dropped, a quoted path
+# unquoted). Prints nothing and returns 1 when the path cannot be read safely: an unclosed quote or a % specifier.
+path_exec_prog() {
+  local v q
+  v=$(awk '/^[ \t]*ExecStart[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/^[-@:+!]+/, "", v); print v; exit }' "$1")
+  [[ -n $v ]] || return 1
+  case $v in
+    \"*|\'*) q=${v:0:1}; v=${v:1}; [[ $v == *"$q"* ]] || return 1; v=${v%%"$q"*} ;;
+    *) v=${v%%[[:space:]]*} ;;
+  esac
+  [[ $v == *%* ]] && return 1
+  printf '%s\n' "$v"
+}
+section "Socket units from no package that start a program for each connection"
+# A .socket unit from no package with Accept=yes that listens on a network port hands each connection to a new copy of its
+# template service (NAME@.service): the program gets the connection as its input and output, as inetd does. When that
+# program is from no package too (also behind an interpreter, /bin/sh FILE), or is a shell itself, the socket is stopped and disabled and both
+# units go to the backup folder, named at the end of the run, inactive or not. A required service, a program of
+# HOOK_KEEP and a packaged program leave them (reported); PERSIST_UNIT_FIX="no" only reports.
+socket_unit_remove() { # socket-unit-file service-unit-file
+  local su sv; su=$(basename "$1"); sv=$(basename "$2")
+  systemctl disable --now "$su" 2>/dev/null; systemctl stop "$su" 2>/dev/null
+  [[ $sv == *@.service ]] && systemctl stop "${sv%.service}*.service" 2>/dev/null
+  backup_file "$1"; backup_file "$2"; rm -f "$1" "$2" /etc/systemd/system/*.wants/"$su" /etc/systemd/system/*.requires/"$su"
+  systemctl daemon-reload 2>/dev/null; return 0
+}
+for f in /etc/systemd/system/*.socket; do
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
+  net=$(awk '/^[ \t]*Listen(Stream|Datagram|SequentialPacket)[ \t]*=/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); gsub(/[ \t]+$/, "", v); if (v != "" && v !~ /^[\/@]/) printf "%s ", v }' "$f")
+  net=${net% }; [[ -n $net ]] || continue
+  grep -Eiq '^[[:space:]]*Accept[[:space:]]*=[[:space:]]*(yes|true|on|1)[[:space:]]*$' "$f" || continue
+  sn=$(basename "${f%.socket}")
+  sv=$(awk -F= '/^[ \t]*Service[ \t]*=/ { v = $2; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; exit }' "$f"); [[ -n $sv ]] || sv=$sn@.service
+  sf=""; for d in /etc/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system; do [[ -f $d/$sv ]] && { sf=$d/$sv; break; }; done
+  [[ -n $sf ]] || { report "$f listens on $net (Accept=yes) for $sv, which is not there - read it"; continue; }
+  owned "$sf" && continue; is_protected_path "$sf" && continue
+  if is_required_unit "$sn" || is_required_unit "$sv"; then info "$f (from no package) is a required service's socket - it stays"; continue; fi
+  ex=$(grep -m1 -E '^[[:space:]]*ExecStart[[:space:]]*=' "$sf")
+  prog=$(path_exec_prog "$sf") || { report "$f listens on $net (Accept=yes) for $sv; its ExecStart line cannot be read safely - read it; the units stay"; continue; }
+  [[ $prog == */* ]] || prog=$(command -v "$prog" 2>/dev/null) || continue
+  is_protected_path "$prog" && continue
+  if hook_kept "$prog"; then info "$f hands connections on $net to $prog, which the README keeps (HOOK_KEEP) - it stays"; continue; fi
+  what="(from no package)"
+  if [[ -e $prog ]] && owned "$prog"; then
+    if q=$(unowned_prog "$ex"); then prog=$q
+    elif [[ ${prog##*/} =~ ^((ba|da|z|k|c|tc|fi|mk)?sh|busybox|python[0-9.]*|perl|ruby|php[0-9.]*|node|nc|ncat|netcat|nc\.(traditional|openbsd)|socat|telnet|login)$ ]]; then what="(a shell or interpreter: whoever connects gives it commands)"
+    else report "$f (from no package) hands connections on $net to $sv, which runs a packaged program - read it; it stays"; continue; fi
+  fi
+  report "$f (from no package) hands every connection on $net to $sv, which runs $prog $what"
+  [[ ${PERSIST_UNIT_FIX,,} == no ]] && continue
+  if ! is_apply; then would "stop and disable $(basename "$f"), remove it and $sv"
+  elif forensics_gate "remove $f and $sv"; then
+    fix "stop and disable $(basename "$f"), remove it and $sv (copies in the backup folder)" socket_unit_remove "$f" "$sf" &&
+      end_warn "$(basename "$f") and $sv are gone: every connection on $net started $prog $what - copies in the backup folder"
+  fi
+done
+
 section "systemd units that belong to no package (report only)"
 while IFS= read -r -d '' f; do
   [[ -f $f ]] || continue
@@ -724,19 +781,6 @@ path_prog_why() { # program ExecStart-line: prints why the program looks like a 
   [[ -e $1 ]] || { echo "the program no longer exists"; return; }
   prog_bad_why "$1" "$2"
 }
-# path_exec_prog UNIT-FILE: the program of the first ExecStart= line (prefix characters -@:+! dropped, a quoted path
-# unquoted). Prints nothing and returns 1 when the path cannot be read safely: an unclosed quote or a % specifier.
-path_exec_prog() {
-  local v q
-  v=$(awk '/^[ \t]*ExecStart[ \t]*=/ { v=$0; sub(/^[^=]*=[ \t]*/, "", v); sub(/^[-@:+!]+/, "", v); print v; exit }' "$1")
-  [[ -n $v ]] || return 1
-  case $v in
-    \"*|\'*) q=${v:0:1}; v=${v:1}; [[ $v == *"$q"* ]] || return 1; v=${v%%"$q"*} ;;
-    *) v=${v%%[[:space:]]*} ;;
-  esac
-  [[ $v == *%* ]] && return 1
-  printf '%s\n' "$v"
-}
 path_unit_remove() { # path-unit-file service-unit-file
   local pu svc; pu=$(basename "$1"); svc=$(basename "$2")
   systemctl disable --now "$pu" 2>/dev/null; systemctl stop "$svc" 2>/dev/null
@@ -764,6 +808,7 @@ for f in /etc/systemd/system/*.path; do
   if ! is_apply; then would "remove $f and $sf (a file change starts $prog: $why)"
   elif forensics_gate "remove $f and $su"; then fix "remove path unit $(basename "$f") and $su (a file change starts $prog: $why)" path_unit_remove "$f" "$sf"; fi
 done
+
 
 # ---------- boot and login scripts ----------
 section "rc.local, init scripts, autostart (report only)"
@@ -949,24 +994,35 @@ for f in /etc/network/interfaces /etc/network/interfaces.d/*; do
 done
 [[ -f /etc/anacrontab ]] && hook_case "anacron job" /etc/anacrontab '^[[:space:]]*[0-9@]'
 # A library folder in a data or temp place, in a file of ld.so.conf.d from no package or in /etc/ld.so.conf itself: its libraries
-# are loaded by every program. The file goes when it names nothing else, otherwise the line. A required service's own folder stays.
+# are loaded by every program. So is a folder no package installed (/usr/lib/.cache, /usr/local/share/x) named by a file of
+# ld.so.conf.d from no package. The file goes when it names nothing else, otherwise the line, and the run names it at its end.
+# A required service's own folder, a folder of HOOK_KEEP and the stock /usr/local/lib folders stay.
 ld_lines_off() { lines_off "$1" "# disabled by cp scripts: " "${@:2}" && ldconfig; }
+ld_stock() { [[ $1 =~ ^/usr/local/lib(64|32)?(/[a-z0-9_]+-linux-gnu[a-z0-9_]*)?/?$ ]]; }
+ld_pkg_dir() { local r; is_pkg_file "${1%/}" && return 0; r=$(readlink -f "$1" 2>/dev/null) && [[ -n $r ]] && is_pkg_file "$r"; }
 for f in /etc/ld.so.conf.d/*.conf /etc/ld.so.conf; do
   [[ -f $f ]] || continue; [[ $f != /etc/ld.so.conf ]] && is_pkg_file "$f" && continue
-  lns=(); bad=""; rest=0
+  lns=(); bad=""; rest=0; why="in a data/temp directory"
   while IFS=$'\t' read -r a l; do
     l=${l%%#*}; read -r l <<<"$l"
-    if [[ ! $l =~ ^/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$) ]]; then rest=1
-    elif required_prog "$l"; then rest=1; report "$f names $l, a library folder of a required service - left"
-    else lns+=("${a% *}"); bad+="$l "; fi
+    if [[ $l =~ ^/(var|tmp|home|srv|opt|dev/shm|run|root|mnt|media)(/|$) ]]; then
+      if required_prog "$l"; then rest=1; report "$f names $l, a library folder of a required service - left"
+      else lns+=("${a% *}"); bad+="$l "; fi
+    elif [[ $f != /etc/ld.so.conf && $l == /* ]] && ! ld_stock "$l" && ! ld_pkg_dir "$l"; then
+      if required_prog "$l" || hook_kept "$l"; then rest=1; info "$f names $l, a folder from no package the README keeps - left"
+      else lns+=("${a% *}"); bad+="$l "; why="that no package installed"; fi
+    else rest=1; fi
   done < <(logical_lines "$f")
   [[ -n $bad ]] || continue
-  report "$f adds a library search path in a data/temp directory: $bad"
+  bad=${bad% }
+  report "$f adds a library search path $why: $bad"
   [[ ${HOOK_FIX,,} == no ]] && continue
   if ! is_apply; then would "take $bad out of $f and run ldconfig"
   elif forensics_gate "edit $f"; then
-    if (( rest )) || [[ $f == /etc/ld.so.conf ]]; then fix "$f: comment out the library path $bad and run ldconfig" ld_lines_off "$f" "${lns[@]}"
-    else fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f"; fi
+    if (( rest )) || [[ $f == /etc/ld.so.conf ]]; then fix "$f: comment out the library path $bad and run ldconfig" ld_lines_off "$f" "${lns[@]}" &&
+      end_warn "$f: the library folder $bad is no longer searched (no package installed it) - copy in the backup folder"
+    else fix "remove $f (library path $bad; copy in the backup folder) and run ldconfig" ld_remove "$f" &&
+      end_warn "$f is gone (it made every program search $bad for libraries) - copy in the backup folder"; fi
   fi
 done
 # message-of-the-day scripts run as root at every SSH and console sign-in.
@@ -1706,4 +1762,62 @@ if (( ${#hb[@]} )); then
   if [[ ${HOSTS_FIX:-yes} == [Nn][Oo] ]]; then report "${#hb[@]} /etc/hosts line(s) left (HOSTS_FIX=no)"
   else fix "comment out ${#hb[@]} /etc/hosts line(s) that send names to outside addresses" hosts_fix; fi
 else ok "/etc/hosts sends no name to an outside address"; fi
+
+section "systemd-resolved name servers (RESOLVED_DNS_KEEP)"
+# A resolved.conf.d drop-in from no package with DNS= or FallbackDNS= servers of its own, or a routing domain (Domains=~.),
+# sends every look-up there instead of to the servers the network hands out. Such a line is commented out; the servers
+# of RESOLVED_DNS_KEEP (the README's name servers) stay on a line of their own, and with that list set a routing domain
+# stays too. systemd-resolved restarts (the files come back when it does not) and resolvectl shows the servers it asks
+# now. PERSIST_FIX="no" only reports.
+rs_addr() { # 1.2.3.4:53#name, [::1]:53%eth0 -> 1.2.3.4, ::1
+  local a=${1%%#*}; a=${a%%%*}
+  if [[ $a == \[*\]* ]]; then a=${a#[}; a=${a%%]*}; elif [[ $a =~ ^([0-9.]+):[0-9]+$ ]]; then a=${BASH_REMATCH[1]}; fi
+  printf '%s\n' "${a,,}"
+}
+rs_kept() { local k a; a=$(rs_addr "$1"); for k in "${RESOLVED_DNS_KEEP[@]}"; do [[ $(rs_addr "$k") == "$a" ]] && return 0; done; return 1; }
+# rs_stream FILE PLAN: PLAN holds "LINE<tab>NEW" a line: that line is commented out, NEW (when there is one) goes after it
+rs_stream() {
+  awk -v plan="$2" 'BEGIN { n = split(plan, p, "\n"); for (i = 1; i <= n; i++) { t = index(p[i], "\t"); if (t) { k = substr(p[i], 1, t - 1); P[k] = substr(p[i], t + 1); H[k] = 1 } } }
+    (NR in H) { print "# disabled by cp scripts (the network'"'"'s name servers): " $0; if (P[NR] != "") print P[NR]; next } { print }' "$1"
+}
+rs_files=(); rs_plans=()
+for f in /etc/systemd/resolved.conf.d/*.conf /usr/local/lib/systemd/resolved.conf.d/*.conf /usr/lib/systemd/resolved.conf.d/*.conf; do
+  [[ -f $f ]] || continue; is_pkg_file "$f" && continue; is_protected_path "$f" && continue
+  plan=""; why=""; kept=0
+  while IFS=$'\t' read -r a l; do
+    k=${l%%=*}; k=${k//[[:space:]]/}; v=${l#*=}; read -ra w <<<"$v"
+    case $k in
+      DNS|FallbackDNS) (( ${#w[@]} )) || continue
+        x=""; y=""; for s in "${w[@]}"; do if rs_kept "$s"; then y+=" $s"; else x+=" $s"; fi; done
+        [[ -n $y ]] && kept=1
+        [[ -n $x ]] && { plan+="${a% *}"$'\t'"${y:+$k=${y# }}"$'\n'; why+=" $k=${x# }"; } ;;
+      Domains) [[ " $v" == *[[:space:]]~* ]] && (( ${#RESOLVED_DNS_KEEP[@]} == 0 )) && { plan+="${a% *}"$'\t'$'\n'; why+=" a routing domain (Domains=${v# }) that sends every name there"; } ;;
+    esac
+  done < <(CP_RE='^[ \t]*(DNS|FallbackDNS|Domains)[ \t]*=' logical_lines "$f")
+  if [[ -z $plan ]]; then (( kept )) && info "$f gives the README's name servers (RESOLVED_DNS_KEEP) - it stays"; continue; fi
+  report "$f (from no package) makes systemd-resolved ask its own name servers:$why"
+  rs_files+=("$f"); rs_plans+=("$plan")
+done
+if (( ${#rs_files[@]} )); then
+  rs_fix() {
+    local i d rc=0 was=0; d=$(mktemp -d) || return 1
+    systemctl is-active --quiet systemd-resolved 2>/dev/null && was=1
+    files_save "$d" "${rs_files[@]}" || { rm -rf "$d"; return 1; }
+    for i in "${!rs_files[@]}"; do edit_file_with "${rs_files[i]}" rs_stream "${rs_files[i]}" "${rs_plans[i]}" || rc=1; done
+    if (( was )); then
+      systemctl restart systemd-resolved 2>/dev/null; sleep 1
+      if ! systemctl is-active --quiet systemd-resolved; then
+        files_back "$d" "${rs_files[@]}"; systemctl restart systemd-resolved 2>/dev/null
+        rm -rf "$d"; echo "systemd-resolved did not come back - the drop-ins are as they were"; return 1
+      fi
+    fi
+    rm -rf "$d"; return $rc
+  }
+  if [[ ${PERSIST_FIX,,} == no ]]; then report "${#rs_files[@]} resolved.conf.d file(s) left (PERSIST_FIX=no)"
+  elif ! is_apply; then would "comment out the name servers and routing domains of ${rs_files[*]} and restart systemd-resolved"
+  elif forensics_gate "edit ${rs_files[*]}"; then
+    fix "comment out the name servers and routing domains of ${rs_files[*]} (copy in the backup folder), restart systemd-resolved" rs_fix &&
+      command -v resolvectl >/dev/null && info "systemd-resolved asks now: $(resolvectl dns 2>/dev/null | tr '\n' ' ')"
+  fi
+else ok "no resolved.conf.d file from no package sets name servers of its own"; fi
 cp_done

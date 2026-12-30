@@ -21,7 +21,7 @@ mkdir -p /opt/qaportal/bin /opt/qaerp/lib /opt/qaother/lib; for x in /opt/qaport
 printf '[Unit]\nDescription=portal\n' >$U/qaportal.service; printf '[Service]\nEnvironment=A=1\nExecStart=/opt/qaportal/bin/server 100\n' >$U/qaportal.service.d/run.conf
 printf '[Service]\nExecStart=/opt/qaerp/erpd 100\n' >$U/qaerp.service; printf '[Service]\nExecStartPost=%s\n' $B >$U/qaerp.service.d/x.conf
 echo '/opt/qaerp/erpd --check' >/etc/profile.d/zz-qaerp.sh
-echo /opt/qaerp/lib >/etc/ld.so.conf.d/qaerp.conf; echo /opt/qaother/lib >/etc/ld.so.conf.d/qaother.conf; printf '/usr/local/lib/qa\n/var/tmp/qalib\n' >/etc/ld.so.conf.d/qamix.conf
+echo /opt/qaerp/lib >/etc/ld.so.conf.d/qaerp.conf; echo /opt/qaother/lib >/etc/ld.so.conf.d/qaother.conf; printf '/usr/local/lib\n/var/tmp/qalib\n' >/etc/ld.so.conf.d/qamix.conf
 cp /etc/ld.so.conf /root/qa-ldso; echo /tmp/qa-lib >>/etc/ld.so.conf
 caps=0; if command -v setcap >/dev/null && setcap cap_net_bind_service=ep /opt/qaother/x 2>/dev/null; then caps=1; setcap cap_sys_ptrace=ep /opt/qaerp/erpd; cp /bin/sleep /opt/qaother/y; setcap cap_dac_override=ep /opt/qaother/y; fi
 # PAM: a Primary profile as pam-auth-update writes it, and one line through an interpreter
@@ -45,7 +45,7 @@ eq "a required service's only command stays, and is reported" "1 1" "$(grep -c '
 eq "a planted drop-in of a required service goes" gone "$(ex $U/qaerp.service.d/x.conf)"
 eq "a start-up line for a required program stays, and is reported" "1 1" "$(grep -c '^/opt/qaerp' /etc/profile.d/zz-qaerp.sh) $(grep -c 'REPORT.*required service are also started.*/opt/qaerp/erpd' "$W/out")"
 eq "library folders: the required one stays, another goes" "there gone" "$(ex /etc/ld.so.conf.d/qaerp.conf) $(ex /etc/ld.so.conf.d/qaother.conf)"
-eq "a file with a good folder loses only the bad line" "/usr/local/lib/qa" "$(grep -v '^#' /etc/ld.so.conf.d/qamix.conf)"
+eq "a file with a good folder loses only the bad line" "/usr/local/lib" "$(grep -v '^#' /etc/ld.so.conf.d/qamix.conf)"
 eq "/etc/ld.so.conf: the line is off, the file stays" "$(cat /root/qa-ldso)" "$(grep -v '^# disabled' /etc/ld.so.conf)"
 if (( caps )); then
   eq "a capability for ports below 1024 stays" 1 "$(getcap /opt/qaother/x | grep -c net_bind)"

@@ -57,8 +57,9 @@ eq "... it says the list was used again and its age" 1 "$(has audit 'package che
 eq "the deep audit names the changed program (as before)" 1 "$(has audit 'P1\] packaged program or library was changed: sudo-1.9.16p2: checksum mismatch for /usr/local/bin/sudo')"
 eq "... the base one" 1 "$(has audit 'P1\] packaged program or library was changed: FreeBSD-runtime-15.0: checksum mismatch for /usr/bin/w')"
 eq "... and the missing file" 1 "$(has audit 'P3\] pkg: bash-5.2.37: missing file /usr/local/share/doc/bash/FAQ')"
-n=$(checks); mod 60-software --audit soft
+n=$(checks); t=$(grep -cx 'check -s somepkg' "$CALLS" || true); mod 60-software --audit soft
 eq "the security packages are read from the list: no check at all" "$n" "$(checks)"
+eq "... and the look at the system tools at its start takes the kept list too" "$t" "$(grep -cx 'check -s somepkg' "$CALLS" || true)"
 eq "... the changed sudo is reported" 1 "$(has soft 'pkg check: sudo-1.9.16p2: checksum mismatch for /usr/local/bin/sudo')"
 eq "... and a package outside the security ones is not" 0 "$(has soft 'pkg check: FreeBSD-runtime')"
 mod 100-persistence --apply real

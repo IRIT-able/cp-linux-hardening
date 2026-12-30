@@ -135,6 +135,45 @@ for d in /tmp /var/tmp /dev/shm; do
   else fix "chmod 1777 $d (was $m: the sticky bit keeps users from deleting each other's files) [CIS]" chmod 1777 "$d"; fi
   [[ $(stat -c %u "$d") == 0 ]] || fix "chown root:root $d (was $(stat -c %U:%G "$d"))" chown root:root "$d"
 done
+# An /etc/fstab line for /dev/shm (or /run/shm) that lets programs run from it or keeps setuid and device files there
+# (exec, suid, dev, defaults): its options get noexec,nosuid,nodev, exec/suid/dev go, and the folder is remounted with
+# them. The other fields and lines stay as they are. SYSDIR_PERM_FIX="no" only reports.
+shm_opts() { # OPTIONS -> the same with exec, suid and dev out and noexec, nosuid, nodev in, in their order
+  local o out=() x; IFS=, read -ra o <<<"$1"
+  for x in "${o[@]}"; do case $x in exec|suid|dev|noexec|nosuid|nodev|'') ;; *) out+=("$x") ;; esac; done
+  (IFS=,; echo "${out[*]}${out[*]:+,}noexec,nosuid,nodev")
+}
+shm_ok() { # OPTIONS: noexec, nosuid and nodev hold (none of exec, suid, dev, and no defaults after them)
+  local o x i d=-1 n=0; IFS=, read -ra o <<<"$1"
+  for i in "${!o[@]}"; do case ${o[i]} in exec|suid|dev) return 1 ;; defaults) d=$i ;; esac; done
+  for x in noexec nosuid nodev; do for i in "${!o[@]}"; do [[ ${o[i]} == "$x" ]] && (( i > d )) && { n=$((n+1)); break; }; done; done
+  (( n == 3 ))
+}
+shm_stream() { # fstab -> stdout, the /dev/shm lines with shm_opts
+  local l pre opt rest re='^([[:space:]]*[^#[:space:]][^[:space:]]*[[:space:]]+(/dev/shm|/run/shm)/?[[:space:]]+[^[:space:]]+[[:space:]]+)([^[:space:]]+)(.*)$'
+  while IFS= read -r l || [[ -n $l ]]; do
+    if [[ $l =~ $re ]] && ! shm_ok "${BASH_REMATCH[3]}"; then pre=${BASH_REMATCH[1]} opt=${BASH_REMATCH[3]} rest=${BASH_REMATCH[4]}; printf '%s%s%s\n' "$pre" "$(shm_opts "$opt")" "$rest"
+    else printf '%s\n' "$l"; fi
+  done <"$1"
+}
+shm_fix() {
+  edit_file_with /etc/fstab shm_stream /etc/fstab || return 1
+  local m; for m in "${shm_bad[@]}"; do
+    if mountpoint -q "$m" 2>/dev/null; then mount -o remount,noexec,nosuid,nodev "$m" || echo "remount of $m failed: it takes the new options at the next boot"; fi
+  done
+  return 0
+}
+shm_bad=()
+if [[ -f /etc/fstab ]]; then
+  while IFS= read -r l; do
+    read -r _ m _ o _ <<<"$l"; m=${m%/}
+    shm_ok "$o" && continue
+    shm_bad+=("$m"); report "/etc/fstab mounts $m with '$o': programs may run from it, or setuid and device files count there"
+  done < <(grep -E '^[[:space:]]*[^#[:space:]]+[[:space:]]+(/dev/shm|/run/shm)/?[[:space:]]' /etc/fstab)
+  if (( ${#shm_bad[@]} == 0 )); then ok "/etc/fstab: no /dev/shm line without noexec,nosuid,nodev"
+  elif [[ ${SYSDIR_PERM_FIX,,} == no ]]; then report "/etc/fstab /dev/shm options left (SYSDIR_PERM_FIX=no)"
+  else fix "/etc/fstab: ${shm_bad[*]} gets noexec,nosuid,nodev (copy in the backup folder) and is remounted" shm_fix; fi
+fi
 
 # The folders root finds its commands in: the stock list, the run's own PATH and the one in /etc/environment, a link
 # taken as the folder it ends at. Each is mode 755 or stricter and owned by root; whoever else may write there can put in a

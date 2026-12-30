@@ -384,7 +384,7 @@ rset_shape_seen() { # FILE -> the shape its text shows; nothing when the lines d
 # ---------- reading README_SETTINGS ----------
 RSET_MODE_RE='^(<=)?[[:space:]]*([0-7]?[0-7][0-7][0-7])$'; RSET_BOUND_RE='^(<=|>=)[[:space:]]*(.*)$'   # in variables: "\<" is the start of a word to some regex libraries
 RSET_SELF=0; RSET_FOR=""; RSET_CUR=(); RSET_CLOSES=""; RSET_NEWPORT=""
-rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); RSET_MORE=(); RSET_SYS=(); }
+rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); RSET_MORE=(); RSET_SYS=(); RSET_FRONT=(); }
 rset_clear
 rset_trim() { REPLY=${1#"${1%%[![:space:]]*}"}; REPLY=${REPLY%"${REPLY##*[![:space:]]}"}; }
 rset_secret() { # KEY VALUE: not to be shown. "password_min_length", "PasswordAuthentication" and the like hold no password
@@ -557,6 +557,10 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
     *) REPLY="FILE is a full path (/etc/...), rc.conf, or unit"; return 1 ;;
   esac
   [[ $act == set && -n ${RSET_WHERE[i]} ]] && act=arg
+  # sshd takes the first line of a key: a second one that "+ KEY" adds is never read. Unless the key is one that adds up
+  # (AcceptEnv, Port, Subsystem), "+ KEY | VALUE" is read as "KEY | VALUE".
+  x=${key,,}; if [[ $act == add && -n ${r:-} ]] && rset_later_find "$r" && [[ $RL_ORDER == first && ! $x =~ $_APP_REPEAT && ! $x =~ ^(subsystem|match|hostcertificate)$ ]]; then
+    info "README_SETTINGS \"$svc | $file | + $key\": sshd reads only the first $key line, so this is read as \"$key | $val\""; act=set; fi
   # A kernel setting (sysctl.conf, sysctl.d): what counts is whether the kernel knows the key, not whether the file has it yet.
   if [[ $act == set && $file == /* ]] && { rset_sysctl_file "$file" || rset_sysctl_file "$r"; }; then
     rset_sysctl_known "$key" || { REPLY=$RSET_SYSCTL_WHY; return 1; }
@@ -825,10 +829,27 @@ rset_ck_opendkim() { # FILE: tested as the account the filter runs as; run by ro
   [[ -n $u ]] && id "$u" >/dev/null 2>&1 || u=""
   opendkim -n ${u:+-u "$u"} -x "$1"
 }
+# rset_ck_sshd: sshd -t; once the new files are in place (_APP_INFLIGHT) also sshd -T: each README value of the changes being tried
+# must be the one in effect. sshd itself says how it writes a value: sshd -T -o KEY=VALUE. Why it failed goes to sshd-said, for
+# rset_group to say in red once the files are back.
 rset_ck_sshd() {
-  local p=sshd; [[ $APP_OS == freebsd ]] && p=$(ssh_prog)
+  local p=sshd o rc t i k v w op bad=0; [[ $APP_OS == freebsd ]] && p=$(ssh_prog)
   [[ $APP_OS == linux && ! -d /run/sshd ]] && install -d -m 755 /run/sshd   # the service makes it only while it runs
-  PATH=$PATH:/usr/sbin command "$p" -t
+  o=$(PATH=$PATH:/usr/sbin command "$p" -t 2>&1); rc=$?; [[ -n $o ]] && printf '%s\n' "$o"
+  if (( rc )); then (( ${_APP_INFLIGHT:-0} )) && echo "sshd -t refuses the new settings ($(tail -1 <<<"$o" | tr -d '\r' | sed -E 's/ line ([0-9]+): /, line \1 - /'))" >>"$_APP_T/sshd-said"; return $rc; fi
+  (( ${_APP_INFLIGHT:-0} )) || return 0
+  t=$(PATH=$PATH:/usr/sbin command "$p" -T 2>/dev/null) && [[ -n $t ]] || return 0
+  for op in "${_APP_OP[@]}"; do
+    [[ $op =~ ^rset_put\ ([0-9]+) ]] || continue; i=${BASH_REMATCH[1]}
+    [[ ${RSET_ACT[i]} == set && ${RSET_REAL[i]} == */ssh/sshd_config* ]] || continue
+    k=${RSET_KEY[i]}; w=${RSET_VAL[i]}; [[ $k == */* || $k == *]* || ${k,,} =~ $_APP_REPEAT || $w == - || $w == [+^-]* ]] && continue
+    v=$(awk -v k="${k,,}" '$1 == k { $1 = ""; print substr($0, 2); exit }' <<<"$t"); [[ -n $v ]] || continue
+    w=$(PATH=$PATH:/usr/sbin command "$p" -T -o "$k=$w" 2>/dev/null | awk -v k="${k,,}" '$1 == k { $1 = ""; print substr($0, 2); exit }'); [[ -n $w ]] || continue
+    if [[ -n ${RSET_BOUND[i]} ]]; then rset_meets "${RSET_BOUND[i]}" "$v" "$w" && continue; else [[ $v == "$w" ]] && continue; fi
+    echo "sshd -T: $k is $v in effect, not the README's ${RSET_BOUND[i]}$w"
+    echo "sshd -T shows $k $v in effect, not the README's ${RSET_BOUND[i]}$w (another file sshd reads wins)" >>"$_APP_T/sshd-said"; bad=1
+  done
+  return $bad
 }
 rset_ck_exim() {
   local t rc p; p=$(rset_cmd exim4 exim)
@@ -1008,7 +1029,8 @@ rset_later() { # entry -> "FILE<tab>KEY" for each file that wins over the entry'
   fi
   # where the entry's own value stands among them
   pos=-1; for j in "${!seq[@]}"; do [[ $(_app_real "${seq[j]}") == "$r" ]] || continue
-    if (( inc )) && [[ $r == "$RL_MAIN" ]]; then x=$(rset_later_line "$(_app_now "$r")" "$k" "$RL_ORDER") || x=0; (( x > inc )) && { pos=$(( ${#seq[@]} - 1 )); break; }; fi
+    # a line rset_front has just put above the include line: the files that set the key otherwise get the README's value as well
+    if (( inc )) && [[ $r == "$RL_MAIN" ]]; then x=$(rset_later_line "$(_app_now "$r")" "$k" "$RL_ORDER") || x=0; (( x > inc || ${RSET_FRONT[i]:-0} )) && { pos=$(( ${#seq[@]} - 1 )); break; }; fi
     pos=$j; break; done
   (( pos >= 0 )) || return 0
   n=${#seq[@]}
@@ -1100,6 +1122,24 @@ rset_note() { # entry present -> the line for it
   x=$2; (( ${#x} > 160 )) && x="${x:0:150} ..."
   echo "${RSET_FILE[$1]}: $k: now ${x:-(empty)}, wanted $w"
 }
+# rset_front entry old-copy: a key that sshd's main file did not have. A new line goes to the end of the file, below the Include
+# line, where a drop-in that sets the key wins over it (sshd takes the first value it reads). It is moved above the Include line.
+# Not for "<=" and ">=": a drop-in that is stricter still counts (the drop-ins that are not get the README's value, rset_later_do).
+rset_front() {
+  local i=$1 f x inc t k=${RSET_KEY[$1]}
+  RSET_FRONT[i]=""
+  [[ $k != */* && $k != *]* && -s $2 ]] && rset_later_find "${RSET_REAL[i]}" && [[ $RL_ORDER == first && $RL_HOW == include && ${RSET_REAL[i]} == "$RL_MAIN" ]] || return 0
+  inc=$(rset_later_inc) || return 0
+  f=$(_app_now "$RL_MAIN")
+  # the one line that is new
+  x=$(LC_ALL=C awk 'NR == FNR { o[FNR] = $0; no = FNR; next } { n[FNR] = $0; nn = FNR }
+    END { if (nn != no + 1) exit 1; for (d = 1; d <= no && o[d] == n[d]; d++); for (j = d; j <= no; j++) if (o[j] != n[j + 1]) exit 1; print d }' "$2" "$f") || return 0
+  (( x > inc )) || return 0
+  t=$(mktemp "$_APP_T/x.XXXXXX") || return 1
+  LC_ALL=C awk -v x="$x" -v inc="$inc" 'NR == FNR { if (FNR == x) l = $0; next } FNR == x { next } FNR == inc { print l } { print }' "$f" "$f" >"$t" && put_back "$t" "$f" || return 1
+  RSET_FRONT[i]=1
+  (( _APP_REPLAY )) || info "$APP_TITLE: $RL_MAIN has no $k line yet: the new one goes above line $inc (Include), so sshd reads it before the drop-ins"
+}
 rset_put() { # entry: a key of a file, on the working copy; also run again when the settings are tried one at a time
   local i=$1 f=${RSET_FILE[$1]} k=${RSET_KEY[$1]} v=${RSET_VAL[$1]} sh=${RSET_ED[$1]} act=${RSET_ACT[$1]} now cur x j u vals=() rc keep tls=0
   now=$(rset_present "$i"); cur=$(_app_now "$f")
@@ -1127,6 +1167,7 @@ rset_put() { # entry: a key of a file, on the working copy; also run again when 
   # Read back: a value that ends early for this file (at a "#", a ";" or a quote) would be another one, and grow in every run.
   if (( rc == 0 )) && [[ $act != drop ]] && ! { x=$(mktemp "$_APP_T/x.XXXXXX") && _app_x "$sh" "$act" "$(_app_now "$f")" "$k" "$v" >"$x" 2>/dev/null && _app_same "$x" "$(_app_now "$f")"; }; then
     cat "$keep" >"$(_app_now "$f")"; rset_cannot "$i" 6; return 1; fi
+  (( rc == 0 )) && [[ $act == set && -z ${RSET_BOUND[i]} ]] && (( ${#vals[@]} == 0 )) && { rset_front "$i" "$keep" || return 1; }
   case $rc in 0) _app_rec "$(rset_note "$i" "$now")" rset_put "$i"; return 0 ;; 1) return 1 ;; *) rset_cannot "$i" "$_APP_XRC"; return 1 ;; esac
 }
 # rset_elsewhere entry: other files beside this one that set the same key to something else. Which file a program reads last (sshd: first) is
@@ -1262,7 +1303,7 @@ rset_new_ports() { # after the change: does the program listen where the README 
   done
 }
 rset_group() { # all entries of one service (RSET_CUR), in a subshell of their own (_app_isolated)
-  local i j c done_=" "; RSET_SELF=1; RSET_CLOSES=""; RSET_NEWPORT=""
+  local i j c x done_=" "; RSET_SELF=1; RSET_CLOSES=""; RSET_NEWPORT=""
   # shellcheck disable=SC2086
   set -f; set -- $RSET_NAMES $RSET_CURUNITS; set +f
   _APP_ASKED=1; [[ -z $RSET_CURUNITS ]] || _app_required "$@" || _app_required_unit "$RSET_CURUNITS" || _APP_ASKED=0   # a stopped service nobody requires is not started
@@ -1278,7 +1319,9 @@ rset_group() { # all entries of one service (RSET_CUR), in a subshell of their o
   is_apply || { _app_reset; return 0; }
   (( ${#_APP_OP[@]} )) || return 0
   c=$(rset_check "$RSET_NAMES $RSET_CURUNITS"); [[ -n $c ]] || c=$(rset_ck_files); [[ -z $c || $c == rset_* ]] || c="rset_test $c"
+  rm -f "$_APP_T/sshd-said"
   app_commit check="$c" closes="$RSET_CLOSES" how="$([[ -n $APP_UNIT ]] && echo restart || echo none)"
+  if [[ -s $_APP_T/sshd-said ]]; then while IFS= read -r x; do report_red "$APP_TITLE: $x - the files were put back as they were"; done < <(awk '!s[$0]++' "$_APP_T/sshd-said"); rm -f "$_APP_T/sshd-said"; fi
   rset_new_ports
 }
 readme_settings_run() { # called once by module 110, after apps_run: the README has the last word

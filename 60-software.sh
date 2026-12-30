@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 60-software.sh - prohibited software: hacking tools, games, file sharing, insecure remote access.
+# 60-software.sh - prohibited software: hacking tools, games, file sharing, insecure remote access, TFTP servers and port forwarders.
 # Catalog: "Unauthorized software & hacking tools".
 # Nothing in REQUIRED_PACKAGES / INSTALL_PACKAGES / required services is ever removed. Every purge is
 # simulated first and refused if apt would take a protected package with it. "apt autoremove" is never run.
@@ -36,6 +36,9 @@ HACKING+=(ncrack patator ffuf dirsearch feroxbuster recon-ng theharvester exploi
 GAMES+=(dosbox mame retroarch)
 SHARING+=(azureus 'eiskaltdcpp-*' mldonkey-server gnunet nicotine-plus tixati)
 REMOTE+=(teamviewer anydesk rustdesk)
+# Servers nobody needs unless the README says so: TFTP hands out files to anyone without a password, and a port forwarder
+# passes a port of this machine on to another one (around the firewall). A required service keeps its package.
+SERVERS=(tftpd-hpa atftpd tftpd rinetd redir)
 
 section "Required software is present"
 for p in "${REQUIRED_PACKAGES[@]}"; do
@@ -101,6 +104,7 @@ handle "hacking tool" "${HACKING[@]}"
 handle "game" "${GAMES[@]}"
 handle "file sharing" "${SHARING[@]}"
 handle "insecure remote access" "${REMOTE[@]}"
+handle "TFTP server or port forwarder" "${SERVERS[@]}"
 # Games the lists above do not name: the archive files them in Section games, whatever the package is called.
 # On a State-round Debian image the scorer counted a game installed under a name no list had.
 mapfile -t secgames < <(dpkg-query -W -f='${Package}\t${Section}\t${Status}\n' 2>/dev/null |
@@ -118,7 +122,7 @@ app_label() { # NAME... (an application id and its last part) -> what list it is
   local n e pair l; shopt -s nocasematch
   for n; do
     # shellcheck disable=SC2053
-    for pair in "hacking tool:HACKING" "game:GAMES" "file sharing:SHARING" "insecure remote access:REMOTE"; do
+    for pair in "hacking tool:HACKING" "game:GAMES" "file sharing:SHARING" "insecure remote access:REMOTE" "TFTP server or port forwarder:SERVERS"; do
       local -n l="${pair#*:}"; for e in "${l[@]}"; do [[ $n == $e ]] && { shopt -u nocasematch; echo "${pair%%:*}"; return; }; done
     done
   done

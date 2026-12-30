@@ -31,6 +31,12 @@ _bt_paths() {
   fi | sort -u
 }
 
+# _bt_sums PACKAGE...: their checksum lines. The list kept this boot (freebsd/lib/pkgsums.sh) when there is one, so the
+# start of each step reads no package again; without one, pkg check -s of just those packages, as before.
+_bt_sums() {
+  if declare -F pkg_sums_load >/dev/null && pkg_sums_load --kept-only >/dev/null 2>&1; then pkg_sums_of "$@"; return 0; fi
+  pkg check -s "$@" 2>&1
+}
 # _bt_replaced -> "name<TAB>path<TAB>package" of each tool whose file differs from its package's checksum
 _bt_replaced() {
   local n p r pk l ms rel want
@@ -40,11 +46,11 @@ _bt_replaced() {
     while IFS=$'\t' read -r n p; do at[$p]=$n; r=$(realpath "$p" 2>/dev/null) && at[$r]=$n; done < <(_bt_paths)
     pk=$(for p in "${!at[@]}"; do pkg which -q "$p" 2>/dev/null; done | grep -v 'not found' | pkg_strip_version | sort -u)
     [[ -n $pk ]] || return 0
-    # shellcheck disable=SC2086
     while IFS= read -r l; do
+      l=${l#pkg: }
       [[ $l =~ ^([^:]+):[[:space:]]*checksum[[:space:]]+mismatch[[:space:]]+for[[:space:]]+(/.*)$ ]] || continue
       p=${BASH_REMATCH[2]}; [[ -n ${at[$p]:-} ]] && printf '%s\t%s\t%s\n' "${at[$p]}" "$p" "$(pkg_strip_version <<<"${BASH_REMATCH[1]}")"
-    done < <(pkg check -s $pk 2>&1)
+    done < <(_bt_sums $pk)
   else
     # dpkg's lists name the file as the package put it (bin/ps or usr/bin/ps); the real path decides
     while IFS=$'\t' read -r n p; do r=$(readlink -f "$p") && at[${r#/}]=$n && [[ $r == /usr/* ]] && at[${r#/usr/}]=$n; done < <(_bt_paths)

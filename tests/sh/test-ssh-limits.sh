@@ -11,7 +11,7 @@ C=/etc/ssh/sshd_config; B=/root/qa-sshd_config; cp -a $C $B
 mkdir -p /run/sshd; ssh-keygen -A >/dev/null 2>&1
 # RequiredRSASize is OpenSSH 9.1 and later: older sshd (8.9 on Ubuntu 22.04 and Mint 21) refuses the whole file with it.
 rsa=0; /usr/sbin/sshd -t -o RequiredRSASize=2048 >/dev/null 2>&1 && rsa=1
-printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'X11UseLocalhost no' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96' >>$C
+printf '%s\n' 'AuthorizedKeysFile .ssh/authorized_keys /var/tmp/.k/%u' 'MaxAuthTries 8' 'ClientAliveInterval 0' 'ClientAliveCountMax 9' 'LoginGraceTime 300' 'MaxSessions 20' 'MaxStartups 1000:90:2000' 'X11UseLocalhost no' 'Ciphers aes256-ctr,aes128-cbc,chacha20-poly1305@openssh.com,3des-cbc' 'MACs hmac-sha2-256,hmac-md5,hmac-sha1-96,hmac-sha1,umac-64@openssh.com,hmac-sha1-etm@openssh.com,hmac-sha2-512-etm@openssh.com' >>$C
 (( rsa )) && echo 'RequiredRSASize 1024' >>$C
 W=$(mktemp -d); cp -r "$REPO/." "$W/"; cp "$REPO/config.conf.example" "$W/config.conf"
 printf 'FORENSICS_DONE="yes"\nREQUIRED_SERVICES=(ssh)\n' >>"$W/config.conf"
@@ -32,7 +32,7 @@ eq "X11UseLocalhost back to yes" yes "$(t x11uselocalhost)"
 eq "PermitOpen none" none "$(t permitopen)"
 eq "PermitListen none" none "$(t permitlisten)"
 eq "Ciphers: CBC and 3DES gone, the rest in order" "aes256-ctr,chacha20-poly1305@openssh.com" "$(t ciphers)"
-eq "MACs: MD5 and truncated gone" "hmac-sha2-256" "$(t macs)"
+eq "MACs: MD5, SHA-1, truncated and umac-64 gone, encrypt-then-MAC first" "hmac-sha2-512-etm@openssh.com,hmac-sha2-256" "$(t macs)"
 eq "KexAlgorithms: no SHA-1 group in effect" 0 "$(t kexalgorithms | tr ',' '\n' | grep -cE 'group1-sha1|group14-sha1|group-exchange-sha1')"
 eq "AuthorizedKeysFile written out in the file" 1 "$(grep -cx 'AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2' $C)"
 eq "AuthorizedKeysFile back to the user's .ssh" ".ssh/authorized_keys .ssh/authorized_keys2" "$(/usr/sbin/sshd -T 2>/dev/null | awk '$1=="authorizedkeysfile" {$1=""; sub(/^ /,""); print}')"
@@ -54,5 +54,14 @@ cp -a $B $C; printf 'SSH_MAX_SESSIONS="8"\nSSH_LOGIN_GRACE="2m"\n' >>"$W/config.
 CP_TS=qa5; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out5" 2>&1)
 eq "a looser README limit: MaxSessions 4 stays the most" 4 "$(t maxsessions)"
 eq "no whole number: LoginGraceTime 60, and it is said" "60 1" "$(t logingracetime) $(grep -c 'SSH_LOGIN_GRACE="2m" is not a whole number' "$W/out5")"
+# Only weak MACs in effect, or the stock list (with hmac-sha1 and umac-64 in it): what stays is umac-128 and the SHA-2 ones.
+cp -a $B $C; printf 'MACs hmac-sha1,hmac-md5\n' >>$C
+CP_TS=qa6; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out6" 2>&1)
+eq "MACs: nothing strong in effect: the strong list" "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com" "$(t macs)"
+cp -a $B $C; grep -viE '^[[:space:]]*macs[[:space:]]' $B >$C
+CP_TS=qa7; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out7" 2>&1)
+eq "MACs: the stock list loses SHA-1 and umac-64" "0 0 1" "$(t macs | tr ',' '\n' | grep -c sha1) $(t macs | tr ',' '\n' | grep -c umac-64) $(t macs | tr ',' '\n' | grep -c 'hmac-sha2-256-etm')"
+CP_TS=qa8; (cd "$W" && yes | bash ./30-ssh.sh --apply >"$W/out8" 2>&1)
+eq "MACs: a second run changes nothing" 0 "$(grep -c '\[CHANGED\]' "$W/out8")"
 mv $B $C
 echo "ssh-limits: $pass passed, $fail failed"; (( fail == 0 ))

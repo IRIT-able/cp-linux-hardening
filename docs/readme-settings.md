@@ -109,6 +109,11 @@ The shape is recognised from the name and the text of the file.
   | systemd | a unit, `x.service` | its drop-ins `x.service.d/*.conf` (`/etc`, `/run`, `/usr/lib`), by name | the last one |
 
   Keys that stand several times (`Listen`, `ExecStart`, `Environment`) are not changed this way.
+
+  OpenSSH also: a key `sshd_config` has no line for yet is written above its `Include` line, where sshd reads it first (not for `<=` and
+  `>=`: a stricter drop-in still counts). `+ KEY` of a key sshd reads once (`MACs`, `Ciphers`) is read as `KEY | VALUE`, as a second line
+  would never count. After the change `sshd -t` must pass and `sshd -T` must show your values in effect; if not, every file goes back and
+  the output says why in red.
 * `FILE sets KEY too` in the audit: another file beside yours has the key with another value, for a program whose order of reading is not
   known here; it may take that one. Write one more line with that file.
 * An option for `FILE:VAR` (`/etc/default/x:ARGS`) that a drop-in of the unit also writes on its own ExecStart line, beside `$VAR`:

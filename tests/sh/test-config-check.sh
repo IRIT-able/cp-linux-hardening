@@ -114,6 +114,13 @@ good; take '\[general\]MaxUsers | 20' '[general]MaxUser | 20'; out=$(run)
 eq "a key the file lacks, not even in a comment" yes "$(has 'has no MaxUser, not even in a comment' "$(part3 "$out")")"
 good; take '\[general\]MaxUsers | 20' '[general]Motd | welcome'; out=$(run)
 eq "... a key that stands there as a comment is fine" "" "$(part3 "$out" | grep -F 'not even in a comment')"
+# sshd: a key sshd knows (sshd -T) goes where sshd reads it first, also when sshd_config has no line or comment for it
+if (( EUID == 0 )) && [[ -x /usr/sbin/sshd && -f /etc/ssh/sshd_config ]] && mkdir -p /run/sshd && { ssh-keygen -A; /usr/sbin/sshd -T; } >/dev/null 2>&1 && ! grep -qiwE 'macs|macz' /etc/ssh/sshd_config; then
+  good; sed -i "/^README_SETTINGS=(/a\\  'ssh | /etc/ssh/sshd_config | MACs | hmac-sha2-256'" "$W/config.conf"; out=$(run)
+  eq "sshd: a key sshd knows but its file lacks is no problem" "" "$(part3 "$out" | grep -F 'MACs')"
+  good; sed -i "/^README_SETTINGS=(/a\\  'ssh | /etc/ssh/sshd_config | MACz | hmac-sha2-256'" "$W/config.conf"; out=$(run)
+  eq "sshd: a name sshd does not know is" yes "$(has 'sshd knows no MACz (sshd -T does not list it)' "$(part3 "$out")")"
+fi
 good; sed -i "/^README_SETTINGS=(/a\\  'quillbox | $W/etc/quillbox/jobs.pl | \$Conf{ServerPort} | -1 | php'" "$W/config.conf"; out=$(run)
 eq "a port closed without a closes line" yes "$(has "this closes port 2359 and the run does not take \$Conf{ServerPort} for a change of port" "$(part3 "$out")")"
 eq "... with the line to add" yes "$(has "add 'quillbox | - | closes 2359'" "$(part3 "$out")")"

@@ -234,7 +234,9 @@ TOR_HTTP_TUNNEL="no"             # "yes" when the README needs Tor's HTTPTunnelP
 TOR_BRIDGES="no"                 # "yes" when the README says Tor must reach the network through its bridges
 TOR_SAFESOCKS="yes"              # "no" leaves SafeSocks as it is (programs that look names up themselves)
 JOURNALD_FIX="yes"               # journald Storage=none (every log thrown away) -> persistent
-RADIUS_FIX="yes"                 # FreeRADIUS: no passwords in the log, attempts logged, reject_delay, max_attributes, EAP TLS 1.2, no DEFAULT Accept, clients.conf 640
+RADIUS_FIX="yes"                 # FreeRADIUS: no passwords in the log, attempts logged, reject_delay, max_attributes, no core dumps, EAP TLS 1.2, no DEFAULT Accept, no client for every address, clients.conf 640
+RADIUS_CLIENTS_KEEP=()           # the README's RADIUS clients (names or addresses in clients.conf) that may stand for every address, e.g. ("guests"); others like that are commented out
+RADIUS_USERS=()                  # the README's RADIUS accounts, e.g. ("alice" "bob"): any other users-file account with a password is commented out (empty: only reported)
 COCKPIT_FIX="yes"                # Cockpit: HTTPS only, no Origins with *, no trusted proxy headers (named Origins, and headers when a web server here hands requests on, stay), LoginTo false, idle limit, port COCKPIT_PORT only
 COCKPIT_PROXY="no"               # "yes" when the README puts Cockpit behind a proxy (Origins and ProtocolHeader then stay)
 COCKPIT_PORT=""                  # the port the README gives Cockpit; empty: 9090, and with Cockpit required another port is only reported
@@ -308,6 +310,7 @@ DNSMASQ_FIX="yes"                # dnsmasq: user=root, a log outside /var/log, s
 DNSMASQ_TFTP_ROOT=""             # the README's TFTP folder: replaces tftp-root=/ (the whole disk)
 DNSMASQ_SERVERS=()               # the README's upstream DNS servers, e.g. ("10.0.0.1"): replace every plain server= line
 HOSTS_FIX="yes"                  # comment out /etc/hosts lines that pin a name to a public address (or any address for a well-known site)
+RESOLVED_DNS_KEEP=()             # the README's name servers, e.g. ("10.0.0.53"): a resolved.conf.d file from no package keeps them; other DNS=/FallbackDNS= servers and Domains=~ go
 # PermitRootLogin value: "no", or "prohibit-password" when the README says something signs in as root with a key.
 SSH_ROOT_LOGIN="no"
 # Comment out "auth sufficient pam_permit.so" (authentication without a password) in /etc/pam.d.
@@ -397,6 +400,9 @@ AUTO_UPDATES_INSTALL="yes"       # install unattended-upgrades when it is missin
 DESKTOP_LOCATION="no"            # "yes" when the README lets programs ask the desktop for its location (GNOME location services)
 DESKTOP_RECENT_FILES=""          # "no" when the README says the PC must not keep a list of recently used files (GNOME/Cinnamon, locked)
 DESKTOP_RECENT_MAX_AGE=""        # days, e.g. "30", when the README says recently used files are forgotten after that long (locked)
+DESKTOP_REMOVE_OLD_TRASH=""      # "yes" when the README says old files in the trash are deleted (remove-old-trash-files, GNOME/Cinnamon, locked)
+DESKTOP_REMOVE_OLD_TEMP=""       # "yes" when the README says old temporary files are deleted (remove-old-temp-files, locked)
+DESKTOP_USER_SWITCH=""           # "no" when the README says nobody switches users from the lock screen (screensaver user-switch-enabled false, locked)
 MEDIA_AUTOMOUNT=""               # "yes" when the README lets USB drives mount by themselves; otherwise automount=false, locked ("no" is the same)
 # LibreOffice, every user: macro security raised to High from Low/Medium; links open only with Ctrl held down.
 LIBREOFFICE_FIX="yes"

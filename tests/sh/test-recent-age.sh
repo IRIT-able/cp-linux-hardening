@@ -7,7 +7,7 @@ pass=0 fail=0
 eq() { if [[ $2 == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL $1: want '$2' got '$3'"; fi; }
 command -v dconf >/dev/null || { echo "recent-age: dconf not installed - skipped"; exit 0; }
 rm -f /etc/dconf/db/local.d/00-cp-recent-age /etc/dconf/db/local.d/locks/00-cp-recent-age
-LOG=$(mktemp); DESKTOP_RECENT_FILES=""
+LOG=$(mktemp); DESKTOP_RECENT_FILES=""; DESKTOP_REMOVE_OLD_TRASH=""; DESKTOP_REMOVE_OLD_TEMP=""; DESKTOP_USER_SWITCH=""
 report() { echo "REPORT $*" >>"$LOG"; }; info() { :; }; ok() { echo "OK $*" >>"$LOG"; }
 fix() { local m=$1; shift; echo "FIX $m" >>"$LOG"; "$@"; }; section() { :; }; backup_file() { :; }
 blk() { sed -n '/^section "Recently used files list/,/^section "Removable media never runs programs/p' "$REPO/110-apps-desktop.sh" | sed '$d'; }

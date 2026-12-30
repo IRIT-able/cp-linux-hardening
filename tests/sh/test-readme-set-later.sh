@@ -3,7 +3,9 @@
 # instead: a later file of a folder read in name order (apt-cacher-ng, nginx conf.d, PowerDNS pdns.d, drop-ins of a systemd unit),
 # or an earlier one where the first value counts (sshd_config.d). That file gets the README's value too, with the same test of the
 # value (exact, <=, >=, "- KEY"), and the output names it with its line. A file that agrees, or whose value does not count, stays as it
-# is; a program whose read order is not known is only named. A second run changes nothing.
+# is; a program whose read order is not known is only named. A second run changes nothing. sshd: a key its main file lacks goes above
+# the Include line, "+ KEY" of a key sshd reads once is "KEY", and a change that sshd -t refuses, or that sshd -T does not show in
+# effect, is put back and said in red.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib/apps-harness.sh"
 APPS_DIR=$HW/none; mkdir -p "$APPS_DIR"; export APPS_DIR; PATH=$PATH:/usr/sbin:/sbin
 # go SYSTEM SERVICE ENTRY... -- FILE...: audit, apply, apply again
@@ -18,13 +20,14 @@ if command -v sshd >/dev/null; then
   C=/etc/ssh/sshd_config; P=/etc/ssh/sshd_config.d; mkdir -p /run/sshd $P; ssh-keygen -A >/dev/null 2>&1; cp $C $HW/sshd.orig
   { echo "Include $P/*.conf"; grep -viE '^[[:space:]]*(include|macs|maxauthtries|logingracetime)[[:space:]]' $HW/sshd.orig; printf 'MACs hmac-sha2-512\nMaxAuthTries 6\n'; } >$C
   rm -f $P/*.conf; printf 'MACs hmac-md5,hmac-sha1\nMaxAuthTries 9\n' >$P/20-office.conf; printf 'LoginGraceTime 20\n' >$P/30-shop.conf
-  printf 'MACs hmac-md5\n' >$P/40-late.conf; a=$(md $P/30-shop.conf)
+  printf 'MACs hmac-md5\n' >$P/40-late.conf; a=$(md $P/30-shop.conf); l=$(grep -n '^MACs' $C | cut -d: -f1)
   go linux ssh "ssh | $C | MACs | hmac-sha2-512,hmac-sha2-256" "ssh | $C | MaxAuthTries | <=3" "ssh | $C | LoginGraceTime | <=30" -- $C $P/20-office.conf $P/30-shop.conf $P/40-late.conf
   eq "sshd: the drop-in read first gets the README's values" "MACs hmac-sha2-512,hmac-sha2-256|MaxAuthTries 3" "$(grep -vE '^#' $P/20-office.conf | paste -sd'|')"
   eq "sshd: they are in effect" "logingracetime 20|macs hmac-sha2-512,hmac-sha2-256|maxauthtries 3" "$(sshd -T 2>/dev/null | grep -iE '^(macs|maxauthtries|logingracetime) ' | sort | paste -sd'|')"
   eq "sshd: each file is named with its line" "1 1" "$(said "$P/20-office.conf, line 1, has MACs hmac-md5,hmac-sha1 - read before $C") $(said "$P/20-office.conf, line 2, has MaxAuthTries 9 - read before $C")"
   eq "sshd: a drop-in that agrees (20 <= 30) stays" "$a 0" "$(md $P/30-shop.conf) $(said '30-shop.conf, line')"
   eq "sshd: every drop-in read before the main file gets it" "MACs hmac-sha2-512,hmac-sha2-256" "$(grep -v '^#' $P/40-late.conf)"
+  eq "sshd: a key the main file has keeps its line there" "$l:MACs hmac-sha2-512,hmac-sha2-256" "$(grep -n '^MACs' $C)"
   eq "sshd: a copy of the drop-in as it was is kept" "MACs hmac-md5,hmac-sha1" "$(cat "$(find "$HW"/state/cp-backup -path "*$P/20-office.conf" | head -1)" 2>/dev/null | head -1)"
   # the README names a drop-in: only an earlier drop-in wins over it, the main file below the Include line does not
   printf 'MaxAuthTries 9\n' >$P/10-first.conf; printf 'MaxAuthTries 5\n' >$P/20-office.conf; rm -f $P/30-shop.conf $P/40-late.conf; m=$(md $C)
@@ -34,6 +37,28 @@ if command -v sshd >/dev/null; then
   { printf 'MaxAuthTries 6\n'; grep -viE '^[[:space:]]*maxauthtries[[:space:]]' $C; } >$HW/c && cat $HW/c >$C; printf 'MaxAuthTries 9\n' >$P/10-first.conf; rm -f $P/20-office.conf; a=$(md $P/10-first.conf)
   go linux ssh "ssh | $C | MaxAuthTries | <=3" -- $C $P/10-first.conf
   eq "sshd: above the Include line it counts itself: the drop-in stays" "$a maxauthtries 3" "$(md $P/10-first.conf) $(sshd -T 2>/dev/null | grep -i '^maxauthtries ')"
+  # a key the main file does not have: the new line goes above the Include line, and the drop-in read first gets the value too
+  W2=hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+  { echo "Include $P/*.conf"; grep -viE '^[[:space:]]*(include|macs)[[:space:]]' $HW/sshd.orig; } >$C; rm -f $P/*.conf; printf 'MACs hmac-sha1,hmac-sha2-256\n' >$P/10-office.conf
+  go linux ssh "ssh | $C | MACs | $W2" -- $C $P/10-office.conf
+  eq "sshd, a key it lacks: written above the Include line" "1 MACs $W2|2 Include $P/*.conf" "$(grep -nE '^(MACs|Include) ' $C | sed 's/:/ /' | paste -sd'|')"
+  eq "sshd, a key it lacks: the drop-in read first gets it too, and it is in effect" "MACs $W2|macs $W2" "$(grep -v '^#' $P/10-office.conf)|$(sshd -T 2>/dev/null | grep '^macs ')"
+  eq "sshd, a key it lacks: said" "1 1" "$(said "$C has no MACs line yet: the new one goes above line 1 (Include)") $(said "$P/10-office.conf, line 1, has MACs hmac-sha1,hmac-sha2-256 - read before $C")"
+  # "+ MACs": sshd never reads a second line, so it is the same as "MACs"
+  { echo "Include $P/*.conf"; grep -viE '^[[:space:]]*(include|macs)[[:space:]]' $HW/sshd.orig; } >$C; printf 'MACs hmac-sha1,hmac-sha2-256\n' >$P/10-office.conf
+  go linux ssh "ssh | $C | + MACs | $W2" -- $C $P/10-office.conf
+  eq "sshd, \"+ MACs\": read as MACs, in effect" "1 yes macs $W2" "$(grep -c '^MACs' $C) $(grep -q 'sshd reads only the first MACs line' "$OUT" && echo yes) $(sshd -T 2>/dev/null | grep '^macs ')"
+  # sshd -t refuses the change: every file is put back, and that is said in red
+  { echo "Include $P/*.conf"; grep -viE '^[[:space:]]*(include|macs)[[:space:]]' $HW/sshd.orig; } >$C; printf 'MACs hmac-sha1\n' >$P/10-office.conf; a=$(md $C); b=$(md $P/10-office.conf)
+  apps_env linux ""; svc ssh 8080; apps_conf "README_SETTINGS=('ssh | $C | MACs | hmac-sha2-256,hmac-qa-none')"; APPS_ERR_OK='Bad SSH2 mac spec' app_run --apply
+  eq "sshd -t refuses: both files back" "$a $b" "$(md $C) $(md $P/10-office.conf)"
+  eq "sshd -t refuses: said in red" 1 "$(grep -c 'REPORT.*README, ssh: sshd -t refuses the new settings.*the files were put back' "$OUT")"
+  # a file the table does not know (Include above the line) wins: sshd -T shows its value, so the files go back, said in red
+  { echo "Include /etc/ssh/qa-office.conf"; echo "Include $P/*.conf"; grep -viE '^[[:space:]]*(include|macs)[[:space:]]' $HW/sshd.orig; } >$C; rm -f $P/*.conf
+  printf 'MACs hmac-sha1\n' >/etc/ssh/qa-office.conf; a=$(md $C)
+  apps_env linux ""; svc ssh 8080; apps_conf "README_SETTINGS=('ssh | $C | MACs | $W2')"; app_run --apply
+  eq "sshd -T shows another value: put back, said in red" "$a 1" "$(md $C) $(grep -c "REPORT.*sshd -T shows MACs hmac-sha1 in effect, not the README's $W2.*put back" "$OUT")"
+  rm -f /etc/ssh/qa-office.conf
   cp $HW/sshd.orig $C; rm -f $P/*.conf
 else echo "SKIP sshd: not installed"; fi
 

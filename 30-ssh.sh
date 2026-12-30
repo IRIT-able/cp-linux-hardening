@@ -125,6 +125,20 @@ want_without() {
   want "$k" "$nv" "$src"
 }
 
+# want_only Key ERE default source: a list setting keeps only the algorithms the ERE matches, the "-etm" ones first and otherwise in
+# the order in effect; with none of them in effect it becomes DEFAULT. Taking out only the known weak ones left SHA-1 in the list
+# (hmac-sha1, hmac-sha1-etm) and umac-64.
+want_only() {
+  local k=$1 re=$2 def=$3 src=$4 ev nv
+  ev=$(effective "$k"); [[ -n $ev && $ev != [+^-]* ]] || return 0
+  nv=$(tr ',' '\n' <<<"$ev" | grep -E "$re" | awk '/-etm@/ { print; next } { r[++n] = $0 } END { for (i = 1; i <= n; i++) print r[i] }' | paste -sd, -)
+  [[ -n $nv ]] || nv=$def
+  if [[ $nv == "$ev" ]]; then ok "$k: only strong ones in effect ($ev)"; return; fi
+  want "$k" "$nv" "$src"
+}
+SSH_MACS_RE='^(hmac-sha2-(256|512)(-etm@openssh\.com)?|umac-128(-etm)?@openssh\.com)$'
+SSH_MACS_DEF=hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com
+
 # sshd -t and -T refuse to run while /run/sshd is missing (the service makes it only while it runs) or while every host key
 # is open to others: then no setting at all could be written, and a required sshd that is stopped stayed as weak as it was.
 if ! why=$(sshd -t 2>&1); then
@@ -190,9 +204,9 @@ if [[ ${SSH_EXTRA,,} != no ]]; then
   elif [[ -n $rsa ]]; then ok "RequiredRSASize $rsa"; fi
   want_at_most ClientAliveInterval 300 "CIS: sshd checks an idle client every 300 s or less (0, the default, never checks)"
   want_loglevel "CIS: LogLevel INFO or VERBOSE, so failed logins stay in the log"
-  # CBC-mode ciphers (plaintext recovery attacks), RC4 and 3DES; MD5 and truncated MACs; SHA-1 Diffie-Hellman groups.
+  # CBC-mode ciphers (plaintext recovery attacks), RC4 and 3DES; MACs other than SHA-2 and umac-128; SHA-1 Diffie-Hellman groups.
   want_without Ciphers 'cbc|arcfour|3des' "CIS: no CBC, RC4 or 3DES ciphers"
-  want_without MACs 'md5|-96' "CIS: no MD5 or truncated MACs"
+  want_only MACs "$SSH_MACS_RE" "$SSH_MACS_DEF" "CIS: the list keeps umac-128 and the SHA-2 ones (no MD5, SHA-1, 96-bit or umac-64), encrypt-then-MAC first"
   want_without KexAlgorithms 'group1-sha1|group14-sha1|group-exchange-sha1' "CIS: no SHA-1 key exchange"
   want_without HostKeyAlgorithms '^ssh-dss' "DSA keys are 1024 bits; OpenSSH switched them off in 7.0"
   want_without PubkeyAcceptedAlgorithms '^ssh-dss' "DSA keys are 1024 bits; OpenSSH switched them off in 7.0"

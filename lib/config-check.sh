@@ -119,7 +119,7 @@ cc_rset() {
     [[ $CC_OFF == 1 ]] && README_SETTINGS=("${README_SETTINGS[@]/|*([[:space:]])\//| /nonexistent-cc/}")
     rset_load >/dev/null 2>&1; _app_reset
     README_SETTINGS=("${orig[@]}")
-    local i e k o n r sec leaf v now p ports closes="" svc want allow
+    local i e k o n r sec leaf v now p ports closes="" svc want allow sshd_keys
     allow=" ${UFW_ALLOW[*]-} ${FW_ALLOW[*]-} "
     for i in "${!RSET_ACT[@]}"; do [[ ${RSET_ACT[i]} == closes ]] && closes+=" ${RSET_SVC[i]} "; done
     for i in "${!RSET_ACT[@]}"; do
@@ -153,7 +153,10 @@ cc_rset() {
       # a key the file does not have, not even in a comment
       if [[ ${RSET_ACT[i]} == set && -f $r && -n ${RSET_ED[i]} && ${RSET_SHAPE[i]} != sh ]] && ! _app_x "${RSET_ED[i]}" get "$r" "$k" >/dev/null 2>&1; then
         leaf=${k##*/}; leaf=${leaf##*]}; leaf=${leaf#\$Conf\{}; leaf=${leaf%\}}
-        LC_ALL=C grep -qiwF -- "$leaf" "$r" || echo "$e: $r has no $leaf, not even in a comment: check the name and where it stands (a new line would be written)"
+        # sshd: a key it knows (sshd -T) is written where sshd reads it first; only a name it does not know is a problem
+        if [[ $r == */ssh/sshd_config || $r == */ssh/sshd_config.d/* ]] && [[ -n ${sshd_keys=$(PATH=$PATH:/usr/sbin sshd -T 2>/dev/null | awk '{ print $1 }')} ]]; then
+          grep -qxiF -- "$leaf" <<<"$sshd_keys" || echo "$e: sshd knows no $leaf (sshd -T does not list it): check the name"
+        else LC_ALL=C grep -qiwF -- "$leaf" "$r" || echo "$e: $r has no $leaf, not even in a comment: check the name and where it stands (a new line would be written)"; fi
       fi
       # ports: a setting that moves or closes a port, where the run does not see it
       o=${k##*/}; o=${o##*]}; o=${o,,}; n=${o//[^a-z0-9]/}

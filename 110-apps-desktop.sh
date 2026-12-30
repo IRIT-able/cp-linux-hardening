@@ -327,6 +327,43 @@ if [[ -n ${DESKTOP_RECENT_MAX_AGE:-} ]]; then
   else fix "recently used files forgotten after $DESKTOP_RECENT_MAX_AGE days for every user: recent-files-max-age, locked in a system dconf db" recent_age_set; fi
 fi
 
+section "Old trash and temporary files, switching users at the lock screen (GNOME and Cinnamon)"
+# Each when the README asks, locked in the system dconf database like the screen lock (empty: left as it is):
+#   DESKTOP_REMOVE_OLD_TRASH="yes"  remove-old-trash-files true: old files in the trash are deleted
+#   DESKTOP_REMOVE_OLD_TEMP="yes"   remove-old-temp-files true: old temporary files are deleted
+#   DESKTOP_USER_SWITCH="no"        screensaver user-switch-enabled false: nobody switches to another account from the lock screen
+dconf_lock_set() { # NAME "section<TAB>key=value"...: one keyfile and its locks, for GNOME and Cinnamon alike
+  local n=$1 e sec kv; shift
+  mkdir -p /etc/dconf/profile /etc/dconf/db/local.d/locks || return 1
+  local pf=/etc/dconf/profile/user
+  if [[ ! -f $pf ]]; then printf 'user-db:user\nsystem-db:local\n' >"$pf"
+  elif ! grep -qx 'system-db:local' "$pf"; then backup_file "$pf"; nl_end "$pf"; echo 'system-db:local' >>"$pf"; fi
+  dconf_lock_text "$@" >"/etc/dconf/db/local.d/00-cp-$n"
+  for e; do sec=${e%%$'\t'*}; kv=${e#*$'\t'}; echo "/$sec/${kv%%=*}"; done >"/etc/dconf/db/local.d/locks/00-cp-$n"
+  dconf update
+}
+dconf_lock_text() { local e sec kv last=""; for e; do sec=${e%%$'\t'*}; kv=${e#*$'\t'}; [[ $sec == "$last" ]] || { [[ -n $last ]] && echo; echo "[$sec]"; last=$sec; }; echo "$kv"; done; }
+dconf_lock_ok() { # NAME ENTRY...: the files say so and the profile reads them
+  local n=$1 e sec kv; shift
+  grep -qx 'system-db:local' /etc/dconf/profile/user 2>/dev/null || return 1
+  cmp -s <(dconf_lock_text "$@") "/etc/dconf/db/local.d/00-cp-$n" || return 1
+  cmp -s <(for e; do sec=${e%%$'\t'*}; kv=${e#*$'\t'}; echo "/$sec/${kv%%=*}"; done) "/etc/dconf/db/local.d/locks/00-cp-$n"
+}
+dk=(); dk_what=""
+for d in gnome cinnamon; do
+  [[ ${DESKTOP_REMOVE_OLD_TRASH,,} == yes ]] && dk+=("org/$d/desktop/privacy"$'\t'"remove-old-trash-files=true")
+  [[ ${DESKTOP_REMOVE_OLD_TEMP,,} == yes ]] && dk+=("org/$d/desktop/privacy"$'\t'"remove-old-temp-files=true")
+  [[ ${DESKTOP_USER_SWITCH,,} == no ]] && dk+=("org/$d/desktop/screensaver"$'\t'"user-switch-enabled=false")
+done
+[[ ${DESKTOP_REMOVE_OLD_TRASH,,} == yes ]] && dk_what+="old trash deleted, "
+[[ ${DESKTOP_REMOVE_OLD_TEMP,,} == yes ]] && dk_what+="old temporary files deleted, "
+[[ ${DESKTOP_USER_SWITCH,,} == no ]] && dk_what+="no user switching from the lock screen, "
+dk_what=${dk_what%, }
+if (( ${#dk[@]} == 0 )); then info "old trash and temporary files, user switching: left as they are (DESKTOP_REMOVE_OLD_TRASH, DESKTOP_REMOVE_OLD_TEMP, DESKTOP_USER_SWITCH when the README asks)"
+elif ! command -v dconf >/dev/null; then info "dconf is not installed (no GNOME/Cinnamon desktop) - $dk_what skipped"
+elif dconf_lock_ok privacy-extra "${dk[@]}"; then ok "$dk_what: set and locked for every user (system dconf)"
+else fix "$dk_what for every user, locked in a system dconf db (dconf update)" dconf_lock_set privacy-extra "${dk[@]}"; fi
+
 section "Removable media never runs programs on its own (GNOME and Cinnamon)"
 # autorun-never=true: inserting a USB stick or disc opens nothing and runs nothing (scored on a practice Mint image).
 # Locked in the system dconf database like the screen lock. Option MEDIA_AUTORUN_FIX.
