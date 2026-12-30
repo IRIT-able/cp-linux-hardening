@@ -831,8 +831,9 @@ pkg_safe() { # pkg names... : returns 1 and reports if deleting them would take 
 # pkg_takes_kept NAME...: the protected packages (a required service's, REQUIRED_PACKAGES ...) that "pkg delete NAME" would take
 # with it, because they depend on it (a library <- another library <- the service); nothing when there are none.
 pkg_takes_kept() { local p; while read -r p; do [[ -n $p ]] && ! in_list "$p" "$@" && is_protected_pkg "$p" && echo "$p"; done < <(pkg_would_remove "$@"); return 0; }
-pkg_delete() { pkg delete -y "$@"; }
-pkg_install() { env ASSUME_ALWAYS_YES=yes pkg install -y "$@"; }
+# the kept checksum list (lib/pkgsums.sh) goes with any package change: the next reader makes it again
+pkg_delete() { local r; pkg delete -y "$@"; r=$?; pkg_sums_forget; return $r; }
+pkg_install() { local r; env ASSUME_ALWAYS_YES=yes pkg install -y "$@"; r=$?; pkg_sums_forget; return $r; }
 pkg_origin() { pkg query '%o' "$1" 2>/dev/null; }      # e.g. games/xmahjongg
 # pkg_net ARGS: pkg for a call that goes on the network: fetch timeouts of 15 s and one retry instead of pkg's long
 # defaults, the time limit of the updates step (net_run), and the repositories as PKG_MIRRORS changes them for this run.
@@ -1055,3 +1056,5 @@ pkg_reinstall_safe() {
   [[ -z $core ]] || { REPLY="it would replace ${core% } (libc) under every running program"; return 1; }
   env ASSUME_ALWAYS_YES=yes pkg install -f -y "$1"
 }
+# shellcheck source=pkgsums.sh
+. "$CP_BSD/lib/pkgsums.sh"

@@ -43,7 +43,10 @@ printf 'RWCommunity pier\n' >$N; run q6 'SNMP_WRITE="yes"'; eq "SNMP_WRITE=yes l
 redis_ok; echo 'user default on nopass ~* &* +@all' >>$R; run q7 ''
 eq "Redis: the default user needs the password" 1 "$(grep -c '^# disabled by cp scripts: user default on nopass' $R)"
 redis_ok; printf 'bind 0.0.0.0\nrequirepass ""\n' >/etc/redis/site.conf; echo 'include /etc/redis/site.conf' >>$R; run q8 ''
-eq "an included file with its own rules is named, no OK is given" "1 0" "$(grep -c '/etc/redis/site.conf (include' "$W/st/cp-warn-q8.txt") $(grep -c 'OK\] redis: local' "$W/out")"
+eq "an included file from no package whose lines win is commented out, the main file's values hold" "1|bind 127.0.0.1 -::1|1" "$(grep -cx '# disabled by cp scripts: include /etc/redis/site.conf' $R)|$(grep '^bind' $R)|$(grep -c '^requirepass abcdefghijklmnopqrst' $R)"
+eq "... checked after the restart in the files Redis reads (the stand-in answers no CONFIG GET)" 1 "$(grep -c 'redis after the restart: protected-mode yes (the files Redis reads)' "$W/out")"
+redis_ok; printf 'protected-mode no\n' >/etc/redis/site.conf; sed -i '1a include /etc/redis/site.conf' $R; run q8b ''
+eq "an include the main file overrides later stays, OK is given" "1 1" "$(grep -cx 'include /etc/redis/site.conf' $R) $(grep -c 'OK\] redis: local' "$W/out")"
 # aclfile: the ACL users decide the logins - no requirepass, the weak users named, a refused login (NOAUTH) counts as running
 cat >"$W/stub/redis-cli" <<X
 #!/bin/sh

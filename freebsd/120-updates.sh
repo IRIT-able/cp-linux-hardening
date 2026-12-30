@@ -230,8 +230,8 @@ else
       if ! ASSUME_ALWAYS_YES=yes pkg_net upgrade -F -y >>"$CP_LOG" 2>&1; then
         if (( NET_LATE )); then end_red "NOT UPDATED: $nup package update(s): the downloads did not finish within UPDATE_MAX_MIN=$UPDATE_MAX_MIN minutes (slow or dead mirror); nothing installed - pkg upgrade again later"
         else err "pkg upgrade could not download the packages (see the log)"; fi
-      elif pkg_ro; env ASSUME_ALWAYS_YES=yes pkg "${PKG_RO[@]}" upgrade -y -U >>"$CP_LOG" 2>&1; then changed "installed $nup package update(s)"
-      else err "pkg upgrade failed (see the log)"; fi
+      elif pkg_ro; env ASSUME_ALWAYS_YES=yes pkg "${PKG_RO[@]}" upgrade -y -U >>"$CP_LOG" 2>&1; then pkg_sums_forget; changed "installed $nup package update(s)"
+      else pkg_sums_forget; err "pkg upgrade failed (see the log)"; fi
     fi
   fi
   if [[ ${PKG_AUDIT,,} != no ]]; then

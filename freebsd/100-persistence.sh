@@ -596,11 +596,12 @@ section "Base programs that differ from their package (trojans; pkgbase)"
 # and only that file comes back from the fetched package (checked against pkg's checksum, flags kept); pkg install -f is the fallback, never for FreeBSD-clibs or FreeBSD-runtime. Option TROJAN_FIX.
 if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 2>/dev/null; then
   declare -A TROJ=()
+  pkg_sums_load   # made once per boot and package database (lib/pkgsums.sh), shared with full-audit.sh
   while IFS= read -r l; do
     [[ $l =~ ^([^:]+):[[:space:]]*checksum[[:space:]]+mismatch[[:space:]]+for[[:space:]]+(/.*)$ ]] || continue
     b=${BASH_REMATCH[2]}; pk=$(pkg_strip_version <<<"${BASH_REMATCH[1]}")
     case $b in /bin/*|/sbin/*|/usr/bin/*|/usr/sbin/*|/usr/libexec/*|/lib/*|/usr/lib/*) TROJ[$b]=$pk ;; esac
-  done < <(pkg check -s -x '^FreeBSD-' 2>&1)
+  done < <(pkg_sums_of -x '^FreeBSD-')
   if (( ${#TROJ[@]} == 0 )); then ok "every base program matches its package checksum"
   else
     for b in "${!TROJ[@]}"; do report "$b differs from its package ${TROJ[$b]} (replaced program?)"; done
@@ -617,12 +618,12 @@ if pkg info -q -x '^FreeBSD-runtime' 2>/dev/null || pkg info -e FreeBSD-runtime 
         for b in "${!TROJ[@]}"; do
           [[ ${TROJ[$b]} == "$pk" ]] || continue
           REPLY=""
-          if pkg_file_restore "$pk" "$b" >>"$CP_LOG" 2>&1; then changed "$b: the package's own copy put back from $pk alone (checked against pkg's checksum; the replaced one is in the backup folder)"
+          if pkg_file_restore "$pk" "$b" >>"$CP_LOG" 2>&1; then pkg_sums_drop "$b"; changed "$b: the package's own copy put back from $pk alone (checked against pkg's checksum; the replaced one is in the backup folder)"
           else info "$b: ${REPLY:-could not be taken out of the package} - $pk is reinstalled instead"; left=1; fi
         done
         if (( left )); then
           REPLY=""
-          if pkg_reinstall_safe "$pk" >>"$CP_LOG" 2>&1; then changed "reinstall $pk (pkg install -f; restores the real programs, the replaced ones are in the backup folder)"
+          if pkg_reinstall_safe "$pk" >>"$CP_LOG" 2>&1; then pkg_sums_forget; changed "reinstall $pk (pkg install -f; restores the real programs, the replaced ones are in the backup folder)"
           elif [[ -n $REPLY ]]; then end_warn "$pk is not reinstalled: $REPLY - put the replaced program back by hand from the package"
           else err "FAILED: reinstall $pk (details in $CP_LOG)"; fi
         fi

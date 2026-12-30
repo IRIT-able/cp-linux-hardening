@@ -2372,60 +2372,45 @@ fi
 section "Redis"
 # REDIS_HARDEN: listen on this machine alone, protected mode on, a password of REDIS_PW_MIN or more characters
 # (REDIS_PASSWORD, or a generated one written to the generated-passwords file for the README's program), no DEBUG
-# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. When an aclfile or
-# user lines decide the logins, no requirepass is added: the ACL users with no password or every command are named in
-# red, not changed. systemctl restart redis-server and a PING (PONG, or a refused login: it runs); when it stops, the
-# changes go in one at a time and only the one it stops with is undone (redis_apply_each).
+# or MODULE commands, run as the redis account (a User= drop-in is reported), config 640 root:redis. Redis takes every
+# included file as part of its settings, the later line winning: an included file from no package, not kept by the README,
+# whose lines win goes (its include commented out); each value is set on the line Redis reads last (redis_plan). When an
+# aclfile or user lines decide the logins, no requirepass is added; the weak ACL users are named in red, or switched off when
+# REDIS_ACL_USERS lists the README's users and leaves them out. systemctl restart redis-server and a PING (PONG, or a refused
+# login: it runs); when it stops, the changes go in one at a time and only the one it stops with is undone
+# (redis_apply_each). Then the running Redis is asked what it runs with (CONFIG GET; else every file it reads).
 RC=/etc/redis/redis.conf
 if [[ -f $RC ]] && systemctl cat redis-server.service >/dev/null 2>&1; then
-  racl=0; redis_acl_in_use "$RC" && racl=1
-  rtodo=(); while IFS= read -r l; do
-    [[ $l == requirepass$'\t'* ]] && (( racl )) && continue
-    rtodo+=("$l"); report "redis: ${l##*$'\t'}"; done < <(redis_todo "$RC" "${REDIS_PW_MIN:-16}")
-  # "user default on nopass" lets everyone in whatever requirepass says; a file that redis.conf includes, or an aclfile, can do
-  # the same and is only named.
-  grep -Eiq '^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass' "$RC" && { report "redis: the ACL line of the default user asks for no password"; rtodo+=($'acl\t\tdefault user without a password'); }
-  rleft=0
-  while read -r k v _; do
-    for f in $v; do
-      [[ -f $f ]] || continue
-      grep -Eiq '^[[:space:]]*(bind|protected-mode|requirepass|enable-(debug|module)-command)[[:space:]]|^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass' "$f" &&
-        { rleft=1; end_warn "redis: $f ($k in redis.conf) sets its own rules: $(grep -Ei '^[[:space:]]*(bind|protected-mode|requirepass|user[[:space:]]+default)' "$f" | sed -E 's/(requirepass[[:space:]]+).+/\1.../; s/>[^[:space:]]+/>.../g' | paste -sd';') - compare them with the README"; }
-    done
-  done < <(grep -Ei '^[[:space:]]*(include|aclfile)[[:space:]]' "$RC")
+  REDIS_CWD=$(systemctl show -p WorkingDirectory --value redis-server 2>/dev/null); REDIS_CWD=${REDIS_CWD:-/}
+  redis_plan "$RC"; rtodo=("${RTODO[@]}"); racl=$RACL
   ru=$(systemctl show -p User --value redis-server 2>/dev/null)
   [[ -n $ru && $ru != redis ]] && report "redis-server runs as $ru (a systemd drop-in sets User=) - put it back to redis"
   (( 8#$(stat -c %a "$RC") & 8#027 )) && { report "$RC is open to others (mode $(stat -c %a "$RC"))"; rtodo+=($'perm\t640\tconfig mode'); }
-  if (( racl )); then
-    ra=$(redis_aclfile "$RC"); info "redis: ACL users (${ra:-user lines of $RC}) decide the logins - no requirepass is added"
-    while IFS= read -r w; do report_red "redis: ACL user $w - not changed: give it a password (>...) or switch it off, unless the README needs it so"; done < <(redis_acl_weak "$RC")
-  fi
   redis_change() {
-    local k v nt; IFS=$'\t' read -r k v _ <<<"$1"
+    local k v; IFS=$'\t' read -r k v _ <<<"$1"
     case $k in
       user) : ;;
       perm) chown root:redis "$RC" 2>/dev/null; chmod 640 "$RC" ;;
-      acl) nt=$(mktemp) && sed -E 's/^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass/# disabled by cp scripts: &/I' "$RC" >"$nt" && put_back "$nt" "$RC" ;;
-      requirepass) RPW=${RPW:-${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}}
-                   nt=$(mktemp) && redis_conf_set_stream "$RC" requirepass "$RPW" >"$nt" && put_back "$nt" "$RC" ;;
-      *) nt=$(mktemp) && redis_conf_set_stream "$RC" "$k" "$v" >"$nt" && put_back "$nt" "$RC" ;;
+      requirepass) RPW=${RPW:-${REDIS_PASSWORD:-$(openssl rand -base64 30 | tr -dc 'A-Za-z0-9' | cut -c1-24)}}; redis_set_eff "$RC" requirepass "$RPW" ;;
+      *) redis_change_conf "$RC" "$1" ;;
     esac
   }
-  redis_save() { mkdir -p "$1"; cp -p "$RC" "$1/rc"; }
-  redis_restore() { cp -p "$1/rc" "$RC"; }
+  redis_save() { redis_files_save "$RC" "$1"; }
+  redis_restore() { redis_files_restore "$1"; }
   redis_restart() { systemctl restart redis-server; sleep 2; }
-  redis_ok() { redis_answers "$(redis_conf_get "$RC" port)" "$(redis_conf_get "$RC" requirepass)"; }
+  redis_ok() { redis_answers "$(redis_eff_get "$RC" port)" "$(redis_eff_get "$RC" requirepass)"; }
   redis_apply() {
     local rc=0 l; RPW=""; backup_file "$RC"
-    if svc_on redis-server; then redis_apply_each "$@" || rc=1; else for l in "$@"; do redis_change "$l"; done; fi
+    if svc_on redis-server; then redis_apply_each "$@" || rc=1; RLIVE=1; else for l in "$@"; do redis_change "$l"; done; fi
     [[ -n $RPW && " $REDIS_UNDONE" != *" requirepass "* ]] && ( umask 077; mkdir -p "$CP_STATE_DIR/cp-state"; printf "%s redis(requirepass):%s\n" "$(date +%F_%T)" "$RPW" >>"$CP_STATE_DIR/cp-state/generated-passwords.txt" )
     return $rc
   }
-  REDIS_UNDONE=""
-  if (( ${#rtodo[@]} == 0 )); then (( rleft )) || ok "redis: local only, protected, $( (( racl )) && echo "ACL users decide the logins" || echo "password set"), no debug/module commands, runs as redis"
+  REDIS_UNDONE=""; RLIVE=0
+  if (( ${#rtodo[@]} == 0 )); then ok "redis: local only, protected, $( (( racl )) && echo "ACL users decide the logins" || echo "password set"), no debug/module commands, runs as redis (every file it reads)"
   elif [[ ${REDIS_HARDEN:-yes} != [Nn][Oo] ]]; then
     fix "redis: $(printf '%s\n' "${rtodo[@]}" | cut -f1 | tr '\n' ' ')(restart, PING check, a change it stops with is undone)" redis_apply "${rtodo[@]}"
     [[ -n $REDIS_UNDONE ]] && report_red "redis stops with: ${REDIS_UNDONE}- only that is undone, the other changes stay (details in $CP_LOG)"
+    (( RLIVE )) && redis_live_report "$RC"   # what the restarted Redis runs with, on the screen
   fi
 fi
 

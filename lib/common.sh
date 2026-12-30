@@ -43,7 +43,7 @@ APACHE_HARDEN="yes"; POSTFIX_MYNETWORKS=""; PURGE_GAMES_SECTION="yes"; DM_HARDEN
 CHROMIUM_PROFILE_HARDEN="yes"; CHROMIUM_CLOSE="yes"; SUDOERS_FIX="yes"; PAM_GRANTS_FIX="yes"; SUDOERS_INCLUDE_FIX="yes"; SUID_FIX="yes"; PERSIST_UNIT_FIX="yes"; CRED_FILES_FIX="yes"; PWQUALITY_INSTALL="yes"; WEAK_FIX="yes"; HOME_PERM_FIX="yes"; UDEV_MODE_FIX="yes"; SER2NET_FIX="yes"; SER2NET_PORTS=(); CUPS_BROWSING=""; PERSIST_FIX="yes"; SYSTEM_SHELL_FIX="yes"; SHADOW_COPY_FIX="yes"; UFW_PRUNE="yes"; FIREFOX_POLICY="yes"; NGINX_HARDEN="yes"; SCREEN_LOCK_FIX="yes"; WEB_BACKUP_FIX="yes"; SSH_KEYS_FIX="yes"; PII_FILES_FIX="yes"; SSH_EXTRA="yes"; SSH_ROOT_LOGIN="no"; PAM_PERMIT_FIX="yes"; HOOK_FIX="yes"; PROG_WRITE_FIX="yes"; PY_HOOK_FIX="yes"; HOOK_KEEP=(); CHAIN_FIX="yes"; UMASK_FIX="yes"; MOZ_CFG_FIX="yes"; TROJAN_FIX="yes"; SAMBA_FIX="yes"; LIBREOFFICE_FIX="yes"; UPGRADE_MODE="targeted"; WEB_BACKUP_KEEP=(); THUNDERBIRD_FIX="yes"
 REMOVE_FILES=()
 # Added after many configs were written: an older config.conf without them must still run (set -u).
-README_FILE=(); APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
+README_FILE=(); REDIS_ACL_USERS=(); APP_CONF_FILES=(); SPAMD_ALLOWED_IPS=(); ACNG_MIRRORS_KEEP=(); BIND_ZONES_KEEP=(); NBD_READONLY_EXPORTS=()
 SYSDIR_PERM_FIX="yes"; KEY_PERM_FIX="yes"; IMMUTABLE_FIX="yes"; IMMUTABLE_KEEP=()
 APT_SAFE_FIX="yes"; APT_HOLD_FIX="yes"; APT_HOLDS_KEEP=(); AUTO_UPDATES_INSTALL="yes"; UPDATE_MAX_MIN=12; UPDATE_SECOND_MIRRORS=()
 UFW_HARDEN="yes"; LOG_FIX="yes"; AUDITD_INSTALL="yes"; CTRL_ALT_DEL_OFF="yes"; SUDO_GROUPS_KEEP=(); SUDO_NOPASSWD_KEEP=(); LOGIN_FIX="yes"; SHELL_TMOUT=900
@@ -4345,38 +4345,168 @@ redis_conf_set_stream() {
 }
 # redis_todo FILE MINLEN: "key<TAB>value<TAB>why" for each setting the README rules want changed (bind on the
 # loopback, protected-mode yes, a password of MINLEN or more, no DEBUG/MODULE commands). requirepass is left to the
-# caller ("" value = generate one).
+# caller ("" value = generate one). The values are those Redis runs with: of every file it reads, the last line (redis_eff_get).
 redis_todo() {
   local f=$1 min=$2 v
-  v=$(redis_conf_get "$f" bind)
-  local p; p=$(redis_conf_get "$f" port); [[ $p =~ ^[0-9]+$ ]] || p=6379
+  v=$(redis_eff_get "$f" bind)
+  local p; p=$(redis_eff_get "$f" port); [[ $p =~ ^[0-9]+$ ]] || p=6379
   # the config opens its port, or the README names bind: the address stays (listen_stays)
   if { [[ -z $v ]] || grep -Eqv '^(127\.0\.0\.1|-?::1|localhost)$' < <(tr ' ' '\n' <<<"$v" | grep -v '^$'); } && ! STDERR=1 listen_stays Redis "$p" bind "$f"; then
     printf 'bind\t127.0.0.1\tlistens beyond this machine (bind %s)\n' "${v:-unset}"
   fi
-  [[ $(redis_conf_get "$f" protected-mode) == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
-  v=$(redis_conf_get "$f" requirepass); (( ${#v} < min )) && printf 'requirepass\t\tpassword %s\n' "$([[ -z $v ]] && echo unset || echo "shorter than $min")"
+  v=$(redis_eff_get "$f" protected-mode); [[ ${v,,} == no ]] && printf 'protected-mode\tyes\tprotected mode is off\n'
+  v=$(redis_eff_get "$f" requirepass); (( ${#v} < min )) && printf 'requirepass\t\tpassword %s\n' "$([[ -z $v ]] && echo unset || echo "shorter than $min")"
   for k in enable-debug-command enable-module-command; do
-    v=$(redis_conf_get "$f" "$k"); [[ -n $v && $v != no ]] && printf '%s\tno\t%s is %s\n' "$k" "$k" "$v"
+    v=$(redis_eff_get "$f" "$k"); [[ -n $v && ${v,,} != no ]] && printf '%s\tno\t%s is %s\n' "$k" "$k" "$v"
   done
   return 0
 }
-# redis_conf_files FILE: FILE, then the files its include lines name (those that exist).
-redis_conf_files() {
-  local v f; echo "$1"
-  while read -r _ v; do for f in $v; do [[ -f $f ]] && echo "$f"; done; done < <(grep -Ei '^[[:space:]]*include[[:space:]]' "$1" 2>/dev/null)
+# Redis reads each file an include line names at the place of that line, and a later line wins over an earlier one: a
+# file included at the end of redis.conf decides every key it sets. REDIS_CWD: the folder Redis starts in ("/" when unset),
+# from which a relative include or dir is taken; a dir line moves it on, as Redis changes into that folder when it reads
+# the line. REDIS_SKIP: "FILE:LINENO" of include lines read as gone (those the step comments out; redis_includes_out).
+declare -gA REDIS_SKIP=()
+REDIS_INC=()
+# redis_conf_lines FILE: "FILE<TAB>LINENO<TAB>KEY<TAB>VALUE" for each active line Redis reads, in its order (key in lower
+# case, value without its quotes), and "FILE<TAB>0" when it starts reading a file. An include line (VALUE: the full path or
+# pattern) comes before the lines of the files it reads; a pattern reads its files in sorted order. An include of a file that
+# is being read already (a loop, which Redis cannot start with) is not followed: "FILE<TAB>LINENO<TAB>loop<TAB>THAT FILE"
+# instead. Deeper than 16 or past 200 files nothing more is read.
+redis_conf_lines() {
+  local _rw_cwd=${REDIS_CWD:-/} _rw_n=0; local -A _rw_on=()
+  _redis_walk "$1" 0
+  return 0
 }
-# redis_aclfile FILE: the aclfile in effect (the last one of FILE and its includes), or nothing.
-redis_aclfile() { local f v a=""; while read -r f; do v=$(redis_conf_get "$f" aclfile); [[ -n $v ]] && a=$v; done < <(redis_conf_files "$1"); echo "$a"; }
-# redis_acl_users FILE: the ACL user lines in effect - the aclfile's, or else the user lines of FILE and its includes. A
-# "user default ... nopass" line of FILE itself is left out: the step comments it out (the acl change).
+_redis_walk() {
+  local f=$1 d=$2 n k v x r me
+  [[ -f $f && -r $f ]] && (( d <= 16 && _rw_n < 200 )) || return 0
+  me=$(readlink -f -- "$f" 2>/dev/null); me=${me:-$f}
+  _rw_on[$me]=1; _rw_n=$((_rw_n+1)); printf '%s\t0\n' "$f"
+  while IFS=$'\t' read -r n k v; do
+    [[ $k == include || $k == dir ]] && [[ -n $v && $v != /* ]] && v=${_rw_cwd%/}/$v
+    printf '%s\t%s\t%s\t%s\n' "$f" "$n" "$k" "$v"
+    if [[ $k == dir ]]; then _rw_cwd=$v
+    elif [[ $k == include && -z ${REDIS_SKIP[$f:$n]:-} ]]; then
+      while IFS= read -r x; do
+        r=$(readlink -f -- "$x" 2>/dev/null); r=${r:-$x}
+        if [[ -n ${_rw_on[$r]:-} ]]; then printf '%s\t%s\tloop\t%s\n' "$f" "$n" "$x"; else _redis_walk "$x" $((d+1)); fi
+      done < <(redis_include_files "$v")
+    fi
+  done < <(LC_ALL=C awk '{ s = $0; sub(/\r$/, "", s); sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); if (s == "" || s ~ /^#/) next
+      k = s; sub(/[ \t].*$/, "", k); v = ""; if (s ~ /[ \t]/) { v = s; sub(/^[^ \t]+[ \t]+/, "", v) }
+      if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2); gsub(/\t/, " ", v)
+      print NR "\t" tolower(k) "\t" v }' "$f" 2>/dev/null)
+  unset '_rw_on[$me]'
+  return 0
+}
+# redis_include_files PATH: the files an include reads - a pattern (* ? [) its matches in sorted order, else the file.
+redis_include_files() {
+  local x
+  if [[ $1 == *[*?[]* ]]; then
+    while IFS= read -r -d '' x; do [[ -f $x ]] && printf '%s\n' "$x"; done < <(LC_ALL=C bash -c 'shopt -s nullglob; for x in $1; do printf "%s\0" "$x"; done' _ "$1")
+  elif [[ -f $1 ]]; then printf '%s\n' "$1"; fi
+  return 0
+}
+# redis_eff FILE KEY: "FILE<TAB>LINENO<TAB>VALUE" of the KEY line Redis reads last (the one that wins), or nothing.
+# redis_eff_get FILE KEY: its value. redis_conf_files FILE: every file Redis reads, once each.
+redis_eff() { redis_conf_lines "$1" | awk -F'\t' -v k="$2" '$3 == k { w = $1 "\t" $2 "\t" $4 } END { if (w != "") print w }'; }
+redis_eff_get() { redis_conf_lines "$1" | awk -F'\t' -v k="$2" '$3 == k { v = $4 } END { print v }'; }
+redis_conf_files() { redis_conf_lines "$1" | awk -F'\t' '$2 == 0 && !s[$1]++ { print $1 }'; }
+# redis_rules FILE: the lines of the settings Redis reads that decide who gets in and what they may do - for bind,
+# protected-mode, requirepass, enable-debug-command, enable-module-command, enable-protected-configs and aclfile the one that
+# wins, and every user, rename-command and loop line - "FILE<TAB>LINENO<TAB>KEY<TAB>VALUE", sorted.
+redis_rules() {
+  redis_conf_lines "$1" | LC_ALL=C awk -F'\t' '
+    $3 ~ /^(bind|protected-mode|requirepass|enable-(debug|module|protected-configs?)-command|enable-protected-configs|aclfile)$/ { w[$3] = $0 }
+    $3 == "user" || $3 == "rename-command" || $3 == "loop" { print }
+    END { for (k in w) print w[k] }' | LC_ALL=C sort
+}
+# redis_includes_out FILE: the include lines (of FILE, or of a file it reads) that make Redis read a file from no package
+# the README does not keep (is_pkg_file: README_SETTINGS FILE, the keep lists, a full path in the README) and through which a
+# line of redis_rules comes that wins (a later line of the main file overrides the rest: then the include is left, with an
+# INFO line). Each goes into REDIS_SKIP and REDIS_INC ("include<TAB>FILE:LINENO<TAB>why", a change for the step: the line
+# commented out); the settings are then judged as Redis reads them without it. Runs in the step's own shell.
+redis_includes_out() {
+  local f n k v x o hit base w; local -A left=()
+  REDIS_SKIP=(); REDIS_INC=()
+  is_pkg_file "$1" >/dev/null 2>&1   # the package list, loaded once in this shell
+  while :; do
+    hit=""; left=(); base=$(redis_rules "$1")
+    while IFS=$'\t' read -r f n k v; do
+      [[ $k == include && -z ${REDIS_SKIP[$f:$n]:-} ]] || continue
+      o=""; while IFS= read -r x; do is_protected_path "$x" || is_pkg_file "$x" || o+="${o:+, }$x"; done < <(redis_include_files "$v")
+      [[ -n $o ]] || continue
+      REDIS_SKIP[$f:$n]=$o
+      w=$(LC_ALL=C comm -23 <(printf '%s\n' "$base") <(redis_rules "$1") | cut -f3,4 | sed -E 's/^(requirepass|masterauth)\t.+/\1\t.../I; s/>[^[:space:]]+/>.../g; s/^loop\t/an include back to\t/; s/\t/ /' | paste -sd';' - | sed 's/;/; /g')
+      if [[ -z $w ]]; then unset 'REDIS_SKIP[$f:$n]'; left[$f:$n]="line $n of $f (include $v) reads $o, from no package, but a later line wins over each of its rules"; continue; fi
+      REDIS_INC+=("include"$'\t'"$f:$n"$'\t'"line $n of $f (include $v) makes it read $o - from no package, not kept by the README - and these lines from there win over the main file: ${w} - commented out")
+      hit=1; break
+    done < <(redis_conf_lines "$1")
+    [[ -n $hit ]] || break
+  done
+  for x in "${left[@]}"; do info "redis: $x - left"; done
+  return 0
+}
+# redis_line_off FILE LINENO: that line commented out ("# disabled by cp scripts: "), a copy in the backup folder first.
+redis_line_off() {
+  local nt
+  [[ $(sed -n "${2}p" "$1") =~ ^[[:space:]]*# ]] && return 0
+  backup_file "$1"; nt=$(mktemp) || return 1
+  awk -v n="$2" 'NR == n { print "# disabled by cp scripts: " $0; next } { print }' "$1" >"$nt" && put_back "$nt" "$1"
+}
+# redis_set_line_stream FILE LINENO KEY VALUE: FILE with line LINENO as "KEY VALUE"; LINENO 0: the line added at the end.
+redis_set_line_stream() { awk -v n="$2" -v k="$3" -v v="$4" 'NR == n { print k " " v; next } { print } END { if (n == 0) print k " " v }' "$1"; }
+# redis_set_eff FILE KEY VALUE: the KEY line Redis reads last becomes "KEY VALUE", in the file that holds it (backed up
+# first); with none anywhere, the line is added at the end of FILE, after its last include. So the value set is the one
+# that wins.
+redis_set_eff() {
+  local w f=$1 n=0 nt
+  w=$(redis_eff "$1" "$2"); [[ -n $w ]] && { f=${w%%$'\t'*}; n=${w#*$'\t'}; n=${n%%$'\t'*}; }
+  backup_file "$f"; nt=$(mktemp) || return 1
+  redis_set_line_stream "$f" "$n" "$2" "$3" >"$nt" && put_back "$nt" "$f"
+}
+# redis_default_nopass FILE: "FILE<TAB>LINENO" of each "user default ... nopass" line of the settings Redis reads.
+redis_default_nopass() { redis_conf_lines "$1" | awk -F'\t' '$3 == "user" && tolower($4) ~ /^default[ \t].*nopass/ { print $1 "\t" $2 }'; }
+# redis_change_conf FILE ITEM: one change of the step to the settings Redis reads ("key<TAB>value<TAB>why"): include (value
+# FILE:LINENO: that line commented out), acl (every "user default ... nopass" line commented out), acloff (value NAME: the
+# ACL user switched off where it is defined), anything else: redis_set_eff.
+redis_change_conf() {
+  local m=$1 k v f n
+  IFS=$'\t' read -r k v _ <<<"$2"
+  case $k in
+    include) f=${v%:*}; n=${v##*:}; [[ $(sed -n "${n}p" "$f" 2>/dev/null) =~ ^[[:space:]]*include[[:space:]] ]] && redis_line_off "$f" "$n" ;;
+    acl) while IFS=$'\t' read -r f n; do redis_line_off "$f" "$n"; done < <(redis_default_nopass "$m") ;;
+    acloff) redis_acl_user_off "$m" "$v" ;;
+    *) redis_set_eff "$m" "$k" "$v" ;;
+  esac
+  return 0
+}
+# redis_acl_user_off FILE NAME: the ACL user NAME switched off ("on" becomes "off") on each of its lines - in the aclfile,
+# or else in the user lines of the settings - each file backed up first.
+redis_acl_user_off() {
+  local a f n nt; a=$(redis_aclfile "$1")
+  while IFS=$'\t' read -r f n; do
+    backup_file "$f"; nt=$(mktemp) || return 1
+    awk -v n="$n" 'NR == n { for (i = 3; i <= NF; i++) if (tolower($i) == "on") $i = "off" } { print }' "$f" >"$nt" && put_back "$nt" "$f"
+  done < <(if [[ -n $a ]]; then awk -v u="$2" 'tolower($1) == "user" && $2 == u { print FILENAME "\t" NR }' "$a" 2>/dev/null
+           else redis_conf_lines "$1" | awk -F'\t' -v u="$2" '$3 == "user" { split($4, w, /[ \t]+/); if (w[1] == u) print $1 "\t" $2 }'; fi)
+  return 0
+}
+# redis_files_save FILE DIR, redis_files_restore DIR: every file Redis reads (and the aclfile) copied to DIR, and back.
+redis_files_save() {
+  local f i=0 a; mkdir -p "$2"; : >"$2/list"
+  a=$(redis_aclfile "$1")
+  while IFS= read -r f; do [[ -f $f ]] || continue; i=$((i+1)); cp -p "$f" "$2/$i" && printf '%s\t%s\n' "$i" "$f" >>"$2/list"; done < <(redis_conf_files "$1"; [[ -n $a ]] && echo "$a")
+}
+redis_files_restore() { local i f; while IFS=$'\t' read -r i f; do cp -p "$1/$i" "$f"; done <"$1/list"; }
+# redis_aclfile FILE: the aclfile in effect (the last one Redis reads), or nothing.
+redis_aclfile() { redis_eff_get "$1" aclfile; }
+# redis_acl_users FILE: the ACL user lines in effect - the aclfile's, or else the user lines of the settings Redis reads. The
+# "user default ... nopass" lines of the settings are left out: the step comments them out (the acl change).
 redis_acl_users() {
-  local a f; a=$(redis_aclfile "$1")
+  local a; a=$(redis_aclfile "$1")
   if [[ -n $a ]]; then grep -Ei '^[[:space:]]*user[[:space:]]' "$a" 2>/dev/null; return 0; fi
-  while read -r f; do
-    if [[ $f == "$1" ]]; then grep -Ei '^[[:space:]]*user[[:space:]]' "$f" | grep -Eiv '^[[:space:]]*user[[:space:]]+default[[:space:]].*nopass'
-    else grep -Ei '^[[:space:]]*user[[:space:]]' "$f"; fi
-  done < <(redis_conf_files "$1")
+  redis_conf_lines "$1" | awk -F'\t' '$3 == "user" && tolower($4) !~ /^default[ \t].*nopass/ { print "user " $4 }'
   return 0
 }
 # redis_acl_in_use FILE: an aclfile or user lines decide the logins. Redis then does not take requirepass for them, so a
@@ -4385,7 +4515,7 @@ redis_acl_in_use() { [[ -n $(redis_aclfile "$1") || -n $(redis_acl_users "$1") ]
 # redis_acl_weak FILE: "NAME: why" for each ACL user that is on with no password, with nopass, or with every command;
 # and the default user when the ACL users leave it out and requirepass is unset (Redis keeps it on, with no password).
 redis_acl_weak() {
-  redis_acl_users "$1" | awk -v rp="$(redis_conf_get "$1" requirepass)" '
+  redis_acl_users "$1" | awk -v rp="$(redis_eff_get "$1" requirepass)" '
     { n = $2; on = 0; pw = 0; np = 0; all = 0
       for (i = 3; i <= NF; i++) { t = tolower($i)
         if (t == "on") on = 1; else if (t == "off") on = 0
@@ -4405,6 +4535,74 @@ redis_answers() {
   command -v redis-cli >/dev/null || return 0
   local p=$1; [[ $p =~ ^[0-9]+$ ]] || p=6379
   REDISCLI_AUTH=$2 redis-cli -p "$p" ping 2>&1 | grep -Eq 'PONG|NOAUTH|WRONGPASS|NOPERM'
+}
+# redis_live_get PORT PASSWORD KEY: the value the running Redis gives for KEY (CONFIG GET), or nothing when it gives none (no
+# redis-cli, a refused login, CONFIG refused or renamed).
+redis_live_get() {
+  command -v redis-cli >/dev/null || return 0
+  local p=$1 o; [[ $p =~ ^[0-9]+$ ]] || p=6379
+  o=$(REDISCLI_AUTH=$2 redis-cli -p "$p" config get "$3" 2>/dev/null)
+  [[ $(sed -n 1p <<<"$o") == "$3" ]] && sed -n 2p <<<"$o"
+  return 0
+}
+# redis_live_check FILE [SKIP...]: after the restart, protected-mode, enable-debug-command and enable-module-command as
+# Redis runs with them - asked of the running Redis (CONFIG GET), or, when it does not answer that, the last line of every
+# file it reads (unset: Redis's default). "KEY<TAB>HAS<TAB>WANT<TAB>SOURCE" for each (WANT: the safe value); the keys SKIP
+# names (changes that were undone) are not asked.
+redis_live_check() {
+  local m=$1 k w h s p pw; shift
+  p=$(redis_eff_get "$m" port); pw=$(redis_eff_get "$m" requirepass)
+  for k in protected-mode enable-debug-command enable-module-command; do
+    [[ " $* " == *" $k "* ]] && continue
+    [[ $k == protected-mode ]] && w=yes || w=no
+    s="the running Redis (CONFIG GET)"; h=$(redis_live_get "$p" "$pw" "$k")
+    [[ -n $h ]] || { s="the files Redis reads"; h=$(redis_eff_get "$m" "$k"); h=${h:-$w}; }
+    printf '%s\t%s\t%s\t%s\n' "$k" "${h,,}" "$w" "$s"
+  done
+  return 0
+}
+# redis_plan FILE: the changes the Redis step of either system makes to the settings, in RTODO ("key<TAB>value<TAB>why"),
+# each reported: first the include lines to comment out (redis_includes_out), then what redis_todo finds in the settings as
+# Redis reads them without those files, the "user default ... nopass" lines, and the weak ACL users. RACL=1 when an aclfile
+# or user lines decide the logins: no requirepass is added then. An ACL user other than default with no password, nopass or
+# every command is switched off (acloff) when REDIS_ACL_USERS lists the README's Redis users and does not name it, as with
+# other programs' own user lists; with REDIS_ACL_USERS empty it is named in red and left, and so is a user the list names.
+redis_plan() {
+  local m=$1 l w u a; local -A seen=()
+  RTODO=(); RACL=0
+  redis_includes_out "$m"
+  for l in "${REDIS_INC[@]}"; do RTODO+=("$l"); report "redis: ${l##*$'\t'}"; done
+  redis_acl_in_use "$m" && RACL=1
+  while IFS= read -r l; do
+    [[ $l == requirepass$'\t'* ]] && (( RACL )) && continue
+    RTODO+=("$l"); report "redis: ${l##*$'\t'}"
+  done < <(redis_todo "$m" "${REDIS_PW_MIN:-16}")
+  [[ -n $(redis_default_nopass "$m") ]] && { report "redis: the ACL line of the default user asks for no password"; RTODO+=($'acl\t\tdefault user without a password'); }
+  if (( RACL )); then
+    a=$(redis_aclfile "$m"); info "redis: ACL users (${a:-user lines of the settings}) decide the logins - no requirepass is added"
+    while IFS= read -r w; do
+      u=${w%%:*}
+      if [[ $u != default ]] && (( ${#REDIS_ACL_USERS[@]} )) && ! in_list "$u" "${REDIS_ACL_USERS[@]}"; then
+        [[ -n ${seen[$u]:-} ]] && continue
+        seen[$u]=1; report "redis: ACL user $w, and REDIS_ACL_USERS (the README's users) does not name it"; RTODO+=("acloff"$'\t'"$u"$'\t'"ACL user $u switched off")
+      else
+        report_red "redis: ACL user $w - not changed: give it a password (>...) or switch it off, unless the README needs it so$( [[ $u != default ]] && (( ! ${#REDIS_ACL_USERS[@]} )) && echo " (REDIS_ACL_USERS with the README's users switches the others off)")"
+      fi
+    done < <(redis_acl_weak "$m")
+  fi
+  REDIS_SKIP=()
+  return 0
+}
+# redis_live_report FILE: redis_live_check after the restart, a red line for each setting Redis runs with that is not the
+# safe one (a file it reads overrides it), an INFO line when all are.
+redis_live_report() {
+  local k h w s bad=0 o=""
+  while IFS=$'\t' read -r k h w s; do
+    if [[ $h != "$w" ]]; then bad=1; report_red "redis runs with $k $h ($s), not $w: a line of the settings it reads wins over the step's - files read: $(redis_conf_files "$1" | paste -sd' ' -)"
+    else o+="${o:+, }$k $h ($s)"; fi
+  done < <(redis_live_check "$1" ${REDIS_UNDONE:-})
+  (( bad )) || [[ -z $o ]] || info "redis after the restart: $o"
+  return 0
 }
 # redis_apply_each ITEM...: the changes ("key<TAB>value<TAB>why") with functions the step defines: redis_change ITEM (one
 # change), redis_save DIR and redis_restore DIR (the settings as they are, and back to them), redis_restart, redis_ok (it

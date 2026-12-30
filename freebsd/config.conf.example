@@ -244,6 +244,7 @@ RSYNC_LIST="no"                  # "yes" only if the README wants the module lis
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE, runs as redis
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept
+REDIS_ACL_USERS=()               # the Redis ACL users the README names, e.g. (shop); another with no password, nopass or every command is switched off (empty: named in red)
 MYSQL_HARDEN="yes"               # local-infile=0, bind-address=127.0.0.1 unless the README says remote access
 CHROMIUM_PROFILE_HARDEN="yes"    # Chromium profiles: pop-ups/ads/downloads back to block, Safe Browsing on
 CHROMIUM_CLOSE="yes"             # close a running Chromium of that user first (it rewrites the profile on exit)

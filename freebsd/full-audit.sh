@@ -9,7 +9,8 @@ PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH; export 
 # release. It ends with a prioritised findings list (P1 likely scored or dangerous, P2 probably, P3 look at it).
 # The only writes outside its own report and temp dir are caches of read-only tools: "pkg audit -F" refreshes
 # /var/db/pkg/vuln.xml and "freebsd-update IDS" fetches release hashes into /var/db/freebsd-update. Neither changes
-# a setting, a package or a file that is scored. Use --no-net to skip both.
+# a setting, a package or a file that is scored. Use --no-net to skip both. The "pkg check -s -a" answer is kept in
+# /var/db/cp-linux/pkg-sums (root only) for the modules of the same boot.
 # Usage: sudo ./full-audit.sh [--config FILE] [--no-net]
 # Output: the terminal and /root/cp-full-audit-<time>.txt
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -394,7 +395,8 @@ info "pkg history in /var/log/messages (rotations included):"
 for f in $(log_family /var/log messages); do logcat "$f"; done | grep -E 'pkg(-static)?\[[0-9]+\]: .*(installed|deinstalled|upgraded|reinstalled)' | tail -n 60 | show
 pkg_changed() { grep -qsxF -- "$1" "$TMPD/pkgchanged"; }
 info "-- pkg check -s -a: package files that no longer match their checksum"
-pkg check -s -a 2>&1 | grep -iE 'checksum mismatch|missing file' | while IFS= read -r l; do
+pkg_sums_load   # made once per boot and package database (lib/pkgsums.sh), shared with the modules
+grep -iE 'checksum mismatch|missing file' <<<"$PKG_SUMS" | while IFS= read -r l; do
   p=$(grep -oE '/[^ ]+' <<<"$l" | head -1)
   is_protected_path "$p" && continue
   printf '%s\n' "$p" >>"$TMPD/pkgchanged"

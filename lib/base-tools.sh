@@ -59,7 +59,10 @@ _bt_replaced() {
 
 _bt_putback() { # name path package -> 0 when the package's copy is in place; REPLY says why not
   backup_file "$2" || { REPLY="no copy of it could be kept in the backup folder"; return 1; }
-  if _bt_bsd; then pkg_file_restore "$3" "$2"; else deb_file_restore "$3" "$2"; fi
+  if _bt_bsd; then
+    pkg_file_restore "$3" "$2" || return 1
+    if declare -F pkg_sums_drop >/dev/null; then pkg_sums_drop "$2"; fi   # it no longer differs: out of the kept checksum list
+  else deb_file_restore "$3" "$2"; fi
 }
 
 base_tools_first() {

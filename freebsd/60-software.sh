@@ -135,10 +135,12 @@ done < <(pkg query -e '%a = 0' '%t\t%n\t%o' 2>/dev/null | sort -n)
 (( n )) || ok "no package was asked for by name after setup (full list in the log)"
 
 # Checksumming every package (Xorg, Xfce, Firefox) takes over 20 minutes: here only the packages that guard logins
-# and privileges, at most 3 minutes. full-audit.sh checks them all.
+# and privileges, at most 3 minutes, unless full-audit.sh or 100-persistence.sh kept the answer for all of them this boot.
 section "Package files that differ from their package (security packages; report only)"
 mapfile -t ckp < <(for sp in sudo doas bash openssh-portable lightdm lightdm-gtk-greeter pam_mkhomedir qemu-guest-agent; do pkg info -e "$sp" 2>/dev/null && echo "$sp"; done)
-chk=""; (( ${#ckp[@]} )) && chk=$(timeout 180 pkg check -s "${ckp[@]}" 2>&1 | grep -iE 'checksum mismatch|missing' | head -60)
+chk=""
+if (( ${#ckp[@]} )) && pkg_sums_load --kept-only; then chk=$(pkg_sums_of "${ckp[@]}" | grep -iE 'checksum mismatch|missing' | head -60)
+elif (( ${#ckp[@]} )); then chk=$(timeout 180 pkg check -s "${ckp[@]}" 2>&1 | grep -iE 'checksum mismatch|missing' | head -60); fi
 if [[ -z $chk ]]; then ok "every package file matches its recorded checksum"
 else while IFS= read -r l; do
   is_protected_path "$l" && continue

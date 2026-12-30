@@ -447,6 +447,7 @@ MOSQUITTO_HARDEN="yes"           # installed mosquitto: allow_anonymous false (w
 REDIS_HARDEN="yes"               # installed redis: bind loopback, protected-mode, password (REDIS_PASSWORD or generated), no DEBUG/MODULE
 REDIS_PASSWORD=""                # the README's Redis password if it gives one ("" generates one, saved in cp-state)
 REDIS_PW_MIN=16                  # shortest Redis password kept
+REDIS_ACL_USERS=()               # the Redis ACL users the README names, e.g. (shop); another with no password, nopass or every command is switched off (empty: named in red)
 SQUID_HARDEN="yes"               # installed squid: no "allow all" (-> allow localnet), no helper from no package, version hidden, client addresses not passed on, no /tmp logs, bodies limited, no outside DNS, no unused ICP, CONNECT after the port check (squid -k parse checked)
 SQUID_BODY_MAX=""               # squid request_body_max_size when it is 0 (unlimited): the size the README gives, e.g. "4 MB"; "" = 8 MB
 SQUID_DNS_KEEP=()               # name servers the README says squid must use (dns_nameservers), e.g. (192.0.2.53); others outside the network are removed
