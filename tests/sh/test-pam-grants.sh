@@ -38,5 +38,15 @@ eq "no step failed" 0 "$(grep -c 'FAILED' "$W/out")"
 for f in /etc/security/group.conf /etc/security/capability.conf /etc/pam.d/qa-ftp; do cp -p "$f" "$T/$(basename $f).1"; done
 run --apply
 eq "a second run changes nothing" "" "$(for f in group.conf capability.conf qa-ftp; do diff "$T/$f.1" "$( [[ $f == qa-ftp ]] && echo /etc/pam.d/$f || echo /etc/security/$f)"; done)"
+# A package's own file with "auth sufficient pam_permit.so" (FRR's, for vtysh) stays as it is; changed by somebody, or the same
+# line in a file from no package, it goes.
+k=$T/pkg; mkdir -p "$k/DEBIAN" "$k/etc/pam.d"; printf 'Package: qa-router\nVersion: 1\nArchitecture: all\nMaintainer: qa <qa@localhost>\nDescription: test\n' >"$k/DEBIAN/control"
+echo /etc/pam.d/qa-router >"$k/DEBIAN/conffiles"; printf '# the shell of the router\nauth\tsufficient\tpam_permit.so\n' >"$k/etc/pam.d/qa-router"; chmod 755 "$k/DEBIAN"
+dpkg-deb -b "$k" "$T/qa.deb" >/dev/null 2>&1 && dpkg -i "$T/qa.deb" >/dev/null 2>&1; cp /etc/pam.d/qa-router /etc/pam.d/qa-planted
+run --apply
+eq "pam_permit in a package's own file stays, planted it goes" "1 0 1" "$(grep -c '^auth' /etc/pam.d/qa-router) $(grep -c '^auth' /etc/pam.d/qa-planted) $(grep -c 'qa-router: pam_permit stays' "$W/out")"
+echo '# changed' >>/etc/pam.d/qa-router; run --apply
+eq "... and goes from a package's file that was changed" 0 "$(grep -c '^auth' /etc/pam.d/qa-router)"
+dpkg -P qa-router >/dev/null 2>&1; rm -f /etc/pam.d/qa-planted /etc/pam.d/qa-router
 rm -f /etc/pam.d/qa-ftp; [[ -f $T/gc ]] && cp -p "$T/gc" /etc/security/group.conf; [[ -f $T/cc ]] && cp -p "$T/cc" /etc/security/capability.conf
 echo "pam-grants: $pass passed, $fail failed"; (( fail == 0 ))

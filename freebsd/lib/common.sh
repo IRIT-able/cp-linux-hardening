@@ -725,6 +725,18 @@ pkg_listed() {
   for c in "${SPELLINGS[@]}"; do [[ -n $c && -n ${_PKG_FILES[$c]:-} ]] && return 0; done
   return 1
 }
+# pkg_dir_listed DIR: a folder a package or the base set made. pkg lists files, not folders: a registered file anywhere below
+# DIR counts, and so does the folder itself in the stock /etc copy of etcupdate. For include_lines in
+# lib/common.sh (an include of a folder from no package is taken out when the README says so).
+pkg_dir_listed() {
+  local d=${1%/} k
+  [[ -d $d ]] || return 1
+  (( _PKG_LOADED )) || _pkg_load
+  (( _PKG_LOADED == 2 )) && return 0
+  [[ $d == /etc/* && -d $ETC_STOCK$d ]] && return 0
+  for k in "${!_PKG_FILES[@]}"; do [[ $k == "$d"/* ]] && return 0; done
+  return 1
+}
 on() { [[ ${!1:-yes} != [Nn][Oo] ]]; }   # option switch: on unless "no" (every module; some define their own)
 # cupsd.conf with Browsing set to $2 (Yes/No): replaces every Browsing line, or appends one. Used by 50-services.sh.
 cups_browsing_stream() { # file Yes|No -> stdout

@@ -228,9 +228,17 @@ pam_open_lines() { # FILE ERE WHAT
   if [[ ${PAM_PERMIT_FIX,,} == no ]]; then report "$1: $3: $l"
   else fix "$1: comment out '$l' ($3)" pam_auth_edit "$1" pam_comment_out "$1" "$2"; fi
 }
+# pam_as_shipped FILE: the file is, byte for byte, what its package installed. FRR ships "auth sufficient pam_permit.so" for vtysh
+# (who may use it is decided by the group of its socket, frrvty), and loads its own settings through vtysh: without that line
+# every daemon starts with no settings at all.
+pam_as_shipped() {
+  local s; s=$(md5sum <"$1" | cut -d' ' -f1)
+  dpkg-query -W -f='${Conffiles}\n' 2>/dev/null | awk -v f="$1" -v s="$s" '$1 == f && $2 == s { ok = 1 } END { exit !ok }'
+}
 for f in "$CA" /etc/pam.d/*; do   # common-auth first: the other files include it
   [[ -f $f ]] || continue
   [[ $f == "$CA" ]] && { (( ${ca_done:-0} )) && continue; ca_done=1; }
+  if grep -Eiq "$ppm_ere" "$f" && pam_as_shipped "$f"; then info "$f: pam_permit stays, the file is as its package ships it"; continue; fi
   n=$npp
   pam_open_lines "$f" "$ppm_ere" "authentication succeeds without a password"
   pam_open_lines "$f" "$plf_ere" "users in its list sign in with any password"

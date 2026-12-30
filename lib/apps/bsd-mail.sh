@@ -834,6 +834,8 @@ mosquitto_harden() {
   local conf dir acct=nobody f v x k auth=0 per=0 files=() inc none weak='(^|:)[+]?(all|e?null|anull|adh|aecdh|exp[a-z0-9]*|low|rc4|des|3des|md5)(:|$)'
   conf=$(_app_rc_get mosquitto_config) && [[ -f $conf ]] || conf=$APP_ETC/mosquitto/mosquitto.conf
   [[ -f $conf ]] || { report "$APP_TITLE: no settings file $conf"; return; }
+  # an include_dir line that reads a folder from no package the README does not name (lib/common.sh)
+  include_lines "$APP_TITLE" "mosquitto|mqtt" "$conf" mosquitto "" "$MQTT_WEAK_RE"
   dir=${conf%/*}; inc=$(app_get sp "$conf" include_dir) || inc=""; files=("$conf"); [[ -n $inc ]] && for f in "$inc"/*.conf; do [[ -f $f ]] && files+=("$f"); done
   app_layers "${files[@]}"
   v=$(_app_rc_get mosquitto_user) && [[ -n $v && ! $v =~ ^(root|toor|0)$ ]] && acct=$v

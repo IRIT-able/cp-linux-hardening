@@ -73,6 +73,22 @@ questions_list() {
   done < <(find /home/*/Desktop /usr/home/*/Desktop /root/Desktop -maxdepth 1 -type f -iname 'forensics*question*.txt' 2>/dev/null | sort -V)
   return $(( n == 0 ))
 }
+# org_grep GREP-OPTIONS -- ROOTS: the files below ROOTS whose text matches. FreeBSD's grep needs half an hour for the 6 GB of
+# packages in /usr/local, and a packaged file that matches its package is no finding: there it reads only the files that
+# are from no package or differ from theirs ($TMPD/org-read), four at a time. Without the package list it reads them all.
+org_grep() {
+  local -a o=(); while [[ $1 != -- ]]; do o+=("$1"); shift; done; shift
+  if [[ $(uname -s) != FreeBSD ]] || ! declare -F _pkg_load >/dev/null; then grep -rIil -D skip "${o[@]}" "$@" 2>/dev/null; return 0; fi
+  if [[ ! -e $TMPD/org-read ]]; then
+    (( _PKG_LOADED )) || _pkg_load
+    { (( _PKG_LOADED == 1 && ${#_PKG_FILES[@]} )) && printf '%s\n' "${!_PKG_FILES[@]}"; } >"$TMPD/org-pkg"
+    cat "$TMPD/pkgchanged" "$TMPD/stockchanged" 2>/dev/null >"$TMPD/org-changed"
+    find -H "$@" -type f 2>/dev/null | LC_ALL=C sort -u |
+      LC_ALL=C awk -v P="$TMPD/org-pkg" -v C="$TMPD/org-changed" 'BEGIN { while ((getline l < P) > 0) own[l] = 1; while ((getline l < C) > 0) delete own[l] } !($0 in own)' >"$TMPD/org-read"
+  fi
+  [[ -s $TMPD/org-read ]] && tr '\n' '\0' <"$TMPD/org-read" | LC_ALL=C xargs -0 -n 200 -P 4 grep -Iil "${o[@]}" 2>/dev/null
+  return 0
+}
 # org_search OWNED-TEST KEEP-PATHS... : step 3. OWNED-TEST is a command that is true for a file a package owns. A packaged
 # file counts only when it differs from its package: $TMPD/pkgchanged, the list the package sections made (R2 on Linux,
 # A4 on FreeBSD), and $TMPD/stockchanged, base files that differ from the stock release (A3). The unchanged ones carry
@@ -94,8 +110,8 @@ org_search() {
   local roots=(/etc /usr/local /opt /srv /var/spool/cron /var/cron /usr/lib/systemd /var/www /root /home /usr/home)
   local froots=(/etc /usr/local /opt /usr/lib /usr/bin /usr/sbin /usr/libexec /usr/share /var/lib /var/db /var/opt /var/spool/cron /var/cron /home /usr/home /root)
   # -D skip: FreeBSD's grep -r opens a named pipe (FIFO) it meets and waits on it for ever; GNU grep -r skips one already.
-  { grep -rIil -D skip "${gargs[@]}" "${roots[@]}" 2>/dev/null
-    (( ${#wargs[@]} )) && grep -rIilw -D skip "${wargs[@]}" "${roots[@]}" 2>/dev/null
+  { org_grep "${gargs[@]}" -- "${roots[@]}"
+    (( ${#wargs[@]} )) && org_grep -w "${wargs[@]}" -- "${roots[@]}"
     find "${froots[@]}" -xdev 2>/dev/null >"$TMPD/org-names"
     grep -iF "${gargs[@]}" "$TMPD/org-names"; (( ${#wargs[@]} )) && grep -iwF "${wargs[@]}" "$TMPD/org-names"; } |
     sort -u >"$TMPD/org-hits"

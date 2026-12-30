@@ -384,7 +384,9 @@ pgbouncer_harden() {
   local conf acct=postgres t f inc x n v all=0 good=0 weak="" why="" port k
   if [[ $APP_OS == freebsd ]]; then acct=pgbouncer; conf=$(app_get sh /etc/rc.conf pgbouncer_conf); [[ -f $conf ]] || conf=/usr/local/etc/pgbouncer.ini; else conf=/etc/pgbouncer/pgbouncer.ini; fi
   [[ -f $conf ]] || { report "$APP_TITLE: no settings file $conf"; return; }
-  mapfile -t inc < <(sed -n -E 's/^[[:space:]]*%include[[:space:]]+([^[:space:]]+).*/\1/p' "$conf")
+  # a %include of a file from no package: out when the README says it reads no other settings file, else named (include_lines)
+  include_lines "$APP_TITLE" "pgbouncer|pg-bouncer|pg_bouncer" "$conf" pgbouncer "" '^(auth_type[ \t]*=[ \t]*(any|trust|plain)|listen_addr[ \t]*=[ \t]*(\*|0\.0\.0\.0|::)|user[ \t]*=[ \t]*(root|0)[ \t]*$|log_(connections|disconnections|pooler_errors)[ \t]*=[ \t]*0|(client|server)_tls_(protocols|ciphers)[ \t]*=.*(all|legacy|insecure|tlsv1[.]?[01]?([^.0-9]|$)|null|rc4)|auth_file[ \t]*=|admin_users[ \t]*=)'
+  mapfile -t inc < <(sed -n -E 's/^[[:space:]]*%include[[:space:]]+([^[:space:]]+).*/\1/p' "$(_app_now "$conf")")
   app_layers "$conf" "${inc[@]}"
   app_user "$acct" "the pooler needs no root rights" own="/var/log/pgbouncer /var/run/pgbouncer /run/pgbouncer"
   app_set ini @ '[pgbouncer]user' "$acct" "gives up root after the start" unset=ok ok='!~^(root|0)$'

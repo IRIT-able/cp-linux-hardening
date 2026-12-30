@@ -129,6 +129,10 @@ cc_rset() {
       if [[ -n ${RSET_ERR[i]} ]]; then
         if [[ $CC_OFF == 1 ]] && [[ ${RSET_ERR[i]} =~ ^(there\ is\ no\ such\ file|this\ is\ a\ folder|this\ is\ no\ text\ file|how\ this\ file\ is\ written|there\ is\ no\ account|there\ is\ no\ group|this\ folder\ is\ not\ only|.*stands\ in\ a\ section\ here|.*is\ in\ no\ section\ here) ]]; then
           # another machine: only what can be told without its files
+          # a kernel setting: the name tells it; a key the file lacks yet is no problem, and it opens and closes no port
+          if [[ ${RSET_ERR[i]} == there\ is\ no\ such\ file ]] && rset_sysctl_file "${RSET_FILE[i]}"; then
+            [[ $k == -* ]] || rset_sysctl_name "$k" || echo "$e: $k is no name of a kernel setting (they start with net., kernel., fs., vm., security., kern., hw., dev., debug. or user.): check the name"
+            continue; fi
           o=${k##*/}; o=${o##*]}; o=${o,,}; n=${o//[^a-z0-9]/}
           IFS='|' read -r _ _ _ v _ <<<"${orig[i-1]//\\|/}"; rset_trim "$v"; v=$REPLY
           if [[ $n =~ (port|listen|bind) && ! $o =~ (port|ports|listen|bind|sockets?|address|addr|interfaces?)[0-9]*$ && $closes != *" $svc "* && ${v,,} =~ ^[\"\']?(-1|0|off|no|none|false|undef)[\"\']?\;?$ ]]; then
@@ -138,6 +142,9 @@ cc_rset() {
         echo "$e: ${RSET_ERR[i]}"; continue
       fi
       case ${RSET_ACT[i]} in set|add|drop) ;; arg|rc|prop) ;; *) continue ;; esac
+      # a kernel setting the kernel knows (or, for another machine, written like one): the run adds it to the file and sets it
+      # live; it opens and closes no port
+      [[ -n ${RSET_SYS[i]:-} ]] || rset_sysctl_file "${RSET_FILE[i]}" || rset_sysctl_file "$r" && continue
       # (section/key in an ini file is read as [section]key by rset_parse itself)
       # [section]key: the file has no such section
       if [[ ${RSET_SHAPE[i]} =~ ^(ini|unit)$ && $k == \[*\]* && -f $r && ${RSET_WHERE[i]} != unit ]]; then sec=${k#[}; sec=${sec%%]*}

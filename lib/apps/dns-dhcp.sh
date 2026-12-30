@@ -225,7 +225,7 @@ unbound_files() { # main file -> it and the files it includes, in that order
     f=${q[0]}; q=("${q[@]:1}"); [[ -f $f ]] && ! in_list "$f" "${seen[@]}" || continue
     seen+=("$f"); echo "$f"
     while IFS= read -r i; do d=$i; [[ $i == /* ]] || d=${1%/*}/$i; for d in $d; do q+=("$d"); done
-    done < <(unbound_split "$f" | tr "'" '"' | sed -nE 's/^[[:space:]]*include(-toplevel)?:[[:space:]]*"?([^"#]*[^"#[:space:]])"?.*$/\2/p')
+    done < <(unbound_split "$(_app_now "$f")" | tr "'" '"' | sed -nE 's/^[[:space:]]*include(-toplevel)?:[[:space:]]*"?([^"#]*[^"#[:space:]])"?.*$/\2/p')
   done
 }
 # Unbound cares for words, not for lines: "server: port: 53 hide-version: no" is legal, and so is a value on the next line.
@@ -275,6 +275,8 @@ unbound_local_harden() { [[ -f /var/unbound/unbound.conf ]] && { svc_enabled loc
 unbound_harden() { # [main file] [prefix of its programs]
   local conf=${1:-} bin=${2:-unbound} acct=unbound f v x a p nets nets2 files=() names=() add=() own=() own2=() net=0 key dir ta="" n k
   [[ -n $conf ]] || conf=$(dns_dhcp_conf -c /etc/default/unbound:DAEMON_OPTS "$(dns_dhcp_rc unbound_config "$APP_ETC/unbound/unbound.conf")") || { report "$APP_TITLE: no settings file found"; return 0; }
+  # an include: line of the main file that reads a file or folder from no package the README does not name (lib/common.sh)
+  include_lines "$APP_TITLE" "unbound|local-unbound|local_unbound" "$conf" unbound "" '^(access-control:[ \t]*"?(0[.]0[.]0[.]0/0|::0?/0)"?[ \t]+allow|interface:[ \t]*"?(0[.]0[.]0[.]0|::0?)"?[ \t]*$|hide-(identity|version):[ \t]*no|harden-[a-z-]+:[ \t]*no|control-interface:[ \t]*"?(0[.]0[.]0[.]0|::0?)"?|control-use-cert:[ \t]*no|username:[ \t]*""|module-config:|python-script:)'
   dir=${conf%/*}; mapfile -t files < <(unbound_files "$conf"); app_layers "${files[@]}"; dns_dhcp_ports "${files[@]}"
   for f in "${files[@]}"; do awk 1 "$f" | cmp -s - <(unbound_split "$f") || app_edit "$f" "one setting on each line, or the script overlooks some" unbound_split; done
 

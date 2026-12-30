@@ -1056,6 +1056,9 @@ if [[ -f /etc/nginx/nginx.conf ]] && reviewed nginx nginx; then
   # NGINX_HARDEN: server_tokens off (version hidden) and autoindex off (no directory listings) in every config file
   # nginx loads (nginx -T names them, snippets included); checked with nginx -t, every file restored when the test fails,
   # then reloaded. Both were scored. Both words also count inside a line ("location /x/ { autoindex on; }").
+  # First: an include line of nginx.conf that reads a file or folder from no package the README does not name (lib/common.sh).
+  include_lines nginx "nginx" /etc/nginx/nginx.conf nginx "$(command -v nginx >/dev/null && echo "nginx -t")" '(^|[{;[:space:]])(autoindex[[:space:]]+on|server_tokens[[:space:]]+(on|build)|ssl_protocols[[:space:]][^;]*(sslv|tlsv1[.]?[01]?[[:space:];])|user[[:space:]]+root[[:space:]]*;)'
+  (( INCLUDE_OFF )) && is_apply && command -v nginx >/dev/null && { systemctl reload nginx 2>/dev/null || true; }
   NGX_FILES=(); while IFS= read -r -d '' f; do NGX_FILES+=("$f"); done < <(
     find /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/sites-enabled /etc/nginx/sites-available -xdev \( -type f -o -type l \) -print0 2>/dev/null)
   while IFS= read -r f; do [[ -f $f ]] && NGX_FILES+=("$f"); done < <(command -v nginx >/dev/null && nginx -T 2>/dev/null | sed -n 's/^# configuration file \(.*\):$/\1/p')
@@ -1705,6 +1708,8 @@ my_accounts() {
 if command -v my_print_defaults >/dev/null && [[ -d /etc/mysql ]] && is_protected_service mysql; then
   if [[ ${MYSQL_HARDEN:-yes} == [Nn][Oo] ]]; then report "MariaDB/MySQL settings not reviewed (MYSQL_HARDEN=no)"
   else
+    # a !include or !includedir line of my.cnf that reads a file or folder from no package the README does not name (lib/common.sh)
+    include_lines MariaDB/MySQL "mysql|mariadb|mysqld|mariadbd|mysql-server|mariadb-server" "${MY_ETC:-/etc/mysql}/my.cnf" mysql "" '^(bind[-_]address[ \t]*=[ \t]*(0[.]0[.]0[.]0|[*]|::)[ \t]*$|local[-_]infile([ \t]*=[ \t]*(1|on))?[ \t]*$|skip[-_]grant[-_]tables|user[ \t]*=[ \t]*root|secure[-_]file[-_]priv[ \t]*=[ \t]*$)'
     todo=()
     ba=$(my_eff bind-address); sn=$(my_eff skip-networking); mp=$(my_eff port); [[ $mp =~ ^[0-9]+$ ]] || mp=3306
     if [[ ${MYSQL_NETWORK:-no} != [Yy][Ee][Ss] && $sn != ON && $sn != 1 ]]; then
@@ -2236,6 +2241,8 @@ section "Mosquitto MQTT broker"
 # mosquitto must restart, or /etc/mosquitto is restored.
 if [[ -d /etc/mosquitto ]] && systemctl cat mosquitto.service >/dev/null 2>&1; then
   MQ=/etc/mosquitto/mosquitto.conf
+  # an include_dir line that reads a folder from no package the README does not name (lib/common.sh)
+  [[ ${MOSQUITTO_HARDEN:-yes} == [Nn][Oo] ]] || include_lines mosquitto "mosquitto|mqtt" "$MQ" mosquitto "" "$MQTT_WEAK_RE"
   mq_files=(); for f in "$MQ" /etc/mosquitto/conf.d/*.conf; do [[ -f $f ]] && mq_files+=("$f"); done
   mq_get() { awk -v k="$1" '$0 !~ /^[ \t]*#/ && $1 == k { v = $2 } END { print v }' "${mq_files[@]}"; }
   mq_todo=()
@@ -2361,6 +2368,8 @@ section "squid proxy"
 # becomes "allow localnet" when an acl localnet exists. squid -k parse checks it, then a reload; rolled back on
 # failure. Option SQUID_HARDEN.
 if [[ -f /etc/squid/squid.conf ]]; then
+  # an include line that reads a file or folder from no package the README does not name (lib/common.sh)
+  [[ ${SQUID_HARDEN:-yes} == [Nn][Oo] ]] || include_lines squid "squid|squid3|squid proxy" /etc/squid/squid.conf squid "$(command -v squid >/dev/null && echo "squid -k parse -f /etc/squid/squid.conf")" "$SQUID_WEAK_RE"
   mapfile -t SQF < <({ squid_files /etc/squid/squid.conf; ls /etc/squid/conf.d/*.conf 2>/dev/null; } | awk '!s[$0]++')
   squid_apply() { # file line...
     local f=$1 t net="" alw="" read; t=$(mktemp) || return 1; backup_file "$f"; cp -p "$f" "$t.bak"

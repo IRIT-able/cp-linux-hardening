@@ -181,7 +181,8 @@ while IFS= read -r f; do
     fi
   done < <(grep -E '^[^#]*pam_exec\.so' "$f")
   # A display manager's greeter and automatic login have no password by design (110-apps-desktop.sh looks at autologin).
-  case ${f##*/} in *-greeter|*-autologin|*-launch-environment) continue ;; esac
+  # FRR's vtysh has none either: the group of its socket decides who may use it, and FRR loads its own settings through vtysh.
+  case ${f##*/} in *-greeter|*-autologin|*-launch-environment|frr) continue ;; esac
   l=$(pam_permit_open "$f" | paste -sd'|' -)
   if [[ -n $l ]]; then
     # Certain for "sufficient" and for the system's own services; another program's "required" line may be meant so.

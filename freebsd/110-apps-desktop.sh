@@ -789,6 +789,8 @@ section "squid proxy (SQUID_HARDEN)"
 # back when it refuses the settings or stops. The settings are writable by root only; the cache is not open to others.
 SQM=$LE/squid/squid.conf
 if [[ -f $SQM && ${SQUID_HARDEN:-yes} != [Nn][Oo] ]] && reviewed squid squid; then
+  # an include line that reads a file or folder from no package the README does not name (lib/common.sh)
+  include_lines squid "squid|squid proxy" "$SQM" squid "$(command -v squid >/dev/null && echo "squid -k parse -f $SQM")" "$SQUID_WEAK_RE"
   mapfile -t SQR < <(squid_files "$SQM")
   sq_parse() { ! command -v squid >/dev/null || squid -k parse -f "$SQM" >/dev/null 2>&1; }
   sq_ok=yes

@@ -4559,27 +4559,33 @@ _readme_kept_load() {
   [[ -v HOOK_KEEP ]] && (( ${#HOOK_KEEP[@]} )) && _RK_ANY=1
   return 0
 }
-# readme_says ERE [ERE2]: a line of the README text (the same README files readme_kept reads: README_FILE, else a desktop README
-# root or the player's own account owns) matches ERE, case ignored, and does not call it unauthorized, forbid it or say to
-# take it out; with ERE2 the same line matches that too. Tags and entities are gone, a line is a line, paragraph or list item,
-# cut into sentences; a sentence that says no, never, nobody, none or nothing about it does not count.
-readme_says() {
+# readme_sentences: the sentences of the README text (the same README files readme_kept reads: README_FILE, else a desktop
+# README root or the player's own account owns), in lower case, one a line. Tags and entities are gone, a line is a line,
+# paragraph or list item, cut into sentences at . ! ? and ; followed by a blank or the line end. readme_says and readme_one_file read these.
+readme_sentences() {
   local f
   _readme_kept_load
   for f in "${_RK_RF[@]}"; do
-    LC_ALL=C awk -v re="$1" -v re2="${2:-}" -v q="'" '
+    LC_ALL=C awk -v q="'" '
       { s = $0; gsub(/\r/, "", s)
         gsub(/<\/?([Bb][Rr]|[Pp]|[Ll][Ii]|[Dd][Ii][Vv]|[Tt][Rr]|[Hh][1-6])([ \/][^>]*)?>/, "\n", s); gsub(/<[^>]*>/, " ", s)
         gsub(/&nbsp;/, " ", s); gsub(/&quot;/, "\"", s); gsub(/&#39;|&apos;/, q, s); gsub(/&amp;/, "\\&", s)
         n = split(s, L, "\n")
-        for (i = 1; i <= n; i++) { m = split(tolower(L[i]), SN, /[.!?;]([ \t]|$)/)
-          for (j = 1; j <= m; j++) { l = SN[j]
-            if (l ~ /unauthori[sz]ed|malicious|prohibited|forbidden|not (be )?(allowed|permitted)|n.t (allow|permit)|must not|should not|disabl|turn(ed)? off|no longer|remov|delet/) continue
-            if (l ~ /(^|[^a-z])(no|never|nobody|none|nothing)([^a-z]|$)/) continue
-            if (l ~ tolower(re) && (re2 == "" || l ~ tolower(re2))) { found = 1; exit } } } }
-      END { exit !found }' "$f" 2>/dev/null && return 0
+        for (i = 1; i <= n; i++) { m = split(tolower(L[i]), SN, /[.!?;]([ \t]|$)/); for (j = 1; j <= m; j++) if (SN[j] != "") print SN[j] } }' "$f" 2>/dev/null
   done
-  return 1
+  return 0
+}
+# readme_says ERE [ERE2]: a sentence of the README (readme_sentences) matches ERE, case ignored, and does not call it
+# unauthorized, forbid it or say to take it out; with ERE2 the same sentence matches that too. A sentence that says no, never,
+# nobody, none or nothing about it does not count.
+readme_says() {
+  readme_sentences | LC_ALL=C awk -v re="$1" -v re2="${2:-}" '
+    found { next }
+    { l = $0
+      if (l ~ /unauthori[sz]ed|malicious|prohibited|forbidden|not (be )?(allowed|permitted)|n.t (allow|permit)|must not|should not|disabl|turn(ed)? off|no longer|remov|delet/) next
+      if (l ~ /(^|[^a-z])(no|never|nobody|none|nothing)([^a-z]|$)/) next
+      if (l ~ tolower(re) && (re2 == "" || l ~ tolower(re2))) found = 1 }
+    END { exit !found }'
 }
 readme_kept() {
   local p=${1:-} c i d r=""
@@ -4734,6 +4740,151 @@ readme_kept_check() {
     t=$(awk "$strip" "$f" | sed -n "${n}p"); t=${t#"${t%%[![:space:]]*}"}; (( ${#t} > 200 )) && t="${t:0:200}..."
     report_red "$kind, line $n, calls $q, which no package installed and the README does not name: $t - nothing is switched off; the README keeps this file: take the line out by hand"
   done < <(awk "$strip" "$f" | grep -noE -- '(^|[][:space:]"'"'"'=;|&(`:@+!-])/[A-Za-z0-9._+@%~/-]+')
+  return 0
+}
+
+# ---------- include lines of a program's main settings file ----------
+# A line of the main file that reads a second file (pgbouncer and tor %include, sshd Include, nginx include, MySQL/MariaDB
+# !include and !includedir, dnsmasq conf-file and conf-dir, squid include, unbound include:, mosquitto include_dir, proftpd
+# Include) makes the program read that file as its own: the weak values there count, and a scored "second file" is only
+# repaired when nothing reads it any more. include_lines WHO NAMES MAIN KIND [CHECK] [WEAK]:
+#  - WHO: the name in the messages; NAMES: an ERE of the names a README uses for the program ("pgbouncer|pg-bouncer");
+#  - MAIN: the main settings file; KIND: how its include lines are written (one of the words of include_list);
+#  - CHECK: the program's own config test, run after the edit outside lib/apps (inside, app_commit runs its own check);
+#  - WEAK: an ERE of the lines the toolkit would change in MAIN (lower case), to name them in the included file.
+# An include line is left alone when what it reads is from a package (a folder: the folder), the README or a keep list names it
+# (readme_kept), it is a file of the scoring engine, or it is not there (nothing is read). The others:
+#  - the README says the program reads no other settings file, or names the one file it reads (readme_one_file): the line is
+#    commented out ("# disabled by cp scripts: "), a copy of MAIN in the backup folder first, each line named in the output;
+#    in lib/apps through app_edit (its check and restart, put back alone when refused), elsewhere through fix with CHECK, the
+#    line put back when CHECK fails;
+#  - without such a sentence: a red REPORT of the line and of the weak lines in the file it reads; nothing is changed.
+# INCLUDE_OFF: the number of lines commented out (or that an audit would comment out), for callers that list the files again;
+# INCLUDE_FOUND: the number of include lines that read a file from no package the README does not name (out or reported).
+INCLUDE_OFF=0; INCLUDE_FOUND=0
+# SSHD_WEAK_RE: the sshd_config lines (lower case) 30-ssh.sh of either system changes, for include_lines
+SSHD_WEAK_RE='^(permitrootlogin[ \t=]+(yes|without-password)|permitemptypasswords[ \t=]+yes|passwordauthentication[ \t=]+yes|permituserenvironment[ \t=]+yes|permituserrc[ \t=]+yes|hostbasedauthentication[ \t=]+yes|ignorerhosts[ \t=]+no|x11forwarding[ \t=]+yes|usepam[ \t=]+no|strictmodes[ \t=]+no|maxauthtries[ \t=]+([4-9]|[1-9][0-9])|revokedkeys[ \t=]+none|authorizedkeys(file|command)[ \t=]|exposeauthinfo[ \t=]+yes|printlastlog[ \t=]+no|gatewayports[ \t=]+yes|permittunnel[ \t=]+yes|loglevel[ \t=]+quiet|(ciphers|macs|kexalgorithms)[ \t=]|acceptenv[ \t=]|forcecommand[ \t=]|chrootdirectory[ \t=]|match[ \t])'
+# TOR_WEAK_RE: the torrc lines torrc_stream changes (lower case), for include_lines
+TOR_WEAK_RE='^(safelogging[ \t]+0|connectionpadding[ \t]+0|reducedconnectionpadding[ \t]+1|disabledebuggerattachment[ \t]+0|safesocks[ \t]+0|httptunnelport[ \t]+[1-9]|control(port|socket)[ \t]|bridge[ \t]|usebridges[ \t]+1|sockspolicy[ \t]+accept[ \t]+[*]|exitrelay[ \t]+1|user[ \t]+(root|toor|0)[ \t]*$|log[ \t]+(debug|info))'
+# DNSMASQ_WEAK_RE: the dnsmasq lines its hardeners change or judge (lower case), for include_lines
+DNSMASQ_WEAK_RE='^(user[ \t]*=[ \t]*(root|toor|0)|(dhcp-(lua)?script|conf-script)[ \t]*=|log-facility[ \t]*=|log-queries|address[ \t]*=|server[ \t]*=|enable-tftp|tftp-root[ \t]*=|interface[ \t]*=|listen-address[ \t]*=|except-interface)'
+# SQUID_WEAK_RE, MQTT_WEAK_RE: the squid.conf and mosquitto.conf lines their hardeners change or judge (lower case)
+SQUID_WEAK_RE='^(http_access[ \t]+allow[ \t]+all|url_rewrite_program|store_id_program|redirect_program|auth_param[ \t]+[a-z]+[ \t]+program|external_acl_type|httpd_suppress_version_string[ \t]+off|forwarded_for[ \t]+on|request_body_max_size[ \t]+0|(icp|htcp)_port[ \t]+[1-9]|dns_nameservers|cache_peer|http_port[ \t])'
+MQTT_WEAK_RE='^(allow_anonymous[ \t]+true|listener[ \t]|password_file[ \t]|acl_file[ \t]|user[ \t]+(root|toor|0)[ \t]*$|(auth_|global_)?plugin[ \t]|connection[ \t]|address(es)?[ \t]|bind_address[ \t]|allow_zero_length_clientid[ \t]+true|connection_messages[ \t]+false)'
+# include_list KIND FILE -> "LINENO<TAB>TARGET...<TAB>LINE" for each active include line; TARGET is a full path (a relative one
+# is taken from FILE's folder), a pattern or a folder, several with blanks (sshd and squid take more than one on a line).
+include_list() {
+  local d; d=$(dirname -- "$(readlink -f -- "$2" 2>/dev/null || echo "$2")")
+  [[ -f $2 && -r $2 ]] || return 0
+  LC_ALL=C awk -v K="$1" -v D="$d" '
+    function abs(p) { gsub(/^["\047]+|["\047]+$/, "", p); if (p == "") return ""; if (p !~ /^\//) p = D "/" p; return p }
+    function words(v,   n, w, i, o) { o = ""; n = split(v, w, /[ \t]+/); for (i = 1; i <= n; i++) if (w[i] != "") o = o (o == "" ? "" : " ") abs(w[i]); return o }
+    { t = $0; sub(/\r$/, "", t); s = t; sub(/^[ \t]+/, "", s); l = tolower(s); out = ""; v = s
+      if (s == "" || s ~ /^(#|;)/) next }
+    (K == "pgbouncer" || K == "tor") && s ~ /^%include[ \t]/ { sub(/^%include[ \t]+/, "", v); sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    K == "sshd" && l ~ /^include([ \t]|=)/ { sub(/^[^ \t=]+[ \t]*=?[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); out = words(v) }
+    K == "nginx" && s ~ /^include[ \t]/ { sub(/^include[ \t]+/, "", v); if (v !~ /^[^;]*;[ \t]*(#.*)?$/) next; sub(/[ \t]*;.*$/, "", v); out = abs(v) }
+    K == "mysql" && l ~ /^!include(dir)?[ \t]/ { sub(/^![A-Za-z]+[ \t]+/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    K == "dnsmasq" && s ~ /^conf-(file|dir)[ \t]*=/ { sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); sub(/,.*$/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    K == "squid" && s ~ /^include[ \t]/ { sub(/^include[ \t]+/, "", v); sub(/[ \t]+#.*$/, "", v); out = words(v) }
+    K == "unbound" && s ~ /^include(-toplevel)?:/ { sub(/^include(-toplevel)?:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    K == "mosquitto" && s ~ /^include_dir[ \t]/ { sub(/^include_dir[ \t]+/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    K == "proftpd" && l ~ /^include[ \t]/ { sub(/^[^ \t]+[ \t]+/, "", v); sub(/[ \t]+#.*$/, "", v); sub(/[ \t]+$/, "", v); out = abs(v) }
+    out != "" { print NR "\t" out "\t" t }' "$2"
+}
+# include_files TARGET: the files a target reads (a pattern expanded, a folder: the files in it)
+include_files() {
+  local x
+  if [[ $1 == *[*?[]* ]]; then for x in $1; do [[ -f $x ]] && printf '%s\n' "$x"; done
+  elif [[ -d $1 ]]; then for x in "${1%/}"/*; do [[ -f $x ]] && printf '%s\n' "$x"; done
+  elif [[ -f $1 ]]; then printf '%s\n' "$1"; fi
+  return 0
+}
+# include_kept TARGET: 0 when what TARGET reads stays (see include_lines); REPLY says why. A pattern stands for its folder.
+include_kept() {
+  local t=${1%/} p
+  REPLY=""
+  if [[ $t == *[*?[]* ]]; then p=${t%%[*?[]*}; p=${p%/*}; [[ -n $p ]] || p=/
+  else p=$t; fi
+  [[ -e $p ]] || { REPLY="it is not there"; return 0; }
+  [[ $t == *[*?[]* && -z $(include_files "$t") ]] && { REPLY="it reads no file now"; return 0; }
+  is_protected_path "$p" && { REPLY="a file of the scoring engine"; return 0; }
+  if [[ -d $p ]]; then pkg_dir_listed "$p" && { REPLY="its folder is from a package"; return 0; }
+  else pkg_listed "$p" && { REPLY="from a package"; return 0; }; fi
+  readme_kept "$p" && { REPLY="$REPLY names it"; return 0; }
+  readme_kept "$t" && { REPLY="$REPLY names it"; return 0; }
+  return 1
+}
+# pkg_dir_listed DIR: a package installed the folder (dpkg lists folders). freebsd/lib/common.sh has its own: pkg lists files only.
+pkg_dir_listed() { pkg_listed "$1"; }
+# readme_one_file NAMES MAIN: a sentence of the README (readme_sentences) names the program (NAMES, an ERE, as a word) or its
+# MAIN file and says that it reads no other settings file, or names the one file it reads. REPLY: that sentence.
+readme_one_file() {
+  REPLY=$(readme_sentences | LC_ALL=C awk -v names="${1,,}" -v main="${2,,}" '
+    found { next }
+    { l = $0; gsub(/[ \t]+/, " ", l); w = " " l " "; gsub(/[^a-z0-9_.\/-]+/, " ", w)
+      if (!(w ~ ("[ /](" names ")[ /.]") || (main != "" && index(l, main)))) next
+      cf = "(settings?|configuration|config|conf|options?|include[ds]?)"
+      if (l ~ ("(^|[^a-z])no (other|second|further|additional|extra|more|outside) (" cf " )?files?") ||
+          l ~ ("(not|n.t|never) (read|use|load|include|take|pull|source)s?( in)? (any |an? |one )?(other|another|second|further|additional|extra|more|outside|included) ") ||
+          l ~ ("(only|sole|single|one) " cf " files?( (it|that it|which it|the program) (reads|uses|loads|has))?( is| are|:)") ||
+          l ~ ("(only|sole|single) " cf " file") && l ~ /\// ||
+          l ~ ("(reads?|uses?|loads?|takes?|gets?|has) (all )?(its |his |the )?(settings|configuration|config|options) (only|just|solely|exclusively) (from|in) ") ||
+          l ~ ("(settings|configuration|options) (are|is|live|lives|stay|stays|come|comes) (only|just|solely|exclusively) (in|from) ") ||
+          l ~ ("(reads?|uses?|loads?) (only|just|solely) (one|a single|its own|its main|the main|the one) (" cf " )?file") ||
+          l ~ ("(reads?|uses?|loads?) (only|just|solely) \\/")) { print l; found = 1 } }')
+  [[ -n $REPLY ]]
+}
+# include_off_stream FILE LINE: FILE with every active line equal to LINE (blanks around it not counted) commented out
+include_off_stream() {
+  _IO_X=$2 LC_ALL=C awk 'function trim(v) { sub(/\r$/, "", v); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v); return v }
+    BEGIN { x = trim(ENVIRON["_IO_X"]) } trim($0) == x { print "# disabled by cp scripts: " $0; next } { print }' "$1"
+}
+# include_off_apply FILE CHECK LINE: the line out of FILE (backed up), put back when CHECK fails
+include_off_apply() {
+  local f=$1 chk=$2 x=$3
+  cmp -s <(include_off_stream "$f" "$x") "$f" && { echo "$f has no active line '$x' (any more)"; return 1; }
+  undo_save "$f" || return 1
+  edit_file_with "$f" include_off_stream "$f" "$x" || { undo_back "$f"; return 1; }
+  if [[ -n $chk ]] && ! eval "$chk" >/dev/null 2>&1; then echo "$chk refused $f without the line '$x': put back"; undo_back "$f"; return 1; fi
+  undo_drop; return 0
+}
+# include_weak WEAK FILE...: the lines of those files that match WEAK (lower case), "file:line: text", at most 8
+include_weak() {
+  local re=$1; shift
+  (( $# )) || return 0
+  _IW_RE=$re LC_ALL=C awk 'BEGIN { re = ENVIRON["_IW_RE"] } FNR == 1 { f = FILENAME } { t = $0; sub(/\r$/, "", t); s = t; sub(/^[ \t]+/, "", s)
+      if (s == "" || s ~ /^(#|;)/ || re == "" || tolower(s) !~ re) next
+      if (tolower(s) ~ /(pass(word)?|secret|token|psk|key)[^a-z]*[ \t=:]/) sub(/[ \t=:].*$/, " (value hidden)", s)
+      if (++n <= 8) print f ":" FNR ": " s }' "$@"
+}
+include_lines() {
+  local who=$1 names=$2 main=$3 kind=$4 chk=${5:-} weak=${6:-} n tg x line why say=0 f apps=0 w nf
+  local -a fs ts
+  INCLUDE_OFF=0; INCLUDE_FOUND=0
+  [[ -f $main ]] || return 0
+  [[ -n ${_APP_T:-} ]] && declare -F app_edit >/dev/null && apps=1
+  while IFS=$'\t' read -r n tg line; do
+    why="" x="" nf=0; read -ra ts <<<"$tg"   # read: a pattern stays a pattern
+    for x in "${ts[@]}"; do include_kept "$x" || { why+="${why:+, }$x"; nf=$((nf+1)); }; done
+    [[ -n $why ]] || continue
+    INCLUDE_FOUND=$((INCLUDE_FOUND+1))
+    if (( nf < ${#ts[@]} )); then
+      report_red "$who: $main line $n ($line) reads $why, from no package and not named in the README, together with other files on the same line - take $why out of the line by hand"
+      continue
+    fi
+    if (( say == 0 )); then readme_one_file "$names" "$main" && say=1 || say=2; fi
+    if (( say == 1 )); then
+      INCLUDE_OFF=$((INCLUDE_OFF+1))
+      w="the include line '$line' (line $n) reads $why, from no package and not named in the README, and the README says: \"$REPLY\""
+      if (( apps )); then app_edit "$main" "$w - commented out" include_off_stream "$line"
+      else fix "$who: $main: comment out $w (a copy is kept${chk:+; $chk checks it, the line goes back when it fails})" include_off_apply "$main" "$chk" "$line"; fi
+    else
+      fs=(); while IFS= read -r f; do fs+=("$f"); done < <(for x in "${ts[@]}"; do include_files "$x"; done)
+      w=$(include_weak "$weak" "${fs[@]}" | paste -sd';' - | sed 's/;/; /g')
+      report_red "$who: $main line $n ($line) makes it read $why, a file from no package that the README does not name, as its own settings: ${w:-no line there that the script would change in $main}${w:+ (weak lines there)}. Nothing changed: the README does not say $who reads no other settings file - when it does, or names the one file, the line is commented out; else take it out by hand"
+    fi
+  done < <(include_list "$kind" "$main")
   return 0
 }
 

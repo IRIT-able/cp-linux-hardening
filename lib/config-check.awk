@@ -41,6 +41,7 @@ BEGIN {
   n = split("pass login home shell media system web desktop admin auto apt app cred weak udev log hook prog py chain umask moz trojan ctrl grub modules rtrust sysdir key immutable upgrade purge dm ufw fw sysctl sudoers persist shadow ww hosts pam required remove disable install groups group new set force forensics authorized current enable lockout readme mail databases wiki ssl tls dns cups php root user users firewall allow only accounting periodic perm world securelevel chflags kld loader console devfs rc rcd rclocal cron listener nullok passwdqc password pkg freebsd boot toor uid0 hidden doas sendmail syslogd inetd blacklistd shell_rc smtpd screen media_autorun", SW, " ")
   MONTH = "^(january|february|march|april|may|june|july|august|september|october|november|december)[.,]?$"
   PRODUCT = "^(freebsd|openbsd|netbsd|openssh|openssl|postgresql|mysql|mariadb|javascript|libreoffice|powershell|github|gitlab|openvpn|wireguard|iphone|ipad|youtube|wordpress|phpmyadmin|nextcloud|owncloud|openldap|freeradius|proftpd|wifi|macos|ipv4|ipv6|dnssec|linkedin|paypal|dropbox|onedrive|sharepoint|caldav|carddav|webdav|javascript|typescript|kib|mib|gib|tib)$"
+  SYSCTL = "^(net|kernel|fs|vm|security|kern|hw|dev|debug|user)[.][a-z0-9_.-]*[a-z0-9_]$"   # a kernel setting by its name (lib/readme-set.sh: RSET_SYSCTL_RE)
   for (i = 1; i <= n; i++) STOPP[SW[i]] = 1
   # words that are no names of accounts
   n = split("you password passwords none the and or a an", SW, " "); for (i = 1; i <= n; i++) NOTNAME[SW[i]] = 1
@@ -134,6 +135,7 @@ function judge(s, pg,   ask, shut, t, s2, n, i, j, w, x, raw, it, kind, cov, un,
     else if (w ~ /^\[[A-Za-z0-9_.-]+\]/) { sub(/\].*$/, "]", w); it = "k" }
     else if (w ~ /^[A-Za-z][A-Za-z0-9]*[a-z][A-Z][A-Za-z0-9]*$/) { if ((lc(w) in PROG) || lc(w) ~ PRODUCT) continue; it = "k" }
     else if (w ~ /^[A-Za-z][A-Za-z0-9]*(_[A-Za-z0-9]+)+$/) it = "k"
+    else if (w ~ SYSCTL && w !~ /\.(conf|cfg|cf|ini|txt|log|pem|key|crt|lua|xml|json|yml|yaml|sh|pl|py|php|db|sqlite|local|html?|com|org)$/) it = "k"   # fs.protected_fifos: two parts are enough for a kernel setting
     else if (w ~ /^[a-z][a-z0-9]*(\.[a-z][a-z0-9_]*){2,}$/ && w !~ /\.(conf|cfg|cf|ini|txt|log|pem|key|crt|lua|xml|json|yml|yaml|sh|pl|py|php|db|sqlite|local)$/) it = "k"
     else continue
     add(w, it)
@@ -153,6 +155,7 @@ function judge(s, pg,   ask, shut, t, s2, n, i, j, w, x, raw, it, kind, cov, un,
     if (w ~ /^~?\/[A-Za-z0-9_.*~\/-]+$/ && (w ~ /^~?\/[^\/]+\/./ || w ~ /^\/(srv|opt|home)\/?$/)) { if (!neg) add(w, "p"); continue }
     if (w ~ /^[A-Za-z0-9][A-Za-z0-9_-]*\.(conf|cfg|cf|ini|cnf|txt|lua|xml|json|yml|yaml|pem|key|crt|local|rules|db|zone|pl|sh)$/) { if (!neg) add(w, "f"); continue }
     if (w ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) { if (!neg && w !~ /^0\.0\.0\.0/) add(w, "v"); continue }
+    if (w ~ /^\[[0-9]+\]$/ && p ~ SYSCTL) w = substr(w, 2, length(w) - 2)   # "fs.protected_fifos [2]": the value of that setting
     if (w ~ /^[0-9]+$/) {
       if (neg || shut) continue
       if (p == "mode") { add(w, "m"); continue }
@@ -288,8 +291,13 @@ function related(i, t,   k, x, j) {
   return 0
 }
 # suggest(t, grp): config keys that could carry the sentence
-function suggest(t, grp,   o, i, k, p, w, n, W, f, best) {
+function suggest(t, grp,   o, i, k, p, w, n, W, f, best, v) {
   o = ""
+  # "fs.protected_fifos (2)", "kernel.kptr_restrict [1]": a kernel setting with its value in brackets is a README_SETTINGS line as it stands
+  v = t; while (match(v, /[a-z][a-z0-9_]*(\.[a-z0-9_-]+)+[ \t]*[(\[][ \t]*[-a-z0-9_.]+([ \t]+-?[0-9]+)*[ \t]*[)\]]/)) {
+    w = substr(v, RSTART, RLENGTH); v = substr(v, RSTART + RLENGTH)
+    k = w; sub(/[ \t]*[(\[].*$/, "", k); p = w; sub(/^[^(\[]*[(\[][ \t]*/, "", p); sub(/[ \t]*[)\]]$/, "", p)
+    if (k ~ SYSCTL && k !~ /\.(conf|txt|log|html?|com|org)$/ && !has(ALL, k)) o = o " README_SETTINGS('- | /etc/sysctl.conf | " k " | " p "')" }
   if (grp != "") {
     p = toupper(grp); gsub(/[^A-Z0-9]/, "_", p)
     for (i = 1; i <= NX; i++) {

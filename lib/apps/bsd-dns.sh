@@ -529,13 +529,15 @@ dnsmasq_files() { # main file -> it, its conf-file lines and what is in its conf
         while IFS= read -r e; do [[ -n $e ]] || continue; if [[ $e == \** ]]; then [[ $f == *"${e#\*}" ]] && ok=1; elif [[ $f == *"$e" ]]; then ok=0; fi; done < <(tr ',' '\n' <<<"$v")
         (( ok )) && q+=("$f")
       done
-    done < <(sed -nE 's/^[[:space:]]*(conf-file|conf-dir)[[:space:]]*=[[:space:]]*([^#[:space:]]+).*/\1=\2/p' "$f")
+    done < <(sed -nE 's/^[[:space:]]*(conf-file|conf-dir)[[:space:]]*=[[:space:]]*([^#[:space:]]+).*/\1=\2/p' "$(_app_now "$f")")
   done
 }
 dnsmasq_get() { awk -v k="$1" '/^[ \t]*#/ { next } { t = $0; sub(/[ \t]+#.*$/, "", t); n = t; sub(/=.*/, "", n); gsub(/[ \t]/, "", n); if (n != k) next; if (index(t, "=")) { sub(/^[^=]*=[ \t]*/, "", t); sub(/[ \t\r]+$/, "", t) } else t = "yes"; gsub(/"/, "", t); print t }' "${_APP_LAYERS[@]}"; }   # key -> its values in every file
 dnsmasq_harden() {
   local conf f x p own bad port flags
   conf=$(bsd_dns_rc dnsmasq_conf "$APP_ETC/dnsmasq.conf"); [[ -f $conf ]] || { report "$APP_TITLE: no settings file $conf"; return; }
+  # a conf-file or conf-dir line that reads a file or folder from no package the README does not name (lib/common.sh)
+  include_lines "$APP_TITLE" "dnsmasq" "$conf" dnsmasq "" "$DNSMASQ_WEAK_RE"
   mapfile -t x < <(dnsmasq_files "$conf"); app_layers "${x[@]}"; flags=" $(_app_rc_get dnsmasq_flags 2>/dev/null) "
   own=$( { ifconfig -a 2>/dev/null | awk '$1 ~ /^inet6?$/ { sub(/%.*/, "", $2); print $2 }'; hostname -I 2>/dev/null; } | tr '\n' ' ')
   for f in "${_APP_LAYERS[@]}"; do
@@ -893,7 +895,7 @@ tor_files() { # torrc -> it and what its %include lines name
   while (( ${#q[@]} )); do
     f=${q[0]}; q=("${q[@]:1}"); [[ -f $f && $seen != *" $f "* ]] || continue
     seen+="$f "; echo "$f"
-    while IFS= read -r x; do x=${x//\"/}; [[ -d $x ]] && x+="/*"; for x in $x; do q+=("$x"); done; done < <(sed -nE 's/^[[:space:]]*%include[[:space:]]+(.*[^[:space:]])[[:space:]]*$/\1/p' "$f")
+    while IFS= read -r x; do x=${x//\"/}; [[ -d $x ]] && x+="/*"; for x in $x; do q+=("$x"); done; done < <(sed -nE 's/^[[:space:]]*%include[[:space:]]+(.*[^[:space:]])[[:space:]]*$/\1/p' "$(_app_now "$f")")
   done
 }
 tor_get() { awk -v k="$1" '/^[ \t]*#/ { next } tolower($1) == k { v = $0; sub(/^[ \t]*[^ \t]+[ \t]*/, "", v); sub(/[ \t]+#.*/, "", v); sub(/[ \t\r]+$/, "", v); print v }' "${_APP_LAYERS[@]}"; }   # keyword in lower case -> its values in every file
@@ -922,6 +924,8 @@ tor_harden() {
   local base a=_tor root=0 x v f i name conf data bad auth low=0 logd=/var/log/tor first=1 flags onion=()
   base=$(bsd_dns_rc tor_conf "$APP_ETC/tor/torrc"); x=$(bsd_dns_rc tor_user _tor); bsd_dns_root "$x" && root=1 || a=$x
   id "$a" >/dev/null 2>&1 || { report "$APP_TITLE: there is no account $a"; return; }
+  # a %include line that reads a file or folder from no package the README does not name (lib/common.sh)
+  include_lines "$APP_TITLE" "tor" "$base" tor "" "$TOR_WEAK_RE"
 
   # Tor does not start, and fails its own test, while others can look into the folder of an onion service: that comes first.
   for i in "$base" "$base"@*; do

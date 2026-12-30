@@ -384,7 +384,7 @@ rset_shape_seen() { # FILE -> the shape its text shows; nothing when the lines d
 # ---------- reading README_SETTINGS ----------
 RSET_MODE_RE='^(<=)?[[:space:]]*([0-7]?[0-7][0-7][0-7])$'; RSET_BOUND_RE='^(<=|>=)[[:space:]]*(.*)$'   # in variables: "\<" is the start of a word to some regex libraries
 RSET_SELF=0; RSET_FOR=""; RSET_CUR=(); RSET_CLOSES=""; RSET_NEWPORT=""
-rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); }
+rset_clear() { RSET_SVC=(); RSET_FILE=(); RSET_KEY=(); RSET_VAL=(); RSET_SHAPE=(); RSET_ACT=(); RSET_BOUND=(); RSET_ERR=(); RSET_WHERE=(); RSET_REAL=(); RSET_ED=(); RSET_SYS=(); }
 rset_clear
 rset_trim() { REPLY=${1#"${1%%[![:space:]]*}"}; REPLY=${REPLY%"${REPLY##*[![:space:]]}"}; }
 rset_secret() { # KEY VALUE: not to be shown. "password_min_length", "PasswordAuthentication" and the like hold no password
@@ -397,7 +397,7 @@ rset_load() { # README_SETTINGS -> RSET_*; once for the whole run
   local i n=0 e; [[ $RSET_FOR == "${README_SETTINGS[*]-}" ]] && return 0
   RSET_FOR="${README_SETTINGS[*]-}"; rset_clear
   for e in ${README_SETTINGS[@]+"${README_SETTINGS[@]}"}; do
-    n=$((n+1)); RSET_SVC[n]=""; RSET_FILE[n]=""; RSET_KEY[n]=""; RSET_VAL[n]=""; RSET_SHAPE[n]=""; RSET_ACT[n]=""; RSET_BOUND[n]=""; RSET_WHERE[n]=""; RSET_REAL[n]=""; RSET_ED[n]=""; RSET_ERR[n]=""
+    n=$((n+1)); RSET_SVC[n]=""; RSET_FILE[n]=""; RSET_KEY[n]=""; RSET_VAL[n]=""; RSET_SHAPE[n]=""; RSET_ACT[n]=""; RSET_BOUND[n]=""; RSET_WHERE[n]=""; RSET_REAL[n]=""; RSET_ED[n]=""; RSET_ERR[n]=""; RSET_SYS[n]=""
     rset_parse "$n" "$e" || RSET_ERR[n]=${REPLY:-bad entry}
   done
   # The same key twice would be written twice in every run.
@@ -502,7 +502,8 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
           [[ $key == -* && $act != add ]] || { REPLY="with FILE:VARIABLE the KEY is an option on the command line (-m, --listen)"; return 1; }
           RSET_WHERE[i]=$file; file=${file%:*}; [[ $act == set ]] && act=arg || act=argdrop; fi
         r=$(_app_real "$file"); { is_protected_path "$file" || is_protected_path "$r"; } && { REPLY="that belongs to the scoring engine and is never touched"; return 1; }
-        [[ -e $file ]] || { REPLY="there is no such file"; return 1; }
+        # a kernel setting may go into a file of /etc/sysctl.d that is not there yet
+        [[ -e $file ]] || { [[ $act == set ]] && rset_sysctl_file "$file"; } || { REPLY="there is no such file"; return 1; }
         RSET_REAL[i]=$r
         x=$(rset_refused "$r") && [[ $act != mode && $act != owner || $x == accounts* ]] && { REPLY=$x; return 1; }
         case $act in
@@ -511,7 +512,7 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
             if [[ $act == mode ]]; then (( 8#$val & 8#400 )) || { REPLY="its owner could not read it any more"; return 1; }
             else x=${val%%:*}; [[ -z $x ]] || id "$x" >/dev/null 2>&1 || { REPLY="there is no account $x"; return 1; }
               x=${val#*:}; [[ $val != *:* ]] || grep -q "^$x:" /etc/group || getent group "$x" >/dev/null 2>&1 || { REPLY="there is no group $x"; return 1; }; fi ;;
-          *) [[ -f $r ]] || { REPLY="this is a folder: only \"mode 750\" and \"owner root:www\" work for it"; return 1; }
+          *) [[ -f $r || ! -e $r ]] || { REPLY="this is a folder: only \"mode 750\" and \"owner root:www\" work for it"; return 1; }
             LC_ALL=C grep -qI . "$r" 2>/dev/null || [[ ! -s $r ]] || { REPLY="this is no text file"; return 1; } ;;
         esac
         case $act in set|add|drop)
@@ -539,6 +540,11 @@ rset_parse() { # number entry -> RSET_*[number]; 1: REPLY says what is wrong wit
     *) REPLY="FILE is a full path (/etc/...), rc.conf, or unit"; return 1 ;;
   esac
   [[ $act == set && -n ${RSET_WHERE[i]} ]] && act=arg
+  # A kernel setting (sysctl.conf, sysctl.d): what counts is whether the kernel knows the key, not whether the file has it yet.
+  if [[ $act == set && $file == /* ]] && { rset_sysctl_file "$file" || rset_sysctl_file "$r"; }; then
+    rset_sysctl_known "$key" || { REPLY=$RSET_SYSCTL_WHY; return 1; }
+    rset_sysctl_wx "$key" "$val" || { REPLY=$RSET_SYSCTL_WHY; return 1; }
+    RSET_SYS[i]=1; fi
   RSET_ACT[i]=$act; RSET_VAL[i]=$val; RSET_SHAPE[i]=$shape; RSET_ED[i]=$(rset_editor "$shape" "${r:-}")
   # "- .include | FILE": when the file's own shape does not see that line, it is read line by line.
   if [[ $act == drop ]] && rset_inc_key "$key" && ! rset_seen "${RSET_ED[i]}" "$r" "$key" "$val" && rset_seen incl "$r" "$key" "$val"; then RSET_ED[i]=incl; fi
@@ -805,6 +811,95 @@ rset_ck_prosody() { # it warns about much that is no mistake; only what it canno
   local o; o=$(prosodyctl check config 2>&1); echo "$o"; ! grep -qiE "couldn't load|syntax error|unexpected symbol|error loading|expected near" <<<"$o"
 }
 
+# ---------- kernel settings (sysctl) ----------
+# A "KEY | VALUE" entry for /etc/sysctl.conf or /etc/sysctl.d/*.conf (FreeBSD: /etc/sysctl.conf, sysctl.conf.local) is asked of
+# the kernel itself: a key it knows goes into the file when the file lacks it, and is set live; a file sysctl reads later at
+# boot that sets it otherwise is named and corrected; a key the kernel does not know is refused. Without the kernel to ask
+# (the config check of another machine) the name alone tells it.
+RSET_SYSCTL_RE='^(net|kernel|fs|vm|security|kern|hw|dev|debug|user)[.][A-Za-z0-9_.%@:-]*[A-Za-z0-9_]$'
+RSET_SYSCTL_WHY=""
+rset_sysctl_file() { # path: a file sysctl reads at boot, which README_SETTINGS may write
+  if [[ ${APP_OS:-linux} == freebsd ]]; then [[ $1 == /etc/sysctl.conf || $1 == /etc/sysctl.conf.local ]]
+  else [[ $1 == /etc/sysctl.conf || $1 =~ ^/etc/sysctl\.d/[^/]+\.conf$ ]]; fi
+}
+rset_sysctl_name() { [[ $1 =~ $RSET_SYSCTL_RE ]]; }   # KEY: written like a kernel setting
+rset_sysctl_here() { # the kernel of this machine is the one the entries are for (not: --os freebsd on Linux)
+  local u; u=$(uname -s 2>/dev/null); [[ ${APP_OS:-linux} == freebsd && $u == FreeBSD || ${APP_OS:-linux} == linux && $u == Linux ]]
+}
+rset_sysctl_norm() { # value -> without quotes, its blanks and tabs as single spaces (sysctl -n shows lists with tabs)
+  local v=$1 a=(); [[ $v == \"*\" || $v == \'*\' ]] && v=${v:1:${#v}-2}; read -ra a <<<"${v//$'\t'/ }"; echo "${a[*]-}"
+}
+rset_sysctl_now() { # KEY -> the running value; 1 when the kernel has no such key
+  local v p=/proc/sys/${1//.//}
+  if command -v sysctl >/dev/null 2>&1; then v=$(sysctl -n "$1" 2>/dev/null) || { [[ ${APP_OS:-linux} == linux && -e $p ]] || return 1; v=$(cat "$p" 2>/dev/null); }
+  elif [[ ${APP_OS:-linux} == linux && -e $p ]]; then v=$(cat "$p" 2>/dev/null)
+  else return 1; fi
+  rset_sysctl_norm "$v"
+}
+rset_sysctl_known() { # KEY; 1: RSET_SYSCTL_WHY says why not
+  RSET_SYSCTL_WHY=""
+  if rset_sysctl_here; then
+    rset_sysctl_now "$1" >/dev/null && return 0
+    RSET_SYSCTL_WHY="the running kernel has no setting $1 (sysctl -n $1 finds none): check the name; a setting of a kernel module is there only while the module is loaded"; return 1
+  fi
+  rset_sysctl_name "$1" && return 0
+  RSET_SYSCTL_WHY="$1 is no name of a kernel setting (they start with net., kernel., fs., vm., security., kern., hw., dev., debug. or user.): check the name"; return 1
+}
+rset_sysctl_wx() { # KEY VALUE; 1: RSET_SYSCTL_WHY says why not. FreeBSD: allow_wx=0 while an nxstack reads 0 (an executable
+  # stack still asked for) makes the kernel refuse every new process; such an entry is neither written nor set live
+  local x n
+  [[ $APP_OS == freebsd && $1 =~ ^kern\.elf(32|64)\.allow_wx$ && $(rset_sysctl_norm "$2") == 0 ]] && rset_sysctl_here || return 0
+  for x in kern.elf64.nxstack kern.elf32.nxstack; do
+    n=$(rset_sysctl_now "$x") || continue
+    [[ $n == 0 ]] && { RSET_SYSCTL_WHY="$1=0 is not made while $x reads 0: with an executable stack still asked for, the kernel would refuse every new process - set $x=1 first (by hand), then run this again"; return 1; }
+  done; return 0
+}
+rset_sysctl_ok() { # entry value: the value meets the entry
+  local v w; v=$(rset_sysctl_norm "$2"); w=$(rset_sysctl_norm "${RSET_VAL[$1]}")
+  if [[ -n ${RSET_BOUND[$1]} ]]; then rset_meets "${RSET_BOUND[$1]}" "$v" "$w"; else [[ $v == "$w" ]]; fi
+}
+rset_sysctl_order() { # FILE -> the files sysctl reads at boot, in that order, FILE among them also when it is not there yet
+  [[ $APP_OS == freebsd ]] && { printf '%s\n' /etc/sysctl.conf /etc/sysctl.conf.local; return 0; }
+  local f n new=(); local -A seen=()
+  [[ $1 == /etc/sysctl.d/* ]] && new=("$1")
+  # systemd-sysctl: every *.conf of these folders by its name; one in an earlier folder hides one of the same name in a later one
+  for f in "${new[@]}" /etc/sysctl.d/*.conf /run/sysctl.d/*.conf /usr/local/lib/sysctl.d/*.conf /usr/lib/sysctl.d/*.conf /lib/sysctl.d/*.conf; do
+    [[ -e $f || $f == "${new[0]:-}" ]] || continue
+    n=${f##*/}; [[ -n ${seen[$n]:-} ]] && continue; seen[$n]=1; printf '%s\t%s\n' "$n" "$f"
+  done | LC_ALL=C sort -t$'\t' -k1,1 -s | cut -f2-
+  # sysctl --system reads /etc/sysctl.conf last; at boot it is read through the link 99-sysctl.conf
+  [[ -L /etc/sysctl.d/99-sysctl.conf && $(_app_real /etc/sysctl.d/99-sysctl.conf) == /etc/sysctl.conf ]] || echo /etc/sysctl.conf
+}
+rset_sysctl_later() { # entry -> the files sysctl reads after the entry's file
+  local f after=0 me=${RSET_REAL[$1]}
+  while IFS= read -r f; do
+    if [[ $(_app_real "$f") == "$me" ]]; then after=1; continue; fi
+    (( after )) && [[ -f $f ]] && echo "$f"
+  done < <(rset_sysctl_order "${RSET_FILE[$1]}")
+  return 0
+}
+rset_sysctl_live() { # KEY VALUE OLD: the running kernel gets VALUE
+  if [[ $APP_OS == freebsd ]]; then sysctl "$1=$2"
+  elif command -v sysctl >/dev/null 2>&1; then sysctl -w "$1=$2"
+  else printf '%s\n' "$2" >"/proc/sys/${1//.//}"; fi
+}
+rset_sysctl_back() { rset_sysctl_live "$1" "$3"; }   # KEY VALUE OLD: back to OLD
+rset_sysctl_do() { # entry: after its file - later files that set the key otherwise, and the running kernel
+  local i=$1 k=${RSET_KEY[$1]} v f x now ed
+  v=$(rset_sysctl_norm "${RSET_VAL[$1]}")
+  while IFS= read -r f; do
+    ed=$(rset_editor eq "$f")
+    while IFS= read -r x; do
+      rset_sysctl_ok "$i" "$x" && continue
+      info "$APP_TITLE: $f sets $k = $x and is read after ${RSET_FILE[i]} at boot, so its value would count: it gets $v too"
+      app_set "$ed" "$f" "$k" "$v" "README_SETTINGS: read after ${RSET_FILE[i]}"; break
+    done < <(_app_x "$ed" all "$(_app_now "$f")" "$k" 2>/dev/null)
+  done < <(rset_sysctl_later "$i")
+  now=$(rset_sysctl_now "$k") || now="(not set)"
+  rset_sysctl_ok "$i" "$now" || app_do "$k: running $now -> $v (sysctl, now)" rset_sysctl_live rset_sysctl_back "$k" "$v" "$now"
+  return 0
+}
+
 # ---------- carrying the entries out ----------
 rset_present() { # entry -> the value now, as a person reads it; "(not set)"
   local i=$1 f v="" sh=${RSET_ED[$1]}
@@ -865,7 +960,7 @@ rset_put() { # entry: a key of a file, on the working copy; also run again when 
     add) v=$(rset_dress "$sh" "" "$v") ;;
     drop) if [[ $v == '*' ]]; then v=""; elif [[ -n $v ]]; then x=$v; [[ $x == \"*\" || $x == \'*\' ]] && x=${x:1:${#x}-2}; v="^$(rset_regex "$x")\$"; fi ;;
   esac
-  keep=$(mktemp "$_APP_T/x.XXXXXX") && cat "$cur" >"$keep" || return 1
+  keep=$(mktemp "$_APP_T/x.XXXXXX") && { [[ ! -e $cur ]] || cat "$cur" >"$keep"; } || return 1   # a sysctl.d file may be new
   _APP_XRC=0; _app_put "$act" "$sh" "$f" "$k" "$v"; rc=$?
   # Read back: a value that ends early for this file (at a "#", a ";" or a quote) would be another one, and grow in every run.
   if (( rc == 0 )) && [[ $act != drop ]] && ! { x=$(mktemp "$_APP_T/x.XXXXXX") && _app_x "$sh" "$act" "$(_app_now "$f")" "$k" "$v" >"$x" 2>/dev/null && _app_same "$x" "$(_app_now "$f")"; }; then
@@ -961,7 +1056,7 @@ rset_do() { # entry: collect its change, and say how things are
   RSET_BAD=0; now=$(rset_present "$i"); rset_secret "$k" "$v" && sec=(secret)
   if [[ $act =~ ^(arg|prop|rc)$ && -n ${RSET_BOUND[i]} ]] && rset_meets "${RSET_BOUND[i]}" "$now" "$v"; then act=none; fi
   case $act in
-    set|add|drop) rset_put "$i" ;;
+    set|add|drop) if [[ -n ${RSET_SYS[i]} ]]; then app_together; rset_put "$i"; (( RSET_BAD )) || rset_sysctl_do "$i"; app_apart; else rset_put "$i"; fi ;;
     arg) if [[ $v == *[[:space:]\"\'\`]* ]]; then v=$(rset_word "$w" "$v") || { RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - quotes inside an option cannot be written safely; do it by hand"; }; fi
       (( RSET_BAD )) || { app_arg "$w" "$k" "$v" README ${sec[@]+"${sec[@]}"}; rset_exec_dup "$w" "$k" "$v"; } ;;
     argdrop) if [[ -z $v && -n $now && $now != "(not set)" ]]; then RSET_BAD=1; report "$APP_TITLE: $(rset_note "$i" "$now") - a word stands behind the option; when it belongs to it, write \"- $k | *\""
@@ -973,11 +1068,13 @@ rset_do() { # entry: collect its change, and say how things are
     closes) RSET_CLOSES+=" $v"; if [[ $v == '*' ]]; then info "$APP_TITLE: any of its ports may close with these changes"; else info "$APP_TITLE: port $v may close with these changes"; fi; return 0 ;;
   esac
   (( RSET_BAD )) && return 0
-  [[ $act == set ]] && rset_elsewhere "$i"
+  [[ $act == set && -z ${RSET_SYS[i]} ]] && rset_elsewhere "$i"
   if (( ${#_APP_OP[@]} == n )); then
     # the helpers for the command line say themselves when they cannot do it; that is no "ok"
     if [[ $act =~ ^(arg|prop|rc)$ ]] && ! _app_good "$(rset_present "$i")" "$v" && [[ $v != - ]]; then return 0; fi
     ok "$APP_TITLE: $(rset_note "$i" "$now") - ok"; return 0; fi
+  # a kernel setting opens and closes no port (net.inet.ip.check_interface, *.bind_*)
+  [[ -n ${RSET_SYS[i]} ]] && { is_apply || would "$APP_TITLE: $(rset_note "$i" "$now")"; return 0; }
   o=${k##*/}; o=${o##*]}; o=${o,,}
   # A dropped include takes away whatever the file it names served: its ports may go too.
   if [[ $act == drop ]] && rset_inc_key "$k" && [[ " $RSET_CLOSES " != *" * "* ]]; then RSET_CLOSES+=" *"; info "$APP_TITLE: what $k ${v:-*} served may stop listening with this change"; fi

@@ -143,6 +143,13 @@ if ! why=$(sshd -t 2>&1); then
   if ! why=$(sshd -t 2>&1); then report "sshd -t fails, so the values in effect are unknown and only those in the files are judged: $(grep -v '^@' <<<"$why" | tail -2 | tr '\n' ' ')"; fi
 fi
 
+# An Include line of sshd_config that reads a file or folder from no package the README does not name: commented out when the
+# README says sshd reads no other settings file (sshd -t checks it), else named with the weak lines there (lib/common.sh).
+section "Include lines of $CFG"
+include_lines sshd "sshd?|openssh|openssh-server|ssh server|ssh daemon" "$CFG" sshd "sshd -t" "$SSHD_WEAK_RE"
+(( INCLUDE_OFF )) && is_apply && { mapfile -t SSHF < <(ssh_conf_files); RELOAD=1; }
+(( INCLUDE_FOUND )) || ok "no Include line of $CFG reads a file from no package that the README does not name"
+
 section "Settings"
 # SSH_ROOT_LOGIN: "no" (default), or "prohibit-password" when the README says a device/service signs in as root with
 # a key (a blind practice image had a dome controller doing that; "no" would have locked it out).

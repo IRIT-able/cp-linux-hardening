@@ -105,6 +105,13 @@ match_stream() { # file -> stdout
     m && k == "authorizedkeysfile" { for (i = 2; i <= n; i++) { f = a[i]; gsub(/\/\.ssh\//, "/", f); if (f ~ /^(\/tmp|\/var\/tmp|\/dev\/shm)\// || f ~ /\/\.[^\/]/) off = 1 } }
     off { print "# disabled by cp scripts: " $0; next } { print }'
 }
+# An Include line of the main file that reads a file or folder from no package the README does not name: commented out when the
+# README says sshd reads no other settings file (sshd -t checks it), else named with the weak lines there (lib/common.sh).
+section "Include lines of $CFG"
+include_lines sshd "sshd?|openssh|openssh-server|openssh-portable|ssh server|ssh daemon" "$CFG" sshd "$SSHD -t -f $CFG" "$SSHD_WEAK_RE"
+(( INCLUDE_OFF )) && is_apply && { mapfile -t SSHF < <(ssh_conf_files "$CFG"); RELOAD=1; }
+(( INCLUDE_FOUND )) || ok "no Include line of $CFG reads a file from no package that the README does not name"
+
 section "Match blocks and old algorithms"
 ssh_weak_files=(); for f in "${SSHF[@]}"; do [[ -n $(match_stream "$f" | diff - "$f") ]] && ssh_weak_files+=("$f"); done
 if (( ${#ssh_weak_files[@]} == 0 )); then ok "no Match block lets root or an empty password in or takes keys from a planted place, no old algorithm is switched on"

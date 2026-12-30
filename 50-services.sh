@@ -515,6 +515,8 @@ section "Tor settings (TOR_FIX)"
 # back if it does not come back. TOR_SOCKS_ALLOW: the networks the README lets use the SocksPort.
 tf=/etc/tor/torrc
 if [[ -f $tf ]]; then
+  # a %include line that reads a file or folder from no package the README does not name (lib/common.sh)
+  [[ ${TOR_FIX,,} == no ]] || include_lines tor "tor" "$tf" tor "$(command -v tor >/dev/null && echo "tor --verify-config -f $tf")" "$TOR_WEAK_RE"
   if cmp -s <(torrc_stream "$tf") "$tf"; then ok "tor: safe logging, padding, no debugger, SafeSocks, no tunnel/open control port/foreign bridge"
   else
     diff <(torrc_stream "$tf") "$tf" | grep -E '^[<>]' | while IFS= read -r l; do report "tor: $l"; done
@@ -1355,6 +1357,9 @@ if (( ${#cr_files[@]} )) && command -v chronyd >/dev/null; then
 fi
 
 section "dnsmasq settings (DNSMASQ_FIX)"
+# a conf-file or conf-dir line of dnsmasq.conf that reads a file or folder from no package the README does not name (lib/common.sh)
+[[ -f /etc/dnsmasq.conf && ${DNSMASQ_FIX:-yes} != [Nn][Oo] ]] && command -v dnsmasq >/dev/null &&
+  include_lines dnsmasq "dnsmasq" /etc/dnsmasq.conf dnsmasq "dnsmasq --test -C /etc/dnsmasq.conf" "$DNSMASQ_WEAK_RE"
 dm_files=(); for f in /etc/dnsmasq.conf /etc/dnsmasq.d/*; do [[ -f $f && $f != *.dpkg-* && $f != *~ ]] && dm_files+=("$f"); done
 if (( ${#dm_files[@]} )) && command -v dnsmasq >/dev/null; then
   own=$(hostname -I 2>/dev/null); dm_changed=()
