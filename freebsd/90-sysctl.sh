@@ -105,6 +105,18 @@ else
   fi
 fi
 
+# wx_on elf64|elf32: W^X for programs of that kind. With nxstack=0 the kernel gives every program a stack that is writable
+# and executable, which W^X forbids: every program started from then on is killed (signal 6), sh and sysctl too, and after a
+# restart nothing starts either. So W^X goes on only where nxstack is 1 in the running kernel and in what is read at boot.
+wx_on() {
+  local n; n=$(sysctl -n "kern.$1.nxstack" 2>/dev/null)
+  if is_apply && [[ $n == 0 || $(sysctl_boot_get "kern.$1.nxstack") == 0 ]]; then
+    report "W^X (kern.$1.allow_wx=0) not switched on: kern.$1.nxstack is still 0, and with both no program could start any more. Set kern.$1.nxstack=1 (sysctl and $F), then run 90-sysctl.sh again"
+    return
+  fi
+  want "kern.$1.allow_wx" 0 "W^X (HardenedBSD, OpenBSD default)"
+}
+
 section "Address space layout randomisation and random PIDs (SYSCTL_EXTRA)"
 if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   S="FreeBSD ASLR (14+ default on for 64-bit)"
@@ -116,13 +128,16 @@ if [[ ${SYSCTL_EXTRA,,} == yes && ${SYSCTL_FIX,,} != no ]]; then
   # kern.randompid: writing 1 makes the kernel pick a random modulus, so the running value reads back as that number.
   want kern.randompid 1 "bsdinstall hardening menu (random PIDs)" '!0'
   want net.inet.ip.random_id 1 "random IP ids"
+  # Before W^X below, which needs it (see wx_on).
+  want kern.elf64.nxstack 1 "FreeBSD default (no code runs from the stack)"
+  want kern.elf32.nxstack 1 "FreeBSD default (no code runs from the stack)"
   # W^X: no mapping both writable and executable (a JIT that needs one fails; SYSCTL_WX="no" keeps the default 1).
   # The running program survives the change and fails at its next start, so nothing would show here.
   if [[ ${SYSCTL_WX:-yes} == [Nn][Oo] ]]; then skip "W^X left as it is (SYSCTL_WX=no)"
   elif wx=$(wx_needed); then report "W^X (kern.elf64.allow_wx=0) left as it is, now $(sysctl -n kern.elf64.allow_wx 2>/dev/null): $wx, and it cannot start with W^X on - 1 is right here; set SYSCTL_WX=\"no\""
   else
     for p in java node dotnet mono; do [[ -x /usr/local/bin/$p ]] && report "$p is installed and cannot start with W^X on (kern.elf64.allow_wx=0) - set SYSCTL_WX=\"no\" if the README needs it"; done
-    want kern.elf64.allow_wx 0 "W^X (HardenedBSD, OpenBSD default)"; want kern.elf32.allow_wx 0 "W^X"
+    wx_on elf64; wx_on elf32
   fi
 else
   skip "ASLR/randompid not changed (SYSCTL_EXTRA is not yes)"

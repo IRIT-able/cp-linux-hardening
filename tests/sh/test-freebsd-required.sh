@@ -134,6 +134,11 @@ eq "router advertisements on an interface" 1 "$(has 'REPORT.*ifconfig_em0_ipv6')
 eq "blocklistd is the name on 15" "YES -" "$(val blocklistd_enable /etc/rc.conf) $(val blacklistd_enable /etc/rc.conf)-"; eq "what it lacks is reported" 1 "$(has 'REPORT.*blocks nobody yet')"
 run 90-sysctl apply; eq "90: second run" 0 "$(has '\[CHANGED\]')"
 conf 'REQUIRED_SERVICES=(sshd)'; run 90-sysctl apply; eq "W^X on when nothing needs it" "kern.elf64.allow_wx=0" "$(grep allow_wx "$W/sysctl")"
+# A kernel told to give programs an executable stack kills every program once W^X is on: nxstack goes to 1 first.
+printf '%s\n' kern.elf64.nxstack=0 kern.elf64.allow_wx=1 kern.elf32.nxstack=0 kern.elf32.allow_wx=1 >"$W/sysctl"; printf 'kern.elf64.nxstack=0\n' >/etc/sysctl.conf
+conf 'REQUIRED_SERVICES=(sshd)'; run 90-sysctl apply
+eq "executable stack off before W^X on" "nxstack allow_wx" "$(grep -E 'CHANGED.*kern\.elf64\.(nxstack|allow_wx)=' "$W/out" | grep -oE 'elf64\.(nxstack|allow_wx)=' | sed 's/elf64\.//; s/=//' | uniq | tr '\n' ' ' | sed 's/ $//')"
+eq "... in the kernel and at the next start" "1 0 1 0 1 0" "$(for k in kern.elf64.nxstack kern.elf64.allow_wx kern.elf32.nxstack kern.elf32.allow_wx; do val $k "$W/sysctl"; done | tr '\n' ' ')$(val kern.elf64.nxstack /etc/sysctl.conf) $(val kern.elf64.allow_wx /etc/sysctl.conf)"
 
 # ---------- 120: updates ----------
 printf 'security_status_chksetuid_enable="YES"\nsecurity_status_chksetuid_period="NO"\nsecurity_status_loginfail_enable="YES"\nsecurity_status_loginfail_period="weekly"\ndaily_output="/dev/null"\n' >/etc/periodic.conf
