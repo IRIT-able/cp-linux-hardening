@@ -9,6 +9,12 @@ $rs = @(Get-ReadmeSentences "ExampleCo README`nPasswords must be at least 14 cha
 $m = @(Get-ReadmePolicyMisses @{ MinimumPasswordLength = '10'; LockoutBadCount = '0'; PasswordHistorySize = '24'; MaximumPasswordAge = '42' } $rs)
 Check (($m.Key | Sort-Object) -join ',' -eq 'LockoutBadCount,MinimumPasswordLength') "policy misses: $($m.Text -join ' / ')"
 Check (-not @(Get-ReadmePolicyMisses @{ MinimumPasswordLength = '14'; LockoutBadCount = '5'; PasswordHistorySize = '24' } $rs)) 'a policy that matches the README gives a finding'
+# one sentence with several numbers: each setting takes the number of its own phrase
+$rs2 = @(Get-ReadmeSentences "ExampleCo README`nEach password needs 12 or more characters with mixed types, nobody may reuse their previous 8 passwords, and accounts lock after 4 failed attempts and then stay locked out for 20 minutes.")
+$m = @(Get-ReadmePolicyMisses @{ MinimumPasswordLength = '7'; PasswordHistorySize = '3'; LockoutBadCount = '9'; LockoutDuration = '10' } $rs2)
+$got = (@($m | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Want)" })) -join ','
+Check ($got -eq 'LockoutBadCount=4,LockoutDuration=20,MinimumPasswordLength=12,PasswordHistorySize=8') "numbers from one sentence: $got"
+Check (-not @(Get-ReadmePolicyMisses @{ MinimumPasswordLength = '12'; PasswordHistorySize = '8'; LockoutBadCount = '4'; LockoutDuration = '20' } $rs2)) 'a policy that matches the sentence gives a finding'
 $set = @([pscustomobject]@{ Key = 'server.maxConnections'; Value = '500'; File = 'C:\ExampleApp\app.ini' }, [pscustomobject]@{ Key = 'server.port'; Value = '8080'; File = 'C:\ExampleApp\app.ini' },
     [pscustomobject]@{ Key = 'limits.connections'; Value = '20'; File = 'C:\ExampleApp\b.ini' })
 $n = @(Get-ReadmeNumberMisses $set $rs)

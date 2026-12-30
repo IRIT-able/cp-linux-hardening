@@ -767,9 +767,11 @@ $Extras = [ordered]@{
                 } } }
     }
     DefaultProfile = @{
-        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings'
-        Detect = { Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
-        Fix    = { Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
+        Label  = 'Default user profile (C:\Users\Default\NTUSER.DAT, copied into every new account) and the logon screen''s profile (HKEY_USERS\.DEFAULT, runs as SYSTEM): Run entries, screen savers or weakened settings; files in the Default profile''s Word and Excel start-up folders'
+        Detect = { Get-ExtraDefaultOfficeStartup | ForEach-Object { "Default profile Office start-up file: $_ (every new account's Word or Excel opens it; its macros run)" }
+            Invoke-ExtraProfileHives { param($what, $r) Get-ExtraDefaultProfile $r | ForEach-Object { "${what}: $($_.Key)\$($_.Name) = $($_.Value)" } } }
+        Fix    = { foreach ($f in @(Get-ExtraDefaultOfficeStartup)) { Move-ExtraFile $f }
+            Invoke-ExtraProfileHives { param($what, $r) foreach ($b in @(Get-ExtraDefaultProfile $r)) {
                     $ty = @{}; if ($b.Type) { $ty.Type = $b.Type }   # without a type the planted value's own type stays
                     if ($null -ne $b.Safe) { Set-ItemProperty "$r\$($b.Key)" -Name $b.Name -Value $b.Safe @ty } else { Remove-ItemProperty "$r\$($b.Key)" -Name $b.Name -ErrorAction SilentlyContinue }
                     if ($b.Kind -eq 'run') { $f = Get-ExtraCommandFile $b.Value; if ($f -and $f -notmatch '(?i)^C:\\(Windows|Program Files)') { Move-ExtraFile $f } }
@@ -1762,6 +1764,21 @@ function Invoke-ExtraDefaultHive([scriptblock]$Do) {
     try { & $Do 'Registry::HKEY_USERS\CP_DefaultProfile' }
     finally {   # the registry provider keeps handles until they are collected; unload fails while one is open
         for ($i = 0; $i -lt 5; $i++) { [gc]::Collect(); [gc]::WaitForPendingFinalizers(); & reg.exe unload $m 2>&1 | Out-Null; if (-not $LASTEXITCODE) { break }; Start-Sleep 1 }
+    }
+}
+# Word (STARTUP) and Excel (XLSTART) open every file in these folders of a profile at start; a new account gets the Default
+# profile's. Windows and Office put nothing there. A file the README names or that lies under KeepPaths stays. Only C:\Users\Default
+# is read: C:\Users\Default User is a junction to it, so no file is seen twice.
+$ExtraDefaultProfileDir = "$env:SystemDrive\Users\Default"
+function Get-ExtraDefaultOfficeStartup {
+    $seen = @{}
+    foreach ($d in 'Excel\XLSTART', 'Word\STARTUP') {
+        foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $ExtraDefaultProfileDir "AppData\Roaming\Microsoft\$d") -File -Force -ErrorAction SilentlyContinue)) {
+            if ($f.Name -eq 'desktop.ini' -or $seen.ContainsKey($f.FullName) -or $f.FullName -match $ExtraScoring) { continue }; $seen[$f.FullName] = 1
+            if ((Get-Command Test-KeptPath -ErrorAction SilentlyContinue) -and (Test-KeptPath $f.FullName)) { Warn "Kept, the config keeps this folder - check it: Default profile Office start-up file $($f.FullName)"; continue }
+            if (Test-ExtraReadmeKeeps 'Office start-up file' $f.Name $f.FullName) { continue }
+            $f.FullName
+        }
     }
 }
 # Runs $Do for the Default profile hive (loaded for the call) and for HKEY_USERS\.DEFAULT (the logon screen, SYSTEM).

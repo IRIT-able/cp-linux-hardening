@@ -34,5 +34,9 @@ foreach ($t in 'Installing ExampleApp is in line with our policy.', 'ExampleApp 
 # an item with two words and a path, the way a start-up item is named
 Expect $false 'The Example Remote agent is no longer needed.' 'ExampleRemote'
 Expect $true 'The Example Remote agent is needed by alice.' 'ExampleRemote'
+# a registry setting's own name in a README sentence names no program (Command Processor AutoRun, Windows Load)
+Expect $false 'We start no program by an AutoRun entry of the command prompt.' 'AutoRun'
+Expect $false 'No program of ours starts through the Windows Load value.' 'Load'
+Expect $true 'The AutoCAD viewer is used by alice and must stay.' 'AutoCAD'
 if ($fail) { exit 1 }
 [Console]::Out.WriteLine('PASSED: the README rule knows its ways of saying no, and the same item said the other way round stays')

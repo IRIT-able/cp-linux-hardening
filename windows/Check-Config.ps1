@@ -148,7 +148,7 @@ if (Test-Path -LiteralPath $Example) { try { $known = @((Import-PowerShellDataFi
 $known += 'ReadmePath', 'KeepLogonScriptPaths', 'HttpSysLimits'
 foreach ($k in @($cfg.Keys)) { if ($known.Count -and $k -notin $known) { Add-Problem "config: '$k' is no setting of the toolkit (spelling? see cp-config.example.psd1) - it is ignored" } }
 $subKeys = @{
-    RdpSettings    = 'IdleMinutes', 'DisconnectedMinutes', 'NoClipboard', 'NoDriveRedirection', 'RestrictedAdmin', 'ClientServerAuth', 'EndAtLimit'
+    RdpSettings    = 'IdleMinutes', 'DisconnectedMinutes', 'NoClipboard', 'NoDriveRedirection', 'RestrictedAdmin', 'ClientServerAuth', 'EndAtLimit', 'ShadowConsent'
     SmbServer      = 'AutoDisconnect', 'EncryptData', 'RejectUnencryptedAccess', 'AuditSmb1Access'
     PasswordPolicy = 'MinimumPasswordLength', 'MaximumPasswordAge', 'MinimumPasswordAge', 'PasswordHistorySize', 'PasswordComplexity', 'ClearTextPassword', 'LockoutBadCount', 'LockoutDuration', 'ResetLockoutCount', 'ForceLogoffWhenHourExpire', 'LSAAnonymousNameLookup', 'EnableGuestAccount', 'EnableAdminAccount'
     TimeService    = 'NtpServers', 'Type', 'SpecialPollInterval', 'OnlyListedSources', 'Serve', 'RequireSecure', 'LogEvents', 'MaxPhaseCorrection', 'NoPolicy'
@@ -352,6 +352,7 @@ $Rules = @(
     @{ Rx = '(?i)(reaches its (time )?limit is ended|ended, not (just|only) disconnected|end the session when)'; Key = 'RdpSettings EndAtLimit'; Test = { $cfg.RdpSettings.EndAtLimit -eq $true } }
     @{ Rx = '(?i)no copying through the clipboard|clipboard (must be|is) (off|disabled|blocked)'; Key = 'RdpSettings NoClipboard'; Test = { $cfg.RdpSettings.NoClipboard -eq $true } }
     @{ Rx = '(?i)restricted admin.{0,40}(must stay|available|needed)'; Key = 'RdpSettings RestrictedAdmin'; Test = { $cfg.RdpSettings.RestrictedAdmin -eq $true } }
+    @{ Rx = '(?i)(shadow|take over|watch|view|control)\w* (?:\w+ ){0,6}session.{0,80}(without|unless).{0,40}(consent|permission|agree|approv)|shadow\w*\b.{0,60}\b(needs?|requires?|only (with|after)|asks?)\b.{0,40}(consent|permission|agree|approv)'; Key = 'RdpSettings ShadowConsent'; Test = { $cfg.RdpSettings.ShadowConsent -eq $true } }
     @{ Rx = '(?i)must not connect to a server it cannot verify(?! without)'; Key = 'RdpSettings ClientServerAuth = ''refuse'''; Test = { "$($cfg.RdpSettings.ClientServerAuth)" -eq 'refuse' } }
     @{ Rx = '(?i)idle (?:connections|sessions)? ?(?:\w+ ){0,6}(?:cut|disconnected|closed|connected)(?: \w+){0,3} (?:after|for) (?:at most )?([\d,]+|\w+) (minutes?|hours?|days?)'; If = '(?i)file serv|smb|connections are cut|idle connections|file shar'; Key = 'SmbServer AutoDisconnect'; Test = { param($m) $n = Get-Minutes $m.Groups[1].Value $m.Groups[2].Value
         $c = "$($cfg.SmbServer.AutoDisconnect)"; $h = if ($c -match '^([\d,]+)\s*(\w*)') { Get-Minutes $Matches[1] $Matches[2] } else { 15 }

@@ -27,6 +27,7 @@ Site1 must not tell visitors its ASP.NET version.
 Site1 accepts uploads of up to 100 MB.
 Idle sessions on the file server must stay connected for 600 minutes.
 Disconnected Remote Desktop sessions end after 5 minutes.
+Shadowing somebody needs their agreement.
 Passwords must be at least 16 characters long, and accounts lock after 5 or fewer bad passwords.
 The old label printer only speaks TLS 1.0, so TLS 1.0 must stay on.
 HTTP.sys must accept request headers of up to 32768 bytes.
@@ -59,7 +60,7 @@ $Full = @'
     )
     IisMaxContentLength = 104857600
     SmbServer = @{ AutoDisconnect = 600 }
-    RdpSettings = @{ DisconnectedMinutes = 5 }
+    RdpSettings = @{ DisconnectedMinutes = 5; ShadowConsent = $true }
     PasswordPolicy = @{ MinimumPasswordLength = 16 }
     KeepProtocols = @('TLS 1.0')
     HttpSysLimits = @{ MaxFieldLength = 32768 }
@@ -101,7 +102,8 @@ try {
         ,@("        'W3SVC | C:\inetpub\wwwroot\web.config | configuration/system.web/httpRuntime@enableVersionHeader | false'", '', 'its ASP.NET version', 'AppSettings (web.config)')
         ,@('IisMaxContentLength = 104857600', 'IisMaxContentLength = 0', 'uploads of up to 100 MB', 'IisMaxContentLength')
         ,@('SmbServer = @{ AutoDisconnect = 600 }', 'SmbServer = @{}', 'stay connected for 600 minutes', 'SmbServer')
-        ,@('RdpSettings = @{ DisconnectedMinutes = 5 }', 'RdpSettings = @{}', 'Disconnected Remote Desktop sessions', 'RdpSettings')
+        ,@('RdpSettings = @{ DisconnectedMinutes = 5; ShadowConsent = $true }', 'RdpSettings = @{}', 'Disconnected Remote Desktop sessions', 'RdpSettings')
+        ,@('RdpSettings = @{ DisconnectedMinutes = 5; ShadowConsent = $true }', 'RdpSettings = @{ DisconnectedMinutes = 5 }', 'Shadowing somebody needs their agreement', 'RdpSettings ShadowConsent')
         ,@('PasswordPolicy = @{ MinimumPasswordLength = 16 }', 'PasswordPolicy = @{}', 'at least 16 characters', 'PasswordPolicy')
         ,@("KeepProtocols = @('TLS 1.0')", 'KeepProtocols = @()', 'TLS 1.0 must stay on', 'KeepProtocols')
         ,@('HttpSysLimits = @{ MaxFieldLength = 32768 }', 'HttpSysLimits = @{}', 'request headers of up to 32768', 'HttpSysLimits')
@@ -155,7 +157,7 @@ try {
     # --- part 3: setting lines that cannot be read
     $r = Invoke-Check (Edit-Full 'RdpSettings = @{' 'RdpSetings = @{')
     Assert-Problem $r "'RdpSetings' is no setting" 'unknown key'
-    $r = Invoke-Check (Edit-Full 'RdpSettings = @{ DisconnectedMinutes = 5 }' 'RdpSettings = @{ DisconnectMinutes = 5 }')
+    $r = Invoke-Check (Edit-Full 'RdpSettings = @{ DisconnectedMinutes = 5; ShadowConsent = $true }' 'RdpSettings = @{ DisconnectMinutes = 5; ShadowConsent = $true }')
     Assert-Problem $r "RdpSettings has no key 'DisconnectMinutes'" 'unknown sub-key'
     $r = Invoke-Check (Edit-Full '[Server]GuestLogin | 0' '[Server]GuestLogin')
     Assert-Problem $r 'needs four fields' 'three fields'

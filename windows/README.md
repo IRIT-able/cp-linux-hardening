@@ -85,7 +85,7 @@ About 11 minutes from README to full score on the practice images. `-Audit` (bel
 | `ChromeSettings` | Chrome profiles with ad topics, ad measurement or unsafe privacy settings (written to each profile and as policy) |
 | `PowerSettings` | No password on wake, Automatic Maintenance disabled |
 | `DcDirectory` | Domain controller: anyone may join computers, anonymous LDAP, Everyone in Pre-Windows 2000 access, delegation, accounts without Kerberos pre-authentication, users with service principal names (Kerberoasting; what a required service runs as keeps its names and delegation and is reported), user entries on AdminSDHolder, users with directory-replication rights (DCSync) |
-| `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings |
+| `DefaultProfile` | The Default user profile (`C:\Users\Default\NTUSER.DAT`, copied into every new account) and the logon screen's profile (`HKEY_USERS\.DEFAULT`): Run entries, screen savers outside Windows, weakened settings, Command Processor AutoRun; files in the Default profile's Excel XLSTART and Word STARTUP folders are quarantined unless KeepPaths or the README keeps them |
 | `ComTasks` | Scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows and Program Files, missing, or unsigned, System32 included (task, class and DLL removed) |
 | `NetProviders` | Network providers that are not Windows' own in NetworkProvider\Order (they get every sign-in password): an unsigned one is removed from the order, a swapped Windows entry gets its own DLL back, a vendor's signed one is reported |
 | `GpScripts` | Local Group Policy startup, shutdown, logon and logoff scripts, per-user ones included (the lists and the scripts they name are quarantined; on a domain controller a domain policy's computer start-up or shutdown list goes too when the config keeps none of its scripts, with the policy's version raised; domain user logon scripts are only reported) |
@@ -170,7 +170,7 @@ cd $HOME\Desktop; [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; iwr htt
 | Hosts file entries the README keeps, and every host or device it names | `KeepHosts = @('server1.example')` |
 | The README as a file when the desktop has no readable copy (for the hosts check, and the start-up items, shares, processes, debuggers, script files, program folders and firewall rules the README names, which stay) | `ReadmePath = 'C:\Users\Public\README.html'` |
 | Chrome may not get round a web filter, or a supervised group uses it | `ChromeSupervised = $true` with `Fix = @('ChromeSettings')` |
-| Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
+| Remote Desktop idle and disconnected limits, clipboard and drive redirection, Restricted Admin, the client's server check, session takeover only with consent | `RdpSettings = @{ IdleMinutes = 15; NoClipboard = $true }` |
 | A required program's own settings, line by line | `AppSettings = @('ExampleApp \| C:\ProgramData\ExampleApp\app.ini \| [server]max_clients \| <=40')`; VALUE `<delete>` takes a key out |
 | Only administrators may change a program | `AdminOnlyFolders = @('C:\Program Files\ExampleApp')` |
 | Only administrators may change the business's own scripts (in a KeepPaths folder) | `AdminOnlyScripts = $true` |

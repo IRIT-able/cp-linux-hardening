@@ -615,21 +615,32 @@ function Get-ReadmeNumberMisses($Settings, [string[]]$Sentences) {
         }
     }
 }
-# Step 7: the password and lockout policy against the numbers the README asks for
+# Step 7: the password and lockout policy against the numbers the README asks for. Rx finds the sentence, Num the setting's own
+# number in it: one sentence often gives the length, the history and the lockout together, each with a number of its own.
 $ReadmePolicyRules = @(
-    @{ Key = 'MinimumPasswordLength'; Rx = '(?i)password.*\b(length|characters?|long|chars)\b|\b(length|characters?|chars)\b.*password'; Bad = 'lt'; What = 'minimum password length' },
-    @{ Key = 'PasswordHistorySize'; Rx = '(?i)\b(remember(ed)?|history|previous|re-?us\w*|last)\b.*password|password.*\b(remember(ed)?|history|previous|re-?us\w*)\b'; Bad = 'lt'; What = 'password history' },
-    @{ Key = 'MaximumPasswordAge'; Rx = '(?i)password.*\b(expire|expires|maximum age|max\w* age|changed? every|at most)\b.*\bdays?\b'; Bad = 'gt'; What = 'maximum password age' },
-    @{ Key = 'MinimumPasswordAge'; Rx = '(?i)\bmin\w*\s+(password\s+)?age\b'; Bad = 'lt'; What = 'minimum password age' },
-    @{ Key = 'LockoutBadCount'; Rx = '(?i)\block\w*\b.*\b(attempts?|tries|failed|failures|invalid|wrong)\b|\b(attempts?|tries|failed|failures|invalid|wrong)\b.*\block\w*'; Bad = 'gt0'; What = 'lockout threshold' },
-    @{ Key = 'LockoutDuration'; Rx = '(?i)\block\w*\s+(out\s+)?for\s+(at\s+least\s+)?\d+\s+min'; Bad = 'lt'; What = 'lockout duration' })
+    @{ Key = 'MinimumPasswordLength'; Rx = '(?i)password.*\b(length|characters?|long|chars)\b|\b(length|characters?|chars)\b.*password'; Bad = 'lt'; What = 'minimum password length'
+       Num = '(?i)(?<![\w.])(\d+)\s*(?:or more\s+|\+\s*)?(?:characters?|chars)\b|\blength\s+(?:of\s+)?(?:at least\s+)?(\d+)(?![\w.])|(?<![\w.])(\d+)\s+(?:characters?\s+)?long\b' },
+    @{ Key = 'PasswordHistorySize'; Rx = '(?i)\b(remember(ed)?|history|previous|re-?us\w*|last)\b.*password|password.*\b(remember(ed)?|history|previous|re-?us\w*)\b'; Bad = 'lt'; What = 'password history'
+       Num = '(?i)\b(?:last|previous|prior)\s+(\d+)(?![\w.])|(?<![\w.])(\d+)\s+(?:previous|prior|old|last|earlier)\s+passwords?\b|(?<![\w.])(\d+)\s+(?:passwords?\s+)?(?:are\s+|is\s+)?remembered\b|\bhistory\s+(?:of\s+)?(?:at least\s+)?(\d+)(?![\w.])|\bremember(?:s|ed)?\s+(?:the\s+)?(?:last\s+)?(\d+)(?![\w.])' },
+    @{ Key = 'MaximumPasswordAge'; Rx = '(?i)password.*\b(expire|expires|maximum age|max\w* age|changed? every|at most)\b.*\bdays?\b'; Bad = 'gt'; What = 'maximum password age'
+       Num = '(?i)\b(?:expire\w*|max\w*\s+(?:password\s+)?age|changed?\s+(?:at least\s+)?every|at most)\b\D{0,30}?(?<![\w.])(\d+)\s*days?\b' },
+    @{ Key = 'MinimumPasswordAge'; Rx = '(?i)\bmin\w*\s+(password\s+)?age\b'; Bad = 'lt'; What = 'minimum password age'
+       Num = '(?i)\bmin\w*\s+(?:password\s+)?age\b\D{0,30}?(?<![\w.])(\d+)(?![\w.])' },
+    @{ Key = 'LockoutBadCount'; Rx = '(?i)\block\w*\b.*\b(attempts?|tries|failed|failures|invalid|wrong)\b|\b(attempts?|tries|failed|failures|invalid|wrong)\b.*\block\w*'; Bad = 'gt0'; What = 'lockout threshold'
+       Num = '(?i)(?<![\w.])(\d+)\s+(?:[a-z-]+\s+){0,2}(?:attempts?|tries|failures|failed)\b|\bthreshold\s+(?:of\s+)?(?:at most\s+)?(\d+)(?![\w.])' },
+    @{ Key = 'LockoutDuration'; Rx = '(?i)\block\w*\s+(out\s+)?for\s+(at\s+least\s+)?\d+\s+min'; Bad = 'lt'; What = 'lockout duration'
+       Num = '(?i)\block\w*\s+(?:out\s+)?for\s+(?:at\s+least\s+)?(\d+)\s+min' })
 function Get-ReadmePolicyMisses($Policy, [string[]]$Sentences) {
     foreach ($r in $ReadmePolicyRules) {
-        $l = @($Sentences | Where-Object { $_ -match $r.Rx -and $_ -match '(?<![\w.])\d+(?![\w.])' } | Select-Object -First 1); if (-not $l) { continue }
-        $want = [int](@([regex]::Matches($l[0], '(?<![\w.])\d+(?![\w.])') | ForEach-Object Value | Where-Object { [int]$_ -gt 0 })[0]); if (-not $want) { continue }
+        $want = 0; $l = $null
+        foreach ($s in @($Sentences | Where-Object { $_ -match $r.Rx })) {
+            $m = [regex]::Match($s, $r.Num); if (-not $m.Success) { continue }
+            $want = [int](@($m.Groups | Select-Object -Skip 1 | Where-Object { $_.Success -and $_.Value } | ForEach-Object Value)[0]); $l = $s; break
+        }
+        if (-not $want) { continue }
         if ("$($Policy[$r.Key])" -notmatch '^-?\d+$') { continue }; $have = [int]$Policy[$r.Key]
         $bad = switch ($r.Bad) { 'lt' { $have -lt $want } 'gt' { $have -gt $want -or $have -le 0 } 'gt0' { $have -eq 0 -or $have -gt $want } }
-        if ($bad) { [pscustomobject]@{ Key = $r.Key; Have = $have; Want = $want; Sentence = $l[0]; Text = "README policy: $($r.What) is $have ($($r.Key)), the README asks for $want" } }
+        if ($bad) { [pscustomobject]@{ Key = $r.Key; Have = $have; Want = $want; Sentence = $l; Text = "README policy: $($r.What) is $have ($($r.Key)), the README asks for $want" } }
     }
 }
 # Step 6: IIS per folder: applicationHost.config (the server and every <location>) and each web.config, as one label per scope
@@ -1399,6 +1410,13 @@ ChkPol $tsPol $rdpTcp UserAuthentication 1 'RDP NLA'
 ChkPol $tsPol $rdpTcp SecurityLayer 2 'RDP TLS'
 ChkPol $tsPol $rdpTcp MinEncryptionLevel 3 'RDP high encryption'
 ChkPol $tsPol $rdpTcp Shadow { param($v) "$v" -notin '2', '4' } 'RDP sessions not watched or controlled without consent'
+# Both places, side by side: a weak RDP-Tcp value under a policy value comes back as soon as the policy goes.
+$shPol = Reg $tsPol Shadow; $shLoc = Reg $rdpTcp Shadow; $ssLoc = Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fSingleSessionPerUser; $ssPol = Reg $tsPol fSingleSessionPerUser
+W "  RDP sessions: Shadow policy '$shPol' / RDP-Tcp '$shLoc' (2 or 4 = without consent); fSingleSessionPerUser policy '$ssPol' / Terminal Server '$ssLoc' (0 = more than one each)"
+if ($null -ne $shPol -and "$shLoc" -in '2', '4') { F "RDP sessions watched or controlled without consent in the local setting under the policy : $rdpTcp\Shadow = '$shLoc'" }
+if ("$ssLoc" -eq '0') { F "RDP one session for each user : HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\fSingleSessionPerUser = '0' (want 1, Windows' own)" }
+if ("$ssPol" -eq '0') { F "RDP one session for each user (set by policy) : $tsPol\fSingleSessionPerUser = '0' (want 1)" }
+if ($ReadmeText) { foreach ($r in @([regex]::Matches("$ReadmeText", '(?i)[^.]*\b(shadow\w*|sessions?)\b[^.]*\b(consent|agree\w*|permission|approv\w*)[^.]*\.|[^.]*\b(consent|agree\w*|permission|approv\w*)\b[^.]*\b(shadow\w*|sessions?)\b[^.]*\.|[^.]*\b(one|single) session[^.]*\.') | Select-Object -First 2)) { W "      README: $($r.Value.Trim())" } }
 Chk 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' PortNumber 3389 'RDP port'
 ChkPol $tsPol 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fAllowToGetHelp 0 'Remote Assistance off'
 Chk 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services' fAllowUnsolicited { param($v) "$v" -in '', '0' } 'No unsolicited Remote Assistance'

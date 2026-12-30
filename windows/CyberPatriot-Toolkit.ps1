@@ -377,6 +377,19 @@ function Set-PasswordMark($Name, $When) {
     if (-not (Test-Path -LiteralPath $PasswordMarkKey)) { New-Item -Path $PasswordMarkKey -Force | Out-Null }
     Set-ItemProperty -LiteralPath $PasswordMarkKey -Name $Name -Value (Get-PasswordStamp $When) -Type String
 }
+# Winlogon SpecialAccounts\UserList hides an account from the sign-in screen (value name = account name, 0 = hidden). The entry
+# of an account the run removed, and one naming an account that no longer exists here, is taken out (a new account of that name
+# would be hidden). Nothing is taken out when the list of accounts could not be read.
+function Remove-SignInHiddenEntries([string[]]$Removed, [string[]]$Existing, $Key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList') {
+    if (-not @($Existing).Count) { return }
+    $k = Get-Item -LiteralPath $Key -ErrorAction SilentlyContinue; if (-not $k) { return }
+    foreach ($v in @($k.GetValueNames())) {
+        if (-not $v -or $Existing -contains $v) { continue }
+        $why = if ($Removed -contains $v) { 'its account was removed' } else { 'no account of that name exists' }
+        try { Remove-ItemProperty -LiteralPath $Key -Name $v -ErrorAction Stop; Ok "Removed the sign-in screen entry of $v (Winlogon SpecialAccounts\UserList; $why)" }
+        catch { Warn "Sign-in screen entry of $v (Winlogon SpecialAccounts\UserList) not removed: $($_.Exception.Message)" }
+    }
+}
 function Invoke-UserAudit($admins, $users) {
     if ($IsDC) {
         if (Get-Command Invoke-DomainUserAudit -ErrorAction SilentlyContinue) { Invoke-DomainUserAudit $admins $users } else { Warn 'Domain controller: manage users with Active Directory Users and Computers (dsa.msc).' }
@@ -397,15 +410,17 @@ function Invoke-UserAudit($admins, $users) {
     $svcUser = Get-NeededAccounts
 
     Head 'Unauthorized users'
+    $removed = @()
     foreach ($u in Get-LocalUser) {
         if ($u.Name -in $all -or $u.Name -in $builtin.Name) { continue }
         if ($svcUser[$u.Name]) { Warn "Kept, check it: account $($u.Name) is not in the README, but $($svcUser[$u.Name]) logs on with it"; continue }
         $act = if ($Auto) { if (CanDestroy "delete unauthorized user $($u.Name)") { 'd' } else { '' } } else { Read-Host "  Unauthorized user '$($u.Name)' - [d]elete / dis[a]ble / Enter = skip" }
         switch -Regex ($act) {
-            '^d' { Remove-LocalUser -Name $u.Name; Ok "Removed unauthorized user $($u.Name)" }
+            '^d' { Remove-LocalUser -Name $u.Name; Ok "Removed unauthorized user $($u.Name)"; $removed += $u.Name }
             '^a' { Disable-LocalUser -Name $u.Name; Ok "Disabled unauthorized user $($u.Name)" }
         }
     }
+    Remove-SignInHiddenEntries $removed @(Get-LocalUser | ForEach-Object { $_.Name })
 
     Head 'Missing users'
     $pw = $null
@@ -1145,6 +1160,9 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
     $security = @(
         @('\\Policies\\Microsoft\\Windows\\Installer$', '^AlwaysInstallElevated$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^(AllowUnencryptedTraffic|AllowBasic)$', 'ne', 0, 0),
+        # WinRM hands credentials on (CredSSP), or the service also listens on the old compatibility port 80
+        @('\\Policies\\Microsoft\\Windows\\WinRM\\(Service|Client)$', '^AllowCredSSP$', 'ne', 0, 0),
+        @('\\Policies\\Microsoft\\Windows\\WinRM\\Service$', '^HttpCompatibilityListener$', 'ne', 0, 0),
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^UserAuthentication$', 'eq', 0, 1),
         # each Remote Desktop session's temporary folder kept after sign-out, or shared between sessions
         @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^(DeleteTempDirsOnExit|PerSessionTempDir)$', 'eq', 0, 1),
@@ -1167,6 +1185,8 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # the user policy that lets screen savers resume without a password, or switches the screen saver off
         @('\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$', '^(ScreenSaverIsSecure|ScreenSaveActive)$', 'eq', 0, 1),
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^(EnableFirewall|DefaultInboundAction)$', 'eq', 0, 1),
+        # the firewall ignores the computer's own rules (only the policy's apply)
+        @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile$', '^AllowLocalPolicyMerge$', 'eq', 0, 1),
         # a firewall log too small to hold a day of dropped connections (KB; Windows' own is 4096, the toolkit's 16384)
         @('\\Policies\\Microsoft\\WindowsFirewall\\\w+Profile\\Logging$', '^LogFileSize$', 'lt', 4096, 16384),
         # name lookups by broadcast, digest sign-ins over WinRM, Defender's cloud, unwanted-app and network protection off
@@ -1208,18 +1228,30 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         # event logs capped below the baseline (KB): Security 196608, the others 32768; lt = unsafe when smaller
         @('\\Policies\\Microsoft\\Windows\\EventLog\\Security$', '^MaxSize$', 'lt', 196608, 196608),
         @('\\Policies\\Microsoft\\Windows\\EventLog\\(Application|System|Setup)$', '^MaxSize$', 'lt', 32768, 32768),
+        # BitLocker: Secure Boot not used for the boot check, AES-CBC instead of XTS for the system drive (3 -> 6, 4 -> 7), a short PIN
+        @('\\Policies\\Microsoft\\FVE$', '^OSAllowSecureBootForIntegrity$', 'eq', 0, 1),
+        @('\\Policies\\Microsoft\\FVE$', '^EncryptionMethodWithXtsOs$', 'eq', 3, 6),
+        @('\\Policies\\Microsoft\\FVE$', '^EncryptionMethodWithXtsOs$', 'eq', 4, 7),
+        @('\\Policies\\Microsoft\\FVE$', '^MinimumPIN$', 'lt', 6, 6),
         # earlier versions of files hidden, or their restore switched off (a deleted or encrypted file cannot be got back)
         @('\\Policies\\Microsoft\\PreviousVersions$', '^(DisableLocalPage|DisableRemotePage|DisableLocalRestore|DisableRemoteRestore|DisableBackupRestore)$', 'ne', 0, 0),
         # disk quotas switched off by policy: one account can fill the disk; the entry goes, the policy is then not configured
         @('\\Policies\\Microsoft\\Windows NT\\DiskQuota$', '^(Enable|Enforce|LogEventOverLimit|LogEventOverThreshold)$', 'eq', 0, $null))
     # Remote Desktop blocked by policy, only when the README requires it
     if ("$($Cfg.RemoteDesktop)" -match '^(y|req)') { $security += , @('\\Policies\\Microsoft\\Windows NT\\Terminal Services$', '^fDenyTSConnections$', 'ne', 0, 0) }
-    foreach ($e in (Read-PolFile $Path)) {
+    $all = @(Read-PolFile $Path)
+    $scrHome = "(?i)^(%SystemRoot%|%windir%$(if ($env:SystemRoot) { '|' + [regex]::Escape($env:SystemRoot) }))\\(System32|SysWOW64)\\[^\\/]+\.scr$"   # Windows' own screen savers
+    # Windows' own event log folder, written with the variable or the full path (a file name with no folder below it)
+    $logHome = "(?i)^(%SystemRoot%|%windir%$(if ($env:SystemRoot) { '|' + [regex]::Escape($env:SystemRoot) }))\\System32\\winevt\\Logs\\[^\\/]+$"
+    # WinRM may send credentials to any computer: TrustedHosts on with a list that holds '*' (a narrower list stays)
+    $anyHost = [bool]@($all | Where-Object { $_.Type -in 1, 2 -and $_.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Client$' -and $_.Name -match '(?i)^TrustedHostsList$' -and
+        @([Text.Encoding]::Unicode.GetString($_.Data).TrimEnd([char]0) -split ',' | Where-Object { $_.Trim() -eq '*' }).Count }).Count
+    foreach ($e in $all) {
         $dw = if ($e.Type -eq 4 -and $e.Data.Length -ge 4) { [BitConverter]::ToInt32($e.Data, 0) } else { $null }
         if ('Defender' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows Defender(\\|$)' -and (($e.Name -match '(?i)^Disable' -and $dw -ne 0) -or ($e.Key -match '(?i)\\Exclusions(\\|$)' -and $e.Name -notmatch 'CyberPatriot|CCSClient|Bluefire'))) { $e }   # never the scoring engine's exclusion
         elseif ('Time' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\W32Time(\\|$)') { $e }   # any Windows Time policy (README: none)
         elseif ('Update' -in $Area -and $e.Key -match '(?i)\\WindowsUpdate\\AU$' -and (($e.Name -eq 'NoAutoUpdate' -and $dw -ne 0) -or $e.Name -like '`*`*del.*')) { $e }
-        elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations)$' -and $dw -ne 0) { $e }
+        elseif ('Update' -in $Area -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WindowsUpdate$' -and $e.Name -match '(?i)^(DisableWindowsUpdateAccess|SetDisableUXWUAccess|DoNotConnectToWindowsUpdateInternetLocations|SetAutoRestartNotificationDisable)$' -and $dw -ne 0) { $e }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Associations$' -and $e.Name -match '(?i)^LowRiskFileTypes$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)\.(exe|bat|cmd|com|ps1|vbs|js|scr|msi|hta)\b') {
             $e   # programs and scripts treated as low-risk downloads: no warning before they run (no safe value: absent is the default)
@@ -1247,6 +1279,18 @@ function Get-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path = "$
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^ChannelAccess$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\EventLog\\([^\\]+)$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data) -match $(if ($matches[1] -eq 'Security') { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|BU|AU|IU|NU|S-1-1-0|S-1-5-7|S-1-5-32-545|S-1-5-11|S-1-5-4)\)' } else { '(?i)\(A;[^;)]*;[^;)]*;[^;)]*;[^;)]*;(WD|AN|BG|S-1-1-0|S-1-5-7)\)' })) {
             $e   # who may read an event log: Everyone, anonymous or guests (and for Security any user) may (no safe value: Windows' own access then applies)
+        }
+        elseif ('Security' -in $Area -and $anyHost -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\WinRM\\Client$' -and $e.Name -match '(?i)^TrustedHosts(List)?$') {
+            $e   # both go (no safe value: no trusted hosts is the default)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^SCRNSAVE\.EXE$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$' -and
+                ($scr = [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0).Trim().Trim('"')) -match '\\' -and $scr -notmatch $scrHome -and $scr -notmatch 'CyberPatriot|CCSClient|Bluefire' -and
+                -not ((Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'screen saver' ($scr -split '\\')[-1] $scr))) {
+            $e   # a forced screen saver from outside System32 and SysWOW64 runs in every session (no safe value: the user's own choice then applies)
+        }
+        elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Name -match '(?i)^File$' -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\EventLog\\(Application|System|Security|Setup)$' -and
+                [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0).Trim().Trim('"') -notmatch $logHome) {
+            $e   # an event log written to a file outside Windows' log folder (no safe value: Windows' own file then applies)
         }
         elseif ('Security' -in $Area -and $null -eq $dw -and $e.Type -in 1, 2 -and $e.Key -match '(?i)\\Policies\\Microsoft\\Windows\\PowerShell$' -and $e.Name -match '(?i)^ExecutionPolicy$' -and
                 [Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0) -match '(?i)^(Unrestricted|Bypass)$') {
@@ -1331,6 +1375,11 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
     foreach ($e in $bad) { Ok "$what ($scope): removed $($e.Key -replace '^.*\\Policies\\', '')\$($e.Name) (it switched a protection off at every policy refresh)" }
     # a program the policy's Run list started goes the way of any removed start-up (and what its script calls)
     foreach ($e in @($bad | Where-Object { $_.Key -match '(?i)\\Policies\\Explorer\\Run$' })) { Remove-LaunchTarget ([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0)) }
+    # the forced screen saver's file goes to the quarantine (a kept one stays)
+    foreach ($e in @($bad | Where-Object { $_.Name -eq 'SCRNSAVE.EXE' })) {
+        $f = [Environment]::ExpandEnvironmentVariables([Text.Encoding]::Unicode.GetString($e.Data).TrimEnd([char]0).Trim().Trim('"'))
+        if (Test-KeptFile $f) { Warn "Kept, check it: screen saver $f (a kept path or a required program in the config)" } else { Move-ToQuarantine $f }
+    }
     gpupdate /target:$scope /force | Out-Null
     # The policy no longer forces these: give each setting its safe value where the policy had applied it.
     foreach ($e in @($bad | Where-Object { $null -ne $_.Safe })) {
@@ -1338,7 +1387,7 @@ function Remove-BadPolEntries([string[]]$Area = @('Defender', 'Update'), $Path =
         foreach ($r in $roots) { if (Test-Path "$r\$($e.Key)") { Set-ItemProperty "$r\$($e.Key)" $e.Name $e.Safe -Type $(if ($e.Safe -is [string]) { 'String' } else { 'DWord' }) -ErrorAction SilentlyContinue } }
     }
     # ...and an entry with no safe value (absent is the Windows default): remove what the policy had applied.
-    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$|\\EventLog\\EventForwarding\\SubscriptionManager$|\\Policies\\Microsoft\\Windows\\EventLog\\[^\\]+$|\\Policies\\Microsoft\\Windows NT\\DNSClient$' })) {
+    foreach ($e in @($bad | Where-Object { $null -eq $_.Safe -and $_.Key -match '(?i)\\Policies\\Associations$|\\Cryptography\\Configuration\\SSL\\00010002$|\\EventLog\\EventForwarding\\SubscriptionManager$|\\Policies\\Microsoft\\Windows\\EventLog\\[^\\]+$|\\Policies\\Microsoft\\Windows NT\\DNSClient$|\\Policies\\Microsoft\\Windows\\WinRM\\Client$|\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop$' })) {
         $roots = if ($user) { @(Get-ChildItem Registry::HKEY_USERS -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match '^S-1-5-21-[\d-]+$' } | ForEach-Object { "Registry::$($_.Name)" }) } else { @('HKLM:') }
         foreach ($r in $roots) { Remove-ItemProperty "$r\$($e.Key)" -Name $e.Name -ErrorAction SilentlyContinue }
     }
@@ -1464,10 +1513,7 @@ function Set-RemoteAccess($Rdp) {
     Set-Reg $tsp DisablePasswordSaving 1 'RDP client: passwords are not saved'
     Set-Reg $tsp DeleteTempDirsOnExit 1 'RDP policy: temporary folders deleted at sign-out'
     Set-Reg $tsp PerSessionTempDir 1 'RDP policy: a temporary folder for each session'
-    Set-Reg $tsp fSingleSessionPerUser 1 'RDP policy: one session for each user'
     foreach ($r in @('fDisableCcm', 'COM port'), @('fDisableLPT', 'LPT port'), @('fDisablePNPRedir', 'plug and play device'), @('fDisableLocationRedir', 'location')) { Set-Reg $tsp $r[0] 1 "RDP policy: no $($r[1]) redirection" }
-    # Shadow 2/4 = an admin can watch or control any session without the user agreeing; 1 = full control only with consent.
-    if ("$((Get-ItemProperty $tsp -ErrorAction SilentlyContinue).Shadow)" -in '2', '4') { Set-Reg $tsp Shadow 1 'RDP policy: shadowing a session needs the user''s consent' }
     $rdp = "$ts\WinStations\RDP-Tcp"
     Set-Reg $rdp UserAuthentication 1 'RDP network level authentication enabled'
     Set-Reg $rdp SecurityLayer 2 'RDP security layer: TLS'
@@ -1477,7 +1523,8 @@ function Set-RemoteAccess($Rdp) {
 # Session limits, redirection, Restricted Admin and the client's check of the server. The README's values (config RdpSettings) win:
 # IdleMinutes (else 30), DisconnectedMinutes (else left alone), NoClipboard (else left alone), NoDriveRedirection (else $true),
 # RestrictedAdmin ($true when the README needs Restricted Admin sign-ins; else they are refused) and ClientServerAuth ('warn', else
-# 'refuse' or 'connect'), which the current user and every new account (the Default profile) get.
+# 'refuse' or 'connect'), which the current user and every new account (the Default profile) get; ShadowConsent ($true when the
+# README makes shadowing depend on the user's agreement). One session for each user always.
 function Set-RdpLimits($tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services') {
     $c = if ($Cfg.RdpSettings -is [hashtable]) { $Cfg.RdpSettings } else { @{} }
     $idle = Get-ReadmeMinutes $c.IdleMinutes 'RdpSettings.IdleMinutes'; if ($null -eq $idle) { $idle = 30 }
@@ -1489,6 +1536,16 @@ function Set-RdpLimits($tsp = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Term
     # a session that reaches its idle or connection limit ends instead of staying disconnected (README: "end the session")
     if ($c.ContainsKey('EndAtLimit')) { $ea = [bool]$c.EndAtLimit; Set-Reg $tsp fResetBroken ([int]$ea) $(if ($ea) { 'RDP policy: a session that reaches its time limit ends' } else { 'RDP policy: a session that reaches its time limit is disconnected (README)' }) }
     if ($c.ContainsKey('NoClipboard')) { $nc = [bool]$c.NoClipboard; Set-Reg $tsp fDisableClip ([int]$nc) $(if ($nc) { 'RDP policy: no clipboard redirection' } else { 'RDP policy: clipboard redirection allowed (README)' }) }
+    # One session for each user: Windows' own value (1) in the Terminal Server key; 0 lets one account hold several sessions.
+    Set-Reg $tsp fSingleSessionPerUser 1 'RDP policy: one session for each user'
+    Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' fSingleSessionPerUser 1 'Remote Desktop: one session for each user'
+    # Shadow 2 / 4 = shadowing with no prompt to the user; 1 = full control, only after the user agrees
+    # with consent (the Windows value of RDP-Tcp). A weak value goes back to 1; README "no one may shadow without consent"
+    # (RdpSettings ShadowConsent = $true) writes 1 in the policy and in RDP-Tcp.
+    foreach ($k in $tsp, 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp') {
+        $sh = "$((Get-ItemProperty $k -Name Shadow -ErrorAction SilentlyContinue).Shadow)"
+        if ($sh -in '2', '4' -or ($c.ShadowConsent -eq $true -and $sh -ne '1')) { Set-Reg $k Shadow 1 "$(if ($k -eq $tsp) { 'RDP policy' } else { 'RDP-Tcp' }): shadowing asks the user first$(if ($sh) { " (was $sh)" })" }
+    }
     $ra = [bool]$c.RestrictedAdmin
     Set-Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' DisableRestrictedAdmin ([int](-not $ra)) $(if ($ra) { 'Restricted Admin sign-ins over RDP accepted (README)' } else { 'Restricted Admin sign-ins over RDP refused' })
     $a = "$($c.ClientServerAuth)".Trim()
@@ -2283,7 +2340,8 @@ function Get-ReadmeText {
 function Get-ReadmeItemWord([string[]]$Name, [string]$Cmd, [string]$Text) {
     if (-not "$Text".Trim() -or "$Name $Cmd" -match '(?i)(?<![A-Za-z0-9])(nc|nc64|ncat|netcat|socat)(\.exe)?(?![A-Za-z0-9])|\s-e\s+\S*(cmd|powershell|sh)(\.exe)?\b|\s-e(nc|ncodedcommand|c)?\s+[A-Za-z0-9+/=]{16,}|downloadstring|downloadfile|invoke-expression|\biex\b|frombase64string|mimikatz') { return }
     $launch = '^(notepad|explorer|magnify|magnifier|narrator|sethc|utilman|osk|displayswitch|atbroker|taskmgr|regedit|calc|calculator|mmc|cmd|command|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|conhost|svchost|msiexec|forfiles|schtasks|dllhost|taskhostw|certutil|bitsadmin|wmic|net|reg|sc|python|pythonw|java|javaw|node|perl|defender|firewall|userinit|winlogon|wininit|lsass|csrss|smss|spoolsv|sihost|ctfmon|taskhost|compattelrunner|appraiser)$'   # Windows' own programs: what they start is among the other paths
-    $stop = '^(windows|microsoft|system|system32|syswow64|update|updates|updater|service|services|svc|program|programs|programdata|debugger|helper|agent|client|server|host|task|tasks|startup|start|launcher|loader|setup|install|installer|backup|sync|monitor|manager|tool|tools|script|scripts|logon|login|user|users|admin|default|runner|check|checker|scan|scanner|security|network|driver|daemon|application|app|office|file|files|data|test|main|core|local|remote|shell|cleanup|maintenance|report|config|settings|support|public|temp|appdata|roaming|desktop|documents|common|shared|run|exe|dll|bin|new|old|x64|x86|bit|the|and|for)$|' + $launch.TrimStart('^')
+    # auto, autorun, load: registry setting names (Command Processor AutoRun, Windows Load), not a program's name.
+    $stop = '^(auto|autorun|autostart|load|windows|microsoft|system|system32|syswow64|update|updates|updater|service|services|svc|program|programs|programdata|debugger|helper|agent|client|server|host|task|tasks|startup|start|launcher|loader|setup|install|installer|backup|sync|monitor|manager|tool|tools|script|scripts|logon|login|user|users|admin|default|runner|check|checker|scan|scanner|security|network|driver|daemon|application|app|office|file|files|data|test|main|core|local|remote|shell|cleanup|maintenance|report|config|settings|support|public|temp|appdata|roaming|desktop|documents|common|shared|run|exe|dll|bin|new|old|x64|x86|bit|the|and|for)$|' + $launch.TrimStart('^')
     $neg = '(?i)\b(prohibit\w*|unauthori[sz]ed|not\s+(be\s+)?(allowed|permitted|authori[sz]ed|approved)|forbidden|banned|illegal|malicious|malware|backdoors?|hack(ing|ers?)|remov\w*|delet\w*|uninstall\w*|disabl\w*|get\s+rid|against\s+(the|our|company)\s+([\w''-]+\s+){0,2}?(polic(y|ies)|rules)|violat(es?|ed|ing|ions?)|(?<!\b(scan|clean|detect|quarantin|protect|catch|find|block|flag)\w*\s+(for\s+|against\s+)?([\w''-]+\s+){0,3})(suspicious|infected)|no\s+longer\s+(needed|used|supported|allowed)|(must|may|should|shall|do|does)\s+not\s+(be\s+)?(install(s|ed|ing)?|us(e|es|ed|ing)|run(s|ning)?(?!\s+as\b)|play(s|ed|ing)?|ha(ve|s|d|ving)))\b'
     # only before the name: "no torrent clients like NAME", "no games (NAME, ...)", but not "no other remote tool"
     $noLike = '(?i)\bno\s+(?!other\b)([\w''-]+\s+){0,3}[\w''-]+\s*[,;]?\s*(such\s+as|like|including|e\.g\.,?|:|\()\s*([\w.+#''-]+(\s+[\w.+#''-]+){0,2}\s*(,|\bor\b|\band\b|/)\s*)*$'
@@ -2675,6 +2733,13 @@ $BadFeatures = 'SMB1Protocol', 'SMB1Protocol-Client', 'SMB1Protocol-Server', 'Te
                'MicrosoftWindowsPowerShellV2Root', 'MicrosoftWindowsPowerShellV2', 'Internet-Explorer-Optional-amd64',
                'IIS-WebServerRole', 'IIS-WebServer', 'IIS-FTPServer', 'IIS-FTPSvc', 'WorkFolders-Client', 'Printing-Foundation-LPDPrintService',
                'TelnetServer', 'SNMP', 'WMISnmpProvider', 'RasRip', 'ServicesForNFS-ClientOnly', 'ClientForNFS-Infrastructure', 'NFS-Administration'
+
+# A Windows feature the README requires stays: RequiredApps names it as 'feature:TelnetClient' or by its own name ('Telnet
+# Client', 'TelnetClient'). Returns the feature list without those.
+function Select-NotRequiredFeatures([string[]]$Bad, [string[]]$Required) {
+    $want = @($Required | ForEach-Object { ("$_".Trim() -replace '^(?i)(windows\s+)?feature:\s*', '') -replace '[\s-]', '' } | Where-Object { $_ })
+    @($Bad | Where-Object { ($_ -replace '-', '') -notin $want })
+}
 
 # Runs Disable-BadFeatures in its own window, with this session's (possibly README-edited) feature list.
 function Start-FeatureRemoval { Start-InNewWindow 'Windows features' "`$BadFeatures = $(ConvertTo-PSList $BadFeatures); `$WantFeatures = @($(ConvertTo-PSList @($WantFeatures | Where-Object { $_ }))); Disable-BadFeatures" }
@@ -3431,6 +3496,7 @@ function Use-CpConfig($Path) {
         $script:BadFeatures = @($script:BadFeatures | Where-Object { $_ -notmatch '^Internet-Explorer' })
         $script:WantFeatures = @('Internet-Explorer-Optional-amd64')
     }
+    $script:BadFeatures = Select-NotRequiredFeatures $script:BadFeatures @($d.RequiredApps)
     if ($d.Shares.Count -or $d.KeepShares.Count -or $d.FileSharing -eq 'required') { Protect-Service 'smb' }
     $shareNames = @($d.Shares | ForEach-Object { $_.Name }) + $d.KeepShares | Where-Object { $_ }
     if ($shareNames) {
@@ -3930,6 +3996,18 @@ function Set-PolDword($Key, $Name, [int]$Value) {
     } catch { Warn "Registry.pol ($Name): $($_.Exception.Message)" }
 }
 
+# The notice before an update restarts the PC, switched off (SetAutoRestartNotificationDisable): Windows reads it from the policy key,
+# from the MDM policy store (PolicyManager, where the policy is copied with its provider values) and from Windows Update's own settings.
+function Clear-UpdateRestartNotice {
+    $n = 'SetAutoRestartNotificationDisable'
+    $pk = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    if ("$((Get-ItemProperty $pk -ErrorAction SilentlyContinue).$n)" -notmatch '^0?$') { Remove-ItemProperty $pk -Name $n -ErrorAction SilentlyContinue; Ok "Windows Update policy: $n removed (the restart notice shows again)" }
+    $mk = 'HKLM:\SOFTWARE\Microsoft\PolicyManager\current\device\Update'
+    if ("$((Get-ItemProperty $mk -ErrorAction SilentlyContinue).$n)" -notmatch '^0?$') {
+        Remove-ItemProperty $mk -Name $n, "${n}_ProviderSet", "${n}_WinningProvider" -ErrorAction SilentlyContinue; Ok "Windows Update MDM policy store: $n removed (the restart notice shows again)" }
+    $ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+    if ("$((Get-ItemProperty $ux -ErrorAction SilentlyContinue).RestartNotificationsAllowed2)" -eq '0') { Set-ItemProperty $ux RestartNotificationsAllowed2 1 -Type DWord; Ok 'Windows Update settings: RestartNotificationsAllowed2 = 1 (the restart notice shows)' }
+}
 # Mode 4 = download and install automatically. Mode 3 = download, ask to install. Mode 2 = notify only.
 function Set-WindowsUpdatePolicy($Mode = 4) {
     $script:PolChanged = $false
@@ -3943,6 +4021,7 @@ function Set-WindowsUpdatePolicy($Mode = 4) {
     if ($Mode -ge 3) { $want.NoAutoRebootWithLoggedOnUsers = 1 }
     foreach ($n in $want.Keys) { Set-Reg $au $n $want[$n] "Windows Update policy: $n = $($want[$n])"; Set-PolDword $auKey $n $want[$n] }
     Remove-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -Name DisableWindowsUpdateAccess, DoNotConnectToWindowsUpdateInternetLocations, SetDisableUXWUAccess -ErrorAction SilentlyContinue
+    Clear-UpdateRestartNotice
     foreach ($s in 'wuauserv', 'UsoSvc', 'BITS') {
         $svc = Get-Service $s -ErrorAction SilentlyContinue
         if ($svc -and $svc.StartType -eq 'Disabled') { sc.exe config $s start= demand | Out-Null; Ok "Windows Update service $s was disabled - set back to manual" }

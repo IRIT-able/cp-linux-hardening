@@ -210,6 +210,7 @@
     #   DefaultProfile   Default user profile hive (copied into every new account) and the logon screen's profile (HKEY_USERS\.DEFAULT):
     #                    Run entries and screen savers outside Windows (program quarantined), SaveZoneInformation = 1,
     #                    AlwaysInstallElevated, per-user Shell, DisableTaskMgr, LowRiskFileTypes with programs
+    #                    files in its Excel XLSTART and Word STARTUP folders (quarantined unless KeepPaths keeps them)
     #   ComTasks         scheduled tasks (hidden ones too) whose COM handler DLL is outside Windows / Program Files, missing, or unsigned (System32 too; task, class and DLL removed)
     #   MozillaPrefs     Firefox / Thunderbird pref files that weaken security (mozilla.cfg, defaults\pref, Thunderbird profiles): TLS minimum,
     #                    OCSP and stapling, certificate pinning, HSTS preload, safe browsing, add-on signatures, blocklist and scopes,
