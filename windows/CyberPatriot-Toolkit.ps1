@@ -1842,6 +1842,9 @@ function Remove-OrphanRunValues {
             $dir = $exe -replace '\\[^\\]*$'
             if (@($pf | Where-Object { "$dir\" -eq $_ }).Count) { continue }   # straight in Program Files: no folder of its own to tell
             if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $dir)) { continue }
+            # a start-up entry the README names, or a program under a kept folder, stays even when its program is missing
+            if ((Get-Command Test-KeptFile -ErrorAction SilentlyContinue) -and (Test-KeptFile $exe)) { Warn "Kept start-up entry $($v.Name) in $($k -replace '^Registry::'): $exe is missing but kept by the config"; continue }
+            if ((Get-Command Test-ReadmeNamesItem -ErrorAction SilentlyContinue) -and (Test-ReadmeNamesItem 'start-up entry' @($v.Name) $cmd)) { Warn "Kept start-up entry $($v.Name) in $($k -replace '^Registry::'): the README names it, but its program $exe is missing: check it"; continue }
             Remove-ItemProperty -LiteralPath $k -Name $v.Name -Force -ErrorAction SilentlyContinue
             Ok "Start-up entry $($v.Name) removed from $($k -replace '^Registry::'): its program $exe and the folder $dir are gone"; $n++
         }
